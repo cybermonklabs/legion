@@ -16,12 +16,6 @@ func resultFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Ti
 	return owedRowsOf(t, database, "refs_result_forms_owed")
 }
 
-// This build indexed a document that cites a result: its refs row and its block's edge. The
-// previous release then rewrites the document: it keeps the refs row, deletes the block's result
-// edge and settles every forms queue it knows. It also settles a comment it indexed without the
-// result edge. Only the result queue keeps the document and the comment owed. One tick restores
-// the comment's edge and the document's block edge, keeps the document's edge, and leaves every
-// queue empty.
 func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -83,7 +77,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	}
 	assertRef(t, database, "artifact", notes, "result", resultFormsResult, refsGrammarWritten)
 
-	wait := service.refsFormsTick(ctx, newFormsDrains())
+	wait := service.refsFormsTick(ctx, newFormsDuty())
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
@@ -100,6 +94,8 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 		"refs_decisions_forms_owed":      decisionsFormsOwedRows(t, database),
 		"refs_store_forms_owed":          storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":         resultFormsOwedRows(t, database),
+		"refs_one_source_owed":           oneSourceOwedRows(t, database),
+		"refs_one_source_seed_owed":      oneSourceSeedOwedRows(t, database),
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {
 		if len(owed) != 0 {

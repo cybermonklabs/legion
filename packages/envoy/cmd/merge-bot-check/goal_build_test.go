@@ -234,10 +234,7 @@ func goalTopStarvedRecord() *goalRecord {
 		merged := pass.Add(50 * time.Minute)
 		tree, ci := fmt.Sprintf("tree-%02d", k), int64(1000+k)
 		group := groupRecord{ID: fmt.Sprintf("batch-%02d", k), PassAt: pass, Judgement: int64(3 + k), LeftOut: []goalLeftOut{starved}}
-		staging := stagingRead{ID: fmt.Sprintf("staging-%02d", k), SHA: fmt.Sprintf("staged-%02d", k), Tree: tree, StartedAt: pass.Add(time.Minute), Pushes: []struct {
-			N   int   `json:"n"`
-			Run int64 `json:"run"`
-		}{{1, ci}}}
+		staging := stagingRead{ID: fmt.Sprintf("staging-%02d", k), SHA: fmt.Sprintf("staged-%02d", k), Tree: tree, StartedAt: pass.Add(time.Minute), Pushes: []stagingPushRead{{N: 1, Run: ci}}}
 		last, previous := "", "main-before"
 		for j := range size {
 			n := 100 + k*size + j

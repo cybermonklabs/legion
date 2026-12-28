@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// ReadContext carries the rows this ledger has queued to the reads made under it. A route hands
-// the helpers that index what it writes whatever context it holds - the request's - so each of
-// them derives its reading context from the ledger it was handed, and that context is the only
-// thing that shows a read the rows this transaction has queued and not written yet
-// (refs.Pending). The same read under the context the route holds answers from the stored rows
-// alone, which is what a reader that trusted the context it was passed would see.
 func TestLedgerReadContextResolvesARowTheLedgerHasOnlyQueued(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

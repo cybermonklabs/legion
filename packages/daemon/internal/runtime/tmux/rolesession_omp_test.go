@@ -13,33 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// Every Legion role's Oh My Pi starts with async.enabled and bash.autoBackground.enabled on, in a
-// pod (podsafety.Apply over the PI_CONFIG_FILES the Sandbox runtime composed, sandbox.
-// roleOperatorEnv) and in a pane (PaneVariables), for a worker, the architect and the controller:
-// Legion sets neither key and names no settings overlay of its own, so the pinned binary's own
-// defaults for the protocol every role runs reach the agent. Each read is asserted
-// against the same binary's read under HOME and PATH alone, so what carries the proof is the
-// relation between two reads of the pin rather than a default written out here (docs/solutions/
-// testing/a-settings-proof-asserts-the-relation-between-two-reads-of-the-same-binary-never-a-
-// literal-upstream-default-LEGION-578.md). PI_CONFIG_FILES is the operator's overlay and the
-// role's own exactly: an overlay of Legion's reads both keys off under this pin, so one in that
-// list would fail both the value and the list.
-//
 //nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.T) {
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home := filepath.Join(dir, "home")
 	testbin.OMPHome(t, omp, home)
-	// The working directory a role's Oh My Pi starts in, with no settings of its own, so the two
-	// keys come from the binary and the overlays alone.
 	work := filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// An operator's own overlay (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's
-	// PI_CONFIG_FILES) and one role's own (role_config_files), neither naming either key, as an
-	// operator's own do not.
 	operator, roleOverlay := filepath.Join(dir, "operator.yml"), filepath.Join(dir, "role.yml")
 	for file, body := range map[string]string{
 		operator:    "compaction:\n  remoteEndpoint: https://operator.example/compact\n",
@@ -51,7 +34,6 @@ func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.
 	}
 	bare := []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	keys := []string{"async.enabled", "bash.autoBackground.enabled"}
-	// read is what omp answers for key under env, in the working directory a role starts in.
 	read := func(t *testing.T, key string, env []string) bool {
 		t.Helper()
 		cmd := exec.Command(omp, "config", "get", key, "--json")
@@ -70,12 +52,10 @@ func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.
 		}
 		return on
 	}
-	// What the pin answers with no Legion environment at all: the other read of each pair.
 	noOverlay := map[string]bool{}
 	for _, key := range keys {
 		noOverlay[key] = read(t, key, bare)
 	}
-	// named is what env sets name to, the last entry winning as the child's own lookup does.
 	named := func(env []string, name string) string {
 		value := ""
 		for _, pair := range env {

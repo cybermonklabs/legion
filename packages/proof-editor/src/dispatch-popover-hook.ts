@@ -1,34 +1,3 @@
-/**
- * Popover mutation boundary.
- *
- * ./editor/plugins/mark-popover.ts's Reply/Resolve/Accept/Reject buttons check
- * a global `window.proof` object before mutating the document directly:
- *
- *   const proof = getProofEditorApi();
- *   const created = proof?.markReply ? proof.markReply(...) : replyToComment(this.view, ...);
- *
- * That object is normally the app shell's `ProofEditorImpl` singleton
- * (src/editor/index.ts, `window.proof = new ProofEditorImpl()`), which this
- * library deliberately never imports. Its optional-method check is still a
- * real, exported extension seam: mark-popover.ts's own code, unmodified,
- * skips its local mutation whenever `window.proof.markReply` /
- * `markResolve` / `markAccept` / `markReject` exists and is truthy — and
- * falls back to the local mutation call (the exact behavior with no hook at
- * all) when the property is absent. This module supplies that object
- * ourselves, without depending on ProofEditorImpl, so `onMarkAction` — not a
- * local doc edit — is what fires when a host requests the host-mediated
- * flow, and the original in-editor mutation still runs unchanged for any
- * `createProofEditor()` instance that didn't ask for it.
- *
- * `window.proof` is a single page-global, but Dispatch may render more than
- * one editor on a page, so each `createProofEditor()` call registers itself
- * here; the popover only ever passes a `markId`, so the dispatcher resolves
- * the owning instance by scanning registered instances for one whose current
- * marks contain that id. Every popover mutation reports through `onMarkAction`
- * when it is provided; otherwise its established local mutation remains the
- * fallback for standalone hosts.
- */
-
 import type { EditorView } from "@milkdown/kit/prose/view";
 
 import {
@@ -123,7 +92,6 @@ function installWindowProofHook(): void {
   };
 }
 
-/** Call once per `createProofEditor()` instance. Returns an unregister function for `destroy()`. */
 export function registerPopoverHookInstance(
   view: EditorView,
   onMarkAction: ((action: MarkAction) => void | Promise<void>) | undefined

@@ -158,13 +158,9 @@ func plant(t *testing.T, r *gitx.Repo, tree string, files map[string]string) str
 	return planted
 }
 
-// The declaration audit finds every declaration the move leaves unchanged in type and body at
-// its own file, and every one it moves, a method the branch added included, unchanged in the
-// destination, on T(B) and on T(H); a struct field dropped from T(H), or a declaration the map
-// does not name moved into the destination, fails it.
 func TestTransformedBaseCarryDeclarationAudit(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(t.Context())
 	h := newExtract(t, nil, nodeBranch())
 	loaded, err := manifest.Enumerate(ctx, h.repo, h.base, h.upstream)
 	if err != nil || len(loaded) != 1 {

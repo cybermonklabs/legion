@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errorClass is the class of a decode's answer: none, a malformed record or a malformed sentinel.
 func errorClass(err error) string {
 	switch {
 	case err == nil:
@@ -23,14 +22,6 @@ func errorClass(err error) string {
 	return "other: " + err.Error()
 }
 
-// DecodeKVValue is the KV store's own decode: every value the store's Read and State refuse under
-// a key, DecodeKVValue refuses under that key with the same class of error, naming the key, and
-// every record and sentinel they read, it reads the same. The values are the ones the store's own
-// rows cover: another key's record, another family's sentinel, a sentinel under another key, the
-// server's STREAM.INFO answer under a session key and under the sentinel's, another bucket's
-// lease message, and a newer build's field in a record and in a sentinel; a sound record and a
-// sound sentinel beside them. The control is a copy of the decode that skips the key check: it
-// takes another key's record and a sentinel under another key, so it disagrees with the store.
 func TestDecodeKVValueIsTheKVStoresDecode(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), nil)
 	ctx := testwait.Context(t)
@@ -51,7 +42,6 @@ func TestDecodeKVValueIsTheKVStoresDecode(t *testing.T) {
 		{"a newer build's field in a record", "ses_newer", record("ses_newer", `,"epoch":2`), "malformed record"},
 		{"a newer build's field in a sentinel", SentinelKey, `{"key":"envoy.bucket","family":"session","cutover":"done","epoch":2}`, "malformed sentinel"},
 	}
-	// skipKeyCheck is the control: the decode with no check that the value is its key's own.
 	skipKeyCheck := func(key string, data []byte) (Record, StoreState, bool, error) {
 		if key == SentinelKey {
 			var state StoreState

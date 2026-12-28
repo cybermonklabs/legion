@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// pullRequestOpened is octokit's pull_request/opened example (scripts/fixtures/github/recorded),
-// with its repository's full name and its pull request's number written over, encoded again: the
-// bytes an envelope carries as GitHub sent them.
 func pullRequestOpened(t *testing.T, fullName string, number int) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "scripts", "fixtures", "github", "recorded", "pull_request-opened.json"))
@@ -34,13 +31,10 @@ func pullRequestOpened(t *testing.T, fullName string, number int) []byte {
 	return encoded
 }
 
-// withBody is an envelope of the GitHub lane on topic carrying raw whole as event's body.
 func withBody(topic, event string, raw []byte) listenerwire.Envelope {
 	return listenerwire.Envelope{Source: "github", Topic: topic, GithubEvent: event, GithubBody: string(raw)}
 }
 
-// A whole body on its own subject comes back byte for byte with its event, its repository read
-// without case: GitHub names Acme/Widgets as acme/widgets too.
 func TestOfReadsTheWholeBody(t *testing.T) {
 	t.Parallel()
 	raw := pullRequestOpened(t, "Acme/Widgets", 7)
@@ -53,9 +47,6 @@ func TestOfReadsTheWholeBody(t *testing.T) {
 	}
 }
 
-// A body that names another repository, or another number than its subject's, and a marker that
-// names another repository, are refused as another object; a dotted name matches the token the
-// listener writes it as.
 func TestOfRefusesAnotherObject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -91,8 +82,6 @@ func TestOfRefusesAnotherObject(t *testing.T) {
 	}
 }
 
-// An envelope with neither a body nor a marker, as a listener before bodies or with them off
-// publishes, has none, and its reader keeps reading the capped payload.
 func TestOfWithoutBodyIsNone(t *testing.T) {
 	t.Parallel()
 	_, err := githubbody.Of(listenerwire.Envelope{Source: "github", Topic: "notifications.github.acme.widgets.pr.7", Payload: `{"kind":"pr"}`})

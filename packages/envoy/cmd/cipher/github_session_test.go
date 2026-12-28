@@ -313,8 +313,6 @@ func githubSessionBazelFixture() bool {
 	return os.Getenv(githubSessionBazelFixtureVar) == "1"
 }
 
-// This entry point is linked only into the test binary. It uses the command's
-// original stdin, readiness descriptor and exit code without running the test harness.
 func init() {
 	if len(os.Args) >= 3 && os.Args[1] == githubSessionSandboxChild {
 		recordTLSTimeouts()

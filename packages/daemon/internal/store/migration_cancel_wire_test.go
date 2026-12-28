@@ -24,7 +24,6 @@ type cancelPacketProxy struct {
 	connections sync.WaitGroup
 }
 
-// postgresCancelPacketProxy forwards real PostgreSQL connections and records only cancel packets.
 func postgresCancelPacketProxy(t *testing.T, upstream string) *cancelPacketProxy {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -112,7 +111,7 @@ func TestMigrationTimeoutSendsPostgresCancelRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	conn, unmark, err := st.PG().Acquire(ctx)
+	conn, unmark, err := st.PG().AcquireUngated(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

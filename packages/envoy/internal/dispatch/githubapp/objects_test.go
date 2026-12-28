@@ -12,7 +12,7 @@ import (
 )
 
 func TestCheckRunsSuitesAndStatusesDecodeTypedWithInt64IDs(t *testing.T) {
-	// Move the first status's small example ID above float64's exact range.
+	t.Parallel()
 	const largeID = int64(9007199254740993)
 	runsBody := recordedPageBody(t, "link-pages-1.txt")
 	suitesBody := githubtest.ReadFixture(t, "check-suites-recorded.json")
@@ -40,6 +40,13 @@ func TestCheckRunsSuitesAndStatusesDecodeTypedWithInt64IDs(t *testing.T) {
 	if err != nil || len(runs) == 0 || runs[0].GetID() != runExample.Runs[0].ID || runs[0].App.GetID() == 0 {
 		t.Fatalf("typed check runs: %d entries, %v; want recorded ID %d and App ID", len(runs), err, runExample.Runs[0].ID)
 	}
+	var scanned []github.CheckRun
+	err = c.ScanCommitCheckRuns(ctx, "token", "acme", "widgets", "c0ffee", 100, func(page []github.CheckRun) {
+		scanned = append(scanned, page...)
+	})
+	if err != nil || len(scanned) != len(runs) || scanned[0].GetID() != runExample.Runs[0].ID || scanned[0].App.GetID() == 0 {
+		t.Fatalf("typed check runs by ScanCommitCheckRuns: %d entries, %v; want the %d runs with recorded ID %d and App ID", len(scanned), err, len(runs), runExample.Runs[0].ID)
+	}
 	var suites []github.CheckSuite
 	suites, err = c.CommitCheckSuites(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
 	if err != nil || len(suites) == 0 || suites[0].GetID() != suiteExample.Suites[0].ID {
@@ -58,6 +65,7 @@ func TestCheckRunsSuitesAndStatusesDecodeTypedWithInt64IDs(t *testing.T) {
 }
 
 func TestAnObjectWithARenamedFieldFailsItsDecode(t *testing.T) {
+	t.Parallel()
 	runs := recordedPageBody(t, "link-pages-1.txt")
 	suites := githubtest.ReadFixture(t, "check-suites-recorded.json")
 	statuses := githubtest.ReadFixture(t, "statuses-example.json")

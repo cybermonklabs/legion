@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// acceptingAheadOfB records key, a child of the root in implementing, and the plan its owner gave
-// it for generation 1: task a, `implementer reviewer acceptance:owner` on agents implementer-2 and
-// reviewer-2, at its acceptance, and task b, `implementer reviewer` on agents implementer-3 and
-// reviewer-3, at its implementer's step. The child's copy of its phase stands at implementing,
-// where b, the least finished task, stands. It answers the child as the store reads it, its running
-// steps among it.
 func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 	r.t.Helper()
 	r.member(key, reconcileRoot, phase.Implementing)
@@ -57,17 +51,12 @@ func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 	return *member
 }
 
-// The agent of task a's acceptance, while task b implements behind it and keeps the member at
-// implementing, is held by the architect that owns the member, its own here, at accepting. The
-// fault: the holder read the member's phase, implementing, and asked the phase workers alone,
-// whose steps take work, so the acceptance had no holder and its news was not sent (its control:
-// HolderOf reading `member.Phase != phase.Accepting` before the owner walk).
 func TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	member := r.acceptingAheadOfB(reconcileChild)
-	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, 0)
 	var holder record.NewsHolder
 	var held bool
 	r.inTx(func(tx pgx.Tx) error {
@@ -80,12 +69,6 @@ func TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner(t *testing.T) {
 	}
 }
 
-// The root architect's summary answers the acceptance of task a, while task b implements behind
-// it, as the acceptance it holds: the member's line for that agent names accepting and the move
-// back of task a's line, implementing and reviewing. The fault: the summary named the member's
-// phase and read the move back from the line of the task the member's phase names, b's, which
-// holds no acceptance, so the summary failed (its control: moveBackOf reading workflow.LineOf of
-// the issue's standing task).
 func TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -93,7 +76,7 @@ func TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother(t *testing.T) {
 	r.acceptingAheadOfB(reconcileChild)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 	var drafts []memberDraft
 	r.inTx(func(tx pgx.Tx) error {
 		root, err := r.records.Issue(r.ctx, tx, reconcileRoot)

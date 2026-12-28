@@ -98,8 +98,6 @@ func TestClassesReadEachSidesAttributes(t *testing.T) {
 	}
 }
 
-// TestHeadSideReadsTheHeadCommitNotTheWorkTree: on a workstation the checked-out tree need not be
-// the head, so the head side's classes and configuration come from the head commit itself.
 func TestHeadSideReadsTheHeadCommitNotTheWorkTree(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{".gitattributes": "x quality-class=shell\n", "x": "echo\n"})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
@@ -234,9 +232,6 @@ func TestConfigSourceStopsWhenTheReportIsCanceled(t *testing.T) {
 	}
 }
 
-// TestNarrowedReadsStopWhenTheNarrowerContextEnds: the report narrows Env's reads to the job's
-// deadline before the tools run. A read that starts after that narrower context ends fails at once,
-// although the report's context is still live. (run.Execute names the narrower context's cause.)
 func TestNarrowedReadsStopWhenTheNarrowerContextEnds(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{
 		".gitattributes": "*.sh quality-class=shell\n",

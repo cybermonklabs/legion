@@ -53,7 +53,6 @@ func (w *workflowRuntime) readBlockerMerges(ctx context.Context, keys []string, 
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && bounded.Err() == context.DeadlineExceeded &&
 				context.Cause(bounded) != errBlockerMergeReadLimit {
-				// The tick ran out of time; this read must not replace evidence or start a lapse clock.
 				w.log.Warn("stopped reading blocker merges", "unread_blockers", len(keys)-i, "error", err)
 				break
 			}
@@ -91,7 +90,6 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 			}
 			read.LegionRun = true
 			read.LocalGeneration = local.Generation
-			// The judgement time must not precede a local generation learned during this read.
 			read.ReadAt = w.clockNow()
 			return readLocalBlockerGeneration(&read, local)
 		}); err != nil {
@@ -130,7 +128,6 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 }
 
 func readLocalBlockerGeneration(read *record.BlockerMerge, local *record.Issue) error {
-	// The open change's wait keeps its start across later reads and moves.
 	if !record.OnNextChange(*local) || len(local.CloseWait) == 0 {
 		return nil
 	}
@@ -205,8 +202,6 @@ func (w *workflowRuntime) readBlockerPulls(ctx context.Context, read *record.Blo
 			return err
 		}
 	}
-	// A pull request that has since closed can still rule out a past window. Keep detail reads
-	// first so a list entry cannot stand in for the merge step's bound pull request.
 	for ref, repo := range branches {
 		listed, err := clients[ref.repo].PullRequestCandidatesOn(ctx, repo.Owner(), ref.head, "all")
 		if err != nil {

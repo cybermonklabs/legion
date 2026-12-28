@@ -14,32 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A version the release before this one writes during a roll and leaves owed an index reaches the
-// store when this build's tick reads its event while the index is still owed and that release's
-// own block-index reconciliation indexes the version before this build's drain reaches the
-// document, and the census reaches zero with no second backfill.
-//
-// That release defers the index of a version as this build does (deferBlockIndexBlocks): it
-// records the version and its artifact.version event, migration 0122's trigger sets
-// document_block_versions.version null, the debt every release reads and drains, and it indexes
-// nothing yet. This build's tick reads the event while the version is still null and marks the
-// document with this build's own mark (markVersionedDocuments): a null version is not the version
-// this build's store stated. Before this build's drain reaches the document, that release's
-// block-index reconciliation indexes the version itself: it deletes the row of the link the
-// version moves off the inner paragraph, inserts the row of the link it moves onto the middle one
-// naming no node, sets the version and records it indexed, and never touches store_owed_at. The
-// version is then non-null, a document whose version is non-null is owed this build's pass only
-// through the mark (owedDocuments, refs.OwedBlockIndexDebts), and the event is already behind this
-// build's cursor. Were a null version not marked, nothing would bring this build back to the
-// document: the link row would keep naming no node, the store would go on asserting the link the
-// version dropped, and the census would refuse both until someone ran the backfill again, which
-// nothing tells anyone to do.
-//
-// The test puts that release's index between this build's read of the event and its drain: it
-// runs the tick's first step on its own (readEventsAfterCursor, which commits its mark), has the
-// stand-in for that release's block index index the deferred version
-// (indexVersionAsThePreviousRelease), and then runs this build's ticks while that release serves
-// and once it has left.
 func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

@@ -17,7 +17,6 @@ function canonical(node: Node): string {
   node = drawnSources.get(node) ?? node;
   if (node.nodeType === Node.TEXT_NODE) return JSON.stringify(node.nodeValue);
   if (!(node instanceof Element)) return "";
-  // Plain Markdown gets generated block IDs. Element Timing is instrumentation, not authored DOM.
   const attributes = Array.from(node.attributes)
     .filter(({ name }) => name !== BLOCK_ID_ATTRIBUTE && name !== "elementtiming")
     .map(({ name, value }) => `${name}=${JSON.stringify(value)}`)
@@ -37,7 +36,6 @@ function snapshot(root: Element): string {
 function elementsBySignature(body: Element): Map<string, Set<Element>> {
   const groups = new Map<string, Set<Element>>();
   function visit(node: Node, parent: string, inheritedLanguage: string): void {
-    // Compare authored DOM, not worker-dependent clones or generated token spans.
     const element = drawnSources.get(node) ?? node;
     if (!(element instanceof Element)) return;
     const language = element.getAttribute("data-language") ?? inheritedLanguage;
@@ -51,8 +49,6 @@ function elementsBySignature(body: Element): Map<string, Set<Element>> {
   return groups;
 }
 
-/** For each signature, keep as many original nodes as still have matching copies.
- * A node reused for a different signature does not count. */
 function lostNodes(initial: Map<string, Set<Element>>, body: Element): string[] {
   const final = elementsBySignature(body);
   const lost: string[] = [];
@@ -105,7 +101,6 @@ function mountPaint(
       return waitFor(
         () => {
           expect(completed).toBeGreaterThan(after);
-          // An earlier sliced paint can finish while the last requested frame is still owed.
           expect(body).not.toHaveAttribute("data-markdown-pending");
         },
         { container: body }
@@ -125,8 +120,6 @@ async function freshPaint(markdown: string, Body: PaintBody): Promise<string> {
   }
 }
 
-// Large lists cross the 500-node sliced-paint threshold but stay under the parse worker's
-// 2,000-character threshold.
 const list = (n: number, change?: number) =>
   Array.from({ length: n }, (_, i) => `- ${i.toString(36)}${i === change ? "!" : ""}`).join("\n");
 
@@ -148,7 +141,6 @@ for (const preservePaintedNodes of [false, true]) {
           visibleLayouts++;
           const items = this.querySelectorAll("li").length;
           if (!initiallyFolded && !foldedDuringPaint && items > 0 && items < 300) {
-            // A real fold can close over an already-running keeper between two paint batches.
             this.parentElement?.setAttribute(OUTLINE_HIDDEN_ATTR, "");
             foldedDuringPaint = true;
           }
@@ -176,7 +168,6 @@ for (const preservePaintedNodes of [false, true]) {
         else expect(foldedDuringPaint).toBe(true);
         view.body.parentElement?.removeAttribute(OUTLINE_HIDDEN_ATTR);
         const beforeLayouts = visibleLayouts;
-        // A different large block needs fresh page batches on both paint paths.
         const beforePaints = view.rerender("1. x\n".repeat(300));
         await view.waitForPaint(beforePaints);
         expect(view.body.querySelectorAll("ol > li")).toHaveLength(300);
@@ -275,7 +266,6 @@ for (const [name, steps] of cases) {
   }
 }
 
-/** A synthetic post-paint pass: drop directive lines and link WRAPME in painted text. */
 function MutatingBody({ markdown, onRendered, taskComments, ...paint }: PaintProps): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const mutate = useCallback(() => {
@@ -302,7 +292,6 @@ function MutatingBody({ markdown, onRendered, taskComments, ...paint }: PaintPro
       anchor.append(rest);
     }
   }, []);
-  // Like RowText, the fixture runs its pass from its own layout effect as well as after a paint.
   useLayoutEffect(mutate, [mutate]);
   return (
     <div ref={box}>

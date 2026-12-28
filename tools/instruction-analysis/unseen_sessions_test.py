@@ -53,7 +53,7 @@ class FreezeTest(unittest.TestCase):
 
     def check_draw(self, draw):
         for seed, expected in [('seed-one', ['c', 'a']), ('seed-two', ['e', 'd'])]:
-            # File arguments are reversed; deterministic order is not input order.
+
             result = draw(self.paths[::-1], seed, start=START, end=END, size=2)
             self.assertEqual([row['session_id'] for row in result['sessions']], expected,
                              'the seed must choose these session keys')
@@ -292,8 +292,8 @@ class PagedSource:
 
 class LoadCompleteSessionTest(unittest.TestCase):
     def setUp(self):
-        # Storage order is not sequence order. A repeated raw-file line is
-        # permitted: the message ordinal, not the journal line, identifies a row.
+
+
         self.source = [message(11, 'assistant', 'Tail claim.'), message(2, 'user', 'Continue.'),
                        message(8, 'tool_result', 'Exit code: 1.', tool_call_id='fixture-call'),
                        message(1, 'tool_call', '', raw_line=102, tool_call_id='fixture-call'),
@@ -319,8 +319,8 @@ class LoadCompleteSessionTest(unittest.TestCase):
         self.assertEqual(rows[-1]['text'], 'Last output.')
 
     def test_dropped_untracked_end_and_missing_boundary_are_not_clean(self):
-        # User, call and async evidence are absent from the frozen kind counts.
-        # Losing any of them must still invalidate the complete read.
+
+
         for fault in [dict(drop_index=21), dict(drop_payload=1), dict(drop_payload=21)]:
             with self.subTest(fault=fault):
                 self.assertEqual(self.load(**fault), dict(rows=[], reason='incomplete_rows'))
@@ -346,7 +346,7 @@ class LoadCompleteSessionTest(unittest.TestCase):
         self.assertNotIn('raw_line', outcome['rows'][2])
 
     def test_fragment_bytes_decode_then_redact_as_one_text(self):
-        # Put both a multibyte character and a credential marker over read boundaries.
+
         prefix = 'é' + 'x' * 16_379 + '🧪' + 'x' * 16_379 + ' '
         tail = '終' + ('\\' * 4_096 + '\n') * 259 + 'last line'
         text = prefix + 'Bearer ' + 'a' * 24 + tail

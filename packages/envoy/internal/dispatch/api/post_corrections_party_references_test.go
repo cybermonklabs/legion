@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// partiesNamedBy is the read of whom a post's body names: the delivering parties the shared
-// reader finds in it, as a comment's create reads them (commentPartiesOf over text.ExtractAt).
 func partiesNamedBy(t *testing.T, body string) []string {
 	t.Helper()
 	parties, err := commentPartiesOf(commentInput{}, text.ExtractAt(body, testOrigins))
@@ -34,8 +32,6 @@ func partiesNamedBy(t *testing.T, body string) []string {
 	return parties.targets
 }
 
-// mentionLedger is a comment's delivery ledger as the store holds it: each comment_mentions row,
-// as its target and its mode, and every attempt of comment_deliveries.
 type mentionLedger struct {
 	mentions []string
 	attempts []model.CommentDelivery
@@ -58,13 +54,10 @@ func readMentionLedger(t *testing.T, database *store.Store, commentID string) me
 	return mentionLedger{mentions: mentions, attempts: attempts}
 }
 
-// projectDocumentRef is the dispatch:// reference a text writes for a project document.
 func projectDocumentRef(document model.Artifact) string {
 	return "dispatch://TEST/artifact/" + document.Slug
 }
 
-// citedDocuments is what the post ref names cites, as GET /api/v1/references?from= lists its
-// mentions edges: each edge's other end, by its reference, sorted.
 func citedDocuments(t *testing.T, handler http.Handler, ref string) []string {
 	t.Helper()
 	var cited []string
@@ -75,8 +68,6 @@ func citedDocuments(t *testing.T, handler http.Handler, ref string) []string {
 	return cited
 }
 
-// citedFrom reports whether GET /api/v1/references?to= of the document documentRef names lists
-// an edge from post kind/id: the post itself or a block of it.
 func citedFrom(t *testing.T, handler http.Handler, documentRef, kind, id string) bool {
 	t.Helper()
 	for _, edge := range graphEdges(t, handler, url.Values{"to": {documentRef}, "kind": {"mentions"}}).Edges {
@@ -88,8 +79,6 @@ func citedFrom(t *testing.T, handler http.Handler, documentRef, kind, id string)
 	return false
 }
 
-// referencedBy reports whether the Referenced-by read of document documentID
-// (GET /api/v1/artifacts/{id}/references) lists post kind/id.
 func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id string) bool {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+documentID+"/references", nil, "alice")
@@ -104,8 +93,6 @@ func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id strin
 	return false
 }
 
-// editMentionedComment edits the comment as alice, its author, and answers the comment the edit
-// answers with, its ledger as a read of it lists it.
 func editMentionedComment(t *testing.T, handler http.Handler, id, body string) mentionedCommentRead {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
@@ -194,8 +181,6 @@ func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNot
 	}))
 	before := readMentionLedger(t, database, created.ID)
 
-	// The row the browser suite draws over this one (packages/dispatch/e2e/bare-references.e2e.ts):
-	// a session reference whose id holds balanced parentheses, which no delivery route takes.
 	body := "Ask [w](dispatch://agent/a(b)c)tail to re-run it."
 	if _, err := commentPartiesOf(commentInput{}, text.ExtractAt(body, testOrigins)); err == nil {
 		t.Fatalf("the body %q names only parties a delivery route takes; this row needs one no route takes", body)
@@ -243,8 +228,6 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 	before := readMentionLedger(t, database, created.ID)
 	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
 	messageRef := "dispatch://" + issue.Key + "/message/" + message.ID
-	// The control: before the edits each post cites the document at both ends of the graph and
-	// in its Referenced-by read, so an absence below is the edit's doing.
 	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"message", message.ID, messageRef}} {
 		if cited := citedDocuments(t, handler, post.ref); !slices.Equal(cited, []string{designRef}) ||
 			!citedFrom(t, handler, designRef, post.kind, post.id) || !referencedBy(t, handler, design.ID, post.kind, post.id) {

@@ -54,9 +54,6 @@ func TestReplacementAndRootWorkspaceChangesSelectModel(t *testing.T) {
 	}
 }
 
-// A module the root go.work uses is part of every Go test's build, so a change
-// to its go.mod or go.sum selects the model, as a change to the test's own
-// module's pins does; a file of that module no package compiles does not.
 func TestUsedModulePinsSelectModel(t *testing.T) {
 	root := t.TempDir()
 	for name, text := range map[string]string{
@@ -95,11 +92,6 @@ func TestUsedModulePinsSelectModel(t *testing.T) {
 	}
 }
 
-// The go.work replaces lib at every version, so Go reads neither target of
-// app's go.mod replacements of lib. Go decides that, not the walk, so the
-// target that exists, shadowed, selects the model by its pins as any target
-// does (a selection too many), and the one that does not exist, gone, selects
-// it by a change that creates it, in which Go then decides too.
 func TestEveryTargetOfAMembersReplacementSelectsModel(t *testing.T) {
 	root := t.TempDir()
 	for name, text := range map[string]string{
@@ -140,11 +132,6 @@ func TestEveryTargetOfAMembersReplacementSelectsModel(t *testing.T) {
 	}
 }
 
-// A fault's patch points app at lib-two, which the unpatched workspace does
-// not reach, and leaves lib-two alone. A commit that changes only lib-two
-// changes what the fault's test builds, so it selects the model; so does a
-// change to a module a patch adds as a member. Without the fault, or for a
-// path no workspace reaches, nothing is selected.
 func TestModuleOnlyAFaultReachesSelectsModel(t *testing.T) {
 	const repoint = "--- a/app/go.mod\n+++ b/app/go.mod\n@@ -1,4 +1,4 @@\n module example.com/app\n go 1.23\n require example.com/lib v0.0.0\n-replace example.com/lib => ../lib\n+replace example.com/lib => ../lib-two\n"
 	const member = "--- a/go.work\n+++ b/go.work\n@@ -1,3 +1,4 @@\n go 1.23\n \n use ./app\n+use ./extra\n"
@@ -197,13 +184,6 @@ func TestModuleOnlyAFaultReachesSelectsModel(t *testing.T) {
 	}
 }
 
-// The root go.work stands over app's replacement of lib with ../shadowed, so
-// the walk copies shadowed but the checkout builds the go.work's target. A
-// fault's patch that drops that line, or retargets the link the line names,
-// makes the fault's tree build shadowed (measured with go: value shadowed),
-// so a change to shadowed's source selects the model though the walk before
-// the patch reaches shadowed too. A patch that changes nothing the walk reads
-// leaves shadowed copied and unbuilt, and selects nothing, as no fault does.
 func TestTargetAFaultMakesGoBuildSelectsModel(t *testing.T) {
 	const dropWork = "--- a/go.work\n+++ b/go.work\n@@ -1,5 +1,3 @@\n go 1.23\n \n use ./app\n-\n-replace example.com/lib => ./w\n"
 	const retarget = "diff --git a/w b/w\nindex 1111111..2222222 120000\n--- a/w\n+++ b/w\n@@ -1 +1 @@\n-fork\n\\ No newline at end of file\n+shadowed\n\\ No newline at end of file\n"
@@ -256,10 +236,6 @@ func TestTargetAFaultMakesGoBuildSelectsModel(t *testing.T) {
 	}
 }
 
-// A pin that is a link, other/go.mod -> ../pins/mid.mod -> other.mod, is read
-// by Go at its target, so a change there or to the link on the way selects the
-// model as a change to the pin does; the test's own module's pin is held to
-// the same rule.
 func TestLinkedPinSelectsModelWhereGoReadsIt(t *testing.T) {
 	root := t.TempDir()
 	for name, text := range map[string]string{

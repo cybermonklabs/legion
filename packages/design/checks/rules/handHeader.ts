@@ -55,7 +55,6 @@ function roleOf(opening: ts.JsxOpeningElement | ts.JsxSelfClosingElement): strin
 function renderFunction(node: ts.Node): ts.Node | undefined {
   for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
     if (!ts.isFunctionLike(parent)) continue;
-    // An inline callback is part of the render expression that calls it.
     let expression: ts.Node = parent;
     while (ts.isParenthesizedExpression(expression.parent)) expression = expression.parent;
     if (ts.isCallExpression(expression.parent) && expression.parent.expression !== expression)

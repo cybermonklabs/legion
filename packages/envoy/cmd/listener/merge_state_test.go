@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The merge-state path reads only the pull requests a session subscribes to by number: a session on
-// pr.<n>.> or pr.<n>.merge_state is that pull request's subscriber, a monitor on every pull request
-// is no one's, and before the registry is up no pull request has one.
 func TestMergeStateSubscribersAreTheSessionsThatNameThePullRequest(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -61,8 +58,6 @@ func TestMergeStateSubscribersAreTheSessionsThatNameThePullRequest(t *testing.T)
 	}
 }
 
-// A stopped row keeps a gone session's topics for its return, so it names the pull request, but
-// it owes no merge-state read and no copy until that session registers again.
 func TestMergeStateSubscribersLeaveOutAStoppedRow(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)

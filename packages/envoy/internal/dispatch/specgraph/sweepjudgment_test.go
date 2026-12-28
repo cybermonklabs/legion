@@ -9,20 +9,11 @@ import (
 	"strings"
 )
 
-// The states of a wait (R29: "That wait ends when main holds the statement's approved text and its
-// own checks read true there"): it ends, or it holds.
 const (
 	waitEnds  = "ends"
 	waitHolds = "holds"
 )
 
-// scenarioStates is what the sweeps judge of the scenario fsys, read and derived in the test process
-// (ReadScenario, Derive): the state of each check, of each statement and its own state, and of each
-// wait of each unit, at each subject, by its place: "subject <n> check <id>", "subject <n> statement
-// <id>", "subject <n> own state of <id>" and "subject <n> wait of <unit> on <id>"; or the refusal of
-// the reader or of the derivation. A subject is named by its place in subjects.json, not its value,
-// since an input that leaves out a member of a subject, such as graph_tx, derives that subject too. A
-// wait ends where WaitEnds says so, and holds where it does not.
 func scenarioStates(fsys fs.FS) (map[string]string, error) {
 	s, err := ReadScenario(fsys)
 	if err != nil {
@@ -55,17 +46,12 @@ func scenarioStates(fsys fs.FS) (map[string]string, error) {
 	return states, nil
 }
 
-// stateKind is one kind of state that the sweeps judge: the words of its place after the subject, its
-// states, and top, the one of them that a move toward true reaches.
 type stateKind struct {
 	words  string
 	states []string
 	top    string
 }
 
-// stateKinds is each kind of state that scenarioStates gives, by the package's own constants: a check
-// true, false or unknown; a statement, and its own state, not_built, met, not_met or unknown; and a
-// wait that ends or holds.
 func stateKinds() []stateKind {
 	statement := []string{statementNotBuilt, statementMet, statementNotMet, statementUnknown}
 	return []stateKind{
@@ -76,7 +62,6 @@ func stateKinds() []stateKind {
 	}
 }
 
-// kindAt is the kind of the state at the place at, by the words of the place (scenarioStates).
 func kindAt(at string) (stateKind, error) {
 	words := strings.SplitN(at, " ", 3)
 	if len(words) == 3 && words[0] == "subject" {
@@ -91,15 +76,6 @@ func kindAt(at string) (stateKind, error) {
 	return stateKind{}, fmt.Errorf("the place %q is of no kind of state that the judgment knows (stateKinds)", at)
 }
 
-// judgeAnswer is the one judgment of the sweeps (sweepAgainst): of input, the states of an input of a
-// sweep, against base, the states of its base (scenarioStates), the line of each place that moved
-// toward true (toward) and, of those, of each that the input's right does not allow (beyond), in the
-// order of the places. A place moved toward true where the input reads the top state of its kind
-// (stateKinds) and the base reads another state there, or none. An input with no right (hasRight
-// false) is allowed no move; a right with allowed nil covers each place; and a right with allowed
-// allows, at each place that it names, the one state that it names there, and nothing at a place that
-// it leaves out. A place of no kind, or a state that is no state of the place's kind at the input or at
-// the base, is an error.
 func judgeAnswer(base, input map[string]string, hasRight bool, allowed map[string]string) (toward, beyond []string, err error) {
 	for _, at := range slices.Sorted(maps.Keys(input)) {
 		k, err := kindAt(at)

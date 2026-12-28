@@ -55,13 +55,6 @@ var stormBlocks = []string{
 
 var stormMarks = []string{"strong", "emphasis", "inlineCode", "strike_through", "proofComment"}
 
-// TestRenderReuseARandomisedEditStorm drives a live room with randomised browser edits - typing,
-// deleting, marking, inserting, deleting, moving and replacing top-level blocks, several blocks in
-// one transaction, attribute changes, margin writes, and two peers editing one state concurrently
-// - and holds the room's rendering and every update's class to the shadow's independent whole
-// render after every commit. The changed, inserted and deleted blocks each commit's splice is
-// given come from the room's commit note, its own record of what each commit changed, not from the
-// test, which is what the pmdoc differential cannot reach.
 func TestRenderReuseARandomisedEditStorm(t *testing.T) {
 	t.Parallel()
 	seeds, edits := []uint64{1, 2, 3, 4, 5, 6, 7, 8}, 320

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
 
 # shellcheck source-path=SCRIPTDIR source=process-tree.sh
 declare -F proc_walk_complaint >/dev/null || . "${BASH_SOURCE[0]%/*}/process-tree.sh"
@@ -21,7 +21,7 @@ leftover_owner() {
 
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err listing complaint status=0 _unused
+  local err listing complaint status=0 _unused last=''
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
@@ -41,6 +41,8 @@ refuse_leftovers() {
     return 2
   }
   for p in "${entries[@]}"; do
+    [ "$p" != "$last" ] || continue
+    last=$p
     [ "$p/ns/pid" -ef /proc/self/ns/pid ] || continue
     args=() environ=()
     { mapfile -d '' -t args <"$p/cmdline"; } 2>/dev/null || :

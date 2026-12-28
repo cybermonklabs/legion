@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Every read of an answer decodes the facts of an ask's node through NodeAnswer.Read, so a value
-// that does not parse is refused by all of them alike: an answer state outside open, answered and
-// resolved, a selection that is no list of labels, a time that is none, and a resolution that is no
-// JSON of its shape. A kind the node does not state an answer with is not Read's (IsAnswerKind).
 func TestReadRefusesEachValueOfTheNodeThatDoesNotParse(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ kind, value string }{
@@ -34,8 +30,6 @@ func TestReadRefusesEachValueOfTheNodeThatDoesNotParse(t *testing.T) {
 	}
 }
 
-// ReadNodeAnswer decodes NodeAnswerColumn: null names no node, a list names the facts that stand,
-// and ApplyTo lays them over the row as every ask read does.
 func TestReadNodeAnswerDecodesTheColumnAndApplyToLaysItOverTheRow(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 20, 9, 0, 0, 123456000, time.UTC)

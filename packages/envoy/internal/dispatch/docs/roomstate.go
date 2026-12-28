@@ -12,7 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,6 +22,7 @@ type roomState struct {
 	mu                sync.Mutex
 	connected         map[uint64]model.Actor
 	writers           map[uint64]struct{}
+	issueAdmissions   map[uint64]connectionIssueAdmission
 	inflight          map[uint64]*inflightCredit
 	creditSeq         atomic.Uint64
 	askBlocks         map[string]struct{}
@@ -37,6 +38,7 @@ type roomState struct {
 	appendWaiters     int
 	idle              wakeSignal
 	parked            []parkedBytes
+	appendingParked   bool
 	shadow            *roomShadow
 	settle            clock.Timer
 	settleDue         time.Time
@@ -61,6 +63,11 @@ type roomState struct {
 	released          bool
 }
 
+type connectionIssueAdmission struct {
+	open   bool
+	cancel context.CancelCauseFunc
+}
+
 type documentUpdateClass struct {
 	update         []byte
 	seq            uint64
@@ -72,6 +79,7 @@ type documentUpdateClass struct {
 	resident       *residentLoad
 	observed       time.Time
 	instance       *roomInstance
+	admission      *schemaAdmission
 	landed         []guardedRange
 }
 
@@ -81,6 +89,8 @@ type queuedClass struct {
 	stored        atomic.Bool
 	shadowed      bool
 	shadowChanged bool
+	queuedAt      time.Time
+	committedAt   atomic.Int64
 }
 
 func (s *Service) lockState(room string) *roomState {
@@ -95,6 +105,7 @@ func newRoomState() *roomState {
 	return &roomState{
 		connected:         make(map[uint64]model.Actor),
 		writers:           make(map[uint64]struct{}),
+		issueAdmissions:   make(map[uint64]connectionIssueAdmission),
 		inflight:          make(map[uint64]*inflightCredit),
 		askBlocks:         make(map[string]struct{}),
 		askAuthors:        make(map[string]model.Actor),
@@ -189,6 +200,8 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	successor := newRoomState()
 	maps.Copy(successor.connected, state.connected)
 	maps.Copy(successor.writers, state.writers)
+	maps.Copy(successor.issueAdmissions, state.issueAdmissions)
+	successor.closed, successor.closedRead = state.closed, state.closedRead
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes
@@ -204,20 +217,23 @@ func (s *Service) unusedLocked(state *roomState) bool {
 	return state.liveWriter == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) &&
 		!state.unsettled && state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
 		state.pendingUpdates == 0 && state.durableAppends.Load() == 0 && len(state.inflight) == 0 &&
-		len(state.parked) == 0 && state.retiring == nil
+		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
 }
 
 type parkedBytes struct {
-	update   []byte
-	instance *roomInstance
-	guarded  bool
+	update    []byte
+	instance  *roomInstance
+	seq       uint64
+	guarded   bool
+	origin    any
+	admission *schemaAdmission
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	class.update = update
-	queued := &queuedClass{documentUpdateClass: class}
+	queued := &queuedClass{documentUpdateClass: class, queuedAt: time.Now()}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
 	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {
@@ -425,22 +441,25 @@ func (state *roomState) recordIssueLocked(read issueRead) {
 	state.closed, state.closedRead = !read.open, read.at
 }
 
-func (s *Service) admittedIssueRead(room string) (issueRead, bool) {
+func (s *Service) admittedIssueRead(ctx context.Context, room string) (issueRead, bool) {
+	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
+	if connection == nil {
+		return issueRead{}, false
+	}
 	state := s.lockExistingState(room)
 	if state == nil {
 		return issueRead{}, false
 	}
 	defer s.unlockState(room, state)
-	if state.admitting == 0 || state.closedRead.IsZero() {
+	if state != connection.held {
 		return issueRead{}, false
 	}
 	return issueRead{open: !state.closed, at: state.closedRead}, true
 }
 
-func (s *Service) holdForAdmission(room string, read issueRead) *roomState {
+func (s *Service) holdForAdmission(room string) *roomState {
 	state := s.lockState(room)
 	state.admitting++
-	state.recordIssueLocked(read)
 	s.unlockState(room, state)
 	return state
 }

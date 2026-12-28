@@ -18,11 +18,6 @@ const (
 
 const termsHeadingDetail = `it is no Terms heading, and a Terms heading has the form "## Terms" at any level`
 
-// lineDetail is the detail of a line in the form of a term line outside Terms that names a
-// defined term, after the place of that definition: the line is no definition, but a reader
-// would take it for a second one. So the writer changes its form, or, for a definition, uses the
-// definition there or changes it in its own document: a move under Terms would be a second
-// definition, which the rule refuses too.
 const lineDetail = "%s defines this term. This line has the form of a definition, but it is not under a heading Terms. " +
 	"If it is no definition, change its form. If it is a definition, use the definition there, or change that definition and request approval of its document"
 
@@ -40,16 +35,6 @@ func termNameDetail(held []rune) string {
 	return "the name holds " + list + ". A term name holds only the letters a to z, the digits 0 to 9, spaces and hyphens"
 }
 
-// outsideAlphabet is each character of name, once and in the order of the name, whose own
-// caseless form (TermKey) holds a character other than the letters a to z, the digits 0 to 9, a
-// space and a hyphen. A statement of The Spec is English text (R49) and a term is a noun of it, so
-// a name of a term holds only those characters after NFKC_Casefold: a full-width letter or a
-// ligature folds to them, and a letter of another script, a letter with a mark, an apostrophe or
-// an angle bracket does not. That closes the class of two names that read as one and compare as
-// two, such as "İnbox" and "inbox", or a Cyrillic а in place of a Latin a, which no comparison of
-// all of Unicode closes. A name is in the alphabet exactly when each of its characters is: NFKC
-// composes a mark with the letter before it into no letter from a to z. Each character is read
-// once, so the work is in proportion to the name.
 func outsideAlphabet(name string) []rune {
 	var held []rune
 	read := map[rune]bool{}
@@ -67,13 +52,6 @@ func outsideAlphabet(name string) []rune {
 	return held
 }
 
-// TermKey is a term's name as two names of one term compare: the caseless form that Unicode
-// defines for identifiers (NFKC_Casefold, UAX #31), with each run of whitespace collapsed to one
-// space. That is the compatibility form (NFKC), so that a letter with its accent in one code
-// point or in two, a ligature and a full-width letter read as the letters they show; full case
-// folding, so that a capital Σ and a final ς read as one letter; and no default-ignorable
-// character, such as a zero-width space, a soft hyphen or a word joiner, which shows nothing. The
-// list of terms of a root holds one definition of each key.
 func TermKey(name string) string {
 	folded := cases.Fold().String(norm.NFKC.String(name))
 	shown := strings.Map(func(r rune) rune {
@@ -85,10 +63,6 @@ func TermKey(name string) string {
 	return strings.Join(strings.Fields(norm.NFKC.String(shown)), " ")
 }
 
-// defaultIgnorable reports whether r is a Default_Ignorable_Code_Point of Unicode's derived core
-// properties: Other_Default_Ignorable_Code_Point, a format character (Cf) or a variation selector,
-// less white space, the interlinear annotation characters, the Egyptian hieroglyph format
-// controls and the prepended concatenation marks.
 func defaultIgnorable(r rune) bool {
 	switch {
 	case unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r), unicode.Is(unicode.Variation_Selector, r):
@@ -102,9 +76,7 @@ func defaultIgnorable(r rune) bool {
 type termIndex struct {
 	listed   map[string]Term
 	proposed map[string][]int
-	// defined is the definition of each name under Terms: the list's first, else the first of
-	// this document, else the first of another document of the request (Input.Defined).
-	defined map[string]Term
+	defined  map[string]Term
 }
 
 func indexTerms(in Input) termIndex {
@@ -156,12 +128,6 @@ func (index termIndex) breaks(at int, term Term, noted footnotesHeld) []broken {
 	return found
 }
 
-// definitionSentencesDetail is the detail of the rule definition-sentences for a definition of
-// sentences sentences, of which its footnotes add those that noted counts. A footnote is part of
-// the definition that refers to it, as of every text, so the writer who sees one sentence learns
-// where the other one is, and the way out: the words of the footnote go in the one sentence, or
-// the footnote goes. Where Dispatch stopped the count (footnotesHeld.atLeast), the detail says
-// "at least".
 func definitionSentencesDetail(sentences int, noted footnotesHeld) string {
 	if len(noted.adds) == 0 {
 		return fmt.Sprintf("the definition has %d sentences, and a definition has one", sentences)
@@ -179,11 +145,6 @@ func definitionSentencesDetail(sentences int, noted footnotesHeld) string {
 		"Put what the %s %s in the one sentence of the definition, or remove the %s", total, notes, notes, say, notes)
 }
 
-// lineBreaks is the rule of R50 that line, a line in the form of a term line outside Terms,
-// breaks. Such a line is no definition and adds no term. It breaks the rule of a second
-// definition when it names a term that a definition defines (defined): a reader would take it for
-// a second definition. A line whose name no definition defines breaks no rule, also when another
-// such line names it: two such lines are prose.
 func (index termIndex) lineBreaks(line Text) []broken {
 	definition, ok := index.defined[TermKey(line.Node)]
 	if !ok {

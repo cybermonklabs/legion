@@ -15,17 +15,6 @@ import (
 	"testing"
 )
 
-// A file system can exchange two directories and refuse a rename that keeps an existing name: a
-// pod's gVisor volume (v9fs) exchanges two directories with renameat2 and RENAME_EXCHANGE, and
-// answers EINVAL for RENAME_NOREPLACE. On such a system print still moves each entry of the
-// directory that is no spec file back into it after the exchange (a file that is no spec file, a
-// subdirectory and a symbolic link), and leaves nothing beside it: it moves a file or a link by a
-// second name and a removal, which refuse an existing name, and a directory by taking the name
-// itself, an empty directory, which the system refuses where an entry has it, and renaming over
-// what it took. The stand-in answers EINVAL for each rename with no-replace. A
-// system that refuses those moves too refuses print before any change, and the line names the
-// system's refusal: the directory is as it was, and nothing is beside it. The control is the same
-// run on the file system of the process.
 func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 	t.Parallel()
 	first := "---\ntype: term\nid: first-term\nname: first term\ndefinition:\n  - A term is a unit of meaning.\n"
@@ -126,14 +115,6 @@ func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 	})
 }
 
-// The fallback move, on a system with no rename that refuses an existing name, replaces no entry
-// that another program made at the name: print takes the name itself first, an empty directory for
-// a directory and a new file for a file, so another program that makes the name meanwhile gets the
-// refusal, and print replaces nothing but what it made. The rows: a directory and a file whose
-// hard link the system refuses, which falls through to the rename; in each, another program makes
-// the name at the one moment the move could replace it, which the stand-in plays at each call by
-// which print takes a name or renames. The control is each move with no other program, which moves
-// the entry.
 func TestTheFallbackMoveReplacesNoEntryOfAnotherProgram(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

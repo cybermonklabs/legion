@@ -8,9 +8,6 @@ interface ChoiceSwapRangeProps {
   readonly main: RefObject<HTMLElement | null>;
 }
 
-/** The lowest bottom margin edge of the page's blocks, without the floor on their parent.
- *  A fixed child lengthens no document. A `display: contents` child contributes its children,
- *  as `useFootInset`'s `contentFoot` reads them. No floor is removed to take this measurement. */
 function contentBottom(parent: Element, lowest: number): number {
   let bottom = lowest;
   for (const child of parent.children) {
@@ -27,11 +24,6 @@ function contentBottom(parent: Element, lowest: number): number {
   return bottom;
 }
 
-/** Whether the document still needs the floor to contain the reader's place. This is the
- *  document's `standsInRoom` rule (`useFootInset`), read from the content rather than from the
- *  held box: its own foot, with padding and border, must reach the viewport's foot before the
- *  floor can go. A scroll at its start cannot clamp. A minimum height grows these issue pages;
- *  unlike the foot's padding, it gives no height back to a bounded scroller inside them. */
 function standsInRange(box: HTMLElement): boolean {
   const scroll = document.documentElement;
   if (!box.isConnected || scroll.scrollTop <= 0) return false;
@@ -46,13 +38,6 @@ function standsInRange(box: HTMLElement): boolean {
   return contentBottom(box, top + before) + after < scroll.clientHeight;
 }
 
-/**
- * Holds the measured document height on the persistent `<main>`, which can start higher in the
- * destination shell, across a same-entry layout swap, writing it before React replaces the DOM so
- * no child's layout clamps the scroll (point 6 of "Layout", `web/src/AGENTS.md`, under the
- * no-scroll rule of `components/focus-place.ts`). `standsInRange` is its safe-release predicate:
- * the floor goes once the reader's place no longer needs it, and a navigation releases it too.
- */
 export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
   private readonly floor = new HeldFloor({
     watchedElements: (box) => {
@@ -79,8 +64,6 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
       const scroll = document.documentElement;
       if (box !== null && scroll.scrollTop > 0) {
         const height = scroll.scrollHeight;
-        // A second swap measures while the first floor still stands. There is no layout read
-        // between releasing it and writing the next, so no intermediate short page is laid out.
         this.floor.release();
         this.floor.hold(box, height);
       }

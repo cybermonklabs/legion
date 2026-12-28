@@ -3,6 +3,7 @@ package testnats
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -13,9 +14,6 @@ type StreamSnapshot struct {
 	chunks        [][]byte
 }
 
-// SnapshotStream snapshots stream on conn through the raw JetStream API
-// ($JS.API.STREAM.SNAPSHOT), which nats.go does not wrap, acknowledging each chunk. Each request
-// and each chunk waits until ctx ends; the caller sets that bound.
 func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (StreamSnapshot, error) {
 	inbox := natsgo.NewInbox()
 	chunks, err := conn.SubscribeSync(inbox)
@@ -55,15 +53,14 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 	}
 }
 
-// RestoreStream restores snap as stream on conn through the raw JetStream API
-// ($JS.API.STREAM.RESTORE), each request waiting until ctx ends; the caller sets that bound. It
-// returns an error unless the server answers the end of the data with none: a restore the server
-// refuses at its start, as it refuses one while a stream of that name exists, and a restore that
-// fails later, which can still leave a stream behind (nats-server v2.15.1 stream_backup.go,
-// RestoreStreamV2 makes the stream it built active on its way out). nats-server v2.15.1 gives the
-// restored stream the time of the restore as its creation time, not the snapshot's; the stream
-// keeps the snapshot's configuration, its metadata among it, and the snapshot's sequences.
-func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot) error {
+// RestoreStream requires one caller-owned connection per cluster member in members,
+// opened in conn's account before this call. The restoring member knows the upload
+// subject, but routed interest may not have reached the other members.
+// Single-server callers can omit members.
+func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot, members ...*natsgo.Conn) error {
+	if cluster := conn.ConnectedClusterName(); cluster != "" && len(members) == 0 {
+		return fmt.Errorf("restore %s: cluster %s needs one open connection to each member", stream, cluster)
+	}
 	request, err := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
 	if err != nil {
 		return fmt.Errorf("restore %s: %w", stream, err)
@@ -79,14 +76,43 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
 		return fmt.Errorf("restore %s: %v %s", stream, err, answer.Data)
 	}
-	for i, chunk := range snap.chunks {
-		if _, err := conn.RequestWithContext(ctx, started.DeliverSubject, chunk); err != nil {
-			return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
-		}
+	sender := conn
+	if len(members) > 0 {
+		sender, members = members[0], members[1:]
 	}
-	end, err := conn.RequestWithContext(ctx, started.DeliverSubject, nil)
-	if err != nil {
-		return fmt.Errorf("restore %s: end of data: %w", stream, err)
+	var end *natsgo.Msg
+	for i := 0; i <= len(snap.chunks); i++ {
+		var chunk []byte
+		if i < len(snap.chunks) {
+			chunk = snap.chunks[i]
+		}
+		end, err = sender.RequestWithContext(ctx, started.DeliverSubject, chunk)
+		if i == 0 {
+			for errors.Is(err, natsgo.ErrNoResponders) && len(members) > 0 {
+				sender, members = members[0], members[1:]
+				end, err = sender.RequestWithContext(ctx, started.DeliverSubject, chunk)
+			}
+			if errors.Is(err, natsgo.ErrNoResponders) {
+				err = fmt.Errorf("none of the members accepted the first message: %w", err)
+			}
+		}
+		if err != nil {
+			if i < len(snap.chunks) {
+				return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
+			}
+			return fmt.Errorf("restore %s: end of data: %w", stream, err)
+		}
+		if i < len(snap.chunks) && len(end.Data) > 0 {
+			var reply struct {
+				Error *natsgo.APIError `json:"error"`
+			}
+			if err := json.Unmarshal(end.Data, &reply); err != nil {
+				return fmt.Errorf("restore %s: chunk %d: read the server's answer, %s: %w", stream, i, end.Data, err)
+			}
+			if reply.Error != nil {
+				return fmt.Errorf("restore %s: chunk %d: %w", stream, i, reply.Error)
+			}
+		}
 	}
 	var done struct {
 		Error *natsgo.APIError `json:"error"`

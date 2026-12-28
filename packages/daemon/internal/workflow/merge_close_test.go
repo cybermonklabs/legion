@@ -20,25 +20,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// mergeCloseNow is the clock of the engines these tests build, and mergeCloseRead the moment a read
-// of the checks begins, after every entry into verifying they make.
 var (
 	mergeCloseNow  = time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC)
 	mergeCloseRead = mergeCloseNow.Add(time.Second)
 )
 
-// readPassing applies the outbox's read of issue's checks: its Verification document holds no
-// check, and Dispatch lists no child, so the close waits for nothing the read decides.
 func readPassing(t *testing.T, apply func(id string, fact intake.Fact) intake.Result, issue string) {
 	t.Helper()
 	apply("read-"+issue, intake.CloseChecksRead{Issue: issue, Generation: 7, ReadAt: mergeCloseRead,
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue}}})
 }
 
-// The merge of a child's pull request stands it in verifying, under a project that checks
-// production and under one that does not: the child is not done, and neither an entry notice
-// nor a child-closed notice is sent. Every claim and the pod stand, so a look of its production
-// check and its next change find them.
 func TestAMergedChildWaitsInVerifyingAndRetiresNobody(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, ""} {
@@ -54,7 +46,7 @@ func TestAMergedChildWaitsInVerifyingAndRetiresNobody(t *testing.T) {
 			if kinds := noticeKinds(t, pool, "LEGION-209"); containsNotice(kinds, "child-closed") || containsNotice(kinds, "close-waits") {
 				t.Fatalf("child notices = %v, want neither close-waits nor child-closed", kinds)
 			}
-			for _, op := range []string{"issue_close", "suspend"} {
+			for _, op := range []string{"issue_close", "end_session"} {
 				if got := superviseRequests(t, pool, op); len(got) != 0 {
 					t.Fatalf("%s rows at the merge = %v, want none", op, got)
 				}
@@ -66,10 +58,6 @@ func TestAMergedChildWaitsInVerifyingAndRetiresNobody(t *testing.T) {
 	}
 }
 
-// A project whose `production_check` is off checks nothing in production, so the read after the
-// merge closes its child outright: no production check record, no look and no bound row, every
-// claim of the issue retired (issue_close, the tester's among them) and the issue's Sandbox deleted
-// with the pod and the disk it ran on (an IssueSuspend).
 func TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -102,10 +90,6 @@ func TestAnOffProjectsMergedChildCloseRetiresEveryClaimAndReleasesItsPod(t *test
 	}
 }
 
-// A merged root's close under a project whose `production_check` is off waits in verifying for its
-// child, and the read after the child's departure closes it: it lingers its tree as any root's
-// close does, with every claim of every member suspended and none spared, and no check record, no
-// look and no bound row.
 func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRootUnder(t, "", record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -122,7 +106,7 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 			everyClaim[issue+"/"+string(role)]++
 		}
 	}
-	if suspended := superviseRequests(t, pool, "suspend"); !sameCounts(suspended, everyClaim) {
+	if suspended := superviseRequests(t, pool, "end_session"); !sameCounts(suspended, everyClaim) {
 		t.Fatalf("the linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	if check := productionCheck(t, pool, "LEGION-208"); check != nil {
@@ -139,10 +123,6 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 	}
 }
 
-// A merge that lands while the tree lingers stands the member in verifying: its status is testing,
-// nobody is told child-closed, no production check opens at the merge, and it retires nobody and
-// suspends nothing: no issue_close and no IssueSuspend, which the linger's own rows already wrote and
-// the tree's close completes.
 func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -168,7 +148,7 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	if got := noticeKinds(t, pool, "LEGION-209"); containsNotice(got, "child-closed") {
 		t.Fatalf("child notices = %v, want no child-closed: the member waits for its checks", got)
 	}
-	for _, op := range []string{"issue_close", "suspend", "start"} {
+	for _, op := range []string{"issue_close", "end_session", "start"} {
 		if got := superviseRequests(t, pool, op); len(got) != 0 {
 			t.Fatalf("%s rows = %v, want none: the linger's rows already stopped the member, and no look starts at the merge", op, got)
 		}
@@ -178,9 +158,6 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	}
 }
 
-// A child closed as done with no pull request — a human's done on an issue short of its merge —
-// has nothing to check in production: today's close, every claim closed and the Sandbox deleted
-// with the pod and the disk that pod owns, and no check, no look and no bound.
 func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -212,11 +189,6 @@ func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 	}
 }
 
-// A root's merge while a child runs records the merge and waits in verifying: the status testing
-// and no done written to Dispatch, no linger deadline and no member suspended, and its architect is
-// told once, by name, which issue the close waits for. The merged root holds no slot while it
-// waits, since verifying keeps none (record.KeepsSlot), and the merge takes none from the running
-// child.
 func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -239,7 +211,7 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 		t.Fatalf("the root's status writes = %d done and %d testing, %v; want the one testing", done, testing, err)
 	}
 	assertOutboxCount(t, rig.pool, "linger_close", 0)
-	for _, op := range []string{"suspend", "issue_close"} {
+	for _, op := range []string{"end_session", "issue_close"} {
 		if got := superviseRequests(t, rig.pool, op); len(got) != 0 {
 			t.Fatalf("%s rows = %v, want none while the close waits", op, got)
 		}
@@ -253,9 +225,6 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	assertNoWaitNotice(t, rig.pool)
 }
 
-// While its root's merged close waits, a child's tree is not lingering, so the child's implementer
-// completes its phase and the child moves on. Before the wait the root's close lingered the tree
-// mid-turn and that completion was refused 409 TREE_LINGERING.
 func TestAWaitingRootsChildCompletesItsPhase(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -273,8 +242,6 @@ func TestAWaitingRootsChildCompletesItsPhase(t *testing.T) {
 	assertPhase(t, rig.pool, phase.Verifying)
 }
 
-// A merge, a child leaving while another still runs, and a boot that finds the root still
-// waiting do not send an entry notice.
 func TestAWaitingRootDoesNotTellItsArchitectThatTheWaitBegan(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t,
@@ -292,11 +259,6 @@ func TestAWaitingRootDoesNotTellItsArchitectThatTheWaitBegan(t *testing.T) {
 	assertNoWaitNotice(t, rig.pool)
 }
 
-// A merged root closes once its last open child left the workflow and the read after that leave
-// finds nothing else holding it, however the child leaves: that child's own merge and its own close
-// on its checks, or the architect parking it to backlog (a Dispatch status event no session wrote).
-// The close is the one a merge made before the wait: done written to Dispatch over testing, the
-// linger armed, and every claim of the tree suspended.
 func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -330,9 +292,7 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 				t.Fatalf("the root's done status writes = %d, %v; want one over testing", statusWrites, err)
 			}
 			assertOutboxCount(t, rig.pool, "linger_close", 1)
-			// The linger suspends every claim of the tree; a child the architect parked was suspended
-			// by its own departure first, so only the root's count is exactly one.
-			suspended := superviseRequests(t, rig.pool, "suspend")
+			suspended := superviseRequests(t, rig.pool, "end_session")
 			for _, issue := range []string{"LEGION-208", "LEGION-209"} {
 				for _, role := range claim.Roles {
 					key := issue + "/" + string(role)
@@ -346,8 +306,6 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 	}
 }
 
-// An issue that reaches merging on an already-merged pull request waits in verifying the same way
-// while a child runs, without a notice just for the wait.
 func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -366,16 +324,12 @@ func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T)
 	}
 	assertPhase(t, pool, phase.Verifying)
 	assertOutboxCount(t, pool, "linger_close", 0)
-	if got := superviseRequests(t, pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows = %v, want none while the close waits", got)
 	}
 	assertNoWaitNotice(t, pool)
 }
 
-// Which members hold a merged root's close up: an issue is in the workflow when its status is one
-// the workflow runs in and its phase is short of done, so a child in backlog and a child already
-// done hold it not at all, while one held because its worker ran out of launches does. So does a
-// released child that has not started a phase: the merged root's close waits for it too.
 func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -408,11 +362,6 @@ func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 	}
 }
 
-// A merged root stands in verifying for as long as its tree runs, so the facts that would take an
-// open pull request back to implementing can land on a merge GitHub already made: a synchronize
-// past the head the merger merged is older than the merge, since GitHub synchronizes only an open
-// pull request, and moves nothing there (pullRequestSynchronized), and a red check moves nothing
-// anywhere. There is nothing left to merge or to re-implement.
 func TestNothingMovesAWaitingMergedRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -440,10 +389,6 @@ func TestNothingMovesAWaitingMergedRoot(t *testing.T) {
 	}
 }
 
-// A merged root can stand in verifying for days, and a pull request opened from its branch in that
-// time is new work, not the change the root waits to close on: GitHub has already merged that one
-// and never sends the merge again. The root still closes on that merge when its last child leaves
-// and the read after it passes, with pull request #42 still its record at merge.
 func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRootUnder(t, "", record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -466,28 +411,17 @@ func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing
 	assertOutboxCount(t, rig.pool, "linger_close", 1)
 }
 
-// mergedRootRig is a root whose pull request merged while its tree still ran: the pool it was
-// recorded in, the engine that merged it, and apply, which applies a fact and fails the test on an
-// error.
 type mergedRootRig struct {
 	pool   *pgxpool.Pool
 	engine *Engine
 	apply  func(id string, fact intake.Fact) intake.Result
 }
 
-// seedMergedRoot is seedMergedRootUnder for a project whose `production_check` names the tester,
-// the setting a project that names none gets.
 func seedMergedRoot(t *testing.T, children ...record.Issue) mergedRootRig {
 	t.Helper()
 	return seedMergedRootUnder(t, claim.RoleTester, children...)
 }
 
-// seedMergedRootUnder seeds the root LEGION-208 awaiting the merge of its open sjawhar/legion#42,
-// its open tree, and one child of it per entry of children — each seeded with the key, phase,
-// status and hold its entry names (seedAt) — then merges the root's pull request at merge, under an engine
-// whose production checks are role's, and which opens none when role is empty. The slot rows are
-// the ones the admission pass leaves such a tree: the root in merging has no live binding,
-// and a child holds a slot where it has started in a phase that keeps one (record.KeepsSlot).
 func seedMergedRootUnder(t *testing.T, role claim.Role, children ...record.Issue) mergedRootRig {
 	t.Helper()
 	pool := migratedPool(t)
@@ -521,7 +455,6 @@ func assertNoWaitNotice(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// issueAt is the phase issue stands in.
 func issueAt(t *testing.T, pool *pgxpool.Pool, issue string) phase.Phase {
 	t.Helper()
 	var got phase.Phase
@@ -531,7 +464,6 @@ func issueAt(t *testing.T, pool *pgxpool.Pool, issue string) phase.Phase {
 	return got
 }
 
-// slottedIssues is the issues holding an admission slot, in slot order.
 func slottedIssues(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "select issue from slots order by index")
@@ -545,9 +477,6 @@ func slottedIssues(t *testing.T, pool *pgxpool.Pool) []string {
 	return got
 }
 
-// seedMergingChild seeds root standing where its phase says (seedAt), its child awaiting
-// its merge at generation 7 with status retro, the child's merger row and its open pull request
-// sjawhar/legion#43.
 func seedMergingChild(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
 	seedMergingChildOn(t, pool, root, func(child record.Issue) { seedAt(t, pool, child, phase.Merging) })
@@ -562,7 +491,6 @@ func seedMergingChildOn(t *testing.T, pool *pgxpool.Pool, root record.Issue, see
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
 }
 
-// productionCheck reads the newest check in single-check tests, including after a re-entry.
 func productionCheck(t *testing.T, pool *pgxpool.Pool, issue string) *record.ProductionCheck {
 	t.Helper()
 	var check *record.ProductionCheck
@@ -574,9 +502,6 @@ func productionCheck(t *testing.T, pool *pgxpool.Pool, issue string) *record.Pro
 	return check
 }
 
-// checkOfEachMerge fails the test unless issue's production checks are one of each of merges, in
-// any order, each naming its pull request's repository, its number and its merge commit, after
-// after. It answers the checks in the order of merges.
 func checkOfEachMerge(t *testing.T, pool *pgxpool.Pool, issue, after string, merges ...record.Merge) []record.ProductionCheck {
 	t.Helper()
 	var checks []record.ProductionCheck
@@ -600,16 +525,12 @@ func checkOfEachMerge(t *testing.T, pool *pgxpool.Pool, issue, after string, mer
 	return got
 }
 
-// outboxRow is one outbox row of an issue as the tests read it: its id, when it is due and its
-// payload.
 type outboxRow struct {
 	id      int64
 	nextAt  time.Time
 	payload []byte
 }
 
-// issueOutboxOf is issue's outbox rows of kind, oldest first (outboxOf, repository_test.go, is
-// every issue's of a kind).
 func issueOutboxOf(t *testing.T, pool *pgxpool.Pool, issue, kind string) []outboxRow {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select id, next_at, payload from outbox where issue = $1 and kind = $2 order by id", issue, kind)
@@ -631,12 +552,6 @@ func issueOutboxOf(t *testing.T, pool *pgxpool.Pool, issue, kind string) []outbo
 	return got
 }
 
-// superviseRowsOf decodes issue's supervise rows of op, oldest first, with no start passed over.
-// In this package a phase worker's start is one row and carries its task (StartOrOwe); a child's
-// own architect's plain start carries none (gateOpened, reviveArchitect), nor does the boot's
-// start of a claim the project release stopped that owns no phase (startReleaseStopped), which a
-// caller reads by its Task. The task-less starts admission brings back are written in
-// internal/admit, never here.
 func superviseRowsOf(t *testing.T, pool *pgxpool.Pool, issue, op string) []record.SuperviseRequest {
 	t.Helper()
 	var requests []record.SuperviseRequest
@@ -650,7 +565,6 @@ func superviseRowsOf(t *testing.T, pool *pgxpool.Pool, issue, op string) []recor
 	return requests
 }
 
-// decodeSupervise is the supervise request a supervise row carries.
 func decodeSupervise(t *testing.T, row outboxRow) record.SuperviseRequest {
 	t.Helper()
 	var request record.SuperviseRequest

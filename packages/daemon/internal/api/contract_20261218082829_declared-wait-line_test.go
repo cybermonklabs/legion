@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// declaredWaitMember is the waiting line member of an issue whose worker's declared wait gave its
-// slot back.
 func declaredWaitMember() *WaitingLineView {
 	notSlot := false
 	return &WaitingLineView{Place: 1, Length: 1, Part: "returned", Kind: waitingOnIssueKind, HoldsSlot: &notSlot,

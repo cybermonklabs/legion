@@ -10,17 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A caller that states a contract below the gone-review-give-ups entry and at or above
-// intakeGiveUpsContract is served `intakeGiveUps.newest` without the record given up `gone`, whose
-// reason its reader refuses the whole body for, and with every other record as it stands; a caller
-// at the entry's own number is served the record.
-//
-// Control: take the entry's value strip away, and the caller below is served the `gone` record.
 func TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
 	state := stateCarryingEveryDeclaredValue(t)
-	handler := shapedServer(t, state, nil, logs, false)
+	handler := shapedServer(t, state, nil, logs)
 	at := giveUpReasonsServed(t, stateStating(t, handler, "192.0.2.1:41000", entryNumber(goneReviewGiveUpsContract)))
 	if !slices.Contains(slices.Collect(maps.Values(at)), string(record.GiveUpGone)) {
 		t.Fatalf("a caller at the entry is served the open give-ups %v, want the gone record among them; this proves nothing", at)

@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// TestADenialForAnUnnamedProjectSaysHowToNameIt: a request the broker denies project-not-named
-// ends with the line that says to start the session with AGENT_SECRETS_PROJECTS naming the
-// project, in the request form and the exec form; the line names no project, and a denial for
-// any other reason adds nothing.
 func TestADenialForAnUnnamedProjectSaysHowToNameIt(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

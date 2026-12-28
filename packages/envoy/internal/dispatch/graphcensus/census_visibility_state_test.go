@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples is the census of the visibility
-// and the state each run, lens, finding, risk, constraint and lens kind carries
-// (baseAttributeCensus): a node's row is the projection of its own base-attribute tuples, so the
-// census holds the graph_nodes columns to the newest tuple of each, both ways. A run and a lens
-// written through the store's writer agree. Then, one break at a time, the census reads: a column
-// that differs from its newest tuple (the lens moved to settled on its row alone, which the digest
-// names as the state alone, live on the row side and settled on the node's, the visibility the same
-// on both), a run at a visibility other than author with its tuple saying the same, a node whose
-// columns no tuple stands behind (a risk row written with no tuple), and a tuple whose node has no
-// row (a constraint's state with no node). Each is named with its kind and address, and the
-// attribute, by the digest that names each attribute and carries its value's md5.
 func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

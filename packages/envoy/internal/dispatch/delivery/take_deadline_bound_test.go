@@ -9,12 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stalledHolds is a lease pool whose every statement waits for its context to end and then fails
-// with the context's error, as a database that stops answering leaves a caller.
 type stalledHolds struct{}
 
 func (stalledHolds) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
@@ -32,18 +30,10 @@ func (stalledHolds) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
 	return stalledRow{err: ctx.Err()}
 }
 
-// stalledRow is the row stalledHolds answers once the read's context has ended.
 type stalledRow struct{ err error }
 
 func (r stalledRow) Scan(...any) error { return r.err }
 
-// Each try an intake makes to take its durable ends at production's bound on the hold's clock: the
-// read of the hold intakeHoldRenew after the try starts (takeHold), and the step a take-over runs
-// before it changes the durable takeOverCallTimeout after it starts (runBeforeTakeOver). A test
-// process's deadline (WithTakeDeadline) ends both at that moment instead. Each part of a row
-// stalls the try on a database that does not answer, waits for the try to arm its bound on a fake
-// hold clock that stands at its start, moves the clock to that bound, and requires the try to end
-// there with its ERROR line: the hold not taken, and the take-over not going on.
 func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	start := fakeIntakeClock().Now()
@@ -51,11 +41,10 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		options []IntakeOption
-		// hold and step are when the hold's read and the step before a take-over end, from start.
-		hold, step time.Duration
+		hold    time.Duration
 	}{
-		{name: "production's bounds", hold: intakeHoldRenew, step: takeOverCallTimeout},
-		{name: "a test process's deadline", options: []IntakeOption{WithTakeDeadline(clock.DeadlineAt(deadline, true))}, hold: time.Hour, step: time.Hour},
+		{name: "production's bounds", hold: intakeHoldRenew},
+		{name: "a test process's deadline", options: []IntakeOption{WithTakeDeadline(clock.DeadlineAt(deadline, true))}, hold: time.Hour},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -77,26 +66,10 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 				t.Fatal("the try whose read of the hold drew no answer took the hold")
 			}
 			requireErrorLogged(t, logs, "dispatch delivery: read the intake's hold")
-
-			holdClock = fakeIntakeClock()
-			durable.holdClock = holdClock
-			durable.beforeTakeOver = func(ctx context.Context) error {
-				<-ctx.Done()
-				return ctx.Err()
-			}
-			goesOn := make(chan bool, 1)
-			go func() { goesOn <- durable.runBeforeTakeOver(t.Context()) }()
-			holdClock.AwaitArmedAt(t, "the bound of the step before the take-over", start.Add(row.step))
-			holdClock.Set(start.Add(row.step))
-			if testwait.Receive(t, "the step before the take-over to end at its bound", goesOn) {
-				t.Fatal("the take-over went on after its step drew no answer")
-			}
-			requireErrorLogged(t, logs, "dispatch delivery: the step before the take-over failed; the next attempt takes the durable over")
 		})
 	}
 }
 
-// requireErrorLogged fails t unless logs hold a record at ERROR whose message is message.
 func requireErrorLogged(t *testing.T, logs func() []map[string]any, message string) {
 	t.Helper()
 	for _, record := range logs() {

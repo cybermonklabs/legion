@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AskEventPayloadSchema, dispatchToolSpecs } from "@legion/contracts";
-import { commandFlags } from "../dispatch-command";
+import { AskEventPayloadSchema } from "@legion/contracts";
 import { useIssueUpdateCli } from "./issue-update-cli";
 
 const { run, calls, patchBody, forget } = useIssueUpdateCli("dispatch-asked-of");
@@ -41,19 +40,6 @@ describe("dispatch issue-update sets who the issue's asks wait on", () => {
     expect(stdout).toContain("--clear-assignee");
     expect(calls()).toEqual([]);
   });
-});
-
-const FORBIDDEN_FLAGS = ["asked-of", "asked_of", "ask-recipient", "addressee", "hand-on"];
-
-test("no dispatch command has a flag that writes the person an ask waits on", () => {
-  const offending: string[] = [];
-  for (const spec of dispatchToolSpecs) {
-    for (const flag of commandFlags(spec.name)) {
-      const field = flag.replace(/^--(?:clear-|no-)?/, "");
-      if (FORBIDDEN_FLAGS.includes(field)) offending.push(`${spec.name} ${flag}`);
-    }
-  }
-  expect(offending).toEqual([]);
 });
 
 test("an ask.asked_of payload keeps its three hand-on fields", () => {

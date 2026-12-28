@@ -9,16 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// gateRow is one stored design gate of LEGION-208, at version with the approval and the changes
-// request a test gives it.
 func gateRow(step record.DesignStep, artifact string, version int) record.DesignGate {
 	return record.DesignGate{Issue: "LEGION-208", Step: step, ArtifactID: artifact, LatestVersion: version}
 }
 
-// Each step a deployment gates answers its own state, read from that step's own row: the four
-// states a record can say, in the order the deployment gates them. A row of a step the deployment
-// does not gate is in no entry, and a gated step with no row is answered all the same.
 func TestGatedStepsAnswerEachConfiguredStepsOwnState(t *testing.T) {
+	t.Parallel()
 	approvedAtFour, approvedBelowLatest := 4, 4
 	criteriaApproved := gateRow(record.DesignStepCriteria, "4c1b8e2a-6f9d-4304-8b5e-1c8a2f6d940b", 4)
 	criteriaApproved.ApprovedVersion = &approvedAtFour
@@ -27,8 +23,6 @@ func TestGatedStepsAnswerEachConfiguredStepsOwnState(t *testing.T) {
 	toldAtTwo := 2
 	specChanges := gateRow(record.DesignStepSpec, "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", 2)
 	specChanges.ToldChangesVersion, specChanges.ToldChangesReason = &toldAtTwo, "name the rollback path"
-	// A changes request the next version answered: the record keeps it at the version it was told
-	// at, which is below the version Dispatch now holds, so the step waits on a person again.
 	specAnswered := specChanges
 	specAnswered.LatestVersion = 3
 
@@ -88,10 +82,8 @@ func TestGatedStepsAnswerEachConfiguredStepsOwnState(t *testing.T) {
 	}
 }
 
-// A deployment on `root-issues` gates the one step spec, so its root answers one entry, and that
-// entry and the `designGate` beside it say the same of the same row: the wire a reader of one
-// gate reads is what it was.
 func TestGatedStepsUnderRootIssuesAnswerTheSpecStepBesideTheDesignGate(t *testing.T) {
+	t.Parallel()
 	approved := 6
 	spec := gateRow(record.DesignStepSpec, "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", 7)
 	spec.ApprovedVersion = &approved
@@ -137,10 +129,8 @@ func TestGatedStepsUnderRootIssuesAnswerTheSpecStepBesideTheDesignGate(t *testin
 	}
 }
 
-// An issue with no gated step — a child, an issue the workflow does not record, every issue of a
-// deployment that gates nothing — writes no `gatedSteps` key at all, as it writes no `designGate`:
-// the wire carries no empty list, and a reader before this contract is served none of the field.
 func TestGatedStepsOfAnIssueWithNoneAreLeftOffTheWire(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(Issue{
 		Key:        "LEGION-209",
 		Phase:      Unrecorded,

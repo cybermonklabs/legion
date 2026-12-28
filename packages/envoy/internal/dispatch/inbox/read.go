@@ -126,7 +126,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		_, err = importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`)
+		_, err = importer.Exec(importCtx, `set transaction snapshot `+store.QuoteLiteral(snapshot))
 		done()
 		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
@@ -396,8 +396,6 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 			return nil
 		}
 	}
-	// A reply's own id is its first field; the ask it is under precedes its two scope fields.
-	// Its mentions, attempts and block are keyed by the reply.
 	replyAsk := map[string]string{}
 	if err := each(c.asks, 0, ofAsk(func(row *AskRow, record Record) { row.Row = record })); err != nil {
 		return Page{}, err

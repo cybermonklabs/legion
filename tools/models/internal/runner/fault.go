@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -102,6 +103,22 @@ func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fa
 			return "", err
 		}
 	}
+	if m.Kind == "lean" {
+		inputs := s.inputs(m, "lean-source")
+		active := append(inputs, m.LinkTargets(inputs)...)
+		for _, input := range m.Inputs {
+			if input.Use != "lean-source" || manifest.InputAt(input.Depth, s.options.Depth) {
+				continue
+			}
+			name := filepath.Clean(input.Path)
+			paths := []string{name}
+			for _, path := range append(paths, m.LinkTargets(paths)...) {
+				if _, patched := opts.patched[path]; patched && !slices.Contains(active, path) {
+					return "", fmt.Errorf("fault changes inactive Lean source %s at depth %s", path, s.options.Depth)
+				}
+			}
+		}
+	}
 	if refusal := manifest.AbsoluteLinkRefusal(s.Root, opts.patched); refusal != "" {
 		return "", errors.New("fault patch " + refusal)
 	}
@@ -135,6 +152,9 @@ type faultSearch struct {
 func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []faultCheck {
 	if len(searches) == 0 {
 		v := verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}
+		if p.Stage == "inductive" {
+			v.Detail = "fault requires simulate or exhaustive"
+		}
 		if detail := limitDetail(ctx, ""); detail != "" {
 			v = noResult(detail)
 		}
@@ -176,6 +196,9 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 			})
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
+		case q.base.Status == verdict.NotRun && !q.base.Searched:
+			row = q.row(p.Name, "fault", f.Timeout, q.base)
+			row.Fault = f.Name
 		default:
 			row = q.row(p.Name, "fault", f.Timeout, noResult(unpatched))
 			row.Fault = f.Name
@@ -202,7 +225,7 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 	}
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
-	out, build, _, env, err := s.leanBuild(ctx, m, dir)
+	out, build, _, env, err := s.leanBuild(ctx, m, dir, manifest.WarmLeanBuildBound)
 	if interruptErr(ctx) != nil {
 		return nil
 	}
@@ -232,27 +255,21 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if err != nil {
 		return faultError(row, err.Error())
 	}
-	rebuild := false
-	if exe != "" {
-		for p := range patched {
-			if manifest.Within(m.Dir, p) {
-				rebuild = true
-				break
-			}
-		}
-	}
-	if !rebuild {
-		warm = ""
-	}
-	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched})
+	rebuild := exe != "" && m.RebuildsLean(s.options.Depth, patched)
+	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, patched: patched})
 	if err != nil {
 		return faultTreeError(ctx, row, err)
 	}
 	defer os.RemoveAll(tree)
 	var buildOut checker.Output
 	if rebuild {
+		leanTree, err := s.faultTree(ctx, m, f, treeOptions{lean: true, warm: warm, patched: patched})
+		if err != nil {
+			return faultTreeError(ctx, row, err)
+		}
+		defer os.RemoveAll(leanTree)
 		var build verdict.BuildResult
-		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(leanTree, m.Dir), manifest.WarmLeanBuildBound)
 		if interruptErr(ctx) != nil {
 			return nil
 		}

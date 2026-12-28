@@ -9,16 +9,10 @@ import (
 
 var serial atomic.Bool
 
-// UseSerial sets the operator switch fact_scope: serial, read once at boot, under which Take turns
-// every scope into Exclusive and the fact gate admits every caller exclusive: today's one turn.
 func UseSerial(enabled bool) { serial.Store(enabled) }
 
-// Serial is whether UseSerial set serial.
 func Serial() bool { return serial.Load() }
 
-// MinuteReading is one minute of the process's takes, for C3's minute line: the most shared holds
-// at once, the exclusive takes that waited at least a millisecond and the longest of those waits,
-// how long the oldest exclusive take still waiting has waited, and the fallbacks by reason.
 type MinuteReading struct {
 	Minute                                   time.Time
 	Peak, ExclusiveWaits                     int
@@ -86,7 +80,6 @@ func endExclusiveWait(id uint64) {
 	}
 }
 
-// NoteFallback counts one retry of the write what under another scope for reason, and logs it.
 func NoteFallback(what string, reason Fallback) {
 	statistics.Lock()
 	if statistics.fallbacks == nil {
@@ -97,7 +90,6 @@ func NoteFallback(what string, reason Fallback) {
 	slog.Warn("tree lock: retrying transaction", "operation", what, "reason", reason)
 }
 
-// Minute is the reading of the minute up to now, and resets the minute's counters (C3's line).
 func Minute(now time.Time) MinuteReading {
 	statistics.Lock()
 	defer statistics.Unlock()

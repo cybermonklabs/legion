@@ -20,17 +20,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// writeDir changes all of the files of a run or none, in one step: with a step that fails at each
-// place, the directory is as it was, each entry the same inode, and nothing is left beside it. The
-// directory holds a.yaml, b.yaml and kept.yaml, a file that is no spec file (README), a symbolic
-// link and a subdirectory; the run changes a.yaml and b.yaml and adds c.yaml. The faults: the link
-// of the spec file that the run keeps (kept.yaml) and its copy; the new file of b.yaml, after
-// a.yaml was written; the exchange, which a system that cannot exchange two directories refuses,
-// and the two refusals of it that a writer meets, each with its cause and its way out; and a
-// directory that the process may not write. A link that the system refuses is no fault: the run
-// copies kept.yaml with its mode. The control changes the three files in one step and keeps each
-// other entry: the same inode for README, kept.yaml, the subdirectory and the file in it, and the
-// same target for the link. The permission rows require the process not to be root.
 func TestWriteDirChangesAllOrNone(t *testing.T) {
 	t.Parallel()
 	files := map[string][]byte{"a.yaml": []byte("a before\n"), "b.yaml": []byte("b before\n"), "kept.yaml": []byte("kept\n")}
@@ -376,15 +365,6 @@ func (c callFS) remove(path string) error {
 	return c.call("remove", path, func() error { return osFileSystem{}.remove(path) })
 }
 
-// A run of print finishes what a killed run left beside its directory, and keeps each entry of
-// the directory: a new directory that the killed run built and did not exchange, a second name of
-// a spec file and a new file, which it removes; the old directory that a killed run exchanged out
-// of the place of the directory, with the old text of a spec file, which it removes, and a file
-// and a subdirectory that are no spec files, which it moves into the directory, the same inode.
-// An entry with the name that print builds, made for no run on this directory, and a directory
-// that print kept and that holds an entry, it passes over; an empty directory of a kept name,
-// which a stop inside keep left, it removes. The run prints a term that the directory already
-// holds, and changes no file of it.
 func TestPrintRemovesWhatAKilledRunLeft(t *testing.T) {
 	t.Parallel()
 	term := "---\ntype: term\nid: first-term\nname: first term\ndefinition:\n  - A term is a unit of meaning.\n"
@@ -598,13 +578,6 @@ func TestPrintRemovesWhatAKilledRunLeft(t *testing.T) {
 	})
 }
 
-// A run of print that keeps beside its directory an entry that another program made or changed
-// exits 1, and its line names what it kept and where: a person must compare that entry with
-// the spec directory, and an exit 0 would hide it. The rows: a spec file that another program
-// changes in place while the run builds its new directory, so the old directory holds that change;
-// a new directory that a killed run left, which holds an entry that print did not make; and the old
-// directory that a killed run left, which holds an entry of a name that the spec directory holds
-// too. The control is the run of the first row with no other program: exit 0, nothing beside.
 // If this test fails because it is brittle, delete it.
 func TestPrintExitsOneWhenItKeepsAnEntryOfAnotherProgram(t *testing.T) {
 	t.Parallel()

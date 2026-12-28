@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// keyRotationRows are TestTheHoldJournal's rows of the operator's hold signing key rotated (N-F):
-// BROKER_NATS_HOLD_SIGNING_KEYS is the one list every record verifies against, and a retired key
-// stays in it, verify-only, while a record it signed is stored. Every signature names its key by
-// id (signedrecord.KeyID), so a record whose key has left the list is refused naming that id, and
-// a write signed by a key not in the list is refused naming it too, never the key's bytes.
 func TestHoldJournalRetiredSigningKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

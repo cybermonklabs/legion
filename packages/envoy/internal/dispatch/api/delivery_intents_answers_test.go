@@ -15,7 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -24,34 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled: a message's create to a target, a Retry of
-// a mention and a Retry of a message answer with their attempt as the relay settled it, when it
-// settles it within one second of the commit on the server's clock, and pending after that; a
-// comment's create and a broadcast's create answer pending at once (dispatch://INFRA-7343, R5;
-// plan v9, Decision 4 and W5). Each answer's bytes are the base's for the same outcome: the
-// entries of TestTheDeliveriesOfACommentAndAMessageReadAsBefore's golden file, normalized as that
-// test normalizes them (encodeReadAsBefore). A create's attempt is the outcome's golden attempt;
-// a Retry's whole answer, write_recipients and all, is the file's Retry row of that outcome, the
-// base's own answer to a Retry (readAsBeforeRetries); a pending answer is the attempt as it reads
-// while the relay holds it, with, for a Retry, the write_recipients of a write that committed no
-// event (pendingAnswer).
-//
-// The server runs on a fake clock, which only the test moves, and hears the relay's settle notices
-// on a LISTEN hub of its own (Deps.Notices) whose connection the test can drop; the relay is the
-// outbox run beside the server with Deps.Intents its Background.RelayIntent, and the test holds
-// it at the listener's front. Each of the three writes is driven through one row per line of the
-// plan's W5 state table:
-//   - the relay settles the attempt sent 200 ms after the commit: sent;
-//   - the relay settles it queued, for a stopped session: queued;
-//   - the relay settles it failed, for a session that does not advertise the mode: failed with
-//     the base's error;
-//   - nothing settles it within one second: pending;
-//   - the notice is lost while the hub redials, and the relay settled it: the settled attempt,
-//     read at the redial;
-//   - the relay settled it before the request's wait began (server.afterDeliveryCommit): the
-//     settled attempt, with no wait;
-//   - the client cuts its connection while the request waits: the relay settles it all the same,
-//     and the next read shows it.
 func TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled(t *testing.T) {
 	t.Parallel()
 	rig := newAnswersRig(t)
@@ -75,6 +48,9 @@ func TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled(t *testing.T) {
 		})
 	})
 	t.Run("a broadcast's create answers each copy's attempt pending at once", rig.requireBroadcastAnswersPendingAtOnce)
+	t.Run("Send capability", func(t *testing.T) {
+		rig.checkSendCapability(t)
+	})
 
 	for _, write := range answersWrites() {
 		for _, row := range answersRows() {
@@ -83,11 +59,112 @@ func TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled(t *testing.T) {
 	}
 }
 
-// answersRig is the server the answers test drives: on a fake clock, hearing the relay's settle
-// notices on a hub of its own, with the relay run beside it. Its listener stand-in knows a running
-// session (s-connected), a stopped one (s-stopped), one that advertises no steer (s-btw-only), and
-// the role mention-holder, which s-role-holder holds: what the golden file's rows of those
-// outcomes were driven on.
+func (rig *answersRig) checkSendCapability(t *testing.T) {
+	const capability = "send-at-commit"
+	for _, tc := range []struct {
+		name, path, capabilities           string
+		session, personToken, retry, early bool
+	}{
+		{name: "v1 web Send", path: "/api/v1/agents/s-connected/messages", capabilities: "document-delete, " + capability, early: true},
+		{name: "v2 web Send", path: "/api/v2/agents/s-connected/messages", capabilities: capability, early: true},
+		{name: "CLI without page headers", path: "/api/v1/agents/s-connected/messages", personToken: true},
+		{name: "earlier web page", path: "/api/v1/agents/s-connected/messages", capabilities: "document-delete"},
+		{name: "unknown token", path: "/api/v1/agents/s-connected/messages", capabilities: capability + "-extra"},
+		{name: "agent sends for a person", path: "/api/v1/agents/s-connected/messages?session=s-role-holder", capabilities: capability, personToken: true},
+		{name: "session creates an issue message", path: "/api/v1/issues/" + rig.issue + "/messages", capabilities: capability, session: true},
+		{name: "v1 message Retry", path: "/api/v1/messages/%s/deliveries", capabilities: capability, retry: true},
+		{name: "v2 message Retry", path: "/api/v2/messages/%s/deliveries", capabilities: capability, retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := t.Name()
+			request := &answersRequest{
+				method: http.MethodPost, path: tc.path, body: body, attempt: 1,
+				input:   map[string]any{"body": body, "delivery": "steer"},
+				headers: make(http.Header),
+			}
+			if tc.capabilities != "" {
+				request.headers.Set(contracts.DispatchWebBuildHeader, "/assets/index.js")
+				request.headers.Set(contracts.DispatchWebCapabilitiesHeader, tc.capabilities)
+			}
+			if tc.session {
+				request.headers.Del(contracts.DispatchWebBuildHeader)
+				request.headers.Set("Authorization", "Bearer agent-token")
+				request.input["target"] = "session:s-connected"
+				request.input["actor"] = map[string]string{"kind": "session", "id": "s-role-holder"}
+			}
+			if tc.personToken {
+				token := personalTokenHolding(t, rig.database, model.ScopePerson)
+				request.headers.Del(contracts.DispatchWebBuildHeader)
+				request.headers.Set("Authorization", "Bearer "+token)
+			}
+			if tc.retry {
+				request.post = rig.directMessage(t, body, "s-connected", nil)
+				awaitAttemptSettled(t, rig.database, request.post, "", 1)
+				request.path = fmt.Sprintf(tc.path, request.post)
+				request.input = map[string]any{"delivery": "steer"}
+				request.attempt = 2
+			}
+			release := rig.listened.hold(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if !tc.early {
+				rig.awaitWaiting(t, ctx, request)
+				release()
+				answer := testwait.Receive(t, "the settled Send answer", request.answered)
+				if answer.Code != http.StatusCreated {
+					t.Fatalf("Send status = %d, want 201: %s", answer.Code, answer.Body.String())
+				}
+				var attempt model.MessageDelivery
+				if tc.retry {
+					attempt = decodeBody[model.MessageDelivery](t, answer)
+				} else {
+					message := decodeBody[model.Message](t, answer)
+					if len(message.Deliveries) != 1 || (tc.session && message.Author.Kind != "session") {
+						t.Fatalf("Send answer = %+v", message)
+					}
+					attempt = message.Deliveries[0]
+				}
+				if attempt.Attempt != request.attempt || attempt.State != "sent" || attempt.SessionID != "s-connected" {
+					t.Fatalf("Send attempt = %+v, want attempt %d sent to s-connected", attempt, request.attempt)
+				}
+				return
+			}
+			committed := make(chan deliveryWrite, 1)
+			rig.served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) { committed <- write }
+			defer func() { rig.served.afterDeliveryCommit = nil }()
+			bound := rig.fake.Now().Add(relayOutcomeBound)
+			rig.send(t, ctx, request)
+			rig.awaitIntentOf(t, request)
+			answer := testwait.Until(t, "Send to answer while its relay is held", func() (*httptest.ResponseRecorder, bool) {
+				select {
+				case answer := <-request.answered:
+					return answer, true
+				default:
+					if slices.ContainsFunc(rig.fake.Armed(), bound.Equal) {
+						cancel()
+						testwait.Receive(t, "the waiting request to end", request.answered)
+						t.Fatal("Send armed the relay wait despite naming send-at-commit")
+					}
+					return nil, false
+				}
+			})
+			write := testwait.Receive(t, "the post-commit hook", committed)
+			if write.PostID != request.post || len(write.IntentIDs) != 1 {
+				t.Fatalf("post-commit hook saw %+v, want the Send and its intent", write)
+			}
+			pending := rig.attemptRead(t, request)
+			if !bytes.Contains(pending, []byte(`"state": "pending"`)) {
+				t.Fatalf("held attempt = %s, want pending", pending)
+			}
+			rig.requireAnswered(t, answersWrite{name: tc.name}, request, answer, pending)
+			release()
+			if state := awaitAttemptSettled(t, rig.database, request.post, "", 1); state != "sent" {
+				t.Fatalf("relayed attempt = %q, want sent", state)
+			}
+		})
+	}
+}
+
 type answersRig struct {
 	*intentRig
 	fake    *clocktest.Fake
@@ -115,10 +192,6 @@ func newAnswersRig(t *testing.T) *answersRig {
 	return rig
 }
 
-// requireCommentAnswersPendingAtOnce writes a comment of body mentioning target while the
-// stand-in holds its send, so no relay can settle it before the create answers: the create
-// answers its attempt pending, compare holds the answer to the base's, and the relay then settles
-// the intent the create committed.
 func (rig *answersRig) requireCommentAnswersPendingAtOnce(t *testing.T, body, target string, compare func(answer []byte)) {
 	t.Helper()
 	release := rig.listener.stall(t, body, 0)
@@ -132,8 +205,6 @@ func (rig *answersRig) requireCommentAnswersPendingAtOnce(t *testing.T, body, ta
 	awaitIntentsSettled(t, rig.database, comment)
 }
 
-// requireBroadcastAnswersPendingAtOnce sends a broadcast to s-connected while the stand-in holds its
-// copy's send: the create answers the copy's attempt pending, as the copy reads then.
 func (rig *answersRig) requireBroadcastAnswersPendingAtOnce(t *testing.T) {
 	const body = "a broadcast whose copies' attempts answer pending at once"
 	release := rig.listener.stall(t, body, 0)
@@ -165,13 +236,6 @@ func (rig *answersRig) requireBroadcastAnswersPendingAtOnce(t *testing.T) {
 	awaitIntentsSettled(t, rig.database, copied.ID)
 }
 
-// answersWrite is one write whose request waits for the relay's outcome of the attempt it opens:
-// prepare makes the post the write needs first, settled by the relay, and answers the request,
-// not yet sent, to session, of the text body; golden names the golden file's row of each outcome
-// of the post's attempts, by the session that gives it; retried names, for a Retry, the golden
-// file's row of the Retry's own 201 answer at the base for each outcome, by the session that
-// gives it (readAsBeforeRetries), and is nil for a create, whose answer's one attempt is held to
-// golden's.
 type answersWrite struct {
 	name    string
 	prepare func(t *testing.T, rig *answersRig, session, body string) *answersRequest
@@ -179,9 +243,6 @@ type answersWrite struct {
 	retried map[string]string
 }
 
-// answer is what write's answer for the outcome session gives is held to, normalized as the
-// golden file is: for a create, the golden attempt of that outcome renumbered attempt
-// (answersGoldenAttempt); for a Retry, the base's whole 201 answer to a Retry of that outcome.
 func (write answersWrite) answer(t *testing.T, golden map[string][]byte, session string, attempt int) []byte {
 	t.Helper()
 	if write.retried == nil {
@@ -190,12 +251,6 @@ func (write answersWrite) answer(t *testing.T, golden map[string][]byte, session
 	return answersGoldenAnswer(t, golden[write.retried[session]])
 }
 
-// pendingAnswer is what write's answer is held to when it answers its attempt pending, read now
-// as pending: for a create, that attempt; for a Retry, that attempt with the write_recipients a
-// write that committed no event answers at the base (writeRecipients with no event id: known, no
-// recipient, no event). A Retry at the base answered once its own send had written its receipt,
-// so its file holds no pending answer; a Retry the relay has not settled has no receipt yet, and
-// its write committed no event of its own.
 func (write answersWrite) pendingAnswer(t *testing.T, pending []byte) []byte {
 	t.Helper()
 	if write.retried == nil {
@@ -213,8 +268,6 @@ func (write answersWrite) pendingAnswer(t *testing.T, pending []byte) []byte {
 	return encodeReadAsBefore(t, json.RawMessage(answer))
 }
 
-// answersRetried is the golden file's Retry rows of a Retry of a mention (mention) or of a
-// message, by the session each outcome is driven on.
 func answersRetried(mention bool) map[string]string {
 	rows := map[string]string{}
 	for _, retry := range readAsBeforeRetries() {
@@ -225,9 +278,6 @@ func answersRetried(mention bool) map[string]string {
 	return rows
 }
 
-// answersRequest is one such request: what it sends where, its answer once it is on its way
-// (send), the text of its post, the post (found once its intent is committed, for a create), the
-// target of the mention (empty for a message), and the attempt the write opens.
 type answersRequest struct {
 	method, path string
 	input        map[string]any
@@ -236,12 +286,12 @@ type answersRequest struct {
 	post         string
 	target       string
 	attempt      int
+	headers      http.Header
 }
 
-// send makes request on a goroutine of its own, under ctx.
 func (rig *answersRig) send(t *testing.T, ctx context.Context, request *answersRequest) {
 	t.Helper()
-	request.answered = rig.inBackgroundOn(t, ctx, request.method, request.path, request.input)
+	request.answered = rig.inBackgroundOn(t, ctx, request)
 }
 
 func answersWrites() []answersWrite {
@@ -286,7 +336,6 @@ func answersWrites() []answersWrite {
 	}
 }
 
-// answersRow is one line of the plan's W5 state table, run for one write.
 type answersRow struct {
 	name string
 	run  func(t *testing.T, rig *answersRig, write answersWrite, golden map[string][]byte)
@@ -386,15 +435,10 @@ func answersRows() []answersRow {
 	}
 }
 
-// answersBody is a post's text no other post of the run carries, named for the row.
 func answersBody(t *testing.T, write answersWrite) string {
 	return write.name + ", " + t.Name()
 }
 
-// awaitWaiting sends request under ctx and waits until it waits for the relay's outcome: its
-// write has committed its intent, and it has armed its bound, one second past its commit on the
-// server's clock, which stands where it stood when the request was sent. A request that answers
-// first fails t.
 func (rig *answersRig) awaitWaiting(t *testing.T, ctx context.Context, request *answersRequest) {
 	t.Helper()
 	bound := rig.fake.Now().Add(time.Second)
@@ -413,8 +457,6 @@ func (rig *answersRig) awaitWaiting(t *testing.T, ctx context.Context, request *
 	})
 }
 
-// awaitIntentOf waits until the write of request has committed the intent of its attempt, and
-// names its post where the request could not name it before it was sent.
 func (rig *answersRig) awaitIntentOf(t *testing.T, request *answersRequest) {
 	t.Helper()
 	if request.post == "" {
@@ -427,8 +469,6 @@ func (rig *answersRig) awaitIntentOf(t *testing.T, request *answersRequest) {
 	})
 }
 
-// requireAnswered fails t unless answer is 201 with request's attempt reading as want, normalized
-// as the golden file is: the create's one attempt, or the Retry's.
 func (rig *answersRig) requireAnswered(t *testing.T, write answersWrite, request *answersRequest, answer *httptest.ResponseRecorder, want []byte) {
 	t.Helper()
 	if answer.Code != http.StatusCreated {
@@ -449,9 +489,6 @@ func (rig *answersRig) requireAnswered(t *testing.T, write answersWrite, request
 	}
 }
 
-// answersGoldenAttempt is the attempt of a golden entry - its v1 deliveries' one attempt -
-// renumbered attempt, with the envelope the stand-in names by the attempt's number, and normalized
-// as the golden file is.
 func answersGoldenAttempt(t *testing.T, entry []byte, attempt int, session string) []byte {
 	t.Helper()
 	var held struct {
@@ -468,8 +505,6 @@ func answersGoldenAttempt(t *testing.T, entry []byte, attempt int, session strin
 	return encodeReadAsBefore(t, element)
 }
 
-// answersGoldenAnswer is the answer a golden entry of a write's answer holds (readAsBeforeShape's
-// body), normalized as the golden file is.
 func answersGoldenAnswer(t *testing.T, entry []byte) []byte {
 	t.Helper()
 	var held readAsBeforeShape
@@ -479,7 +514,6 @@ func answersGoldenAnswer(t *testing.T, entry []byte) []byte {
 	return encodeReadAsBefore(t, held.Body)
 }
 
-// attemptRead is request's attempt as the v1 read of its post gives it now, normalized.
 func (rig *answersRig) attemptRead(t *testing.T, request *answersRequest) []byte {
 	t.Helper()
 	if request.target == "" {
@@ -503,7 +537,6 @@ func (rig *answersRig) attemptRead(t *testing.T, request *answersRequest) []byte
 	return nil
 }
 
-// messageAttemptRead is attempt of message as GET /api/v1/messages/{id} gives it now, normalized.
 func (rig *answersRig) messageAttemptRead(t *testing.T, message string, attempt int) []byte {
 	t.Helper()
 	read := readDecoded[struct {
@@ -526,11 +559,18 @@ func (rig *answersRig) messageAttemptRead(t *testing.T, message string, attempt 
 	return nil
 }
 
-// inBackgroundOn is readAsBeforeRig.inBackground with the request on ctx, whose end is the
-// client going away.
-func (rig *answersRig) inBackgroundOn(t *testing.T, ctx context.Context, method, target string, body any) <-chan *httptest.ResponseRecorder {
+func (rig *answersRig) inBackgroundOn(t *testing.T, ctx context.Context, send *answersRequest) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
+	login := "alice"
+	if send.headers.Get("Authorization") != "" {
+		login = ""
+	}
+	request := newDispatchRequest(t, send.method, send.path, send.input, login).WithContext(ctx)
+	for header, values := range send.headers {
+		for _, value := range values {
+			request.Header.Add(header, value)
+		}
+	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -540,8 +580,6 @@ func (rig *answersRig) inBackgroundOn(t *testing.T, ctx context.Context, method,
 	return answered
 }
 
-// readAsBeforeEntries is every entry of TestTheDeliveriesOfACommentAndAMessageReadAsBefore's golden
-// file as the file holds it, by its row's name. It reads the file and never writes it.
 func readAsBeforeEntries(t *testing.T) map[string][]byte {
 	t.Helper()
 	recorded, err := os.ReadFile(readAsBeforeGolden)
@@ -565,13 +603,8 @@ func readAsBeforeEntries(t *testing.T) map[string][]byte {
 	return entries
 }
 
-// relaySettleNoticeChannel is the channel the relay's settle transaction notifies with the intent's
-// id (dispatch://INFRA-7343, plan v9, Decision 4), which the answers test's hub listens on.
 const relaySettleNoticeChannel = "dispatch_delivery_settled"
 
-// noticeHub is the shared LISTEN hub the answers test's server hears the relay's settle notices
-// on (Deps.Notices), dialled on the test's database through a connection the test can drop: once
-// dropped it redials only when the test lets it, so a notice sent meanwhile reaches nobody.
 type noticeHub struct {
 	hub      *pglisten.Hub
 	database *store.Store
@@ -590,15 +623,12 @@ func newNoticeHub(database *store.Store) *noticeHub {
 		redialing: make(chan struct{}, 1), lost: make(chan struct{}, 1), connected: make(chan struct{}, 1),
 	}
 	notices.hub = &pglisten.Hub{Owner: "dispatch-test-notices", Dial: notices.dial}
-	// A hub listens only on a channel something registered, so this one listens whatever the
-	// server registers on it.
 	notices.hub.Wake(relaySettleNoticeChannel)
 	notices.hub.OnConnected(func() { signalOnce(notices.connected) })
 	notices.hub.OnDisconnected(func() { signalOnce(notices.lost) })
 	return notices
 }
 
-// signalOnce signals ch, whose buffer holds one, unless a signal is waiting in it already.
 func signalOnce(ch chan struct{}) {
 	select {
 	case ch <- struct{}{}:
@@ -628,15 +658,11 @@ func (n *noticeHub) dial(ctx context.Context) (*pgx.Conn, error) {
 	return conn, nil
 }
 
-// run runs the hub until the test ends, once the server has registered on it, and waits for its
-// first connection.
 func (n *noticeHub) run(t *testing.T) {
 	t.Helper()
 	n.runUntil(t, func(f func()) { testcleanup.Add(t, f) })
 }
 
-// runUntil is run stopping the hub at the step it hands atEnd: a stoppable server's stop
-// (newStoppableTestServer) stops its hub with it, as a process's end stops its own.
 func (n *noticeHub) runUntil(t *testing.T, atEnd func(func())) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -652,9 +678,6 @@ func (n *noticeHub) runUntil(t *testing.T, atEnd func(func())) {
 	testwait.Receive(t, "the notice hub's first connection", n.connected)
 }
 
-// drop ends the hub's connection and waits until the hub has lost it and waits to redial, which it
-// does once the returned redial is called, which the test's cleanup calls too. redial waits for the
-// hub's new connection.
 func (n *noticeHub) drop(t *testing.T) func() {
 	t.Helper()
 	gate := make(chan struct{})

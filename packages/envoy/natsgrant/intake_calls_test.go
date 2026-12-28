@@ -28,8 +28,6 @@ func intakeTestGrant(p natsgrant.Permissions) testnats.Grant {
 	}
 }
 
-// intakeTestServer provisions the receiver's stores and both route durables beside a user
-// holding exactly the receiver's rendered grant.
 func intakeTestServer(t *testing.T) (*testnats.Granted, nats.JetStreamContext, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -59,8 +57,6 @@ func intakeSeedConnection(t *testing.T, uri, seed string, opts ...nats.Option) (
 	return conn, errs
 }
 
-// intakeStartReads makes the receiver's start check: STREAM.INFO of its stores and
-// CONSUMER.INFO of both provisioned durables.
 func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	for _, stream := range []string{bus.IntakeDeliveriesStream, "OBJ_" + bus.IntakeBodiesBucket} {
@@ -73,8 +69,6 @@ func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// The receiver's start checks, delivery publications and body puts and deletes succeed under
-// its rendered grant, without creating another consumer.
 // If this test fails because it is brittle, delete it.
 func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	t.Parallel()
@@ -116,7 +110,7 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []byte("stored delivery"), stored.Data)
 	}
-	require.NoError(t, receiver.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, receiver.FlushWithContext(testnats.Context(t)))
 	select {
 	case err := <-errs:
 		t.Fatalf("the receiver's call was refused: %v", err)
@@ -132,7 +126,7 @@ func intakePublishRefused(t *testing.T, conn *nats.Conn, errs <-chan error, subj
 	body, err := json.Marshal(value)
 	require.NoError(t, err)
 	require.NoError(t, conn.Publish(subject, body))
-	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	for {
 		err := testwait.Receive(t, "a publish violation for "+subject, errs)
 		if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
@@ -141,8 +135,6 @@ func intakePublishRefused(t *testing.T, conn *nats.Conn, errs <-chan error, subj
 	}
 }
 
-// The receiver cannot create or update a stream, copy another stream through a source, mirror
-// or republish, create a consumer, or directly read a private KV bucket.
 func TestNeitherIntakeGrantCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	server, admin, seed := intakeTestServer(t)

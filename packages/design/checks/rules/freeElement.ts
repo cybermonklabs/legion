@@ -25,7 +25,6 @@ function isReactNodeSymbol(symbol: ts.Symbol | undefined): boolean {
   );
 }
 
-/** Require React's type, not assignability to ReactNode: a plain string or number is valid data. */
 function isNode(type: ts.Type, checker: ts.TypeChecker, seen: Set<ts.Type>): boolean {
   if (seen.has(type)) return false;
   seen.add(type);
@@ -33,7 +32,6 @@ function isNode(type: ts.Type, checker: ts.TypeChecker, seen: Set<ts.Type>): boo
   if (type.isUnionOrIntersection()) {
     return type.types.some((part) => isNode(part, checker, seen));
   }
-  // TypeParameter has the same structure as Type, so the negative branch must not narrow it.
   const isParameter: boolean = type.isTypeParameter();
   if (isParameter) {
     const constraint = checker.getBaseConstraintOfType(type);
@@ -52,7 +50,6 @@ function isNode(type: ts.Type, checker: ts.TypeChecker, seen: Set<ts.Type>): boo
 function isFree(type: ts.Type, checker: ts.TypeChecker): boolean {
   const seen = new Set<ts.Type>();
   if (isNode(type, checker, seen)) return true;
-  // A union's callable signatures omit callbacks when another arm is not callable.
   const arms = type.isUnion() ? type.types : [type];
   return arms.some((arm) =>
     arm.getCallSignatures().some((signature) => isNode(signature.getReturnType(), checker, seen))
@@ -109,11 +106,7 @@ const rule: DesignRule = {
         if (name === "children" || declarations === undefined) continue;
         if (!isFree(checker.getTypeOfSymbol(prop), checker)) continue;
         for (const at of declarations) {
-          // An intersection may merge a node declaration with an unrelated declaration of the
-          // same name. Report the declaration whose type supplies the node.
           if (declarations.length === 1 || isFree(checker.getTypeAtLocation(at), checker)) {
-            // Keep the property line when it is local; otherwise the component's path decides
-            // whether the census holds the finding.
             found.push({ at: at.getSourceFile() === source ? at : component, text: name });
           }
         }

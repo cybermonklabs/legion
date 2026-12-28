@@ -3,20 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// envoy-dispatch stored-order exits 2 on a usage error, 0 when every document's stored history
-// replays and 1 once one does not, names a mismatch without the document's text, and counts a
-// named document whose versions all record updates below its compaction base as unchecked.
+//nolint:paralleltest // stored-order installs pmdoc's process-wide block schema.
 func TestStoredOrderSubcommandExitCodes(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	run := func(env map[string]string, args ...string) (int, string) {
 		t.Helper()
@@ -50,8 +50,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	`).Scan(&artifactID); err != nil {
 		t.Fatalf("seed the document: %v", err)
 	}
-	// The document's one stored update is its base, a paragraph; its first version predates it and
-	// is skipped.
 	tree, err := pmdoc.Parse("Before.\n")
 	if err != nil {
 		t.Fatalf("parse the document: %v", err)
@@ -99,8 +97,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 		t.Fatalf("stored-order on a document that does not replay: exit %d, want 1 naming version 3 without its text:\n%s", code, out)
 	}
 
-	// A document a compaction left with its base above every version it holds: update 3 after the
-	// base is checked, no version is compared with the fold, and the run that names it fails.
 	var compactedID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -114,7 +110,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	if written != nil {
 		t.Fatalf("write the compacted document: %v", written)
 	}
-	// Update 2 is the row a compaction folded the history into, the document's base.
 	foldedBase := crdt.EncodeStateAsUpdateV1(folded, nil)
 	after, err := pmdoc.Parse("Before, edited.\n")
 	if err != nil {
@@ -139,5 +134,77 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	}
 	if code, out := run(env, "--artifact", compactedID); code != 1 || !strings.Contains(out, "versions_compacted=1") || !strings.Contains(out, "unchecked=1") {
 		t.Fatalf("stored-order on a document whose only version is below its compaction base: exit %d, want 1 and the document unchecked:\n%s", code, out)
+	}
+
+	for _, statement := range []struct{ query, id string }{
+		{`update doc_updates set content_changed = false where artifact_id = $1 and version = 3`, compactedID},
+		{`delete from artifact_versions where artifact_id = $1 and number = 3`, artifactID},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.query, statement.id); err != nil {
+			t.Fatalf("%s: %v", statement.query, err)
+		}
+	}
+	if code, out := run(env); code != 1 || !strings.Contains(out, "clean=1 mismatched=1") {
+		t.Fatalf("stored-order on a clean document and one with a mismatched update and no version to compare: exit %d, want 1 and one of each:\n%s", code, out)
+	}
+}
+
+//nolint:paralleltest // it installs pmdoc's process-wide block schema.
+func TestStoredOrderReadsADocumentByTheStoresBlockSchema(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	built := decodeSchema(t, pmdoc.SchemaJSON())
+	pmdoctest.UseBlockSchema(t, built)
+	const writer = `{"kind":"system","id":"dispatch"}`
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values ('DOC-1', 'DOC', 1, 'Issue', 'todo', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('supertag', 'claim', 'supertag', 'project', 'live',
+			jsonb_build_object('block_type', true, 'content', 'paragraph+', 'render', 'host', 'version', ` + strconv.Itoa(built.Version) + `, 'position', 99),
+			now(), '` + writer + `'::jsonb, 0)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed %q: %v", statement, err)
+		}
+	}
+	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+		t.Fatalf("install the store's block schema: %v", err)
+	}
+	tree, err := pmdoc.Parse(":::claim{#c1}\nHeld.\n:::\n")
+	if err != nil {
+		t.Fatalf("parse a block type that the store alone declares: %v", err)
+	}
+	markdown, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatalf("render the document: %v", err)
+	}
+	doc := crdt.New()
+	fragment := doc.GetXmlFragment("prosemirror")
+	var written error
+	doc.Transact(func(txn *crdt.Transaction) { written = pmdoc.Update(txn, fragment, tree) })
+	if written != nil {
+		t.Fatalf("write the document: %v", written)
+	}
+	var artifactID string
+	if err := database.Pool.QueryRow(ctx, `
+		with document as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ('DOC-1', 'DOC', 'claims', 'claims.md', 'doc', '{"kind":"user","id":"alice"}') returning id
+		), stored as (
+			insert into doc_updates (artifact_id, version, update, content_changed) select id, 1, $1, true from document
+		), saved as (
+			insert into artifact_versions (artifact_id, number, markdown, doc_update_version) select id, 1, $2, 1 from document
+		)
+		select id::text from document
+	`, crdt.EncodeStateAsUpdateV1(doc, nil), markdown).Scan(&artifactID); err != nil {
+		t.Fatalf("seed the document: %v", err)
+	}
+
+	pmdoctest.UseBlockSchema(t, built)
+	var stdout, stderr bytes.Buffer
+	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
+	if code := runSubcommand(ctx, []string{"stored-order", "--artifact", artifactID}, env, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "clean=1") {
+		t.Fatalf("stored-order on a document that replays by the store's schema: exit %d, want 0 and the document clean:\n%s%s", code, &stdout, &stderr)
 	}
 }

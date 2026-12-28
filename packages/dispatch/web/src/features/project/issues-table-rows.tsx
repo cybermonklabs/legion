@@ -20,8 +20,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 
-/** A group's header row: its value, how many issues, its issues by status, and for an epic its
- *  actions, whose trigger is held while a table action is out (`busy`). */
 export function GroupRow({
   busy,
   row,
@@ -38,9 +36,7 @@ export function GroupRow({
   viewportWidth,
 }: {
   busy: boolean;
-  /** A repeat of the header of a group the page opens in the middle of. */
   continued?: boolean;
-  /** How many of the group's rows this page holds, when that is fewer than the group has. */
   shown?: number;
   index: number;
   measure: (element: Element | null) => void;
@@ -50,20 +46,13 @@ export function GroupRow({
   viewportWidth: number;
   epics: readonly IssueSummary[];
   onRename: (key: string) => void;
-  /** How an epic is merged into another, told the element the epic's actions are drawn in, where
-   *  the confirm of the merge's question arms the hand-off too (`IssuesTable`); absent on a table
-   *  that stands on no project, where the issues of a group come from several and no epic can
-   *  take them all. */
   onMerge?: (from: string, into: string, actions: Element | null) => void;
   onStartAll: (epic: string) => void;
 }): ReactNode {
   const leaves = row.getLeafRows().filter((leaf) => !leaf.getIsGrouped());
   const value = String(row.groupingValue ?? "");
-  // A heading reads as the column's filter does: the registry holds that text once.
   const groupedBy = columnFilterSpec(grouping);
   const heading = groupedBy?.kind === "picks" && groupedBy.show ? groupedBy.show(value) : value;
-  // What the reader can see under this heading, which a page boundary can make fewer than the
-  // group holds: "3 of 5 issues" rather than a count of rows that are not on this page.
   const here = shown ?? leaves.length;
   const count =
     here === leaves.length
@@ -83,81 +72,56 @@ export function GroupRow({
   return (
     <ListGroupRow
       columns={columns}
+      continued={continued === true}
+      count={Number.isFinite(next) ? `${count} · next in queue #${next}` : count}
       expanded={row.getIsExpanded()}
       form="table"
-      heading={
-        <>
-          {epicKey === undefined ? heading : null}
-          {continued ? (
-            <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
-          ) : null}
-          <span className={`font-normal ${textMutedOnSurfaceMuted}`}>
-            {count}
-            {Number.isFinite(next) ? ` · next in queue #${next}` : ""}
-          </span>
-        </>
-      }
       index={index}
       label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
       measure={measure}
       onToggle={row.getToggleExpandedHandler()}
-      slot={
-        <>
-          {epicKey === undefined ? null : (
-            <Link
-              className={`font-semibold ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({ key: epicKey, kind: "issue" })}
-            >
-              {heading}
-            </Link>
-          )}
-          <span className="flex items-center gap-2">
-            <span
-              aria-hidden
-              className={`flex h-2 w-32 overflow-hidden rounded-full ${surfaceMutedBg}`}
-            >
-              {byStatus.map(([status, count]) => (
-                <span className={issueStatusScale[status]} key={status} style={{ flex: count }} />
-              ))}
-            </span>
-            <span className={`text-xs ${textMutedOnSurfaceMuted}`}>
-              {byStatus
-                .map(([status, count]) => `${count} ${statusLabel(status).toLowerCase()}`)
-                .join(" · ")}
-            </span>
-          </span>
-          {epicKey === undefined ? null : (
-            <EpicActions
-              busy={busy}
-              epicKey={epicKey}
-              epics={epics}
-              onMerge={
-                onMerge === undefined
-                  ? undefined
-                  : (into, actions) => onMerge(epicKey, into, actions)
-              }
-              onRename={() => onRename(epicKey)}
-              onStartAll={() => onStartAll(epicKey)}
-            />
-          )}
-        </>
-      }
+      title={epicKey === undefined ? heading : null}
       width={Math.max(180, viewportWidth - 20)}
-    />
+    >
+      {epicKey === undefined ? null : (
+        <Link
+          className={`font-semibold ${linkText} ${linkHoverText}`}
+          to={buildIssuePath({ key: epicKey, kind: "issue" })}
+        >
+          {heading}
+        </Link>
+      )}
+      <span className="flex items-center gap-2">
+        <span
+          aria-hidden
+          className={`flex h-2 w-32 overflow-hidden rounded-full ${surfaceMutedBg}`}
+        >
+          {byStatus.map(([status, count]) => (
+            <span className={issueStatusScale[status]} key={status} style={{ flex: count }} />
+          ))}
+        </span>
+        <span className={`text-xs ${textMutedOnSurfaceMuted}`}>
+          {byStatus
+            .map(([status, count]) => `${count} ${statusLabel(status).toLowerCase()}`)
+            .join(" · ")}
+        </span>
+      </span>
+      {epicKey === undefined ? null : (
+        <EpicActions
+          busy={busy}
+          epicKey={epicKey}
+          epics={epics}
+          onMerge={
+            onMerge === undefined ? undefined : (into, actions) => onMerge(epicKey, into, actions)
+          }
+          onRename={() => onRename(epicKey)}
+          onStartAll={() => onStartAll(epicKey)}
+        />
+      )}
+    </ListGroupRow>
   );
 }
 
-/** An epic's actions, behind one trigger. While a table action is out (`busy`) the trigger is
- *  held (`PanelTrigger`'s `ariaDisabled`): it keeps the focus the closed panel or the merge's
- *  confirmation handed back to it until the group's heading line goes with it - the merge moving
- *  the epic's last issue out. The confirm of the merge's question arms the hand-off at the element
- *  these actions are drawn in as well (`onMerge`, `IssuesTable`), and the action's hold keeps that
- *  press live through the merge (`holdHandOff`), so the heading line's going reads as the reader's
- *  own (`causedByReader`). The table counts its heading line as a row for its hand-off
- *  (`DataTable`, `HAND_OFF_CONTAINER`), which then hands the focus to the Epic actions of the
- *  heading line now at that line's place - the target's, once its line moves up into the place -
- *  else of the one before it, each only while the reader can see it, else to the table's own
- *  stop, rather than leave it on the body (`DataTable`'s `headingAtPlace`). */
 function EpicActions({
   busy,
   epicKey,
@@ -170,11 +134,9 @@ function EpicActions({
   epicKey: string;
   epics: readonly IssueSummary[];
   onRename: () => void;
-  /** Asks the merge into `into`, told the element these actions are drawn in. */
   onMerge?: (into: string, actions: Element | null) => void;
   onStartAll: () => void;
 }): ReactNode {
-  /** The epic the reader has picked to merge into, which no write has been sent for yet. */
   const [target, setTarget] = useState("");
   const [open, setOpen] = useState(false);
   const innerPanel = useNestedPanels<"merge">(open);
@@ -216,12 +178,7 @@ function EpicActions({
               </button>
               {onMerge === undefined ? null : (
                 <>
-                  {/* Two steps, because a merge closes an issue: the list stages a target, and
-                      Merge… asks before anything is written, so no press or key in the list
-                      closes an epic. The list is a panel of this one (`useNestedPanels`): a
-                      press in it closes neither, and Escape in it closes it alone. The words
-                      over it are its trigger's name, which a screen reader hears from the
-                      trigger itself. */}
+                  {}
                   <div className={`px-2 py-1 text-xs ${textMutedOnCanvas}`}>
                     <span aria-hidden="true">Merge into another epic</span>
                     <MultiSelect

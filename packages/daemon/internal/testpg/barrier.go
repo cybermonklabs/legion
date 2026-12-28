@@ -2,7 +2,7 @@ package testpg
 
 import (
 	"context"
-	"fmt"
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -13,17 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// BarrierWaitBound is how long WaitsBehindTheBarrier looks for a writer's wait, and
-// ReturnsUnheld for a writer's return: a writer reaches its take after reads of its own.
 const BarrierWaitBound = 10 * time.Second
 
-// WaitsBehindTheBarrier holds Project's barrier exclusive in a transaction of pool's own, holding
-// what an exclusive write holds, with the key every project's exclusive holders share
-// (treelock.HoldExclusiveForTests), runs write on a goroutine of its own, and answers whether a
-// transaction of write's waited behind that holder's backend (pg_blocking_pids) within
-// BarrierWaitBound. Then it ends write's context and lets the barrier go, so write ends at its wait
-// or runs on and returns, and waits for that return. A writer that returned while the barrier was
-// held is logged with what it answered, and a panic in write is answered as its error.
 func WaitsBehindTheBarrier(t testing.TB, pool store.TxPool, write func(context.Context) error) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -49,7 +40,7 @@ func WaitsBehindTheBarrier(t testing.TB, pool store.TxPool, write func(context.C
 	writing, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := running(writing, write)
-	var returned error
+	var returned writerResult
 	early := false
 	waited := testwait.Holds(BarrierWaitBound, testwait.Poll, func() bool {
 		select {
@@ -59,56 +50,79 @@ func WaitsBehindTheBarrier(t testing.TB, pool store.TxPool, write func(context.C
 		default:
 		}
 		var blocked bool
-		// pg_locks is read live; pg_stat_activity would answer the snapshot this transaction took at
-		// its first read of it.
 		if err := holder.QueryRow(ctx, `select exists (select from pg_locks where not granted and $1::int = any(pg_blocking_pids(pid)))`, pid).Scan(&blocked); err != nil {
 			t.Errorf("read the waits behind the barrier: %v", err)
 			return true
 		}
 		return blocked
 	})
-	if early {
-		t.Logf("the writer returned while the barrier was held: %v", returned)
-		return false
-	}
 	cancel()
 	release()
+	if early {
+		returned.report(t, "the writer returned while the barrier was held")
+		return false
+	}
 	select {
-	case err := <-done:
-		t.Logf("the writer answered, once its context ended and the barrier was let go: %v", err)
+	case returned := <-done:
+		if !returned.report(t, "the writer answered, once its context ended and the barrier was let go") {
+			return false
+		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the writer did not return once its context ended and the barrier was let go")
 	}
 	return waited
 }
 
-// ReturnsUnheld runs write with no barrier held and answers whether it returned within
-// BarrierWaitBound, whatever it answered, which it logs: the control that the wait
-// WaitsBehindTheBarrier saw was the barrier's.
 func ReturnsUnheld(t testing.TB, write func(context.Context) error) bool {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	done := running(ctx, write)
 	select {
-	case err := <-running(ctx, write):
-		t.Logf("the writer answered with no barrier held: %v", err)
-		return true
+	case returned := <-done:
+		return returned.report(t, "the writer answered with no barrier held")
 	case <-time.After(BarrierWaitBound):
+		cancel()
+		select {
+		case returned := <-done:
+			returned.report(t, "the writer answered once its unheld context ended")
+		case <-time.After(30 * time.Second):
+			t.Fatal("the writer did not return once its unheld context ended")
+		}
 		return false
 	}
 }
 
-// running runs write on a goroutine of its own and answers its result, a panic answered as an
-// error: a writer whose body reads state its rig lacks may panic once it runs, after the barrier.
-func running(ctx context.Context, write func(context.Context) error) <-chan error {
-	done := make(chan error, 1)
+type writerResult struct {
+	err        error
+	panicValue any
+	panicStack []byte
+}
+
+func (r writerResult) report(t testing.TB, what string) bool {
+	t.Helper()
+	if r.panicStack != nil {
+		t.Errorf("%s: panic: %v\n%s", what, r.panicValue, r.panicStack)
+		return false
+	}
+	t.Logf("%s: %v", what, r.err)
+	return true
+}
+
+func running(ctx context.Context, write func(context.Context) error) <-chan writerResult {
+	done := make(chan writerResult, 1)
 	go func() {
+		var result writerResult
+		returned := false
 		defer func() {
-			if p := recover(); p != nil {
-				done <- fmt.Errorf("panic: %v", p)
+			if !returned {
+				result.panicValue = recover()
+				result.panicStack = debug.Stack()
 			}
+			done <- result
 		}()
-		done <- write(ctx)
+		result.err = write(ctx)
+		returned = true
 	}()
 	return done
 }

@@ -6,17 +6,8 @@ import (
 	"time"
 )
 
-// pullRequestHeadsGitHubReadVersion is the migration that marks the pull_request_heads rows a read
-// of GitHub wrote (github_read_at) and adds the trigger that takes the mark away from a row a
-// write of no read of GitHub changes.
 const pullRequestHeadsGitHubReadVersion = 20261130131122
 
-// TestMigrationMarksNoStoredHeadAndAWriteOfTheReleaseBeforeTakesTheMarkAway: a row stored before
-// the migration holds no mark. After it, the release before still writes rows with a statement
-// that names no github_read_at: where such a write changes a fact of a row a read of GitHub
-// marked, the row loses its mark, is unread (checked_at null) and judged by no rule
-// (attribution_rule 0). A write of that release that changes no fact, and a stamp of checked_at
-// alone, keep the mark, and so does a write that names a new mark.
 func TestMigrationMarksNoStoredHeadAndAWriteOfTheReleaseBeforeTakesTheMarkAway(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,7 +43,6 @@ func TestMigrationMarksNoStoredHeadAndAWriteOfTheReleaseBeforeTakesTheMarkAway(t
 		t.Fatalf("the row stored before the migration = %+v, want it unmarked: its time may be an envelope's", got)
 	}
 
-	// A write of GitHub's answer that names github_read_at marks the row.
 	mark := func(head string) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, `
@@ -68,7 +58,6 @@ func TestMigrationMarksNoStoredHeadAndAWriteOfTheReleaseBeforeTakesTheMarkAway(t
 	}
 	mark("bbbb")
 
-	// The release before's upsert names no github_read_at, as its statement never did.
 	releaseBefore := func(head string, at time.Time) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, `

@@ -146,8 +146,6 @@ func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	var clockMu sync.Mutex
 	var readsUntilAccounting int
 	counter := NewCounterWithClock(func() time.Time {
-		// The response first timestamps quota arrival, then reads the accounting clock.
-		// Start registration from that second read while the quota update is held below.
 		clockMu.Lock()
 		defer clockMu.Unlock()
 		if readsUntilAccounting > 0 {

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// landingChanges is the landing's GitHub with the members of workflow changing a workflow file,
-// and every change list unreadable while unread is set. read, if set, runs as each read begins.
 type landingChanges struct {
 	*landingGitHub
 	workflow map[int]bool
@@ -32,15 +30,10 @@ func (c landingChanges) Changes(ctx context.Context, repo string, n int, head st
 	return c.landingGitHub.Changes(ctx, repo, n, head)
 }
 
-// restartReading makes r's bot read the members' change lists through changes, keeping every
-// other part of the bot as the rig built it (its stacks among them).
 func restartReading(r *stagingRig, changes landingChanges) {
 	r.b.StagingGitHub = changes
 }
 
-// A unit whose member changes a file under .github/workflows/ merges with the workflows profile,
-// read from its members' changed files, and every other unit with the plain one: a single pull
-// request's squash merge and a stack's merge alike, a stack taking it when any layer changes one.
 func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *testing.T) {
 	t.Run("single pull requests", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -70,7 +63,6 @@ func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *t
 	})
 }
 
-// A unit none of whose members changes a workflow file merges with the plain profile.
 func TestMergeBotLandMergesAUnitThatChangesNoWorkflowWithThePlainProfile(t *testing.T) {
 	r, g := newLandingRig(t)
 	restartReading(r, landingChanges{landingGitHub: g})
@@ -80,11 +72,6 @@ func TestMergeBotLandMergesAUnitThatChangesNoWorkflowWithThePlainProfile(t *test
 	}
 }
 
-// A unit whose change lists cannot be read takes no merge grant, journals nothing, posts nothing
-// and merges nothing, and the landing stays in flight. The next step reads the lists again and then
-// passes every guard a first attempt passes: where main moved or a member's head changed after the
-// failed read, it merges nothing, posts no success, takes no grant and fails the landing, so the
-// staging is discarded and the group is tested again; where nothing changed, the group lands.
 func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
 	journalRows := func(t *testing.T, r *stagingRig) int {
 		t.Helper()
@@ -159,8 +146,6 @@ func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
 	}
 }
 
-// Main moves while the landing reads a unit's changed files: the landing reads main after those
-// reads, so it posts no merge-bot success and merges nothing on the moved main, and it ends.
 func TestMergeBotLandReadsMainAfterTheChangeLists(t *testing.T) {
 	r, g := newLandingRig(t)
 	moved := false

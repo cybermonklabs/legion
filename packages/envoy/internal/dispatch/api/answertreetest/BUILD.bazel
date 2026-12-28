@@ -12,6 +12,7 @@ go_library(
 
 go_test(
     name = "answertreetest_test",
+    size = "small",
     srcs = ["answertreetest_test.go"],
     embed = [":answertreetest"],
 )

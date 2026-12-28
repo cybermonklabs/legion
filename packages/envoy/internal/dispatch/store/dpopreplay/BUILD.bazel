@@ -17,9 +17,9 @@ go_test(
         "dpop_proofs_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/dpopreplay/dpopreplay_test.tsv",
     embed = [":dpopreplay"],
     race = "on",  # keep
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
@@ -29,8 +29,6 @@ go_test(
     ],
 )
 
-# envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's proof-spend wait to
-# proofSpendTimeout in this source.
 # keep
 exports_files(
     ["dpop_proofs.go"],

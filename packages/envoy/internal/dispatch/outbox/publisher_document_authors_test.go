@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedDocument inserts a document creator made, owned by issueKey's issue when it is set and by
-// the project TT otherwise, with one version per entry of versions crediting that entry's
-// authors, and returns its id.
 func seedDocument(t *testing.T, database *store.Store, issueKey *string, slug string, creator model.Actor, versions ...[]model.Actor) string {
 	t.Helper()
 	ctx := context.Background()
@@ -47,7 +44,6 @@ func seedDocument(t *testing.T, database *store.Store, issueKey *string, slug st
 	return id
 }
 
-// seedDocumentComment inserts a comment author wrote on a project document, and returns its id.
 func seedDocumentComment(t *testing.T, database *store.Store, artifactID string, author model.Actor) string {
 	t.Helper()
 	authorJSON, err := json.Marshal(author)
@@ -63,7 +59,6 @@ func seedDocumentComment(t *testing.T, database *store.Store, artifactID string,
 	return id
 }
 
-// agentTopics is every notifications.agent.<id> topic among topics, in order.
 func agentTopics(topics []string) []string {
 	agents := []string{}
 	for _, topic := range topics {
@@ -78,10 +73,6 @@ func anchorOn(artifactID string) map[string]any {
 	return map[string]any{"artifact_id": artifactID, "mark_id": "mark-1", "quote": "Text", "version": 1}
 }
 
-// TestACommentOnADocumentReachesTheSessionsThatWroteIt publishes comment events whose Notify the
-// broker's own rule decides, as the outbox does, and reads which sessions' own topics they reached.
-// A case that names a claimant publishes as the batch does for an issue a session claims, where
-// the credits of a document are left out (addAuthorRoutes).
 func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -89,19 +80,12 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	editor := model.Actor{Kind: "session", ID: "session-editor"}
 	for _, tc := range []struct {
-		name string
-		// arrange seeds what the event is about and returns it with the slug of its document
-		// owner, empty for an issue's event.
-		arrange func(t *testing.T, database *store.Store) (model.Event, string)
-		// claimant is the session the issue's claim is on, as the batch reads it (routing),
-		// empty for an issue no session claims.
-		claimant string
-		// deliveries is the outcome of the comment's mention of each session (seedMentionDelivery).
+		name       string
+		arrange    func(t *testing.T, database *store.Store) (model.Event, string)
+		claimant   string
 		deliveries map[string]string
 		wantAgents []string
-		// wantKeys is the dedupe key of every session topic the event reaches, read where the
-		// case turns on it.
-		wantKeys map[string]string
+		wantKeys   map[string]string
 	}{
 		{
 			name: "a person's comment on a passage of an issue's document reaches the session that wrote it",
@@ -231,11 +215,6 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			wantAgents: []string{"notifications.agent.session-writer", "notifications.agent.session-editor"},
 		},
 		{
-			// On an issue a session claims the credits of a document are no second reason to
-			// deliver what that claimant already hears on its own topic (addAuthorRoutes), so the
-			// editor, a credit of the document alone, is left out. The writer is not: the comment
-			// names it and its mention never reached it, so it takes this copy instead, under the
-			// key that mention's send went under.
 			name:     "a credited author whose mention failed is reached on a claimed issue, under the mention's key",
 			claimant: "session-claimant",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
@@ -254,14 +233,6 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			},
 		},
 		{
-			// The rule that keeps a credit whose copy a mention still decides exempts this one
-			// too - its mention reads mentionSent, not mentionFailed
-			// (mentionDeliveries.decidesCopyFor) - and it still gets nothing, by the other road:
-			// the mention reached it, so the mention rule leaves its copy to that mention and
-			// builds none (destinations.addSession, destinations.leftToMention). The two roads to
-			// "no copy" are what a later reader confuses: this session's copy is the mention's,
-			// not a session the credits filter dropped, which is why exempting a mention that was
-			// sent costs nothing.
 			name:     "a credited author the comment's mention reached is left to that mention on a claimed issue",
 			claimant: "session-claimant",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
@@ -275,13 +246,6 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			wantAgents: []string{"notifications.agent.session-claimant"},
 		},
 		{
-			// An edit reads which of its comment's mentions failed of that comment alone
-			// (lookup.mentionFallbackKeys), so the writer, which the comment names and no mention
-			// of it reached, takes the edit as well, and the editor, a credit of the document
-			// alone, does not. The edit's copy carries the event's own key, not the mention's:
-			// the keyed copy is a new comment's, read from the attempts the destination build
-			// itself holds (destinations.addSession, mentionDeliveries.fallbackKeys), and an edit
-			// holds none.
 			name:     "a credited author whose mention of the comment failed is reached by its edit on a claimed issue, under the event's own key",
 			claimant: "session-claimant",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
@@ -338,9 +302,6 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			wantAgents: []string{},
 		},
 		{
-			// An agent's comment does not notify (events.Broker.Notify: only a person's event
-			// does), so no author route runs for it: the writer commenting on its own document
-			// is not told, and neither is the document's other writer.
 			name: "an agent's comment reaches no author, the commenter included",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
@@ -385,8 +346,6 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	}
 }
 
-// The author routes skip the event's own actor wherever they find it, so a writer is never told
-// of its own comment even should an agent's comment notify.
 func TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -405,11 +364,6 @@ func TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters(t *testing.T) 
 	}
 }
 
-// A person's spec edit, once its quiet window ends, reaches each session the document credits once
-// and the issue's route once - its role route forwarded to the role's holder (heldRoles), which
-// carries the role's topic - and never the person: a person has no Envoy topic, and the edit's
-// own actor is skipped. The event names its document by the payload's artifact_id, as the notice
-// sweep writes it (docs.sendEditNotice).
 func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -452,11 +406,6 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	}
 }
 
-// A person's edit of a document still reaches every session that wrote it where a session claims
-// the document's issue. The rule that leaves the credits of a document out on such an issue is a
-// rule about a person's comment and its edit alone (addAuthorRoutes): the claimant hears those on
-// its own topic (addClaimantRoute), while an artifact.human_edited takes no claimant route at all,
-// so nothing else would tell the document's writers that a person changed what they wrote.
 func TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

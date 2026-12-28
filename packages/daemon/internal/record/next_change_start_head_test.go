@@ -8,16 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A head that FillNextChangeStartHead writes on the merge an issue's next change starts its branch
-// from (Issue.NextChangeStart) stands through a later PutStanding of a copy of the issue read before
-// the fill. The fill runs on the supervise lane of a role's start (the daemon's startMergedHead),
-// outside the fact lock every PutStanding of a fact holds, so a fact that read the issue before the
-// fill commits its copy after it.
-//
-// The fault it catches: a PutStanding that writes next_change_start_head whole from the copy, under
-// which the stale copy writes the filled head back to none, so each later start reads GitHub again
-// and, once the start's own rows end, the record names the merged head nowhere (store.MergedHeads).
 func TestAFilledNextChangeStartHeadStandsThroughAWriteOfAnEarlierCopy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

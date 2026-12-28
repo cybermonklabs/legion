@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestTheSeedSpendsAtMost12000Characters: the seed's passages are spent in the seeding search's
-// rank order against one budget for the whole request, 12,000 characters: of the seed's 15 hits
-// each with a passage of 2,000 characters, the first passages are given whole until the next would
-// pass the budget, and every hit after it is given no passage, so the first call's prompt carries
-// at most 12,000 characters of passages.
 func TestTheSeedSpendsAtMost12000Characters(t *testing.T) {
 	t.Parallel()
 	search := &reads{bodies: map[string]string{}}
@@ -47,13 +42,6 @@ func TestTheSeedSpendsAtMost12000Characters(t *testing.T) {
 	}
 }
 
-// TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget: an issue hit's fields line is given
-// beside its passage and counts against neither the passage's cap nor the run's budget: of 15 issue
-// hits, each with a passage at the cap (contracts.GoingHitRuneMax) and a fields line that names its
-// pull requests, each recorded size is its passage alone, at most the cap; the passages stop at the
-// budget (contracts.GoingRequestRuneMax); and every hit, past the budget too, reaches the call
-// with its fields. Counted with its fields, a body at the cap would pass it whenever the hit has a
-// field, and the pull-request field made one 638 characters at a cap of 600 (INFRA-1588 S3).
 func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
 	t.Parallel()
 	search := &reads{bodies: map[string]string{}, fields: map[string]string{}}
@@ -96,13 +84,6 @@ func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
 	}
 }
 
-// TestTheSeedNamesFifteenHitsByReference: the seed takes the seeding search's first 15 hits, and the
-// call names each by a short reference number, its rank in the seed, in place of its href, which
-// the server maps back: a search of 20 hits gives the call 15 items, each with a ref line and no
-// href, and an id line on the issue hits alone; an answer that links reference 3 reaches the reader
-// with hit 3's own href, and its link to reference 16, which names no hit of the seed, is dropped
-// to its words. Every href carries the question again (?q=), and a document's id is a UUID, so
-// each was most of an item's frame (INFRA-1588 plan v43, the seed's size).
 func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 	t.Parallel()
 	search := &reads{bodies: map[string]string{}}
@@ -164,13 +145,6 @@ func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 	}
 }
 
-// TestTheIssueTheQuestionNamesJoinsTheSeed: an issue key the question names joins the seed as an
-// issue hit, with its body, where the seeding search's first 15 hits do not hold it: it is the
-// seed's first item, reference 1, and the search's 15th hit is the one it replaces, so the seed
-// stays at 15 hits. Production's search for "How many open issues does INFRA-6 have as children?"
-// returned 20 hits and not INFRA-6 (INFRA-1588 S3). A key the
-// first 15 hits already hold is not asked for again, and a key the run's author may not read
-// (Named answers nothing for it) leaves the seed as search gave it.
 func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 	t.Parallel()
 	const words = "How many open issues does DEMO-6 have as children, and what does DEMO-3 hold?"
@@ -225,7 +199,6 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 	}
 }
 
-// lastNumber is the number of an issue key such as DEMO-14.
 func lastNumber(key string) int {
 	var number int
 	fmt.Sscanf(key[strings.LastIndex(key, "-")+1:], "%d", &number)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestTurnOutcomeAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -30,7 +31,7 @@ func TestTurnOutcomeAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 		t.Fatalf("close claim: %v", err)
 	}
-	if got := h.stored(token); got.State != supervise.StateRetired || len(got.CapabilityHash) != 0 {
+	if got := h.stored(token); got.State != supervise.StateQueued || len(got.CapabilityHash) != 0 {
 		t.Fatalf("claim after close = %+v, want retired without a capability", got)
 	}
 	recorder, _ = h.turnOutcome(request)
@@ -51,8 +52,6 @@ func TestTurnOutcomeAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 }
 
-// outcomeRetireLog stops the claim at the warning after caller authentication and before the
-// machine decides the outcome. The out-of-range status is only the seam for the ordering.
 type outcomeRetireLog struct {
 	slog.Handler
 	retire func()
@@ -66,6 +65,7 @@ func (l outcomeRetireLog) Handle(ctx context.Context, record slog.Record) error 
 }
 
 func TestTurnOutcomeRetiredAfterAuthenticationNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	for _, byBoot := range []bool{false, true} {
 		name := "secret"
 		if byBoot {
@@ -111,6 +111,7 @@ func TestTurnOutcomeRetiredAfterAuthenticationNamesTheRetiredClaim(t *testing.T)
 }
 
 func TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")

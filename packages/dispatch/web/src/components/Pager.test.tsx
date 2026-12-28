@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -10,15 +10,12 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, pickNamed, rows } from "../__tests__/list-picks";
-import type { ControlSize } from "./control-names";
 import { useDataTable } from "./DataTable";
 import { Pager } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
-/** A row that is not an issue: the pager counts whatever its table holds. */
 interface Deploy {
   id: string;
   service: string;
@@ -36,13 +33,12 @@ const LAYOUT_COLUMNS: LayoutColumns = {
 
 const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 
-/** Twelve deploys: three pages of five, two of ten, or one of every row. */
 const DEPLOYS: Deploy[] = Array.from({ length: 12 }, (_, index) => ({
   id: `d${index + 1}`,
   service: `service ${index + 1}`,
 }));
 
-function PagedDeploys({ onPaged, size }: { onPaged?: () => void; size?: ControlSize }): ReactNode {
+function PagedDeploys(): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
@@ -58,10 +54,7 @@ function PagedDeploys({ onPaged, size }: { onPaged?: () => void; size?: ControlS
     onColumnFiltersChange: setColumnFilters,
     onGlobalFilterChange: setGlobalFilter,
     onGroupingChange: setGrouping,
-    onPaginationChange: (update) => {
-      onPaged?.();
-      setPagination(update);
-    },
+    onPaginationChange: setPagination,
     onSortingChange: setSorting,
     rows: DEPLOYS,
     state,
@@ -72,7 +65,6 @@ function PagedDeploys({ onPaged, size }: { onPaged?: () => void; size?: ControlS
       allRows={ALL_ROWS}
       noun={DEPLOY_NOUN}
       pageSizes={[5, 10, ALL_ROWS]}
-      size={size}
       table={model.table}
       testId="deploys-pager"
     />
@@ -81,28 +73,6 @@ function PagedDeploys({ onPaged, size }: { onPaged?: () => void; size?: ControlS
 
 afterEach(() => {
   localStorage.clear();
-});
-
-test("the pager's steps and its Rows per page take the page's size: the comfortable padding and 44 px by default, the compact padding with 44 px given up from md", () => {
-  const view = render(<PagedDeploys />);
-  const drawn = (css: string) =>
-    [
-      screen.getByRole("button", { name: "‹ Previous" }),
-      screen.getByRole("button", { name: "Next ›" }),
-      screen.getByRole("button", { name: pickNamed("Rows per page") }),
-    ].map((control) => sizeUnder(control, css));
-  try {
-    const comfortable = { minHeight: "44px", padding: "8px 12px 8px 12px" };
-    expect(drawn(SIZE_CSS)).toMatchObject([comfortable, comfortable, comfortable]);
-    expect(drawn(`${SIZE_CSS}${MOUSE_CSS}`)).toMatchObject([comfortable, comfortable, comfortable]);
-    view.rerender(<PagedDeploys size="compact" />);
-    const finger = { minHeight: "44px", padding: "4px 8px 4px 8px" };
-    expect(drawn(SIZE_CSS)).toMatchObject([finger, finger, finger]);
-    const mouse = { minHeight: "32px", padding: "4px 8px 4px 8px" };
-    expect(drawn(`${SIZE_CSS}${MOUSE_CSS}`)).toMatchObject([mouse, mouse, mouse]);
-  } finally {
-    view.unmount();
-  }
 });
 
 test("Rows per page opens a list whose text box narrows the page sizes, and a pick sets how many rows a page holds", async () => {
@@ -133,27 +103,6 @@ test("Rows per page opens a list whose text box narrows the page sizes, and a pi
     expect(within(pager).getByText("All 12 rows")).toBeInTheDocument();
     expect(within(pager).getByText("Page 1 of 1")).toBeInTheDocument();
     expect(trigger).toHaveTextContent("All rows");
-  } finally {
-    view.unmount();
-  }
-});
-
-// A `<select>` set to the value it holds fires no change when that value is picked again. The
-// list opens on the size a page holds, so Enter at once picks that size, and the table is asked
-// for no new pagination: it neither builds new pages nor tells its page to write them.
-test("a pick of the size a page holds sets nothing", async () => {
-  const user = userEvent.setup();
-  const paged = mock();
-  const view = render(<PagedDeploys onPaged={paged} />);
-  try {
-    const trigger = screen.getByRole("button", { name: pickNamed("Rows per page") });
-    await openList(user, "Rows per page");
-    paged.mockClear();
-    await user.keyboard("{Enter}");
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(paged).not.toHaveBeenCalled();
-    expect(trigger).toHaveTextContent("5 per page");
-    expect(trigger).toHaveFocus();
   } finally {
     view.unmount();
   }

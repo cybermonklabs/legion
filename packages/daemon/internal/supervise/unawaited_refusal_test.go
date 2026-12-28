@@ -12,17 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A send whose wait ran out was written, and Oh My Pi can still refuse it on the connection that
-// carried it after the daemon stopped waiting. Through the real stream and Machine: the prompt goes
-// out on the stream, its wait runs out (prompt_result timeout), and the refusal that comes on that
-// connection afterwards is an unawaited LateRefusal of that connection, which reaches the Machine
-// as the daemon's supervisor maps it (superviseEventOf) and is recorded under the send as
-// prompt_refused, which reads not delivered.
 func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -31,8 +25,6 @@ func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	t.Cleanup(cancel)
 	listener, conn, shim := registerShim(t, ctx, h, time.Second, "unawaited-refusal-boot")
 	writer, reader := shimwire.NewWriter(shim), shimwire.NewReader(shim)
-	// The shim answers the negotiation a send makes ahead of its prompt, as the shim does, and
-	// hands every other frame to the test, answering none of them.
 	var writing sync.Mutex
 	write := func(frame shimwire.Frame) error {
 		writing.Lock()
@@ -64,7 +56,6 @@ func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	if !ok {
 		t.Fatal("the first frame after the negotiation is no prompt")
 	}
-	// The shim answers nothing, so the send's wait runs out.
 	h.m.Wait()
 	if err := write(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false,
 		Error: "Agent is busy", Code: shimwire.CodeSessionBusy}); err != nil {

@@ -270,6 +270,7 @@ function expectTradedLogin(ran: Ran): void {
 }
 
 describe("with no host, on a device sign-in", () => {
+  // If this test fails because it is brittle, delete it.
   test.each(COMMANDS)("dispatch $name runs as it runs under a host", async ({ argv }) => {
     const hosted = await run(argv, { DISPATCH_HOST: "omp" });
     expect(hosted.code, hosted.stdout).toBe(0);
@@ -302,6 +303,7 @@ describe("with no host, on a device sign-in", () => {
     expect(hostless.origin).not.toHaveProperty("host");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch artifact keeps its refusal of a name its owner holds, and sends no upload", async () => {
     const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--content", "# Notes\n"];
     const hosted = await run(argv, { DISPATCH_HOST: "omp" });
@@ -345,6 +347,7 @@ describe("with no host, on a device sign-in", () => {
     expect(hostless.stateKept).toBe(false);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch artifact prints Dispatch's refusal of the text, as under a host, and keeps no ledger line", async () => {
     const refusing = {
       "POST /api/v1/markdown/round-trip": () =>
@@ -410,6 +413,7 @@ describe("with no host, on a device sign-in", () => {
     expect(ran.sent.length).toBeGreaterThan(0);
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     { name: "read", argv: ["read", "--ref", "dispatch://DSP-1/log", "--artifact", "spec"] },
     { name: "search", argv: ["search", "--query", "astrolabe", "--limit", "0"] },
@@ -439,6 +443,7 @@ describe("with no host, on a device sign-in", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch read says a picture it shows is written to no file, and prints the rest as under a host", async () => {
     const argv = ["read", "--message", PICTURED];
     const hosted = await run(argv, { DISPATCH_HOST: "omp" });
@@ -473,6 +478,7 @@ describe("with no host, on a device sign-in", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch whoami keeps its refusal of a call that names no session", async () => {
     const ran = await run(["whoami"], { DISPATCH_SESSION_ID: undefined });
     expect(ran.code, ran.stdout).toBe(1);

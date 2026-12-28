@@ -150,10 +150,6 @@ export const importRumSDK = () => import(/* @vite-ignore */ url);`,
   },
 };
 
-const deliveryPage = fileURLToPath(
-  new URL("./src/features/delivery/DeliveryPage.tsx", import.meta.url)
-);
-
 export default defineConfig({
   root: "web",
   plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
@@ -177,15 +173,7 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: "hidden",
-    rollupOptions: {
-      output: {
-        ...sourceMapOutput,
-        // Leave the modules shared with the lazy PR list out of the route's entry chunk.
-        // Otherwise their extra exports keep Rollup from using DeliveryPage as its facade.
-        onlyExplicitManualChunks: true,
-        manualChunks: (id) => (id === deliveryPage ? "DeliveryPage" : undefined),
-      },
-    },
+    rollupOptions: { output: sourceMapOutput },
     chunkSizeWarningLimit: 600,
     emptyOutDir: true,
   },

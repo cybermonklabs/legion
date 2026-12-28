@@ -25,8 +25,20 @@
     "place": {
       "type": "integer"
     },
+    "pull_request": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "read_head": {
       "type": "string"
+    },
+    "repo": {
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "report": {
       "type": [
@@ -71,6 +83,8 @@
     "task",
     "attester",
     "place",
+    "repo",
+    "pull_request",
     "step",
     "entry",
     "attempt",

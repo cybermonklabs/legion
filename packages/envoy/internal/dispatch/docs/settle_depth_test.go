@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-// A crafted client can write a tree outside the schema through the room's CRDT without passing
-// through pmdoc.Update: one deeper than the depth bound, or a mark nested past what ygo's text
-// writers take, which a server whose bound did not count the map ygo stores a mark as could also
-// have stored. Settlement skips that tree as it does every tree outside the schema: it writes no
-// version, does not fail the live room, and never hands ygo the value to write again. Its
-// pending-settlement row and unsettled state stay, because a later repair or restart must still
-// settle the document rather than forget it.
 func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -93,11 +86,6 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 	}
 }
 
-// The sweep of unrecorded marks reads the live document and then walks it again inside its
-// transaction on the room, and a peer's update can land between the two. A walk that then meets a
-// tree past the depth bound refuses it as the document outside the schema (ErrDocSchema), as every
-// read of that tree does, rather than as an internal error. Every other write that marks or unmarks
-// runs on its transaction's fork of the room (applyLive), which no peer's update reaches.
 func TestMarkWalksTellATreeDeepenedSinceTheirReadAsOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// assigneeAcceptanceBody is the one request both acceptance clients send for acme/widgets#12 at
-// head, ended at end.
 func assigneeAcceptanceBody(head string, end time.Time) map[string]any {
 	return map[string]any{
 		"task": contracts.AssigneeAcceptanceTask, "step": contracts.AssigneeAcceptancePlace,

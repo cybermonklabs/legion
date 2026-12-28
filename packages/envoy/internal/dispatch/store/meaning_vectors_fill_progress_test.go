@@ -13,23 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill holds
-// meaning_vectors_fill.progress_at to the database's time of the fill's last change, whichever
-// path writes the row: each statement that moves the cursor (kind, id), finishes the fill (done),
-// or pauses or resumes it (paused) sets it to a time inside that statement, a batch of
-// meaning_vectors_fill_batch through FillMeaningVectorsBatch and an operator's UPDATE alike, and
-// an insert of the row takes the time of the insert. A statement that changes none of those four
-// columns leaves it as it was: backup_ref or requires_backup alone, a pause of a paused fill, a
-// batch of a paused or finished fill, and an UPDATE that writes each of the four with the value it
-// holds.
-//
-// Negative controls: on a schema without the column the first read of progress_at fails; a trigger
-// that sets the time on every update, or on every update that names one of the four columns, fails
-// the rows that change none of them; a trigger that leaves one of the four out fails the row that
-// changes it alone (the batch that moves kind alone, the batch that moves id alone, the batch that
-// sets done alone, the pause and the resume); a trigger that sets now() fails the pause inside one
-// transaction; a column default of now() fails the insert inside one transaction; a batch function
-// whose early return reads paused alone fails the batch of the done fill.
 func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -78,7 +61,6 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 		return result
 	}
 
-	// LABL-1's embedding, with no copy, so that the fill's batch over issues has one to write.
 	exec(`alter table embeddings disable trigger meaning_vectors_insert`)
 	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
 		values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
@@ -89,10 +71,6 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 	})
 	stays("the backup recorded alone", func() { exec(`update meaning_vectors_fill set backup_ref = 'test backup'`) })
 	stays("a pause of the paused fill", func() { exec(`update meaning_vectors_fill set paused = true`) })
-	// The server's fill pass calls the batch every 60 to 66 seconds while the fill is paused, and
-	// meaning_vectors_fill_batch returns early for a paused fill: it locks the row and writes nothing.
-	// LABL-1's copy is still owed, so each call below is that early return and not a batch that found
-	// nothing to copy; the batches after the resume, the control, copy it and move progress_at.
 	stays("batches of the paused fill, through the store and by the function itself", func() {
 		for range 3 {
 			if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillPaused) {
@@ -110,9 +88,6 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 		}
 	})
 	moves("the resume", func() { exec(`update meaning_vectors_fill set paused = false`) })
-	// Inside one transaction, each change takes the time of its own statement, not the transaction's
-	// start, which now() would give: a pause and a resume each read a time after a clock read taken
-	// in the same transaction just before it.
 	moves("a pause and then a resume in one transaction", func() {
 		tx, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -147,9 +122,6 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 		}
 	})
 
-	// The empty kind reads as ask_part, the first kind, and each kind but issue holds no embedding,
-	// so each batch moves the cursor to the next kind until the batch over issues copies LABL-1, and
-	// the batch past message_block, the last kind, finishes the fill.
 	for _, want := range []struct {
 		kind, id string
 		written  int64
@@ -174,10 +146,6 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 				kind, id, done, result.Written, result.Done, want.kind, want.id, want.done, want.written)
 		}
 	}
-	// meaning_vectors_fill_batch returns early for a done fill as it does for a paused one. With the
-	// cursor set back before LABL-1 and LABL-1's copy gone, the done fill still has work in front of
-	// it, so a batch that wrote nothing is that early return; the control clears done, and the same
-	// batch copies LABL-1 and moves progress_at.
 	moves("the cursor set back before LABL-1, with the fill done", func() { exec(`update meaning_vectors_fill set kind = 'issue', id = ''`) })
 	exec(`delete from meaning_vectors where kind = 'issue' and id = 'LABL-1'`)
 	stays("a batch of the done fill", func() {
@@ -196,8 +164,6 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 	stays("an update that writes kind, id, done and paused with the values they hold", func() {
 		exec(`update meaning_vectors_fill set kind = kind, id = id, done = done, paused = paused`)
 	})
-	// The row deleted and inserted again in one transaction takes the time of its insert, not the
-	// transaction's start, which a default of now() would give.
 	moves("the row deleted and inserted again in one transaction", func() {
 		tx, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -227,16 +193,6 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 
 const meaningVectorsFillProgressVersion = 20261221001222
 
-// TestTheFillProgressMigrationLocksOneTable proves that 20261221001222 locks one existing table
-// above ACCESS SHARE, meaning_vectors_fill, and waits for no reader of embeddings or
-// meaning_vectors, the tables the fill's batch reads and writes, by reading pg_locks while a reader
-// holds the two (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes on
-// meaning_vectors_fill to the migration's exact set: ACCESS EXCLUSIVE for the column's catalog
-// write, ROW EXCLUSIVE for the update of the row, and SHARE ROW EXCLUSIVE for the trigger.
-//
-// Negative control: an `alter table embeddings add column zz int;` added to the migration asks
-// ACCESS EXCLUSIVE on embeddings, which the reader holds, and the test fails naming embeddings and
-// AccessExclusiveLock as soon as that request waits.
 func TestTheFillProgressMigrationLocksOneTable(t *testing.T) {
 	t.Parallel()
 	requireMigrationsTakeNoAccessExclusiveLock(t, meaningVectorsFillProgressVersion, []migrationLockSpec{{
@@ -246,23 +202,6 @@ func TestTheFillProgressMigrationLocksOneTable(t *testing.T) {
 	}}, []string{"embeddings", "meaning_vectors"})
 }
 
-// TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor holds the
-// migration's update of the row that stood before the column to its reason. The column's default,
-// now(), is the migration transaction's start, and a change of the fill can commit after that start
-// while the migration waits for the table's lock. On a database migrated to the version before it,
-// a holder runs a fill batch and keeps its transaction open; the migration, in a transaction begun
-// after that, waits for the table's lock; the holder reads the database's clock and commits.
-// progress_at must then be no earlier than that reading, and no later
-// than the clock read after the migration commits.
-//
-// The migration runs under its own 500 ms lock_timeout. Where the holder does not commit inside it
-// (a loaded server), the migration's statement fails with 55P03 and rolls back, and the test tries
-// again with a new holder and a new migration transaction, as a runner's retry would; it fails after
-// five such attempts.
-//
-// Negative controls: with the migration's `update … set progress_at = clock_timestamp()` removed,
-// the row keeps now(), the migration's start, and the test fails at the lower bound; with it setting
-// '2000-01-01 00:00:00+00', the same.
 func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -275,7 +214,6 @@ func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *
 		set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`); err != nil {
 		t.Fatalf("start the fill: %v", err)
 	}
-	// Dedicated connections let cleanup close an open transaction even when an assertion fails.
 	connect := func(what string) *pgx.Conn {
 		t.Helper()
 		conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)

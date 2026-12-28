@@ -34,12 +34,6 @@ func gitConfigCalls(t *testing.T, log string) []gitConfigCall {
 	return calls
 }
 
-// Every git a cache-backed provision starts, itself or through jj, reads the runner's pins last,
-// after every other GIT_CONFIG_* pair it was handed (R4: workspace-init "keeps them for each git
-// and jj that it adds"): no hook runs and no git starts its automatic maintenance. fakeGit records
-// each invocation's pairs; jj starts the git the runner resolved, which is fakeGit, so the gits jj
-// starts are recorded too. A pin dropped from pinnedGitConfig, or a git started past the runner,
-// fails here.
 func TestWorkspaceInitPinsEveryGitItStarts(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -56,8 +50,6 @@ func TestWorkspaceInitPinsEveryGitItStarts(t *testing.T) {
 		t.Fatalf("exit %d:\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 	calls := gitConfigCalls(t, log)
-	// The clone's git init, its history check, the GitHub delta's ls-remote and fetch, and the
-	// clone's configuration each start a git of their own.
 	const fewest = 5
 	if len(calls) < fewest {
 		t.Fatalf("provision started %d gits, want at least %d (the clone's init, its history check, the GitHub delta, its configuration):\n%+v", len(calls), fewest, calls)
@@ -66,8 +58,6 @@ func TestWorkspaceInitPinsEveryGitItStarts(t *testing.T) {
 		t.Fatalf("no git jj started reached the volume's git, so jj's gits went unchecked:\n%+v", calls)
 	}
 	pins := []string{"core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false"}
-	// The GitHub delta's ls-remote and fetch carry the one-shot credential helper's pairs, which
-	// the pins must follow.
 	if !slices.ContainsFunc(calls, func(call gitConfigCall) bool { return len(call.pairs) > len(pins) }) {
 		t.Fatalf("no git carried a GIT_CONFIG_* pair of its own for the pins to follow:\n%+v", calls)
 	}

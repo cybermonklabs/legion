@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// Each class of a failed read, over a path made of a made-up credential: the words name the class
-// and none of the path, and Err unwraps to the read's error.
 func TestClassNamesNoPath(t *testing.T) {
 	const pasted = "madeUpFileCredential0123456789"
 	dir := t.TempDir()

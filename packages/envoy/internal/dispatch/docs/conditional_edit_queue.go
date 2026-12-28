@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -46,17 +48,6 @@ func (g *conditionalEditGate) full() bool {
 	return g.queued >= maxQueuedConditionalEdits
 }
 
-// AcquireConditionalEdit queues one conditional edit before its request acquires a database
-// connection for its own transaction, keeping stale retries from exhausting pgx. The edits of one
-// document are admitted one at a time in this process, each waiting in memory for the one before
-// it, and take turns in the order they were admitted; at most maxQueuedConditionalEdits are
-// admitted across every process at once, and one past that is refused with ErrPreconditionBusy.
-// The admission is a short transaction of its own on the shared pool, so the caller must hold
-// none of its connections (its request's transaction begins once this returns): under the
-// document's queue lock it sums the counts of the other member processes (roomSyncMembers) and
-// writes this process's own. A retry storm on one document therefore holds at most one shared
-// connection per process while it waits for that lock. The returned release gives the turn to
-// the next edit and writes this process's count again.
 func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error) {
 	gate := s.joinConditionalGate(artifactID)
 	if err := s.admitConditionalEdit(ctx, artifactID, gate); err != nil {
@@ -116,8 +107,8 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 		return fmt.Errorf("begin the conditional edit queue's admission: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
-		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
+	if err := lockConditionalEditQueue(ctx, tx, artifactID); err != nil {
+		return err
 	}
 	gate.write.Lock()
 	defer gate.write.Unlock()
@@ -147,6 +138,13 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	gate.mu.Lock()
 	gate.queued++
 	gate.mu.Unlock()
+	return nil
+}
+
+func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	if err := store.ExecLockWait(ctx, tx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
+	}
 	return nil
 }
 

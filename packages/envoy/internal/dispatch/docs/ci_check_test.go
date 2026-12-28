@@ -74,12 +74,6 @@ func liveCIChecks(t *testing.T, service *Service, artifactID string) map[string]
 	return checks
 }
 
-// A browser's write is never refused, so settlement holds the check blocks it leaves to the four
-// rules: each block carrying a ci_check that breaks one - a block holding a recorded result, a run,
-// a when of after_merge, no negative control - loses its ci_check in the live document and in the
-// version settlement writes, and one block.invalid names the block, the rule and block_type check
-// at that version. A block keeping every rule keeps its ci_check. A later settlement of the same
-// document repairs nothing again and adds no event.
 // If this test fails because it is brittle, delete it.
 func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T) {
 	t.Parallel()
@@ -150,10 +144,6 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 	}
 }
 
-// A repair lands only on a block of the type it was made on: a check block's repair takes no
-// effect on a block retyped since settlement read the tree, though it still holds the judged
-// attributes, nor on a check block a peer changed since, which the settlement that change
-// schedules judges again.
 func TestACICheckRepairLandsOnlyOnTheCheckItJudged(t *testing.T) {
 	t.Parallel()
 	broken := ciCheckOf("c1", `run="go test ./..." `+ciCheckKept)
@@ -191,12 +181,6 @@ func TestACICheckRepairLandsOnlyOnTheCheckItJudged(t *testing.T) {
 	}
 }
 
-// A check's marks, subject and program, are read by no rule, so a write that changes only them
-// does not introduce the block (introducedCIChecks): a check carrying a ci_check that breaks a
-// rule, left by another writer, is not refused for an edit of its marks, as it is not for an edit
-// elsewhere in the document. A change of an attribute a rule reads, its run here, introduces the
-// block, and the write is refused naming it (refuseCICheckText). No result is read: the run rule
-// decides first.
 func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T) {
 	t.Parallel()
 	prior, err := pmdoc.Parse(ciCheckOf("c1", `run="go test ./..." `+ciCheckKept))
@@ -226,8 +210,6 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 	}
 }
 
-// Applicability is independent of the way a check is proved, on both the native write
-// and browser settlement paths. CI's four rules still apply only to CI derivation.
 // If this test fails because it is brittle, delete it.
 func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 	t.Parallel()
@@ -317,12 +299,6 @@ func ciOKRefusal(ciCheck string) string {
 	return `check c1 (ci_check "` + strings.TrimSpace(ciCheck) + `"): ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing`
 }
 
-// A write that introduces a check whose ci_check names ci-ok is refused naming the block and the
-// rule: ci-ok is the verdict over every job of a run (.github/workflows/ci.yaml), so it proves no
-// one check. Each name ci-ok's job posts its verdict under is ci-ok's, padded with blanks or not:
-// `ci-ok` and `ci-ok (<why>)`. A job whose name only begins with the same letters, or names
-// another job, is taken. A ci-ok check the document held before the write, unchanged, is not
-// introduced, so an edit elsewhere in such a document is taken.
 // If this test fails because it is brittle, delete it.
 func TestAWriteThatIntroducesACICheckNamingCIOKIsRefused(t *testing.T) {
 	t.Parallel()
@@ -383,14 +359,6 @@ func TestAWriteThatIntroducesACICheckNamingCIOKIsRefused(t *testing.T) {
 	}
 }
 
-// A browser's write is never refused, so settlement repairs what it leaves: a check whose ci_check
-// names ci-ok where the document's newest version written before contracts.CIOKEvidenceEnd did not
-// hold that ci_check on the block loses it, in the live document, and one block.invalid names the
-// block, the rule and block_type check. That holds where a later version holds it, as a document
-// edit's snapshot of the live room stores a browser's check before settlement reads it. A check the
-// version from before the end held with ci-ok keeps it, and no event is added: a document written
-// before ci-ok stopped proving checks keeps its check CI's, and the results read decides what its
-// runs prove. Each version holding ci-ok is stored as a writer that runs no such repair stores it.
 func TestSettlementRefusesACICheckNamingCIOKTheDocumentDidNotHoldBeforeTheEnd(t *testing.T) {
 	t.Parallel()
 	const ciOK = `negative_control="Break the build and watch the run fail." ci_check="ci-ok"`

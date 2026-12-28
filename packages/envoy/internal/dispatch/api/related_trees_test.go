@@ -12,16 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The two answers the case reads back. Each holds markdown the tree says something about, so a
-// tree answered for one of them cannot be the other's and cannot be the plain text either.
 const (
 	relatedTreesOwnAnswer   = "We drop the **rendered page** cache first, and keep the index cache."
 	relatedTreesOtherAnswer = "Empty the *page store* first; the index store costs more to rebuild."
 )
 
-// relatedTreesRequest is the POST form of the related route, which runs both legs of the check:
-// as the dashboard's related panel reads it when trees is true (`Dispatch-Trees: 1`), and as
-// `dispatch related` reads it, with no header at all, when it is false.
 func relatedTreesRequest(t *testing.T, handler http.Handler, project string, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"title": crossProjectQuestion})
@@ -58,12 +53,6 @@ func requireRelatedAsk(t *testing.T, items []displaymodel.WriteSuggestion, id st
 	t.Errorf("related check did not offer ask %s among %v", id, relatedItemIDs(items))
 }
 
-// relatedTreesFixture seeds the two projects the case checks across: one answered question of the
-// asking project, which the one-project leg finds, and one of another project, which the
-// cross-project leg finds. Each is the nearest thing its project holds to the question, and
-// neither shares a word with it, so the check can reach them by meaning alone.
-//
-// It answers the handler, the ask of the asking project and the ask of the other one.
 func relatedTreesFixture(t *testing.T, asking, other string) (http.Handler, string, string) {
 	t.Helper()
 	embedder := newCrossProjectEmbedder()

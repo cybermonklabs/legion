@@ -23,7 +23,6 @@ console.log("\n=== Headless entry without DOM ===");
 await test("imports the headless entry and creates typed blocks without a DOM", async () => {
   assert(!("document" in globalThis), "this regression must run without a DOM global");
 
-  // Dynamic import keeps the package-entry failure inside this regression's assertion flow.
   const { createHeadlessProof } = await import("../lib-headless.js");
   const proof = await createHeadlessProof({ blockSchema });
   const block = proof.parseMarkdown(':::callout{kind="warning"}\nBody\n:::\n').child(0);

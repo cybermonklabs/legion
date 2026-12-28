@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon's private server reads no tmux configuration of the operator's. tmux holds the client
-// that starts a server until the server's configuration has run, so a ~/.tmux.conf that runs a
-// command (a plugin manager; here a stand-in that marks that it ran) put that command's time inside
-// the first launch's new-session, and its options and commands on the daemon's server.
 func TestRealTmuxThePrivateServerReadsNoTmuxConfigOfTheOperators(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

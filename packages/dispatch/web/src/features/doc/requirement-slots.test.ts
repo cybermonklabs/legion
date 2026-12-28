@@ -13,15 +13,10 @@ import { installTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { compiledBlockSchema } from "./schema";
 import { renderTypedBlock } from "./typed-block-drawing";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** Every typed block of the manifest the page is built with (`pmdoc/schema/blocks.json`), each
- *  holding paragraphs, beside the plain paragraph, which stamps its own `data-block-id` as the
- *  Proof schema's does and which no typed block's node view draws. */
 const schema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -50,15 +45,12 @@ const schema = new Schema({
   },
 });
 
-/** The manifest's entry for the type `name`. */
 function blockType(name: string): BlockTypeSchema {
   const type = compiledBlockSchema.types.find((candidate) => candidate.name === name);
   if (type === undefined) throw new Error(`the manifest has no ${name} block`);
   return type;
 }
 
-/** A block of the type `name` under the id `blockId`: a paragraph of `words`, or a typed block
- *  holding one. */
 function block(name: string, blockId: string, words: string): ProseMirrorNode {
   const paragraph = schema.node("paragraph", name === "paragraph" ? { blockId } : null, [
     schema.text(words),
@@ -66,15 +58,10 @@ function block(name: string, blockId: string, words: string): ProseMirrorNode {
   return name === "paragraph" ? paragraph : schema.node(name, { blockId }, [paragraph]);
 }
 
-/** Installs the typed blocks on a stand-in for the editor's view - the one seam
- *  `installTypedBlocks` needs - with the requirement blocks' slots or without them, and answers
- *  the node views it registered and each list of hosts the slots published. */
 function install(withSlots: boolean) {
   const dom = document.createElement("div");
   const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
   const published: (readonly RequirementBlockHost[])[] = [];
-  // A stand-in for the editor's view: `installTypedBlocks` reads its DOM, its props and its
-  // schema, and writes its props back. Nothing of ProseMirror's own behaviour is under test here.
   const view = {
     dom,
     props,
@@ -92,7 +79,6 @@ function install(withSlots: boolean) {
   );
   const nodeViews = props.nodeViews ?? {};
   return {
-    /** The node view of `node`'s type, which must have one. */
     construct(node: ProseMirrorNode): NodeView {
       const construct = nodeViews[node.type.name];
       if (construct === undefined) throw new Error(`no ${node.type.name} node view was installed`);
@@ -103,8 +89,6 @@ function install(withSlots: boolean) {
   };
 }
 
-/** What `node` draws: its node view's DOM where one is installed, and else its schema's own
- *  spec, as ProseMirror's default view draws it. */
 function drawn(
   nodeViews: Record<string, (node: ProseMirrorNode) => NodeView>,
   node: ProseMirrorNode
@@ -116,8 +100,6 @@ function drawn(
   return DOMSerializer.renderSpec(document, toDOM(node)).dom as HTMLElement;
 }
 
-/** The requirement as `typedBlockView` draws it: `renderTypedBlock`'s drawing, stamped with its
- *  block's id. */
 function typedBlockDrawing(node: ProseMirrorNode): HTMLElement {
   const dom = DOMSerializer.renderSpec(document, renderTypedBlock(node, blockType(node.type.name)))
     .dom as HTMLElement;
@@ -125,17 +107,12 @@ function typedBlockDrawing(node: ProseMirrorNode): HTMLElement {
   return dom;
 }
 
-/** The turn after the one a view mounted or went in: a view's slots go into the document only
- *  once ProseMirror has put its DOM there, after the view is made, so the hosts are told then. */
 function nextTurn(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   queueMicrotask(resolve);
   return promise;
 }
 
-// The inventory of the node views a document's blocks take. Only a requirement takes the
-// slots, and only where its editor asks for them; every other editor draws a requirement as it
-// draws it today.
 test("only a requirement draws slots, and only with the slots asked for; without them it draws as the typed block's own view does", () => {
   const names = [...compiledBlockSchema.types.map((type) => type.name), "paragraph"];
   expect(names).toContain("requirement");
@@ -168,7 +145,6 @@ test("a requirement draws its words in the content hole, its marks slot last in 
   const node = block("requirement", "r1", "Every requirement is drawn once.");
   const view = construct(node);
   const dom = view.dom as HTMLElement;
-  // ProseMirror draws the block's words into the view's content hole.
   const words = document.createElement("p");
   words.textContent = "Every requirement is drawn once.";
   view.contentDOM?.append(words);
@@ -188,7 +164,6 @@ test("a requirement draws its words in the content hole, its marks slot last in 
     expect(slot.getAttribute("contenteditable")).toBe("false");
     expect(slot.textContent).toBe("");
   }
-  // Without its two slots the block is the typed block's own drawing, its id and all.
   const drawing = dom.cloneNode(true) as HTMLElement;
   for (const slot of drawing.querySelectorAll("[data-requirement-slot]")) slot.remove();
   drawing.querySelector("[data-proof-block-content]")?.replaceChildren();
@@ -287,11 +262,9 @@ test("an update with the same markup keeps the view and publishes nothing, and a
   await nextTurn();
   expect(published).toHaveLength(1);
 
-  // The block's own words changing keep the slots, and the portals in them, mounted.
   expect(view.update?.(block("requirement", "r1", "Other words."), [], null as never)).toBe(true);
   await nextTurn();
   expect(published).toHaveLength(1);
-  // A changed id is another block, which ProseMirror draws again.
   expect(view.update?.(block("requirement", "r2", "Words."), [], null as never)).toBe(false);
   await nextTurn();
   expect(published).toHaveLength(1);
@@ -299,8 +272,6 @@ test("an update with the same markup keeps the view and publishes nothing, and a
 
 test("two requirements publish their hosts in document order, and the destroy of one withdraws its host and keeps the other", async () => {
   const { construct, published } = install(true);
-  // A live edit can put a requirement before one already drawn: the view of `r2` mounts first,
-  // and `r1`'s mounts before it in the document.
   const second = construct(block("requirement", "r2", "The second."));
   const first = construct(block("requirement", "r1", "The first."));
   const root = document.createElement("div");
