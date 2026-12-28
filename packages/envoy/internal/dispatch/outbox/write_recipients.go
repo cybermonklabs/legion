@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
-	rows, err := deps.Store.Pool.Query(ctx, `
+func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEvent, error) {
+	rows, err := db.Query(ctx, `
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
@@ -27,56 +30,52 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if err != nil {
 		return nil, err
 	}
-	var items []*batchEvent
-	for rows.Next() {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*batchEvent, error) {
 		item := &batchEvent{}
 		var actor, payload []byte
-		err = rows.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
+		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant)
-		if err == nil {
-			err = json.Unmarshal(actor, &item.event.Actor)
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant); err != nil {
+			return nil, err
 		}
-		if err == nil {
-			err = json.Unmarshal(payload, &item.event.Payload)
+		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
+			return nil, err
 		}
-		if err != nil {
-			break
+		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
+			return nil, err
 		}
 		item.event, item.asksUnfollow = asPublished(item.event)
-		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
-			item.owner = "owned"
-			item.item, err = envelope(item.event, item.slug, nil)
-			if err != nil {
-				break
-			}
-		}
-		items = append(items, item)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
+		return item, nil
+	})
+}
+
+func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
+	items, err := readEvents(ctx, deps.Store.Pool, ids)
 	if err != nil {
 		return nil, err
 	}
 	if len(items) != len(ids) {
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
+	for _, item := range items {
+		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
+			item.owner = "owned"
+			if item.item, err = envelope(item.event, item.slug, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
 	want := newWanted()
 	for _, item := range items {
 		if item.owner != "" {
-			_, _ = selectEventDestinations(item, want)
+			_, _ = eventDestinations(item, want)
 		}
 	}
 	found, err := loadLookups(ctx, deps.Store.Pool, want)
 	if err != nil {
 		return nil, err
 	}
-	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
-	if resolved == nil {
-		resolved = map[string]roleResolution{}
-	}
+	resolved := map[string]roleResolution{}
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	var failures []error
 	for _, item := range items {
@@ -85,7 +84,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			result = append(result, answer)
 			continue
 		}
-		selected, selectErr := selectEventDestinations(item, found)
+		selected, selectErr := eventDestinations(item, found)
 		if selectErr != nil {
 			failures = append(failures, selectErr)
 		}
