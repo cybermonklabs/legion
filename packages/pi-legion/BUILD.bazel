@@ -307,12 +307,16 @@ _ROW_PROGRAMS_ENV = dict(
     ) for key, label in _ROW_PROGRAMS.items()],
 )
 
-bun_test(
-    name = "bun_test_plugin",
+[bun_test(
+    name = "bun_test_plugin" + again,
     size = "medium",
     srcs = _PLUGIN_TESTS,
     before = "bun packages/pi-legion/test/prewarm-omp.ts",
-    bun_args = ["--update-timings"],
+    bun_args = [
+        "--update-timings",
+        "-t",
+        "'^a role that answered an update round in a phase that is not current runs'",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
         "scripts/skill-scenarios/production-dispatch.ts",
@@ -330,7 +334,7 @@ bun_test(
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
-)
+) for again in ["", "_r2", "_r3"]]
 
 _RIG_CAP = go_case_cap(
     "bun_test",

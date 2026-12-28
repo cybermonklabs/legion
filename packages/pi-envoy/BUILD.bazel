@@ -208,12 +208,13 @@ bun_test(
 )
 
 [bun_test(
-    name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = "small",
+    name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp" + again,
+    size = "medium",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
     data = _TEST_DATA + [":omp_test_cache"],
     env = {
+        "HELD_EXIT": "1",
         "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
         "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
     },
@@ -225,7 +226,7 @@ bun_test(
         "x86_64",
     ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
-) for src in _OMP for part, rows in ([
+) for again in ["", "_r2", "_r3"] for src in _OMP for part, rows in ([
     (
         "_" + name,
         [
