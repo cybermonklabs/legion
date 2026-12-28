@@ -329,7 +329,7 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 		if !keepWording && githubrate.NamesSecondaryLimit(body) {
 			return graphQLLimitEvidence{kind: githubrate.SecondaryLimit}
 		}
-		envelope.Message, envelope.Errors = cutOffGraphQLEnvelope(body)
+		envelope.Message, envelope.Errors = "", nil
 		if envelope.Message == "" && len(envelope.Errors) == 0 {
 			return graphQLLimitEvidence{}
 		}
