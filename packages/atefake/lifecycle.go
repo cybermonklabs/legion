@@ -163,7 +163,7 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		}
 		if a.proc == nil {
 			tmpl, _ := s.template(a.record.ActorTemplate)
-			p, err := startProcess(s.cfg.CgroupRoot, activation, tmpl.Command, a.paths)
+			p, err := startProcess(s.cfg.CgroupRoot, activation, tmpl.Command, a.paths, s.cfg.ProcessTimeout)
 			if err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
@@ -186,9 +186,6 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 	})
 }
 
-// validateAssignedWorker matches the fork's re-entry check of a RESUMING
-// actor's assignment:
-// https://github.com/sjawhar/substrate/blob/ef10c1dfc027/cmd/ateapi/internal/controlapi/workflow_resume.go#L383-L433
 func (s *Server) validateAssignedWorker(a *localActor) (*worker, error) {
 	name := a.record.Status.GetWorkerAssignment().GetWorker().GetName()
 	w := s.workers[name]
@@ -438,6 +435,9 @@ func (a *localActor) markCrashed(reason string) {
 }
 
 func processError(ctx context.Context, err error) error {
+	if errors.Is(err, ErrFreezeTimeout) {
+		return err
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return status.FromContextError(err).Err()
 	}

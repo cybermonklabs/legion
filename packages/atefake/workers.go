@@ -169,7 +169,7 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 		return nil, err
 	}
 	if !w.terminating {
-		w.signaled = make(map[*localActor]string)
+		w.signaled = make(map[*process]signaled)
 		for _, a := range s.actors {
 			if !a.assignedTo(w) || a.proc == nil {
 				continue
@@ -177,7 +177,7 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 			if err := a.proc.signalLeader(syscall.SIGTERM); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
-			w.signaled[a] = a.activation
+			w.signaled[a.proc] = signaled{actor: a, activation: a.activation}
 		}
 		markDraining(w)
 		w.terminating = true
@@ -187,8 +187,6 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 	return proto.CloneOf(w.record), nil
 }
 
-// finishTermination models the kubelet killing the pod at the end of its
-// grace period, which happens whether or not the Worker record still exists.
 func (s *Server) finishTermination(w *worker, expired <-chan time.Time) {
 	select {
 	case <-s.closed:
@@ -204,9 +202,12 @@ func (s *Server) finishTermination(w *worker, expired <-chan time.Time) {
 			}
 		}
 	}
-	for a, activation := range w.signaled {
-		if a.proc != nil && a.activation == activation && !a.proc.frozen {
+	for p, run := range w.signaled {
+		a := run.actor
+		if a.proc == p && a.activation == run.activation && !p.frozen {
 			_ = a.stop()
+		} else if owner := s.orphans[p]; owner != nil && p.stop() == nil {
+			_ = s.forgetOrphan(p, owner)
 		}
 	}
 }

@@ -39,11 +39,11 @@ func eventually(holds func() bool) bool {
 	return true
 }
 
-func halted(t *testing.T, pid int) bool {
+func frozen(t *testing.T, pid int) bool {
 	t.Helper()
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if errors.Is(err, os.ErrNotExist) {
-		return true
+		return false
 	}
 	must(t, err)
 	end := bytes.LastIndexByte(stat, ')')
@@ -51,12 +51,14 @@ func halted(t *testing.T, pid int) bool {
 		t.Fatalf("unreadable stat of process %d: %q", pid, stat)
 	}
 	switch stat[end+2] {
-	case 'T', 't', 'Z', 'X':
+	case 'T', 't':
 		return true
+	case 'Z', 'X':
+		return false
 	}
 	membership, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
 	if errors.Is(err, os.ErrNotExist) {
-		return true
+		return false
 	}
 	must(t, err)
 	for line := range strings.SplitSeq(string(membership), "\n") {
@@ -66,6 +68,22 @@ func halted(t *testing.T, pid int) bool {
 		}
 	}
 	return false
+}
+
+func exited(pid int) bool {
+	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func waitCallReturned(t *testing.T, s *Server, ref *ateapi.ObjectRef) {
+	t.Helper()
+	if !eventually(func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !s.actors[refID(ref)].lease.active
+	}) {
+		t.Fatal("the canceled call did not return on the server")
+	}
 }
 
 func controlBudget(s *Server) func() {
@@ -235,20 +253,20 @@ func TestWarmResumeKeepsMemory(t *testing.T) {
 	}
 	_, err = suspend(t.Context(), c, ref, uid)
 	must(t, err)
-	_, frozen := waitCounter(t, counter, 3)
-	_, childFrozen := waitCounter(t, child, 3)
+	_, frozenAt := waitCounter(t, counter, 3)
+	_, childFrozenAt := waitCounter(t, child, 3)
 	for _, p := range []int{pid, childPID} {
-		if !halted(t, p) {
-			t.Fatalf("process %d still runs after suspend", p)
+		if !frozen(t, p) {
+			t.Fatalf("process %d is not frozen after suspend", p)
 		}
 	}
 	_, err = resume(t.Context(), c, ref, uid)
 	must(t, err)
-	after, value := waitCounter(t, counter, frozen+1)
-	if after != pid || value < frozen+1 {
-		t.Fatalf("lost memory: pid/value %d/%d -> %d/%d", pid, frozen, after, value)
+	after, value := waitCounter(t, counter, frozenAt+1)
+	if after != pid || value < frozenAt+1 {
+		t.Fatalf("lost memory: pid/value %d/%d -> %d/%d", pid, frozenAt, after, value)
 	}
-	if after, _ := waitCounter(t, child, childFrozen+1); after != childPID {
+	if after, _ := waitCounter(t, child, childFrozenAt+1); after != childPID {
 		t.Fatalf("descendant process changed across resume: %d -> %d", childPID, after)
 	}
 }
@@ -295,6 +313,7 @@ func TestCanceledTransitionCanBeRetried(t *testing.T) {
 			}
 			cancel()
 			code(t, <-done, codes.Canceled)
+			waitCallReturned(t, s, ref)
 			if got := readActor(t, c, ref).GetStatus().GetState(); got != held {
 				t.Fatalf("canceled %s left %s, want %s", method, got, held)
 			}
@@ -336,6 +355,7 @@ func TestRetriedResumeChecksItsAssignment(t *testing.T) {
 			}
 			cancel()
 			code(t, <-done, codes.Canceled)
+			waitCallReturned(t, s, ref)
 			if st := readActor(t, c, ref).GetStatus(); st.GetState() != resuming || st.GetWorkerAssignment().GetWorker().GetName() != "a" {
 				t.Fatalf("canceled resume left no assignment to a: %s", st)
 			}
@@ -397,6 +417,48 @@ func TestLostSuspendReplyLeavesCommittedSnapshot(t *testing.T) {
 	}
 }
 
+func TestSlowFreezeEndsAtProcessTimeout(t *testing.T) {
+	const tooShort = 100 * time.Millisecond
+	chain := `n=$1; if [ "$n" -gt 0 ]; then sh -c "$0" "$0" $((n-1)) & wait; else echo ready > "$ATEFAKE_VOLUME/leaf"; exec sleep 600; fi`
+	for _, row := range []struct {
+		name    string
+		timeout time.Duration
+		want    error
+		state   ateapi.ActorState
+	}{
+		{"past the timeout", tooShort, ErrFreezeTimeout, suspending},
+		{"within the default timeout", 0, nil, suspended},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, c := fixture(t, Config{ProcessTimeout: row.timeout, Templates: map[string]Template{"test": {Command: []string{"sh", "-c", chain, chain, "40"}}}})
+			ref, uid := actor(t, c, nil)
+			_, err := resume(t.Context(), c, ref, uid)
+			must(t, err)
+			paths, err := s.Paths(ref)
+			must(t, err)
+			waitText(t, filepath.Join(paths.Volume, "leaf"), "ready\n")
+			s.mu.Lock()
+			inCgroup := s.actors[refID(ref)].proc.group != ""
+			s.mu.Unlock()
+			if inCgroup {
+				t.Skip("cgroup.freeze stops the whole tree at once; the slow freeze needs the process-group path")
+			}
+			started := time.Now()
+			_, err = suspend(t.Context(), c, ref, uid)
+			took := time.Since(started)
+			if !errors.Is(err, row.want) {
+				t.Fatalf("suspend after %s: got %v, want %v", took, err, row.want)
+			}
+			if row.want == nil && took < tooShort {
+				t.Fatalf("the chain froze in %s, faster than the %s that fails", took, tooShort)
+			}
+			if state := readActor(t, c, ref).GetStatus().GetState(); state != row.state {
+				t.Fatalf("suspend left %s, want %s", state, row.state)
+			}
+		})
+	}
+}
+
 func TestPolicySingleton(t *testing.T) {
 	_, c := fixture(t, Config{})
 	ref, _ := actor(t, c, nil)
@@ -409,12 +471,16 @@ func TestPolicySingleton(t *testing.T) {
 	must(t, err)
 	_, err = c.CreateActorEgressPolicy(t.Context(), create)
 	code(t, err, codes.AlreadyExists)
+	saved.Rules = []*ateapi.EgressRule{{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: []string{"api.example.com"}}}}
 	saved, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: saved})
 	must(t, err)
 	got, err := c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
 	must(t, err)
 	if got.GetMetadata().GetVersion() != 2 || got.GetMetadata().GetUid() != saved.GetMetadata().GetUid() {
 		t.Fatal(got)
+	}
+	if rules := got.GetRules(); len(rules) != 1 || !slices.Equal(rules[0].GetTlsPassthrough().GetHostnames(), []string{"api.example.com"}) {
+		t.Fatalf("updated policy read back without its rule: %s", got)
 	}
 	_, err = c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default"})
 	must(t, err)
@@ -604,7 +670,7 @@ func TestDeleteUnreachableWorkerDoesNotEndActor(t *testing.T) {
 	must(t, s.SetNodeError("a", nil))
 	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
 	must(t, err)
-	assertWriterStopped(t, filepath.Join(paths.Volume, writer))
+	assertWriterExited(t, filepath.Join(paths.Volume, writer))
 }
 
 func TestDeleteWorkerLeavesActorWithHeldSuspend(t *testing.T) {
@@ -640,50 +706,71 @@ func TestDeleteWorkerLeavesActorWithHeldSuspend(t *testing.T) {
 	if st := readActor(t, c, ref).GetStatus(); st.GetState() != crashed || st.GetWorkerAssignment() != nil {
 		t.Fatalf("worker deletion after the suspend ended did not crash the actor: %s", st)
 	}
-	assertWriterStopped(t, filepath.Join(paths.Volume, old[0]))
+	assertWriterExited(t, filepath.Join(paths.Volume, old[0]))
 }
 
 func TestTerminationStopsProcessOfDeletedWorker(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		failedRevert bool
+	for _, row := range []struct {
+		name   string
+		gone   bool
+		revert bool
+		want   codes.Code
+		resume bool
 	}{
 		{name: "crashed"},
-		{name: "failed revert", failedRevert: true},
+		{name: "failed revert", revert: true, want: codes.Unavailable},
+		{name: "revert after node deletion", gone: true, revert: true, want: codes.OK},
+		{name: "revert after node deletion then resume elsewhere", gone: true, revert: true, want: codes.OK, resume: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			s, c := fixture(t, Config{
+				Workers: map[string]map[string]string{"a": nil, "b": nil},
 				Templates: map[string]Template{"test": {Command: []string{
 					"sh", "-c", `trap '' TERM; n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
 				}}},
 			})
 			expire := controlBudget(s)
 			ref, uid := actor(t, c, nil)
-			_, err := resume(t.Context(), c, ref, uid)
+			first, err := resume(t.Context(), c, ref, uid)
 			must(t, err)
+			if node := first.GetActor().GetStatus().GetAssignedNode(); node != "a" {
+				t.Fatalf("initial node = %q, want a", node)
+			}
 			paths, err := s.Paths(ref)
 			must(t, err)
 			old := waitWriters(t, paths.Volume, 1, nil)
-			_, err = s.TerminateWorker("local")
+			_, err = s.TerminateWorker("a")
 			must(t, err)
-			must(t, s.SetNodeError("local", status.Error(codes.Unavailable, "node stopped answering")))
-			_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "local"}})
-			must(t, err)
-			if tc.failedRevert {
-				if _, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref}); status.Code(err) != codes.Unavailable {
-					t.Fatalf("revert of a crashed actor on an unanswering node: got %v, want Unavailable", err)
-				}
+			if row.gone {
+				must(t, s.SetNodeGone("a"))
+			} else {
+				must(t, s.SetNodeError("a", status.Error(codes.Unavailable, "node stopped answering")))
 			}
-			waitWriters(t, paths.Volume, 1, old)
+			_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}})
+			must(t, err)
+			if row.revert {
+				_, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+				code(t, err, row.want)
+			}
+			var fresh []string
+			if row.resume {
+				moved, err := resume(t.Context(), c, ref, uid)
+				must(t, err)
+				if node := moved.GetActor().GetStatus().GetAssignedNode(); node != "b" {
+					t.Fatalf("resumed on %q, want b", node)
+				}
+				fresh = slices.DeleteFunc(waitWriters(t, paths.Volume, 2, nil), func(name string) bool { return name == old[0] })
+			}
+			waitWriters(t, paths.Volume, 1+len(fresh), append(slices.Clone(old), fresh...))
 			expire()
 			waitShutdown(t, s)
-			s.mu.Lock()
-			stopped := s.actors[refID(ref)].proc == nil
-			s.mu.Unlock()
-			if !stopped {
-				t.Fatal("termination budget ended without stopping the deleted worker's process")
+			assertWriterExited(t, filepath.Join(paths.Volume, old[0]))
+			if row.resume {
+				waitWriters(t, paths.Volume, 2, fresh)
+				if st := readActor(t, c, ref).GetStatus(); st.GetState() != running || st.GetAssignedNode() != "b" {
+					t.Fatalf("a's shutdown changed the actor resumed on b: %s", st)
+				}
 			}
-			assertWriterStopped(t, filepath.Join(paths.Volume, old[0]))
 		})
 	}
 }
@@ -744,7 +831,7 @@ func TestMissingNodeObjectDoesNotEndOldExecution(t *testing.T) {
 	waitWriters(t, paths.Volume, 2, both)
 	must(t, s.Close())
 	for _, writer := range both {
-		assertWriterStopped(t, filepath.Join(paths.Volume, writer))
+		assertWriterExited(t, filepath.Join(paths.Volume, writer))
 	}
 }
 
@@ -755,7 +842,7 @@ func TestMissingNodeRestoresDurableMemory(t *testing.T) {
 	pid, _ := waitCounter(t, counter, 3)
 	_, err := suspend(t.Context(), c, ref, uid)
 	must(t, err)
-	_, frozen := waitCounter(t, counter, 3)
+	_, frozenAt := waitCounter(t, counter, 3)
 	must(t, s.SetNodeGone("a"))
 	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
 	must(t, err)
@@ -764,7 +851,7 @@ func TestMissingNodeRestoresDurableMemory(t *testing.T) {
 	if node := next.GetActor().GetStatus().GetAssignedNode(); node != "b" {
 		t.Fatalf("replacement node = %q, want b", node)
 	}
-	resumedPID, _ := waitCounter(t, counter, frozen+1)
+	resumedPID, _ := waitCounter(t, counter, frozenAt+1)
 	if resumedPID != pid {
 		t.Fatalf("process ID changed across durable restore: %d -> %d", pid, resumedPID)
 	}
@@ -829,12 +916,24 @@ func waitWriters(t *testing.T, dir string, count int, advancing []string) []stri
 	return writers
 }
 
-func assertWriterStopped(t *testing.T, path string) {
+func writerPID(t *testing.T, path string) int {
 	t.Helper()
 	pid, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(path), "writer-"))
 	must(t, err)
-	if !halted(t, pid) {
-		t.Fatalf("writer %s still runs after its process was stopped", path)
+	return pid
+}
+
+func assertWriterExited(t *testing.T, path string) {
+	t.Helper()
+	if pid := writerPID(t, path); !exited(pid) {
+		t.Fatalf("writer %s: process %d still exists after its process was stopped", path, pid)
+	}
+}
+
+func assertWriterFrozen(t *testing.T, path string) {
+	t.Helper()
+	if pid := writerPID(t, path); !frozen(t, pid) {
+		t.Fatalf("writer %s: process %d is not frozen", path, pid)
 	}
 }
 
@@ -857,7 +956,7 @@ func TestSuspendRefusesUnreachableNode(t *testing.T) {
 	if result.GetActor().GetStatus().GetState() != suspended {
 		t.Fatal(result)
 	}
-	assertWriterStopped(t, filepath.Join(paths.Volume, old[0]))
+	assertWriterFrozen(t, filepath.Join(paths.Volume, old[0]))
 }
 
 func TestResumeRespectsPinnedSnapshotNode(t *testing.T) {
@@ -866,12 +965,13 @@ func TestResumeRespectsPinnedSnapshotNode(t *testing.T) {
 		gone, durable, move bool
 		want                codes.Code
 		state               ateapi.ActorState
+		ended               bool
 	}{
-		{"unreachable pinned", false, false, false, codes.Unavailable, resuming},
-		{"unreachable moving local only", false, false, true, codes.Unavailable, suspended},
-		{"unreachable moving durable", false, true, true, codes.OK, running},
-		{"gone local only", true, false, false, codes.FailedPrecondition, crashed},
-		{"gone durable", true, true, false, codes.OK, running},
+		{"unreachable pinned", false, false, false, codes.Unavailable, resuming, false},
+		{"unreachable moving local only", false, false, true, codes.Unavailable, suspended, false},
+		{"unreachable moving durable", false, true, true, codes.OK, running, false},
+		{"gone local only", true, false, false, codes.FailedPrecondition, crashed, true},
+		{"gone durable", true, true, false, codes.OK, running, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, c, ref, uid, paths := runningWriter(t)
@@ -898,13 +998,16 @@ func TestResumeRespectsPinnedSnapshotNode(t *testing.T) {
 			if st.GetState() != row.state {
 				t.Fatalf("resume left %s, want %s", st.GetState(), row.state)
 			}
-			if row.want == codes.OK {
+			switch {
+			case row.want == codes.OK:
 				if st.GetAssignedNode() != "b" {
 					t.Fatal(st)
 				}
 				waitWriters(t, paths.Volume, 1, old)
-			} else {
-				assertWriterStopped(t, filepath.Join(paths.Volume, old[0]))
+			case row.ended:
+				assertWriterExited(t, filepath.Join(paths.Volume, old[0]))
+			default:
+				assertWriterFrozen(t, filepath.Join(paths.Volume, old[0]))
 			}
 		})
 	}
@@ -1004,26 +1107,26 @@ func TestTerminationEndsAtItsBudget(t *testing.T) {
 	if st := readActor(t, c, ref).GetStatus(); st.GetState() != crashed || st.GetWorkerAssignment() != nil {
 		t.Fatalf("shutdown did not crash the actor at the end of its budget: %s", st)
 	}
-	assertWriterStopped(t, filepath.Join(paths.Volume, writer[0]))
+	assertWriterExited(t, filepath.Join(paths.Volume, writer[0]))
 }
 
 func TestAsyncSuspendKeepsLastCompletedSnapshot(t *testing.T) {
+	pending, completed := ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
 	for _, row := range []struct {
 		name     string
 		complete bool
+		fidelity ateapi.SnapshotFidelity
 	}{
-		{"pending upload reverts to the earlier generation", false},
-		{"completed upload reverts to itself", true},
+		{"pending upload reverts to the earlier generation and ends the newer execution", false, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES},
+		{"completed upload reverts to itself and keeps the frozen execution", true, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			s, c := fixture(t, Config{})
-			ref, uid := actor(t, c, nil)
-			_, err := resume(t.Context(), c, ref, uid)
-			must(t, err)
+			s, c, ref, uid, paths := runningWriter(t)
+			writer := waitWriters(t, paths.Volume, 1, nil)
 			first, err := suspend(t.Context(), c, ref, uid)
 			must(t, err)
-			completed := first.GetActor().GetStatus().GetSnapshots()
-			if len(completed) != 1 || !isDurable(completed[0]) {
+			earlier := first.GetActor().GetStatus().GetSnapshots()
+			if len(earlier) != 1 || earlier[0].GetDurableSnapshot().GetState() != completed {
 				t.Fatalf("synchronous suspend did not record one completed snapshot: %s", first.GetActor().GetStatus())
 			}
 			_, err = resume(t.Context(), c, ref, uid)
@@ -1031,29 +1134,43 @@ func TestAsyncSuspendKeepsLastCompletedSnapshot(t *testing.T) {
 			second, err := c.SuspendActor(t.Context(), &ateapi.SuspendActorRequest{Actor: ref, Options: &ateapi.SuspendOptions{Uid: uid}})
 			must(t, err)
 			st := second.GetActor().GetStatus()
-			var kept, pending *ateapi.Snapshot
+			var kept, newest *ateapi.Snapshot
 			for _, snap := range st.GetSnapshots() {
 				switch snap.GetUuid() {
-				case completed[0].GetUuid():
+				case earlier[0].GetUuid():
 					kept = snap
 				default:
-					pending = snap
+					newest = snap
 				}
 			}
-			if len(st.GetSnapshots()) != 2 || kept == nil || !isDurable(kept) || kept.GetLocality() != "" || pending.GetGeneration() <= kept.GetGeneration() || isDurable(pending) || pending.GetLocality() == "" {
-				t.Fatalf("asynchronous suspend did not keep the completed generation beside its pending one: %s", st)
+			if len(st.GetSnapshots()) != 2 || kept.GetDurableSnapshot().GetState() != completed || kept.GetLocality() != "" ||
+				newest.GetGeneration() <= kept.GetGeneration() || newest.GetDurableSnapshot().GetState() != pending || newest.GetLocality() != "a" {
+				t.Fatalf("asynchronous suspend did not keep the completed generation beside its pending one on a: %s", st)
 			}
 			want := kept.GetUuid()
 			if row.complete {
 				must(t, s.CompleteSnapshot(ref))
-				want = pending.GetUuid()
+				want = newest.GetUuid()
 			}
 			reverted, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref, Options: &ateapi.RevertActorRequest_Options{Uid: uid}})
 			must(t, err)
 			snaps := reverted.GetActor().GetStatus().GetSnapshots()
-			if len(snaps) != 1 || snaps[0].GetUuid() != want || !isDurable(snaps[0]) || snaps[0].GetLocality() != "" {
-				t.Fatalf("revert did not return to the latest completed generation %s: %s", want, reverted.GetActor().GetStatus())
+			if len(snaps) != 1 || snaps[0].GetUuid() != want || snaps[0].GetDurableSnapshot().GetState() != completed || snaps[0].GetLocality() != "" || snaps[0].GetFidelity() != row.fidelity {
+				t.Fatalf("revert did not return to the latest completed generation %s with fidelity %s: %s", want, row.fidelity, reverted.GetActor().GetStatus())
 			}
+			if row.complete {
+				assertWriterFrozen(t, filepath.Join(paths.Volume, writer[0]))
+			} else {
+				assertWriterExited(t, filepath.Join(paths.Volume, writer[0]))
+			}
+			_, err = resume(t.Context(), c, ref, uid)
+			must(t, err)
+			if row.complete {
+				waitWriters(t, paths.Volume, 1, writer)
+				return
+			}
+			fresh := slices.DeleteFunc(waitWriters(t, paths.Volume, 2, nil), func(name string) bool { return name == writer[0] })
+			waitWriters(t, paths.Volume, 2, fresh)
 		})
 	}
 }
@@ -1071,7 +1188,8 @@ func TestResumeOnAnotherNodeDetachesPendingSnapshot(t *testing.T) {
 		{"another node gets the durable copy", true, "b", completed, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, c, ref, uid, _ := runningWriter(t)
+			_, c, ref, uid, paths := runningWriter(t)
+			writer := waitWriters(t, paths.Volume, 1, nil)
 			suspended, err := c.SuspendActor(t.Context(), &ateapi.SuspendActorRequest{Actor: ref, Options: &ateapi.SuspendOptions{Uid: uid}})
 			must(t, err)
 			snapshot := suspended.GetActor().GetStatus().GetSnapshots()[0].GetUuid()
@@ -1086,9 +1204,53 @@ func TestResumeOnAnotherNodeDetachesPendingSnapshot(t *testing.T) {
 				t.Fatalf("resume on %s: %s", row.node, st)
 			}
 			snap := st.GetSnapshots()[0]
-			if snap.GetUuid() != snapshot || snap.GetDurableSnapshot().GetState() != row.storage || snap.GetLocality() != row.locality {
-				t.Fatalf("snapshot after resume on %s = %s, want storage %s and locality %q", row.node, snap, row.storage, row.locality)
+			if snap.GetUuid() != snapshot || snap.GetDurableSnapshot().GetState() != row.storage || snap.GetLocality() != row.locality || snap.GetFidelity() != ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+				t.Fatalf("snapshot after resume on %s = %s, want storage %s, locality %q and fidelity MEMORY", row.node, snap, row.storage, row.locality)
 			}
+			waitWriters(t, paths.Volume, 1, writer)
 		})
 	}
+}
+
+func TestListActorsFiltersAndPages(t *testing.T) {
+	_, c := fixture(t, Config{})
+	for _, ref := range []*ateapi.ObjectRef{{Atespace: "x", Name: "b"}, {Atespace: "x", Name: "a"}, {Atespace: "y", Name: "c"}, {Atespace: "x", Name: "c"}} {
+		_, err := c.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "test"},
+		}})
+		must(t, err)
+	}
+	names := func(r *ateapi.ListActorsResponse) []string {
+		var out []string
+		for _, a := range r.GetActors() {
+			out = append(out, a.GetMetadata().GetAtespace()+"/"+a.GetMetadata().GetName())
+		}
+		return out
+	}
+	all, err := c.ListActors(t.Context(), &ateapi.ListActorsRequest{})
+	must(t, err)
+	if got := names(all); len(got) != 4 || all.GetNextPageToken() != "" {
+		t.Fatalf("all actors: %v, next page %q", got, all.GetNextPageToken())
+	}
+	var paged []string
+	token := ""
+	for page := 0; page == 0 || token != ""; page++ {
+		r, err := c.ListActors(t.Context(), &ateapi.ListActorsRequest{Atespace: "x", Options: &ateapi.ListOptions{PageSize: 2, PageToken: token}})
+		must(t, err)
+		token = r.GetNextPageToken()
+		if page == 0 && (len(r.GetActors()) > 2 || token == "") {
+			t.Fatalf("first page of two in atespace x: %v, next page %q", names(r), token)
+		}
+		if page > 3 {
+			t.Fatalf("atespace x still pages after %d pages", page)
+		}
+		paged = append(paged, names(r)...)
+	}
+	slices.Sort(paged)
+	if want := []string{"x/a", "x/b", "x/c"}; !slices.Equal(paged, want) {
+		t.Fatalf("atespace x by pages of two: %v, want %v", paged, want)
+	}
+	_, err = c.ListActors(t.Context(), &ateapi.ListActorsRequest{Options: &ateapi.ListOptions{PageToken: "bogus"}})
+	code(t, err, codes.InvalidArgument)
 }

@@ -11,7 +11,7 @@ A worker record names a local slot; node state separately models whether its con
 Deleting a worker record releases its assignment without proving that the old execution ended.
 The delete leaves an actor with an operation in progress assigned, keeps the record, and fails as `Aborted` for a retry.
 If a node still answers, the fake can stop its process.
-If the Node object is missing when a running or crashed actor reverts, the fake keeps any old execution under its own cleanup until exit or server shutdown.
+If the Node object is missing when a running or crashed actor reverts, the fake keeps any old execution under its own cleanup until exit, the end of a termination budget that signaled it, or server shutdown.
 This lets recovery tests detect a second execution when an owner mistakes a missing Kubernetes record for a stopped machine.
 As in Agent Substrate, an actor keeps its newest snapshot and its latest completed upload, and a revert returns to the latest completed upload.
 A resume on another node completes the newest snapshot's upload when the old node answers, and forgets the copy on that node.
@@ -25,6 +25,7 @@ At the end of the termination budget, the shutdown stops each process it signale
 
 The fixture runs commands as local processes, not as virtual machines.
 It can freeze live memory, but it cannot restore the memory of a dead process.
+Each freeze or thaw of a process tree, and each wait for it to exit after SIGKILL, ends at `Config.ProcessTimeout`, one minute by default; a freeze or thaw past it fails with `ErrFreezeTimeout` and leaves the actor in SUSPENDING or RESUMING for a retry.
 Egress policies are stored for read-back, not enforced.
 
 ## Build and dependencies

@@ -87,6 +87,7 @@ func serve(ctx context.Context, args []string, out, errOut io.Writer) (err error
 	state := fs.String("state", "", "directory for local actor files")
 	config := fs.String("config", "", "JSON template and worker configuration")
 	budget := fs.Duration("termination-budget", 0, "actor shutdown grace period (default 30m)")
+	timeout := fs.Duration("process-timeout", 0, "limit on each freeze, thaw or exit after kill of an actor's processes (default 1m)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -100,7 +101,7 @@ func serve(ctx context.Context, args []string, out, errOut io.Writer) (err error
 	if err != nil {
 		return err
 	}
-	cfg.StateDir, cfg.TerminationBudget = *state, *budget
+	cfg.StateDir, cfg.TerminationBudget, cfg.ProcessTimeout = *state, *budget, *timeout
 	s, err := atefake.New(cfg)
 	if err != nil {
 		return err

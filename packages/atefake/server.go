@@ -30,6 +30,7 @@ type Config struct {
 	Templates         map[string]Template          `json:"templates"`
 	Workers           map[string]map[string]string `json:"workers"`
 	TerminationBudget time.Duration                `json:"-"`
+	ProcessTimeout    time.Duration                `json:"-"`
 }
 
 type Template struct {
@@ -56,7 +57,12 @@ type localActor struct {
 type worker struct {
 	record      *ateapi.Worker
 	terminating bool
-	signaled    map[*localActor]string
+	signaled    map[*process]signaled
+}
+
+type signaled struct {
+	actor      *localActor
+	activation string
 }
 
 type Server struct {
@@ -83,8 +89,14 @@ func New(cfg Config) (*Server, error) {
 	if cfg.TerminationBudget < 0 {
 		return nil, errors.New("termination budget cannot be negative")
 	}
+	if cfg.ProcessTimeout < 0 {
+		return nil, errors.New("process timeout cannot be negative")
+	}
 	if cfg.TerminationBudget == 0 {
 		cfg.TerminationBudget = 30 * time.Minute
+	}
+	if cfg.ProcessTimeout == 0 {
+		cfg.ProcessTimeout = time.Minute
 	}
 	root, err := filepath.Abs(cfg.StateDir)
 	if err != nil {

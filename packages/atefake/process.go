@@ -9,15 +9,22 @@ import (
 	"slices"
 	"syscall"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-const processDeadline = 3 * time.Second
+// ErrFreezeTimeout reports that an actor's process tree did not freeze or thaw
+// within Config.ProcessTimeout. The actor keeps its interim state, so the same
+// call can be retried.
+var ErrFreezeTimeout = status.Error(codes.DeadlineExceeded, "actor process tree did not freeze or thaw within the fake's process timeout")
 
 type process struct {
-	cmd    *exec.Cmd
-	group  cgroup
-	done   chan struct{}
-	frozen bool
+	cmd     *exec.Cmd
+	group   cgroup
+	done    chan struct{}
+	frozen  bool
+	timeout time.Duration
 }
 
 func (a *localActor) writeMetadata(activation string) error {
@@ -30,7 +37,7 @@ func (a *localActor) writeMetadata(activation string) error {
 	return nil
 }
 
-func startProcess(root, activation string, command []string, paths Paths) (*process, error) {
+func startProcess(root, activation string, command []string, paths Paths, timeout time.Duration) (*process, error) {
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Dir = paths.Volume
@@ -45,23 +52,26 @@ func startProcess(root, activation string, command []string, paths Paths) (*proc
 	if err != nil {
 		return nil, err
 	}
-	return &process{cmd: cmd, group: group, done: make(chan struct{})}, nil
+	return &process{cmd: cmd, group: group, done: make(chan struct{}), timeout: timeout}, nil
 }
 
 func (p *process) freeze(ctx context.Context, stop bool) error {
-	ctx, cancel := context.WithTimeout(ctx, processDeadline)
+	limited, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	var err error
 	switch {
 	case p.group != "":
-		err = p.group.freeze(ctx, stop)
+		err = p.group.freeze(limited, stop)
 	case stop:
-		err = stopProcessGroup(ctx, p.cmd.Process.Pid)
+		err = stopProcessGroup(limited, p.cmd.Process.Pid)
 	default:
 		err = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGCONT)
 	}
-	if err == nil {
+	switch {
+	case err == nil:
 		p.frozen = stop
+	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+		return ErrFreezeTimeout
 	}
 	return err
 }
@@ -137,7 +147,7 @@ func (p *process) signalLeader(sig syscall.Signal) error {
 
 func (p *process) stop() error {
 	if p.group != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), processDeadline)
+		ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 		defer cancel()
 		if err := p.group.kill(ctx); err != nil {
 			return err
@@ -148,8 +158,8 @@ func (p *process) stop() error {
 	select {
 	case <-p.done:
 		return nil
-	case <-time.After(processDeadline):
-		return errors.New("actor process did not exit after SIGKILL")
+	case <-time.After(p.timeout):
+		return errors.New("actor process did not exit within the process timeout after SIGKILL")
 	}
 }
 
