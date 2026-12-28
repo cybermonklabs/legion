@@ -368,13 +368,13 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	finishListed(t, pool, records, seeded, testing)
 	tick(t, pool, handlers, "tick-at-the-cap")
 	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, running}) {
-		t.Fatalf("the slots at the cap = %v, want the spec's root and the root in accepting, which keeps its slot until a stop or its close releases it (R58), and nothing new started", holders)
+		t.Fatalf("the slots at the cap = %v, want the spec's root and the root whose wait on its children ended: the return took it back to testing, where it is at work and keeps its slot (R58), and nothing new started", holders)
 	}
 
 	finishListed(t, pool, records, seeded, running)
 	tick(t, pool, handlers, "tick-under-the-cap")
 	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, queued}) {
-		t.Fatalf("the slots under the cap = %v, want the root that never ran admitted into the row the root in accepting freed when it closed", holders)
+		t.Fatalf("the slots under the cap = %v, want the root that never ran admitted into the row the root at testing freed when it closed", holders)
 	}
 }
 
