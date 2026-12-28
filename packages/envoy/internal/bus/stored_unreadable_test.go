@@ -461,12 +461,12 @@ type answeredByTest struct {
 	asked  chan *natsgo.Msg
 }
 
-func startAnsweredByTest(t *testing.T, options ...bus.ConnectOption) answeredByTest {
+func startAnsweredByTest(t *testing.T) answeredByTest {
 	t.Helper()
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
 	a := answeredByTest{relay: relay, clock: clocktest.New(time.Now()), asked: make(chan *natsgo.Msg, 8)}
-	client, err := bus.ConnectOwningStream([]string{relay.URL()}, append(options, bus.WithKeepInterval(time.Hour), bus.WithClock(a.clock))...)
+	client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour), bus.WithClock(a.clock))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -532,26 +532,17 @@ func TestAStoredReadTakesTheFirstAnswerToAnyOfItsRequests(t *testing.T) {
 
 func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) {
 	t.Parallel()
-	waits := make(chan struct{}, 64)
-	a := startAnsweredByTest(t, bus.WithReconnectWaitTick(func() {
-		select {
-		case waits <- struct{}{}:
-		default:
-		}
-	}))
+	a := startAnsweredByTest(t)
 	a.relay.Cut()
 	testwait.Until(t, "the client to read its connection down", func() (bool, bool) {
 		connected := a.client.Connected()
 		return connected, !connected
 	})
 	answers := a.start(t, a.client.LastStoredMessage)
-	testwait.Receive(t, "the read's wait for the reconnect", waits)
+	a.clock.AwaitArmedAt(t, "the read's wait for the reconnect", a.clock.Now().Add(bus.ReconnectRecheck))
 	for range 7 {
-		for len(waits) > 0 {
-			<-waits
-		}
-		a.clock.Advance(time.Second)
-		testwait.Receive(t, "the read's wait for the reconnect a second later", waits)
+		a.clock.Advance(bus.ReconnectRecheck)
+		a.clock.AwaitArmedAt(t, "the read's wait for the reconnect a second later", a.clock.Now().Add(bus.ReconnectRecheck))
 	}
 	a.relay.Restore()
 	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), "test.answered", 7)
