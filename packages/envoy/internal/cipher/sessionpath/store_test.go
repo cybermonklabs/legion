@@ -571,11 +571,12 @@ func TestTheOperatorsStepStoresLegacyOnlyWhereNoPathCounts(t *testing.T) {
 
 func TestASuccessorStartsWhereTheSessionThatItReplacesIs(t *testing.T) {
 	s := fixture(t)
-	const other = "person:example-other"
+	const other, service = "person:example-other", "service:example-fleet"
 	connect(t, s, "example-native", Native)
 	connect(t, s, "example-legacy", Legacy)
 	admit(t, s, offered, Login{Session: "example-others", Holder: other, Told: Told{Path: Native}, Programs: both})
 	admit(t, s, offered, Login{Session: "example-others-legacy", Holder: other, Told: Told{Path: Legacy}, Programs: both})
+	admit(t, s, offered, Login{Session: "example-services", Holder: service, Told: Told{Path: Native}, Programs: both})
 	move(t, s, Rules{}, ChangeRequest{Session: "example-stepped", From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
 	tell(t, s, offered, TokenRequest{Session: "example-stepped", Holder: owner, Programs: both})
 	move(t, s, offered, change("example-stepped", 1, Legacy, Native))
@@ -608,6 +609,8 @@ func TestASuccessorStartsWhereTheSessionThatItReplacesIs(t *testing.T) {
 		{"no-longer-offered", names(0), owner, both, Rules{}, Native},
 		{"a-program-that-cannot-run-it", names(0), owner, []Path{Legacy}, offered, Legacy},
 		{"another-person", names(0), other, both, offered, Legacy},
+		{"same-service", []string{"example-services"}, service, both, offered, Native},
+		{"another-service", []string{"example-services"}, "service:example-other", both, offered, Legacy},
 		{"an-unknown-session", []string{"example-unknown"}, other, both, offered, Legacy},
 		{"a-request-without-a-person", names(0), "", both, offered, Legacy},
 		{"legacy-and-the-setting-at-native", []string{"example-legacy"}, owner, both, Rules{Offer: Offered, NewSessions: Native}, Native},
