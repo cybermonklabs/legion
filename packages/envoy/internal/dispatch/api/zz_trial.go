@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -38,4 +39,11 @@ func zzFrom(atCut bool) string {
 		return `asks a`
 	}
 	return `found cross join lateral (select one.* from asks one where one.id = found.id offset 0) a`
+}
+
+func zzCommentCount(ctx context.Context) string {
+	if cut, atCut := asof.CutFrom(ctx); atCut && asof.ZZOn(asof.ZZCount) {
+		return asof.ZZCommentCount(cut)
+	}
+	return issueCommentCountStatement
 }

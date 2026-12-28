@@ -1,6 +1,7 @@
 package asof
 
 import (
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,9 +18,17 @@ const (
 	ZZList
 	ZZAsks
 	ZZListGrouped
+	ZZRewrite
+	ZZCount
 )
 
 var zzMask atomic.Int64
+
+func init() {
+	if mask, err := strconv.ParseInt(os.Getenv("ZZ_MASK"), 10, 64); err == nil {
+		zzMask.Store(mask)
+	}
+}
 
 func ZZSet(mask int64)    { zzMask.Store(mask) }
 func ZZOn(bit int64) bool { return zzMask.Load()&bit != 0 }
@@ -27,7 +36,7 @@ func ZZOn(bit int64) bool { return zzMask.Load()&bit != 0 }
 var zzTemplates sync.Map
 
 func zzTemplatesNow() *[len(shadows)]shadowTemplate {
-	mask := zzMask.Load() & (ZZReceipts | ZZMessages)
+	mask := zzMask.Load() & (ZZReceipts | ZZMessages | ZZRewrite)
 	if held, ok := zzTemplates.Load(mask); ok {
 		return held.(*[len(shadows)]shadowTemplate)
 	}
@@ -67,4 +76,16 @@ func ZZOpenAskCandidates(cut string) string {
 	return `(select p.id from public.asks p where p.state = 'open' or p.node_kind is not null
 		or ($2::timestamptz is not null and p.created_at >= $2)
 		or exists (select from (` + askEvents("p.id") + `) later where later.created_at > ` + cut + `))`
+}
+
+func zzBodyAtCut(post, column, states, rewrites, cut string) string {
+	return `case when ` + post + `.deleted_at is not null then '' else (
+			select ` + postBodyAtCut(post, column, "p", "f", states, rewrites, cut) + `
+			from (select) one left join lateral (` + rewriteAfterCut(post, states, rewrites, cut) + `) f on true) end`
+}
+
+func ZZCommentCount(cut Cut) string {
+	return `select count(*) from public.comments c cross join lateral (
+			select from (` + postEvents("c.id", commentCreatedList) + `) r where r.created_at <= ` + cut.Literal() + ` limit 1
+		) created where c.issue_key = $1`
 }

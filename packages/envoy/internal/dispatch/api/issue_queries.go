@@ -1786,7 +1786,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.commentCount {
-		first.Queue(issueCommentCountStatement, key).QueryRow(func(row pgx.Row) error {
+		first.Queue(zzCommentCount(ctx), key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.commentCount)
 		})
 	}

@@ -210,6 +210,11 @@ func MessageHistoryRowsAtCut(cut string) string {
 // it takes a comment to have hundreds of events; an EXISTS of the creating event, which it plans
 // as a semi-join, it then read as a hash of every comment.created.
 func commentsShadow(cut string) string {
+	bodies := `left join lateral (` + rewriteAfterCut("c", commentStateList, commentRewriteList, cut) + `) f on true
+	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
+	if ZZOn(ZZRewrite) {
+		bodies = `cross join lateral (select ` + zzBodyAtCut("c", "comment_id", commentStateList, commentRewriteList, cut) + ` as body) b`
+	}
 	return `select c.id as id,
 		c.issue_key as issue_key,
 		c.author as author,
@@ -246,8 +251,7 @@ func commentsShadow(cut string) string {
 		where r.created_at <= ` + cut + `
 		order by r.id desc limit 1
 	) p
-	left join lateral (` + rewriteAfterCut("c", commentStateList, commentRewriteList, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
+	` + bodies + ``
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
@@ -270,6 +274,11 @@ func commentsShadow(cut string) string {
 //     answer the old column of the key that a database which ran the first text of 20261204090404
 //     keeps, which nothing reads (20261206082611).
 func messagesShadow(cut string) string {
+	bodies := `left join lateral (` + rewriteAfterCut("m", messageStateList, messageRewriteList, cut) + `) f on true
+	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageStateList, messageRewriteList, cut) + ` as body) b`
+	if ZZOn(ZZRewrite) {
+		bodies = `cross join lateral (select ` + zzBodyAtCut("m", "message_id", messageStateList, messageRewriteList, cut) + ` as body) b`
+	}
 	return `select m.id as id,
 		m.issue_key as issue_key,
 		m.author as author,
@@ -292,8 +301,7 @@ func messagesShadow(cut string) string {
 		where r.created_at <= ` + cut + `
 		order by r.id desc limit 1
 	) p on true
-	left join lateral (` + rewriteAfterCut("m", messageStateList, messageRewriteList, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageStateList, messageRewriteList, cut) + ` as body) b
+	` + bodies + `
 	where m.created_at <= ` + cut
 }
 
