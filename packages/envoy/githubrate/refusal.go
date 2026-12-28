@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	primaryRefusalPrefixes = [...]string{"API rate limit exceeded", "API rate limit already exceeded"}
+	primaryRefusalPrefixes = [...]string{"API rate limit exceeded"}
 	permissionMessages     = [...]string{"Resource not accessible by integration", "Must have admin rights"}
 )
 
