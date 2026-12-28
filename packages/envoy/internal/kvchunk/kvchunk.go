@@ -202,19 +202,19 @@ func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revisi
 	return record, layout, revision, err
 }
 
-func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) ([]byte, []byte, Layout, uint64, error) {
+func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) (record, head []byte, layout Layout, headRevision uint64, err error) {
 	fromLeader := func(key string) (nats.KeyValueEntry, bool, error) {
 		return bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 	}
 	for attempt := 1; ; attempt++ {
-		layout, err := ReadLayout(value)
+		layout, err = ReadLayout(value)
 		if err != nil {
 			return nil, value, Layout{}, revision, err
 		}
 		if !layout.Chunked() {
 			return value, value, layout, revision, nil
 		}
-		record, err := layout.join(func(chunk string) ([]byte, error) {
+		record, err = layout.join(func(chunk string) ([]byte, error) {
 			read, answered, err := fromLeader(chunk)
 			switch {
 			case !answered:

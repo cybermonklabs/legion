@@ -3472,6 +3472,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
+	landed = errors.Is(err, session.ErrRecordHoldsProof)
 	answered, cancelRetry := ctx, context.CancelFunc(func() {})
 	defer func() { cancelRetry() }()
 	final := budgetEnds.Add(knownRecordWriteBound())
@@ -3490,6 +3491,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		readCtx, cancelRetry = d.clk().WithDeadline(r.Context(), final)
 		writeCtx, cancelWrite := d.clk().WithDeadline(readCtx, final.Add(-knownRecordLeaderRead))
 		err = d.known.RecordRegistrationAgainWithin(writeCtx, readCtx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
+		landed = landed || errors.Is(err, session.ErrRecordHoldsProof)
 		cancelWrite()
 		answered = readCtx
 		pause = min(2*pause, knownRecordRetryMax)
@@ -3497,7 +3499,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	standing := errors.Is(err, session.ErrRecordStands)
 	settled := standing && storeAnswer(err) && !errors.Is(err, session.ErrRecordWrittenSince)
 	stored = err == nil && d.known != nil
-	landed = stored || errors.Is(err, session.ErrRecordHoldsProof)
+	landed = landed || stored
 	var completionErr error
 	if d.known != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		reconcileCtx, cancelReconcile := d.clk().WithDeadline(r.Context(), final)

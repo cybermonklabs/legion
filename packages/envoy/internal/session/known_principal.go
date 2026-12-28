@@ -95,8 +95,8 @@ func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.
 	case err == nil || errors.Is(err, ErrKnownSessionsUnavailable):
 		return err
 	case errors.Is(err, ErrRecordWrittenSince):
-		if stands, _, readErr := s.leaderRecordOf(readCtx, record); readErr == nil && stands != nil {
-			return fmt.Errorf("%w: %w (session %s, revision %d): the record written since matches the registration", stands, ErrRecordWrittenSince, record.SessionID, admission.revision)
+		if judged, readErr := s.leaderRecordOf(readCtx, record); readErr == nil && errors.Is(judged, ErrRecordStands) {
+			return fmt.Errorf("%w: %w (session %s, revision %d): the record written since matches the registration", judged, ErrRecordWrittenSince, record.SessionID, admission.revision)
 		}
 		return err
 	case errors.Is(err, ErrPrincipalUnrecorded):
@@ -106,14 +106,12 @@ func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.
 }
 
 func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSession, err error) error {
-	stands, another, readErr := s.leaderRecordOf(ctx, record)
+	judged, readErr := s.leaderRecordOf(ctx, record)
 	switch {
 	case readErr != nil:
 		return fmt.Errorf("%w: the leader read after the failed write: %w (the write: %v)", ErrPrincipalUnrecorded, readErr, err)
-	case stands != nil:
-		return fmt.Errorf("%w: %w", stands, err)
-	case another:
-		return fmt.Errorf("%w: %w", ErrPrincipalUnrecorded, err)
+	case judged != nil:
+		return fmt.Errorf("%w: %w", judged, err)
 	}
 	return err
 }
@@ -328,20 +326,20 @@ var ErrRecordHoldsProof = errors.New("session: the record that stands carries th
 
 var errStandsWithProof = fmt.Errorf("%w: %w", ErrRecordStands, ErrRecordHoldsProof)
 
-func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession) (stands error, another bool, err error) {
+func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession) (judged, err error) {
 	stored, found, err := s.Read(ctx, record.SessionID)
 	switch {
 	case err != nil:
-		return nil, false, err
+		return nil, err
 	case !found || !stored.PrincipalRecorded:
-		return nil, false, nil
+		return nil, nil
 	case stored.Principal != record.Principal || stored.KeyThumbprint != record.KeyThumbprint ||
 		!stored.ScopeRecorded() || !slices.Equal(stored.scopeProjects(), record.scopeProjects()):
-		return nil, true, nil
+		return ErrPrincipalUnrecorded, nil
 	case record.ProofHash != "" && stored.ProofHash == record.ProofHash:
-		return errStandsWithProof, false, nil
+		return errStandsWithProof, nil
 	}
-	return ErrRecordStands, false, nil
+	return ErrRecordStands, nil
 }
 
 func (s *KnownSessions) leaderAt(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, revision uint64) bool {

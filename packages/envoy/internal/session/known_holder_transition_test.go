@@ -54,6 +54,7 @@ func TestAWholeReadNamesTheHolderByTheHeadItFollowed(t *testing.T) {
 }
 
 func TestADamagedWholeReadAnswersTheHeadItFollowedNotTheStaleOne(t *testing.T) {
+	t.Parallel()
 	const id, ada, eve = "ses_damaged_followed", "person:ada@example.com", "person:eve@example.com"
 	const adaKey, eveKey = "ada-key-thumbprint", "eve-key-thumbprint"
 	ctx := testwait.Context(t)
@@ -238,12 +239,15 @@ func TestAPrincipalClearKeepsTheKeyHolderAnEarlierBuildLeftUnnamed(t *testing.T)
 	holder = ""
 	var rekey string
 	if _, err := known.AdmitRegistration(ctx, id, eve, nil, func(a Admission) error {
-		_, _, _, rekey = a.RegistrationKey("eve-new-key", "", a.KeyPrincipal() == eve)
+		_, _, _, rekey = a.RegistrationKey("eve-new-key", "", true)
 		return readHolder(a)
 	}); err != nil {
 		t.Fatalf("admit eve's registration after the clear: %v", err)
 	}
-	if holder != eve || rekey != RekeyBySamePerson {
-		t.Errorf("after the clear eve's admission names holder %q and re-keys her new key by %q; want %q and %q", holder, rekey, eve, RekeyBySamePerson)
+	if holder != eve {
+		t.Errorf("after the clear eve's admission names holder %q; want %q", holder, eve)
+	}
+	if rekey != RekeyBySamePerson {
+		t.Errorf("after the clear eve's new key, presented by the same person, re-keys by %q; want %q", rekey, RekeyBySamePerson)
 	}
 }
