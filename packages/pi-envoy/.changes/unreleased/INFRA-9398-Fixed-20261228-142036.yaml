@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch` and the plugin no longer take the output of `jj`, `git` or `tmux` as an answer when a
+  signal that Bun reports by number, such as a real-time signal, ended that command. They run these
+  commands to find the session's repository and tmux pane. Now the repository lookup goes on from
+  `jj` to `git`, as it does when `jj` fails. A `!` command in `envoy.json` that a signal ends is now
+  reported as `was killed by signal 36` or `was killed by signal SIGTERM`, not `exited with 36`.
+time: 2026-12-28T14:20:36Z
+custom:
+    Issue: INFRA-9398
