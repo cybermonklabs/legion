@@ -9,11 +9,12 @@ import {
   type UserTurnAcceptance,
 } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
+import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
 import type { ClaudeRecordRuntime } from "../claude-record-delivery"
 import {
   acceptLanded,
   answerBtw,
+  type PreparedRecordedTurn,
   postThenRecordTake,
   replyWarning,
   routerWrites,
@@ -104,7 +105,44 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (!isUserTurnCandidate(rendered)) return undefined
       const key = attemptKey(identity)
       const retained = options.managedAcceptance?.(acceptingSessionId)
-      if (retained === undefined && key !== undefined && view.attempts.has(key)) return undefined
+      const withdrawn: PreparedRecordedTurn = {
+        kind: "stopped",
+        work: () => work(async () => WITHDRAWN_AT_DISPATCH),
+      }
+      const refusedCommand = (command: string): PreparedRecordedTurn => ({
+        kind: "command",
+        work: () =>
+          work(async (admit) => {
+            checked()
+            start()
+            void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
+            admit()
+            const body = typedInputReply(command, { error: CODEX_COMMAND_REFUSAL })
+            if (body === undefined) {
+              return { kind: "refused", shown: false, reason: CODEX_COMMAND_REFUSAL }
+            }
+            const answer = await postFinal({ body, command_outcome: "refused" })
+            return "refused" in answer
+              ? { kind: "failed", shown: false, reason: answer.refused }
+              : {
+                  kind: "answered-command",
+                  shown: false,
+                  answer: { ...answer, body, commandOutcome: "failed" },
+                }
+          }),
+      })
+      if (key !== undefined && view.attempts.has(key)) {
+        const shown = await readAttempt(options.dispatch, acceptingSessionId, delivery)
+        checked()
+        if (shown?.delivery.withdrawn_at != null) {
+          await retained?.forget(delivery)
+          return withdrawn
+        }
+        if (shown?.delivery.accepted_at != null && shown.body.startsWith("/")) {
+          return refusedCommand(shown.body)
+        }
+        if (retained === undefined) return undefined
+      }
       checked()
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
@@ -137,36 +175,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       })
       checked()
       if (accepted === undefined) return undefined
-      if (accepted === "withdrawn") {
-        return { kind: "stopped", work: () => work(async () => WITHDRAWN_AT_DISPATCH) }
-      }
+      if (accepted === "withdrawn") return withdrawn
       const { delivery: acceptedDelivery, turn } = accepted
-      if (turn.body.startsWith("/")) {
-        return {
-          kind: "command",
-          work: () =>
-            work(async (admit) => {
-              checked()
-              start()
-              void retained
-                ?.forget(acceptedDelivery)
-                .catch((error: unknown) => warn(messageFor(error)))
-              admit()
-              const body = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
-              if (body === undefined) {
-                return { kind: "refused", shown: false, reason: CODEX_COMMAND_REFUSAL }
-              }
-              const answer = await postFinal({ body, command_outcome: "refused" })
-              return "refused" in answer
-                ? { kind: "failed", shown: false, reason: answer.refused }
-                : {
-                    kind: "answered-command",
-                    shown: false,
-                    answer: { ...answer, body, commandOutcome: "failed" },
-                  }
-            }),
-        }
-      }
+      if (turn.body.startsWith("/")) return refusedCommand(turn.body)
       const item: CodexInboxItem & { readonly dispatchMessageId: string } = {
         content: turn.body,
         dispatchMessageId: turn.messageId,

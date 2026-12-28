@@ -20,6 +20,7 @@ import {
   ROW,
   T0,
 } from "./records-test-fixtures";
+import { savedFollows } from "./saved-follows";
 
 describe("append only record projection", () => {
   test("retains 20001 completions and identities older than 72 hours without count eviction", () => {
@@ -204,7 +205,7 @@ describe("append only record projection", () => {
           id: "follow",
           recordedAt: T0,
           kind: "follow-change",
-          payload: { operation: "replace", topics: ["X"], roleTopics: { reviewer: ["R"] } },
+          payload: { operation: "replace", topics: ["X", "R"] },
         },
         {
           format: 1,
@@ -213,7 +214,7 @@ describe("append only record projection", () => {
           id: "unfollow",
           recordedAt: T0,
           kind: "follow-change",
-          payload: { operation: "unfollow", topic: "X" },
+          payload: { operation: "change", added: {}, removed: { topics: ["X"] } },
         },
         {
           format: 1,
@@ -247,7 +248,7 @@ describe("append only record projection", () => {
     expect(decideDelivery(view, PERSON, undefined, T0).kind).toBe("unseen");
     expect(view.personRows.size).toBe(0);
     expect(view.personAttributions.size).toBeGreaterThan(0);
-    expect([...view.follows]).toEqual(["R"]);
+    expect(savedFollows(view).state).toEqual({ topics: ["R"] });
     expect(view.relayPositions.get("mail")).toBe(2);
     expect(view.gaps.size).toBe(1);
   });
@@ -309,7 +310,7 @@ test("rejects invalid cross record batches without exposing earlier records", ()
   expect(found(valid.commit()).completions).toHaveLength(1);
 });
 
-test("invalid follow clocks refuse the whole append before changing owed topics", () => {
+test("an invalid follow record refuses the whole append before changing owed topics", () => {
   for (const invalid of [-1, "yesterday", null]) {
     for (const [kind, payload] of [
       [
@@ -320,8 +321,8 @@ test("invalid follow clocks refuse the whole append before changing owed topics"
         "follow-change",
         { operation: "replace", topics: ["new-topic"], ended: { "new-topic": invalid } },
       ],
-      ["follow-change", { operation: "follow", topic: "new-topic", since: invalid }],
-      ["follow-change", { operation: "unfollow", topic: "old-topic", since: invalid }],
+      ["follow-change", { operation: "change", added: { topics: invalid }, removed: {} }],
+      ["follow-change", { operation: "change", added: {}, removed: { topics: invalid } }],
       ["relay-position", { consumer: "mail", sequence: 9, follows: { "old-topic": invalid } }],
       ["relay-position", { consumer: "mail", sequence: 9, ended: { "old-topic": invalid } }],
     ] as const) {
@@ -333,7 +334,7 @@ test("invalid follow clocks refuse the whole append before changing owed topics"
             ...base,
             id: "old-follow",
             kind: "follow-change",
-            payload: { operation: "follow", topic: "old-topic", since: 0 },
+            payload: { operation: "replace", topics: ["old-topic"] },
           }),
         ])
       );
@@ -342,14 +343,36 @@ test("invalid follow clocks refuse the whole append before changing owed topics"
           ...base,
           id: "new-follow",
           kind: "follow-change",
-          payload: { operation: "follow", topic: "new-topic" },
+          payload: { operation: "change", added: { topics: ["new-topic"] }, removed: {} },
         }),
-        JSON.stringify({ ...base, id: "invalid-clock", kind, payload }),
+        JSON.stringify({ ...base, id: "invalid", kind, payload }),
       ]);
       expect(batch.kind).toBe("unavailable");
-      expect([...found(projection.read()).follows]).toEqual(["old-topic"]);
+      expect(savedFollows(found(projection.read())).state?.topics).toEqual(["old-topic"]);
     }
   }
+});
+
+test("a topic that was left keeps its follow time until a position says when that ended", () => {
+  const record = (id: string, kind: string, payload: unknown) =>
+    JSON.stringify({ format: 1, required: true, ...BINDING, recordedAt: T0, id, kind, payload });
+  const position = (times: object) => ({ consumer: "mail", sequence: 1, ...times });
+  const killedBeforeTheEnd = [
+    record("follow", "follow-change", { operation: "replace", topics: ["role"] }),
+    record("position", "relay-position", position({ follows: { role: T0 - HOUR } })),
+    record("left", "follow-change", {
+      operation: "change",
+      added: {},
+      removed: { topics: ["role"] },
+    }),
+  ];
+  const left = savedFollows(found(projectRecords(BINDING, killedBeforeTheEnd)));
+  expect(left.state).toEqual({ topics: [] });
+  expect(left.position?.follows).toEqual({ role: T0 - HOUR });
+
+  const drained = record("drained", "relay-position", position({ follows: {} }));
+  const later = savedFollows(found(projectRecords(BINDING, [...killedBeforeTheEnd, drained])));
+  expect(later.position?.follows).toEqual({});
 });
 
 test("a damaged list of owed frames refuses the append instead of forgetting what a topic is owed", () => {

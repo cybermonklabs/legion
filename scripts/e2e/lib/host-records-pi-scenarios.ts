@@ -7,6 +7,7 @@ import type { Schedule, Selection } from "./host-records-options";
 import { PiModelDoor } from "./host-records-pi-doors";
 import type { PiAccess } from "./host-records-pi-follows";
 import { PiHost, type PiRig, type PiStart } from "./host-records-pi-host";
+import { noticedLosses } from "./host-records-pi-losses";
 import { piEntries, piTag } from "./host-records-pi-rows";
 import { ownPiSchedules } from "./host-records-pi-schedules";
 import type { Relay } from "./host-records-relay-wire";
@@ -109,7 +110,10 @@ export class PiScenarios extends Scenarios {
   }
   async run(schedule: Schedule, dir: string): Promise<void> {
     const unsaved = this.door.unsaved.length;
-    const own = ownPiSchedules[`${schedule.case}/${schedule.name}`];
+    const own =
+      schedule.case === "expiry" && !this.rig.confirms
+        ? () => noticedLosses(this, schedule.name, dir)
+        : ownPiSchedules[`${schedule.case}/${schedule.name}`];
     if (own) {
       try {
         await own(this, dir);

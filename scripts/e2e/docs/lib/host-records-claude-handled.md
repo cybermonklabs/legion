@@ -17,12 +17,14 @@ A second question with the same words is a positive control for both counts.
 
 `twoRoutes` sends one event through its topic and the session's direct subject in both orders, and while the first copy waits behind a busy turn.
 The same words under two event IDs show twice in the control.
-`manyRecords` appends 20,001 valid completion records while the host is stopped and hides the old card's identity from its transcript row.
+`manyRecords` appends 20,001 valid completion records while the host is stopped and hides the old card's identity and marks from its transcript row.
 The retained old record suppresses its repeat; removing that one record makes the original event show again.
 
-`laterAttempts` ages only two saved person completions while the host is stopped, by 71 and by 73 hours.
+`laterAttempts` ages three handled messages of a person while the host is stopped, their conversation lines and their records, by 71 hours, 73 hours and one hour.
 Dispatch creates a Retry of each message, and the host also gets that attempt's frame directly, because the stream could drop it as a repeat.
 The 71-hour attempt stays suppressed, while the 73-hour attempt has its own row, input UUID and attribution.
+The third Retry has an event id and a deduplication key of its own, so it is a message of its own and shows after one hour.
+Each attempt then comes again, before and after a restart, and adds no row.
 
 `streamRestored` takes JetStream's own backup while one frame is unanswered, handles later messages, stops the host and the listener, and restores that backup.
 A new message must then reuse the sequence of a handled one and still show, and every handled message must stay in one row when it comes again.

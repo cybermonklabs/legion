@@ -1,7 +1,3 @@
-import {
-  type ConsumerDeliverySnapshot,
-  ConsumerDeliverySnapshotSchema,
-} from "@legion/envoy-client/consumer-delivery";
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import {
   decideDelivery,
@@ -20,12 +16,12 @@ import type {
   DurableReceipt,
   HostRead,
   HostRecord,
-  HostRecordPayloads,
   LegacyEvidence,
   RecordView,
   RowReference,
   TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records";
+import { relayPosition } from "@legion/envoy-client/host/saved-follows";
 import { rememberedTopics } from "@legion/envoy-client/stream-topics";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
@@ -44,8 +40,6 @@ import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
 const OLDER_PLUGIN = "pi-transcript";
-
-const UNBOUND_STREAM = "legacy-unbound";
 
 const MODES = ["aside", "steer"] as const;
 
@@ -322,50 +316,4 @@ function unfollowedIn(state: LedgerState | undefined) {
     unfollowed: state?.unfollowed ?? [],
     unreleasedShortKeys: state?.unreleasedShortKeys ?? [],
   };
-}
-
-export function relayPosition({
-  resume,
-  ...position
-}: ConsumerDeliverySnapshot): HostRecordPayloads["relay-position"] {
-  return {
-    ...position,
-    consumer: resume?.stream_id ?? UNBOUND_STREAM,
-    sequence: resume?.seq ?? 0,
-  };
-}
-
-export function followChange(state: LedgerState): HostRecordPayloads["follow-change"] {
-  return { operation: "replace", topics: state.topics, ...unfollowedIn(state) };
-}
-
-export interface SavedFollows {
-  readonly state: LedgerState | undefined;
-  readonly position: ConsumerDeliverySnapshot | undefined;
-}
-
-export function savedFollows(view: RecordView): SavedFollows {
-  let state: LedgerState | undefined;
-  let position: ConsumerDeliverySnapshot | undefined;
-  for (const { record } of view.records) {
-    if (record?.kind === "follow-change" && record.payload.operation === "replace") {
-      const { topics, unfollowed = [], unreleasedShortKeys = [] } = record.payload;
-      state = {
-        topics: [...topics],
-        ...(unfollowed.length === 0 ? {} : { unfollowed: [...unfollowed] }),
-        ...(unreleasedShortKeys.length === 0
-          ? {}
-          : { unreleasedShortKeys: [...unreleasedShortKeys] }),
-      };
-    }
-    if (record?.kind !== "relay-position") continue;
-    const { consumer, sequence, ...times } = record.payload;
-    const resume =
-      consumer === UNBOUND_STREAM ? position?.resume : { stream_id: consumer, seq: sequence };
-    position = ConsumerDeliverySnapshotSchema.parse({
-      ...(times.follows === undefined ? position : times),
-      resume,
-    });
-  }
-  return { state, position };
 }

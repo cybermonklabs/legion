@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import type { HandledIdentity } from "./identity";
+import { describe, expect, setSystemTime, test } from "bun:test";
+import { decideDelivery, effectTime, type HandledIdentity } from "./identity";
 import { createDeliveryCoordinator } from "./record-delivery";
 import type {
   Binding,
@@ -9,6 +9,7 @@ import type {
   HostRecord,
   RowReference,
 } from "./records";
+import { REPEAT_CASES } from "./repeat-cases";
 
 export type RecordsConformanceHarness = {
   readonly binding: Binding;
@@ -42,6 +43,7 @@ export type RecordsConformanceFactory =
     };
 export const RECORDS_CONFORMANCE_CASES = [
   "lookup tri-state",
+  "own line and repeat",
   "outage pending",
   "unconfirmed append",
   "exact row confirmation",
@@ -118,6 +120,48 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       await harness.outage(undefined);
       const effect = await harness.show(incoming, true);
       expect(value(await records.findRow(harness.binding, incoming))).toEqual(effect.row);
+    });
+    register("own line and repeat", async (harness) => {
+      const { binding } = harness;
+      const { person, ...post } = identity(binding);
+      if (person === undefined) throw new Error("Expected a person's post");
+      const attempt = (number: number): HandledIdentity => ({
+        ...post,
+        eventId: `conformance-attempt-${number}`,
+        person: { ...person, attempt: number },
+      });
+      const stopped: HostRecord<"completion"> = {
+        format: 1,
+        required: true,
+        ...binding,
+        id: "stopped",
+        recordedAt: 1,
+        kind: "completion",
+        payload: {
+          identity: attempt(1),
+          confirmation: "confirmed",
+          outcome: {
+            kind: "stop-not-known",
+            shown: false,
+            answer: {
+              kind: "dispatch-answer",
+              resource: person.resource,
+              id: person.id,
+              attempt: 1,
+              confirmedAt: 1,
+            },
+          },
+        },
+      };
+      expect((await (await harness.open()).append(binding, [stopped])).kind).toBe("committed");
+      const { row } = await harness.show(attempt(2), true);
+      const records = await harness.open();
+      const seenAt = effectTime(value(await records.confirmRow(binding, row)));
+      expect(await records.findRow(binding, attempt(1))).toEqual({ kind: "absent" });
+      expect(value(await records.findRepeat(binding, attempt(3), seenAt + 71 * HOUR))).toEqual(row);
+      expect(await records.findRepeat(binding, attempt(3), seenAt + 73 * HOUR)).toEqual({
+        kind: "absent",
+      });
     });
     register("outage pending", async (harness) => {
       await harness.outage("read");
@@ -370,4 +414,95 @@ export function requireRealRecordsConformance(
     if (!real.some((entry) => entry.cases.includes(name)))
       throw new Error(`No real adapter conformance case: ${name}`);
   }
+}
+
+export type RepeatLineHarness = {
+  readonly binding: Binding;
+  /** Writes what a host leaves behind when it is killed after the line of `identity` and before its record. */
+  leave(identity: HandledIdentity, card: string, at: number): Promise<void>;
+  open(): Promise<ConfirmedHostRecords> | ConfirmedHostRecords;
+};
+export type RepeatLineFactory = {
+  readonly name: string;
+  /** `typed` is a person's message whose line holds their words and no card. */
+  readonly line: "card" | "typed";
+  create(): Promise<RepeatLineHarness>;
+};
+
+const HOUR = 3_600_000;
+
+function printedCard(identity: HandledIdentity): string {
+  const head = `envoy:\n  id: ${identity.eventId}\n  from: ${identity.sender ?? identity.source}`;
+  return identity.source === "dispatch"
+    ? `${head}\n  dispatch:\n    type: issue.updated`
+    : `${head}\n  summary: ${identity.words ?? "an event"}`;
+}
+
+/** What the line of a message alone says of its second copy, after a kill between the line and its record. */
+export function repeatLineConformance(factory: RepeatLineFactory): void {
+  const addressed = (identity: HandledIdentity, { sessionId }: Binding): HandledIdentity => ({
+    ...identity,
+    sessionId,
+    ...(identity.person === undefined
+      ? {}
+      : { person: { ...identity.person, target: `session:${sessionId}` } }),
+  });
+  const leave = async (
+    harness: RepeatLineHarness,
+    line: HandledIdentity,
+    at: number
+  ): Promise<void> => {
+    setSystemTime(new Date(at - 1));
+    try {
+      await harness.leave(line, printedCard(line), at);
+    } finally {
+      setSystemTime();
+    }
+  };
+  const passedOver = { kind: "passed-over", shown: false, reason: "new to the agent" } as const;
+  describe(`a line without its record: ${factory.name}`, () => {
+    for (const { name, held, next, hours, repeats } of REPEAT_CASES) {
+      if (factory.line === "typed" && held.person === undefined) continue;
+      test(`${name}, ${hours} hours later, is ${repeats ? "a repeat" : "new"}`, async () => {
+        const harness = await factory.create();
+        const { binding } = harness;
+        const line = addressed(held, binding);
+        await leave(harness, line, Date.now() - hours * HOUR);
+        let effects = 0;
+        const coordinator = createDeliveryCoordinator({ records: await harness.open() });
+        await coordinator.deliver({
+          binding,
+          identity: addressed(next, binding),
+          effect: () => {
+            effects += 1;
+            return { admitted: Promise.resolve(), effect: Promise.resolve(passedOver) };
+          },
+        }).effect;
+        expect(effects).toBe(repeats ? 0 : 1);
+      });
+    }
+
+    test("a record made from a line counts from the time of the line", async () => {
+      const harness = await factory.create();
+      const { binding } = harness;
+      const [retried] = REPEAT_CASES.filter(({ next }) => next.person?.attempt === 2);
+      if (retried === undefined) throw new Error("no case holds a Retry");
+      const line = addressed(retried.held, binding);
+      const at = Date.now() - 48 * HOUR;
+      await leave(harness, line, at);
+      const records = await harness.open();
+      const coordinator = createDeliveryCoordinator({ records });
+      await coordinator.deliver({
+        binding,
+        identity: line,
+        effect: () => {
+          throw new Error("the line was not found");
+        },
+      }).effect;
+      const view = value(await records.read(binding));
+      const retry = addressed(retried.next, binding);
+      expect(decideDelivery(view, retry, undefined, at + 71 * HOUR).kind).toBe("handled");
+      expect(decideDelivery(view, retry, undefined, at + 73 * HOUR).kind).toBe("unseen");
+    });
+  });
 }

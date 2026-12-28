@@ -124,6 +124,10 @@ export class Host {
   opened = false;
   readonly pods: Json[] = [];
   image?: string;
+  /** Where a pod's launcher reaches the session database, instead of the database's own address. */
+  sessionDatabase?: { readonly host: string; readonly port: number };
+  /** The plugin's data directory, under Claude Code's own configuration directory. */
+  pluginData = "envoy-plugin-data";
   transcriptPath?: string;
   forkFrom?: string;
   receiptEvidence = false;
@@ -265,6 +269,7 @@ export class Host {
       resume,
       forkFrom: this.forkFrom,
       terminal: this.terminal,
+      pluginData: this.pluginData,
       bun: this.placement === "pod" ? "/usr/local/bin/bun" : process.execPath,
       claude:
         this.placement === "pod"
@@ -535,12 +540,13 @@ export class Host {
     this.pod = name;
     const source = readFileSync(join(this.rig.root, this.agentFile), "utf8");
     const dsn = new URL(readFileSync(this.rig.databaseFile, "utf8").trim());
+    const { HOST_RECORDS_SESSION_PG_HOST, HOST_RECORDS_SESSION_PG_PORT } = process.env;
     assert(
-      process.env.HOST_RECORDS_SESSION_PG_HOST && process.env.HOST_RECORDS_SESSION_PG_PORT,
+      HOST_RECORDS_SESSION_PG_HOST && HOST_RECORDS_SESSION_PG_PORT,
       "The isolated PostgreSQL pod address is required"
     );
-    dsn.hostname = process.env.HOST_RECORDS_SESSION_PG_HOST!;
-    dsn.port = process.env.HOST_RECORDS_SESSION_PG_PORT!;
+    dsn.hostname = this.sessionDatabase?.host ?? HOST_RECORDS_SESSION_PG_HOST;
+    dsn.port = String(this.sessionDatabase?.port ?? HOST_RECORDS_SESSION_PG_PORT);
     const config = {
       apiVersion: "v1",
       kind: "ConfigMap",
@@ -1146,5 +1152,8 @@ export class Host {
     await step(() => this.closeServer());
     this.active = false;
     this.raise("Cleanup", failures);
+  }
+  removeRoot(): void {
+    if (this.placement === "local") rmSync(this.root, { recursive: true, force: true });
   }
 }

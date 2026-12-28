@@ -9,6 +9,7 @@ import type {
   JournalIdentity,
   RowReference,
 } from "@legion/envoy-client/host/records"
+import { type ByteLocation, holdsRows } from "../row-bytes"
 import {
   ancestorRollout,
   type CodexHistoryBase,
@@ -300,32 +301,41 @@ export function createCodexRecordRows(options: {
     return [...shown.values()].flatMap(({ line }) => line)
   }
 
-  async function sync(row: RowReference): Promise<void> {
-    const { journal, location } = row
-    const key = rolloutRowKey(row)
-    const shown = (await rows()).some(
-      ({ key: other, reference }) =>
-        other === key &&
-        reference.journal.incarnation === journal.incarnation &&
-        reference.journal.journalId === journal.journalId,
-    )
-    const rollout = held.get(journal.incarnation)
-    if (location.kind !== "bytes" || rollout === undefined || !shown) {
-      throw new Error("the row is not one that this thread's Codex rollouts show")
+  /** Saves the wanted rows. Gives the time of each row that the thread shows, or nothing where a wanted one changed. */
+  async function sync(
+    wanted: readonly RowReference[],
+  ): Promise<ReadonlyMap<string, number> | undefined> {
+    const shown = new Map((await rows()).map((row) => [row.key, row] as const))
+    const lines: (ByteLocation & { readonly rollout: HeldRollout })[] = []
+    for (const row of wanted) {
+      const { journal, location } = row
+      const from = shown.get(rolloutRowKey(row))
+      const rollout = held.get(journal.incarnation)
+      if (
+        location.kind !== "bytes" ||
+        rollout === undefined ||
+        from?.reference.journal.incarnation !== journal.incarnation ||
+        from.reference.journal.journalId !== journal.journalId
+      ) {
+        return undefined
+      }
+      if (!rollout.placed) {
+        throw new Error(
+          `the Codex rollout ${rollout.path} is gone, so its rows cannot be confirmed`,
+        )
+      }
+      lines.push({ ...location, rollout })
     }
-    if (!rollout.placed) {
-      throw new Error(`the Codex rollout ${rollout.path} is gone, so its rows cannot be confirmed`)
+    for (const [rollout, group] of Map.groupBy(lines, (line) => line.rollout)) {
+      await rollout.file.sync()
+      const isHeld = await holdsRows(
+        (start, length) => readExactly(rollout.file, start, length),
+        group,
+      )
+      const named = await stat(rollout.path)
+      if (`${named.dev}:${named.ino}` !== rollout.incarnation || !isHeld) return undefined
     }
-    await rollout.file.sync()
-    const length = location.endByteExclusive - location.startByte
-    const bytes = await readExactly(rollout.file, location.startByte, length)
-    const named = await stat(rollout.path)
-    if (
-      `${named.dev}:${named.ino}` !== rollout.incarnation ||
-      createHash("sha256").update(bytes).digest("hex") !== location.digest
-    ) {
-      throw new Error("the Codex rollout changed while its row was confirmed")
-    }
+    return new Map([...shown].map(([key, { at }]) => [key, at]))
   }
 
   const inTurn = <T>(work: () => Promise<T>): Promise<HostRead<T>> => {
@@ -339,7 +349,7 @@ export function createCodexRecordRows(options: {
 
   return {
     rows: () => inTurn(rows),
-    sync: (row: RowReference) => inTurn(() => sync(row)),
+    sync: (wanted: readonly RowReference[]) => inTurn(() => sync(wanted)),
     journal: async (): Promise<HostRead<JournalIdentity>> => ({
       kind: "found",
       value: { journalId: binding.journalId, incarnation: `codex-thread:${binding.sessionId}` },

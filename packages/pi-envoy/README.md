@@ -297,10 +297,10 @@ If Pi closes the relay before handing an accepted plain Send or Aside to the hos
 from the original session. The message can still appear as a card when that session resumes,
 without a second accept.
 
-If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
-clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
-not returned at the deadline and Pi is still running, the original session replies that the
-command did not run. A later return neither runs it nor posts another reply.
+If a `!` that Dispatch accepted loses its relay and returns within 60 seconds of the session's
+take on the host clock, Pi runs it once. Waiting for an earlier shell does not block cards or
+turns. If it has not returned at the deadline and Pi is still running, the original session replies
+that the command did not run. A later return neither runs it nor posts another reply.
 
 When the relay closes before a confirmed `/` reaches the host, the original session replies
 that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
@@ -373,8 +373,10 @@ Dispatch, or the comment where a direct post is one (`@legion/pi-shared/stop-tol
 
 If Dispatch shows the withdrawal or the notice, the message neither runs nor shows, and the records
 then hold what the person was told. While Dispatch does not answer that read, the message goes back
-to the stream and comes again. If Dispatch shows neither, nobody was told, and the message goes on
-as any other. A first delivery that Dispatch accepts makes no such read.
+to the stream and comes again. If Dispatch refuses the read, nobody knows what the person was told:
+the message neither runs nor shows, and the try counts as a failed delivery, so after the last try
+the agent gets the notice `message not shown`. If Dispatch shows neither, nobody was told, and the
+message goes on as any other. A first delivery that Dispatch accepts makes no such read.
 An accept that Dispatch refuses with `ACCEPT_WITHDRAWN` needs none either: the message neither runs
 nor shows, and the records hold it as withdrawn.
 

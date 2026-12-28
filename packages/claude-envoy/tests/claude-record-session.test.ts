@@ -1,23 +1,36 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
-import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { projectRecords } from "@legion/envoy-client/host/records"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { until } from "@legion/test-fixtures/wait"
 import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
 import type { ClaudeKeeper } from "../src/claude-keeper"
 import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import {
+  type ChannelNotification,
   type ChannelSessionOptions,
   claudeTurnStopParts,
   startChannelSession,
 } from "../src/envoy-channel-server"
 import { ModRequestNotSentError } from "../src/mod-link"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
-import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import {
+  roleStateFile,
+  SessionIdentity,
+  sessionHandoffFile,
+  writePersistedRole,
+  writeSessionHandoff,
+} from "../src/session-identity"
+import { userTurnStateFile } from "../src/user-turn-state"
 import {
   FakeNats,
   noInterest,
@@ -27,9 +40,17 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { claudeProcess, Machine, MESSAGE, personMail } from "./stopped-session"
+import {
+  type ClaudeProcess,
+  claudeProcess,
+  HOSTS,
+  Machine,
+  MESSAGE,
+  personMail,
+  WORDS,
+} from "./stopped-session"
 
 isolatePaneEnvironment()
 
@@ -163,15 +184,14 @@ test("a store that stays closed is reported once for each reason, not at each re
   }
 })
 
-test("a frame is answered done only after its completion is saved off the pod", async () => {
+async function launcherPod() {
   const configDir = scratch()
   const transcriptFile = join(configDir, "projects", "workspace", `${FIRST}.jsonl`)
-  const recordsFile = join(configDir, `envoy-host-records-${FIRST}.jsonl`)
+  const recordsFile = claudeHostRecordsFile(configDir, FIRST)
   await mkdir(dirname(transcriptFile), { recursive: true })
   await writeFile(transcriptFile, "")
-  const completing = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
   const owner = { generation: "1", owner: "pod" }
+  const shown: ChannelNotification[] = []
   const keeper: ClaudeKeeper = {
     capability: async () => ({
       kind: "ready",
@@ -181,60 +201,133 @@ test("a frame is answered done only after its completion is saved off the pod", 
       transcriptFile,
       recordsFile,
     }),
-    async save({ rows, recordsThrough }) {
-      if (
-        recordsThrough !== undefined &&
-        (await readFile(recordsFile, "utf8")).includes('"kind":"completion"')
-      ) {
+    save: async ({ rows, recordsThrough }) => ({
+      kind: "committed",
+      ...owner,
+      rows,
+      receipts: rows.map((row) => {
+        if (row.location.kind !== "bytes") throw new Error("a Claude row is a byte range")
+        return {
+          binding: row.binding,
+          journal: row.journal,
+          frontier: row.location,
+          fence: { kind: "keeper" as const, ...owner },
+        }
+      }),
+      ...(recordsThrough === undefined ? {} : { recordsThrough }),
+    }),
+    acknowledgeTakeover: async () => ({ kind: "committed" }),
+  }
+  const write = async (content: string, stamps: object = {}): Promise<void> => {
+    const message = { role: "user", content }
+    const row = { type: "user", sessionId: FIRST, uuid: crypto.randomUUID(), message, ...stamps }
+    await appendFile(transcriptFile, `${JSON.stringify(row)}\n`)
+  }
+  return {
+    configDir,
+    keeper,
+    shown,
+    savesCompletion: async ({ recordsThrough }: Parameters<ClaudeKeeper["save"]>[0]) =>
+      recordsThrough !== undefined &&
+      (await readFile(recordsFile, "utf8")).includes('"kind":"completion"'),
+    write,
+    notifier: {
+      async notification(notification: ChannelNotification) {
+        shown.push(notification)
+        await write(notification.content)
+      },
+    },
+  }
+}
+
+const peerMail = (eventId: string, words: string, subject: string = legacyAgentSubject(FIRST)) => {
+  return {
+    subject,
+    seq: 1,
+    raw: JSON.stringify({
+      event_id: eventId,
+      source: "agent",
+      source_session: "ses_peer",
+      topic: subject,
+      issued_at: 1,
+      payload_summary: words,
+    }),
+  }
+}
+
+test.each([
+  ["at once", 0],
+  ["only after two failed reads", 2],
+] as const)("with no replay file an owed post shows once, row read %s", async (_, failedReads) => {
+  const topic = "notifications.team.deploys"
+  const owed = peerMail("evt-owed", "stored before the start", topic)
+  const seen = peerMail("evt-seen", "shown by the older plugin", topic)
+  const pod = await launcherPod()
+  await pod.write(renderInbound(seen.raw, FIRST, topic).content, {
+    origin: { kind: "channel", server: "envoy" },
+    entrypoint: "cli",
+  })
+  let reads = 0
+  const registered: (readonly string[])[] = []
+  const nats = new FakeNats()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      connection: nats,
+      notifier: pod.notifier,
+      heartbeatMs: HEARTBEAT_MS,
+      hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper: pod.keeper },
+      client: recordingClient([], {
+        getInterest: async (sessionID) => {
+          reads += 1
+          if (reads <= failedReads) throw new Error("listener unavailable")
+          return { ...noInterest(sessionID), topics: [legacyAgentSubject(sessionID), topic] }
+        },
+        subscribe: async (input) => {
+          registered.push(input.topics)
+          return noInterest(input.sessionID)
+        },
+      }),
+    }),
+  )
+  try {
+    await waitFor(async () => registered.length > 0, "the first registration")
+    expect(registered[0]).toContain(topic)
+    const storedAt = new Date(Date.now() - 3_600_000).toISOString()
+    nats.emitRelay(FIRST, { ...seen, seq: 1, storedAt, reply: "_INBOX.seen" })
+    nats.emitRelay(FIRST, { ...owed, seq: 2, storedAt, reply: "_INBOX.owed" })
+    expect(await nats.settled("_INBOX.seen")).toBe("done")
+    expect(await nats.settled("_INBOX.owed")).toBe("done")
+    expect(pod.shown.flatMap(({ eventId }) => eventId ?? [])).toEqual(["evt-owed"])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a frame is answered done only after its completion is saved off the pod", async () => {
+  const pod = await launcherPod()
+  const completing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const keeper: ClaudeKeeper = {
+    ...pod.keeper,
+    async save(request) {
+      if (await pod.savesCompletion(request)) {
         completing.resolve()
         await release.promise
       }
-      return {
-        kind: "committed",
-        ...owner,
-        rows,
-        receipts: rows.map((row) => {
-          if (row.location.kind !== "bytes") throw new Error("a Claude row is a byte range")
-          return {
-            binding: row.binding,
-            journal: row.journal,
-            frontier: row.location,
-            fence: { kind: "keeper" as const, ...owner },
-          }
-        }),
-        ...(recordsThrough === undefined ? {} : { recordsThrough }),
-      }
+      return await pod.keeper.save(request)
     },
-    acknowledgeTakeover: async () => ({ kind: "committed" }),
   }
   const nats = new FakeNats()
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
       connection: nats,
-      notifier: {
-        async notification({ content }) {
-          await appendFile(
-            transcriptFile,
-            `${JSON.stringify({ type: "user", sessionId: FIRST, uuid: "row-1", message: { role: "user", content } })}\n`,
-          )
-        },
-      },
-      hostRecords: { configDir, requiresKeeper: true, keeper },
+      notifier: pod.notifier,
+      hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
     }),
   )
   try {
-    const subject = legacyAgentSubject(FIRST)
     nats.emitRelay(FIRST, {
-      subject,
-      seq: 1,
-      raw: JSON.stringify({
-        event_id: "evt-saved",
-        source: "agent",
-        source_session: "ses_peer",
-        topic: subject,
-        issued_at: 1,
-        payload_summary: "saved before done",
-      }),
+      ...peerMail("evt-saved", "saved before done"),
       reply: "_INBOX.saved",
     })
     await completing.promise
@@ -247,6 +340,556 @@ test("a frame is answered done only after its completion is saved off the pod", 
     )
   } finally {
     release.resolve()
+    await session.shutdown()
+  }
+})
+
+const REPLACED = {
+  kind: "stale-owner",
+  reason: "another keeper opening owns the session",
+} as const
+const HEARTBEAT_MS = 25
+
+const answersOn = (nats: FakeNats, reply: string): readonly string[] =>
+  nats.repliesOn(reply).filter((body) => body === "done" || body === "nak")
+
+const contents = (shown: readonly ChannelNotification[]): readonly string[] =>
+  shown.map(({ content }) => content)
+
+function linesOnStderr(words: string) {
+  const lines: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    if (String(chunk).includes(words)) lines.push(String(chunk))
+    return true
+  })
+  return { lines, restore: () => stderr.mockRestore() }
+}
+
+async function outlive(nats: FakeNats): Promise<void> {
+  for (let beat = 0; beat < 8; beat += 1) {
+    if (beat === 4) nats.emitStatus("reconnect")
+    jest.advanceTimersByTime(HEARTBEAT_MS)
+    for (let each = 0; each < 10; each += 1) await turn()
+  }
+}
+
+test("a save that finds another process in charge of the session ends this one's mail for good, and what it holds stays owed", async () => {
+  const pod = await launcherPod()
+  let refused = 0
+  const keeper: ClaudeKeeper = {
+    ...pod.keeper,
+    async save(request) {
+      if (!(await pod.savesCompletion(request))) return await pod.keeper.save(request)
+      refused += 1
+      return REPLACED
+    },
+  }
+  const nats = new FakeNats()
+  const calls: string[] = []
+  const log = linesOnStderr("another process has it now")
+  jest.useFakeTimers()
+  const session = await settledInRealTime(
+    "the session to start",
+    startChannelSession(
+      sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+        connection: nats,
+        client: recordingClient(calls),
+        heartbeatMs: HEARTBEAT_MS,
+        notifier: pod.notifier,
+        hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+      }),
+    ),
+  )
+  try {
+    nats.emitRelay(FIRST, { ...peerMail("evt-open", "open at the end"), reply: "_INBOX.open" })
+    await turnsUntil("the refused save", () => refused > 0)
+    const before = calls.length
+    await outlive(nats)
+    expect({
+      answers: answersOn(nats, "_INBOX.open"),
+      relays: nats.liveSubscriptions(deliverSubject(FIRST)),
+      calls: calls.slice(before),
+      refused,
+      shown: contents(pod.shown),
+      log: log.lines,
+    }).toEqual({
+      answers: ["nak"],
+      relays: 0,
+      calls: [],
+      refused: 1,
+      shown: [expect.stringContaining("open at the end")],
+      log: [expect.stringContaining(REPLACED.reason)],
+    })
+
+    await settledInRealTime("the shutdown, with its clock standing still", session.shutdown())
+    expect(calls.slice(before)).toEqual([])
+    expect(answersOn(nats, "_INBOX.open")).toEqual(["nak"])
+  } finally {
+    jest.useRealTimers()
+    await session.shutdown()
+    log.restore()
+  }
+})
+
+test("an unfollow that waits behind a heartbeat reaches the listener no more once another process has the session", async () => {
+  const pod = await launcherPod()
+  let isReplaced = false
+  const keeper: ClaudeKeeper = {
+    ...pod.keeper,
+    save: async (request) => (isReplaced ? REPLACED : await pod.keeper.save(request)),
+  }
+  const nats = new FakeNats()
+  const calls: string[] = []
+  const reading = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let holds = false
+  const client = recordingClient(calls)
+  const log = linesOnStderr("another process has it now")
+  jest.useFakeTimers()
+  const session = await settledInRealTime(
+    "the session to start",
+    startChannelSession(
+      sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+        connection: nats,
+        client: {
+          ...client,
+          async getInterest(sessionID) {
+            if (holds) {
+              reading.resolve()
+              await release.promise
+            }
+            return await client.getInterest(sessionID)
+          },
+        },
+        heartbeatMs: HEARTBEAT_MS,
+        notifier: pod.notifier,
+        hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+      }),
+    ),
+  )
+  try {
+    const topic = "notifications.team.ours"
+    await settledInRealTime("the follow", session.follow([topic]))
+    holds = true
+    jest.advanceTimersByTime(HEARTBEAT_MS)
+    await settledInRealTime("the heartbeat's read of the registry", reading.promise)
+    isReplaced = true
+    const unfollowing = session.unfollow([topic]).catch(() => undefined)
+    await turnsUntil("the end of this session's mail", () => log.lines.length > 0)
+    const before = calls.length
+    release.resolve()
+    await settledInRealTime("the unfollow", unfollowing)
+    await outlive(nats)
+    expect(calls.slice(before)).toEqual(["getInterest"])
+  } finally {
+    release.resolve()
+    jest.useRealTimers()
+    await session.shutdown()
+    log.restore()
+  }
+})
+
+test.each(["capability", "save", "acknowledgeTakeover"] as const)(
+  "a start whose %s finds another process in charge of the session registers nothing and claims no role",
+  async (operation) => {
+    const pod = await launcherPod()
+    let openings = 0
+    const keeper: ClaudeKeeper = {
+      ...pod.keeper,
+      async capability() {
+        const ready = await pod.keeper.capability()
+        const unfencedWrite = { id: "rollback", previousByteLen: 0, currentByteLen: 1 }
+        return ready.kind === "ready" ? { ...ready, unfencedWrite } : ready
+      },
+      [operation]: async () => REPLACED,
+    }
+    const stateDirectory = scratch()
+    await writePersistedRole(roleStateFile(stateDirectory, FIRST), {
+      session_id: FIRST,
+      role: "infra-implementer",
+      client_instance_id: "the process before",
+    })
+    const nats = new FakeNats()
+    const calls: string[] = []
+    const writes = (): readonly string[] => calls.filter((call) => call !== "getInterest")
+    const log = linesOnStderr("another process has it now")
+    jest.useFakeTimers()
+    const session = await settledInRealTime(
+      "the session to start",
+      startChannelSession(
+        sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
+          connection: nats,
+          client: recordingClient(calls),
+          heartbeatMs: HEARTBEAT_MS,
+          notifier: pod.notifier,
+          hostRecords: {
+            configDir: pod.configDir,
+            requiresKeeper: true,
+            keeper,
+            ready: async () => {
+              openings += 1
+            },
+          },
+        }),
+      ),
+    )
+    try {
+      await outlive(nats)
+      expect({
+        relays: nats.subscribes,
+        writes: writes(),
+        openings,
+        shown: contents(pod.shown),
+        log: log.lines,
+      }).toEqual({
+        relays: 0,
+        writes: [],
+        openings: 1,
+        shown: [],
+        log: [expect.stringContaining(REPLACED.reason)],
+      })
+
+      await settledInRealTime("the shutdown, with its clock standing still", session.shutdown())
+      expect(writes()).toEqual([])
+    } finally {
+      jest.useRealTimers()
+      await session.shutdown()
+      log.restore()
+    }
+  },
+)
+
+test("a waiting side question goes back unanswered when another process has the session, and its person is told nothing", async () => {
+  const pod = await launcherPod()
+  const dispatch = new RecordedDispatch()
+  const service = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    async fetch(request) {
+      const { method, headers } = request
+      const init = { method, headers, body: await request.text() }
+      return (
+        (await dispatch.answer(new URL(request.url), init)) ??
+        Response.json({ code: "NOT_FOUND", error: "no route of this test" }, { status: 404 })
+      )
+    },
+  })
+  const settings = { serverUrl: service.url.origin, token: fixtureSecret("dsp") }
+  await writeFile(process.env["ENVOY_CONFIG_FILE"] ?? "", JSON.stringify({ dispatch: settings }))
+  const refused = Promise.withResolvers<void>()
+  let isReplaced = false
+  const keeper: ClaudeKeeper = {
+    ...pod.keeper,
+    async capability() {
+      if (!isReplaced) return await pod.keeper.capability()
+      refused.resolve()
+      return REPLACED
+    },
+  }
+  const nats = new FakeNats()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      connection: nats,
+      notifier: pod.notifier,
+      router: () => ({
+        prepare: async () => undefined,
+        observe: () => undefined,
+        idle: async () => undefined,
+      }),
+      hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+    }),
+  )
+  try {
+    const raw = personPostFrame({
+      session: FIRST,
+      eventId: "evt-side",
+      postId: SECOND,
+      body: "what is left to do",
+      mode: "btw",
+    })
+    dispatch.stores(raw)
+    isReplaced = true
+    nats.emitRelay(FIRST, {
+      subject: legacyAgentSubject(FIRST),
+      seq: 1,
+      raw,
+      reply: "_INBOX.side",
+    })
+    await refused.promise
+    await settled()
+    await session.shutdown()
+    expect({ replies: dispatch.replies, answers: answersOn(nats, "_INBOX.side") }).toEqual({
+      replies: [],
+      answers: ["nak"],
+    })
+  } finally {
+    await session.shutdown()
+    await service.stop(true)
+  }
+})
+
+test("a shutdown that learns during its last save that another process has the session deletes no registration", async () => {
+  const pod = await launcherPod()
+  const completing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const keeper: ClaudeKeeper = {
+    ...pod.keeper,
+    async save(request) {
+      if (!(await pod.savesCompletion(request))) return await pod.keeper.save(request)
+      completing.resolve()
+      await release.promise
+      return REPLACED
+    },
+  }
+  const nats = new FakeNats()
+  const calls: string[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      connection: nats,
+      client: recordingClient(calls),
+      notifier: pod.notifier,
+      hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+    }),
+  )
+  nats.emitRelay(FIRST, { ...peerMail("evt-last", "the last save"), reply: "_INBOX.last" })
+  await completing.promise
+  const before = calls.length
+  await session.shutdown(async () => {
+    release.resolve()
+    await settled()
+    return false
+  })
+  expect(calls.slice(before)).toEqual([])
+  expect(answersOn(nats, "_INBOX.last")).toEqual(["nak"])
+  expect(contents(pod.shown)).toEqual([expect.stringContaining("the last save")])
+})
+
+test("a store that is away for a few saves still takes the message once", async () => {
+  const pod = await launcherPod()
+  let away = 3
+  const keeper: ClaudeKeeper = {
+    ...pod.keeper,
+    async save(request) {
+      if (away === 0 || !(await pod.savesCompletion(request))) return await pod.keeper.save(request)
+      away -= 1
+      return { kind: "unavailable", reason: "the session database does not answer" }
+    },
+  }
+  const nats = new FakeNats()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      connection: nats,
+      notifier: pod.notifier,
+      hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+    }),
+  )
+  try {
+    nats.emitRelay(FIRST, { ...peerMail("evt-away", "through the outage"), reply: "_INBOX.away" })
+    expect(await nats.settled("_INBOX.away")).toBe("done")
+    expect(away).toBe(0)
+    expect(contents(pod.shown)).toEqual([expect.stringContaining("through the outage")])
+    expect(nats.liveSubscriptions(deliverSubject(FIRST))).toBe(1)
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a message that failed for good and was told to the agent does not show when a copy of it comes", async () => {
+  const pod = await launcherPod()
+  let fails = true
+  const nats = new FakeNats()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      connection: nats,
+      notifier: {
+        async notification(notification) {
+          if (fails && !notification.content.includes("message not shown"))
+            throw new Error("the pane refused the card")
+          await pod.notifier.notification(notification)
+        },
+      },
+      hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper: pod.keeper },
+    }),
+  )
+  const relay = async (delivered: number): Promise<string> => {
+    const reply = `_INBOX.${delivered}`
+    nats.emitRelay(FIRST, { ...peerMail("evt-failed", "never shown"), delivered, reply })
+    return await nats.settled(reply)
+  }
+  try {
+    expect([await relay(1), await relay(2), await relay(3)]).toEqual(["nak", "nak", "done"])
+    fails = false
+    expect(await relay(4)).toBe("done")
+    expect(contents(pod.shown)).toEqual([expect.stringContaining("evt-failed")])
+    expect(contents(pod.shown)).toEqual([expect.stringContaining("message not shown")])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+const OUTAGE_STEP = { each: () => void jest.advanceTimersByTime(1_000) }
+const TEN_MINUTES_MS = 600_000
+
+async function damageRecords(file: string): Promise<() => Promise<void>> {
+  const whole = await readFile(file)
+  await appendFile(file, "not a record\n")
+  return async () => {
+    await writeFile(`${file}.whole`, whole)
+    await rename(`${file}.whole`, file)
+  }
+}
+
+async function removeRecords(file: string): Promise<() => Promise<void>> {
+  const files = [file, `${file}.lock`]
+  for (const each of files) await rename(each, `${each}.away`)
+  return async () => {
+    for (const each of files) await rename(`${each}.away`, each)
+  }
+}
+
+const outageLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
+  shown.filter(({ content }) => content.includes("Envoy inbound unavailable"))
+
+test.each([
+  {
+    records: "are in a store that does not answer",
+    reason: "the session database does not answer",
+    outage: undefined,
+    isRestartNamed: false,
+  },
+  {
+    records: "are in a damaged file",
+    reason: "Invalid complete host record JSON",
+    outage: damageRecords,
+    isRestartNamed: false,
+  },
+  {
+    records: "are gone while the session runs",
+    reason: "Initialized host record file is missing",
+    outage: removeRecords,
+    isRestartNamed: true,
+  },
+])(
+  "an agent whose records $records hears so once a message has waited a minute, and once that they are back",
+  async ({ reason, outage, isRestartNamed }) => {
+    const pod = await launcherPod()
+    const down = { kind: "unavailable", reason } as const
+    let isDown = false
+    const keeper: ClaudeKeeper = {
+      ...pod.keeper,
+      capability: async () => (isDown ? down : await pod.keeper.capability()),
+      save: async (request) => (isDown ? down : await pod.keeper.save(request)),
+    }
+    const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
+    const nats = new FakeNats()
+    const log = linesOnStderr("durable delivery waits")
+    jest.useFakeTimers()
+    const session = await settledInRealTime(
+      "the session to start",
+      startChannelSession(
+        sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+          connection: nats,
+          notifier: pod.notifier,
+          hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+        }),
+      ),
+    )
+    try {
+      isDown = outage === undefined
+      const repair = await outage?.(recordsFile)
+      const following = session.follow(["notifications.team.idle"]).catch(() => undefined)
+      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, OUTAGE_STEP)
+      const idleFrom = Date.now()
+      await turnsUntil(
+        "ten minutes without a message",
+        () => Date.now() - idleFrom > TEN_MINUTES_MS,
+        OUTAGE_STEP,
+      )
+      expect(pod.shown).toEqual([])
+
+      const sentAt = Date.now()
+      nats.emitRelay(FIRST, { ...peerMail("evt-wait", "through the wait"), reply: "_INBOX.wait" })
+      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
+      const toldAt = Date.now()
+      expect(toldAt - sentAt).toBeGreaterThan(60_000)
+      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
+      expect(pod.shown).toEqual([{ content: expect.stringContaining(reason), status: true }])
+      expect(contents(pod.shown)[0]).toContain(recordsFile)
+      expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
+      expect(nats.repliesOn("_INBOX.wait")).toContain("progress")
+      expect(answersOn(nats, "_INBOX.wait")).toEqual([])
+
+      isDown = false
+      await repair?.()
+      await turnsUntil(
+        "the message to be answered",
+        () => answersOn(nats, "_INBOX.wait").length > 0,
+        OUTAGE_STEP,
+      )
+      await settledInRealTime("the follow", following)
+      expect(answersOn(nats, "_INBOX.wait")).toEqual(["done"])
+      expect(contents(pod.shown).slice(1).toSorted()).toEqual([
+        expect.stringContaining("through the wait"),
+        expect.stringContaining("Envoy inbound restored"),
+      ])
+    } finally {
+      jest.useRealTimers()
+      await session.shutdown()
+      log.restore()
+    }
+  },
+)
+
+test("a start whose record file is damaged says so after a minute, and takes its mail once the file is whole", async () => {
+  const pod = await launcherPod()
+  const stateDirectory = scratch()
+  const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
+  const calls: string[] = []
+  const start = (connection: FakeNats) =>
+    startChannelSession(
+      sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
+        connection,
+        client: recordingClient(calls),
+        heartbeatMs: 10_000,
+        notifier: pod.notifier,
+        hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper: pod.keeper },
+      }),
+    )
+  const registrations = (): readonly string[] =>
+    calls.filter((call) => call.startsWith("subscribe "))
+  await (await start(new FakeNats())).shutdown()
+  const repair = await damageRecords(recordsFile)
+  calls.length = 0
+  const nats = new FakeNats()
+  jest.useFakeTimers()
+  const startedAt = Date.now()
+  const session = await settledInRealTime("the session to start", start(nats))
+  try {
+    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
+    const toldAt = Date.now()
+    expect(toldAt - startedAt).toBeGreaterThan(60_000)
+    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
+    expect(pod.shown).toEqual([
+      { content: expect.stringContaining("Invalid complete host record JSON"), status: true },
+    ])
+    expect(contents(pod.shown)[0]).toContain(recordsFile)
+    expect(registrations()).toEqual([])
+
+    await repair()
+    await turnsUntil("the registration", () => registrations().length > 0, OUTAGE_STEP)
+    nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
+    await turnsUntil(
+      "the message to be answered",
+      () => answersOn(nats, "_INBOX.late").length > 0,
+      OUTAGE_STEP,
+    )
+    expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
+    expect(contents(pod.shown).slice(1)).toEqual([
+      expect.stringContaining("Envoy inbound restored"),
+      expect.stringContaining("after the start"),
+    ])
+  } finally {
+    jest.useRealTimers()
     await session.shutdown()
   }
 })
@@ -336,6 +979,7 @@ async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) 
         }
       },
       hostRecords: {
+        file: (sessionId) => claudeHostRecordsFile(configDir, sessionId),
         async open({ binding, steps }) {
           const records = createClaudeHostRecords({ binding, configDir, steps })
           const view = projectRecords(binding, [])
@@ -434,6 +1078,73 @@ test("a store call that never ends holds a shutdown no longer than its limit", a
   f.release()
 })
 
+async function sessionWithShownMessage() {
+  const pod = await launcherPod()
+  const shown = Promise.withResolvers<string>()
+  const start = (nats: FakeNats, notifier: ChannelSessionOptions["notifier"]) =>
+    startChannelSession(
+      sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+        connection: nats,
+        notifier,
+        hostRecords: { configDir: pod.configDir, requiresKeeper: false },
+      }),
+    )
+  const nats = new FakeNats()
+  const session = await start(nats, {
+    async notification({ content }) {
+      shown.resolve(content)
+    },
+  })
+  const mail = peerMail("evt-shown", "shown before the end")
+  nats.emitRelay(FIRST, { ...mail, reply: "_INBOX.first" })
+  const content = await shown.promise
+  return {
+    nats,
+    session,
+    write: () => pod.write(content),
+    async shownByNextStart(): Promise<number> {
+      const after = new FakeNats()
+      const next = await start(after, pod.notifier)
+      try {
+        after.emitRelay(FIRST, { ...mail, reply: "_INBOX.again" })
+        expect(await after.settled("_INBOX.again")).toBe("done")
+        return pod.shown.length
+      } finally {
+        await next.shutdown()
+      }
+    },
+  }
+}
+
+test("a shutdown waits for no row, neither of a shown message nor of one behind it", async () => {
+  const f = await sessionWithShownMessage()
+  f.nats.emitRelay(FIRST, {
+    ...peerMail("evt-behind", "behind it"),
+    seq: 2,
+    reply: "_INBOX.behind",
+  })
+  await settled()
+  jest.useFakeTimers()
+  await settledInRealTime("a shutdown that needs no timer", f.session.shutdown())
+  jest.useRealTimers()
+  expect(answersOn(f.nats, "_INBOX.first")).toEqual(["nak"])
+})
+
+test.each([
+  { row: "written before the end", isBefore: true, isAfter: false, more: 0 },
+  { row: "written after the end", isBefore: false, isAfter: true, more: 0 },
+  { row: "never written", isBefore: false, isAfter: false, more: 1 },
+])(
+  "a message that was shown before a shutdown, its row $row, shows $more times more at the next start",
+  async ({ isBefore, isAfter, more }) => {
+    const f = await sessionWithShownMessage()
+    if (isBefore) await f.write()
+    await f.session.shutdown()
+    if (isAfter) await f.write()
+    expect(await f.shownByNextStart()).toBe(more)
+  },
+)
+
 test("an opening that a shutdown cuts off saves nothing after it", async () => {
   const configDir = scratch()
   const stateDirectory = scratch()
@@ -444,6 +1155,7 @@ test("an opening that a shutdown cuts off saves nothing after it", async () => {
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
       hostRecords: {
+        file: (sessionId) => claudeHostRecordsFile(configDir, sessionId),
         async open({ binding, listenerTopics, steps }) {
           if (isFirst) {
             isFirst = false
@@ -455,7 +1167,6 @@ test("an opening that a shutdown cuts off saves nothing after it", async () => {
           const view = await takeOverClaudeRecords({
             binding,
             records,
-            recordsFile: claudeHostRecordsFile(configDir, FIRST),
             stateDirectory,
             listenerTopics,
           })
@@ -500,6 +1211,76 @@ test("the lines of an outage start no turn in a terminal and leave no record, an
     MESSAGE,
   ])
 })
+
+const SHOWN_ONCE = { rows: 1, ran: 0, told: 0 }
+const command = (): string => personMail({ body: "/version" })
+const ANSWERED: readonly [(typeof HOSTS)[number], string, () => string, typeof SHOWN_ONCE][] = [
+  ...HOSTS.flatMap((host): typeof ANSWERED => [
+    [host, "a session's message", () => peerMail("evt-answered", WORDS).raw, SHOWN_ONCE],
+    [host, "a person's message", () => personMail(), SHOWN_ONCE],
+    [host, "a direct post", () => personMail({ post: true }), SHOWN_ONCE],
+  ]),
+  ["a terminal", "a command", command, { rows: 0, ran: 1, told: 1 }],
+  ["the bridge of a pod", "a refused command", command, { rows: 0, ran: 0, told: 1 }],
+]
+test.each(ANSWERED)(
+  "on %s, %s that was answered does nothing when it comes again, also after a restart",
+  async (host, _, mail, once) => {
+    const raw = mail()
+    const machine = await new Machine().create()
+    machine.dispatch.stores(raw)
+    const process = await claudeProcess(host, machine)
+    const storedAt = new Date().toISOString()
+    const effects = async (...processes: readonly ClaudeProcess[]) => ({
+      rows: await machine.shown(""),
+      ran: processes.flatMap(({ ran }) => ran).length,
+      told: machine.dispatch.replies.length,
+    })
+    expect(await process.settled(process.relay(raw, 1, { storedAt }))).toBe("done")
+    expect(await effects(process)).toEqual(once)
+
+    expect(await process.settled(process.relay(raw, 1, { delivered: 2, storedAt }))).toBe("done")
+    expect(await effects(process)).toEqual(once)
+
+    await process.kill()
+    const back = await claudeProcess(host, machine)
+    expect(await back.settled(back.relay(raw, 1, { delivered: 3, storedAt }))).toBe("done")
+    expect(await effects(process, back)).toEqual(once)
+    expect([...process.prompts, ...back.prompts]).toEqual([])
+  },
+)
+
+test.each([
+  { mark: "with its mark", cards: 0 },
+  { mark: "without its mark", cards: 1 },
+])(
+  "a command that a kill cut off runs once through a return to the release without records and forward again, and $mark that release shows $cards cards",
+  async ({ mark, cards }) => {
+    const machine = await new Machine().create()
+    const cutOff = await claudeProcess("a terminal", machine, { command: never })
+    const raw = personMail({ body: "/version" })
+    machine.dispatch.stores(raw)
+    cutOff.relay(raw)
+    await until("the command to run", () => cutOff.ran.length > 0)
+    await cutOff.kill()
+    if (mark === "without its mark")
+      await rm(userTurnStateFile(machine.stateDirectory, FIRST), { force: true })
+
+    const older = await claudeProcess("a terminal", machine, { keepsRecords: false })
+    expect(await older.settled(older.relay(raw))).toBe("done")
+    expect(await machine.shown("/version")).toBe(cards)
+    expect(machine.dispatch.replies).toEqual([])
+    await older.kill()
+
+    const forward = await claudeProcess("a terminal", machine)
+    expect(await forward.settled(forward.relay(raw))).toBe("done")
+    expect([...cutOff.ran, ...older.ran, ...forward.ran]).toHaveLength(1)
+    expect(await machine.shown("/version")).toBe(cards)
+    expect(machine.dispatch.replies.map(({ body }) => body["body"])).toEqual([
+      expect.stringContaining("its result is not known"),
+    ])
+  },
+)
 
 test("the line of an outage shows in a terminal while a person's message still waits to be saved, and no prompt quotes it when the turn ends", async () => {
   const raw = personMail()

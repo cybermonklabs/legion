@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -176,6 +177,76 @@ func TestClaudeKeeperConfirmsExactRangeAfterLostReply(t *testing.T) {
 	}
 }
 
+func (c *keeperRig) savedRows(t *testing.T, rows int) keeperRequest {
+	t.Helper()
+	var body strings.Builder
+	for i := range rows {
+		fmt.Fprintf(&body, "{\"n\":%d}\n", 100+i)
+	}
+	write(t, c.transcript, body.String(), time.Now())
+	c.save()
+	request := c.rowRequest(t, 0, 10)
+	for i := range int64(rows - 1) {
+		request.Rows = append(request.Rows, c.rowRequest(t, 10*i+10, 10*i+20).Rows...)
+	}
+	return request
+}
+
+func TestClaudeKeeperChecksEachRowOfOneRequestByItself(t *testing.T) {
+	t.Parallel()
+	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_rows")
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(ctx) })
+	c := newKeeperRig(t, dsnFile)
+	request := c.savedRows(t, 33)
+	saved := local(t, c.transcript)
+	reply := c.k.answer(ctx, request)
+	if reply.Kind != keeperCommitted || len(reply.Receipts) != 33 {
+		t.Fatalf("33 saved rows in one request = %+v, want a receipt for each", reply)
+	}
+	for i, row := range request.Rows {
+		want := keeperReceipt{Binding: row.Binding, Journal: row.Journal, Frontier: row.Location,
+			Fence: keeperReceiptFence{Kind: "keeper", Generation: "1", Owner: c.k.fence.Owner}}
+		if reply.Receipts[i] != want {
+			t.Errorf("the receipt of row %d = %+v, want %+v", i, reply.Receipts[i], want)
+		}
+	}
+	placed := func(from, to int64) func(*keeperBytes) {
+		return func(at *keeperBytes) {
+			at.Start, at.End = at.Start+from, at.End+to
+			at.Digest = digestHex([]byte(saved[at.Start:at.End]))
+		}
+	}
+	for _, i := range []int{0, 16, 32} {
+		for name, change := range map[string]func(*keeperBytes){
+			"another row's digest":   func(at *keeperBytes) { at.Digest = digestHex([]byte("{\"n\":999}\n")) },
+			"a start inside the row": placed(1, 0),
+			"an end inside the row":  placed(0, -1),
+			"an end past the file":   func(at *keeperBytes) { at.End = int64(len(saved)) + 1 },
+		} {
+			changed := request
+			changed.Rows = slices.Clone(request.Rows)
+			change(&changed.Rows[i].Location)
+			if reply := c.k.answer(ctx, changed); reply.Kind != keeperUnavailable {
+				t.Errorf("32 good rows and one at %d with %s = %+v, want the request refused", i, name, reply)
+			}
+		}
+	}
+	if _, err := admin.Exec(ctx, "UPDATE public.omp_session_files_parts SET content = replace(content, '116', '916') WHERE path = $1", c.transcript); err != nil {
+		t.Fatal(err)
+	}
+	if reply := c.k.answer(ctx, request); reply.Kind != keeperUnavailable {
+		t.Errorf("33 rows of which the table holds one with other bytes = %+v, want the request refused", reply)
+	}
+	if reply := c.k.answer(ctx, c.rowRequest(t, 0, 10)); reply.Kind != keeperCommitted {
+		t.Errorf("a row beside it = %+v, want it confirmed", reply)
+	}
+}
+
 func TestClaudeKeeperMonotonePhaseAndShortTranscriptRewrites(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_monotone")
@@ -211,6 +282,26 @@ func TestClaudeKeeperMonotonePhaseAndShortTranscriptRewrites(t *testing.T) {
 	}
 }
 
+func askKeeper(t *testing.T, socket string, request keeperRequest) keeperReply {
+	t.Helper()
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(saveTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(conn).Encode(request); err != nil {
+		t.Fatal(err)
+	}
+	var reply keeperReply
+	if err := json.NewDecoder(conn).Decode(&reply); err != nil {
+		t.Fatal(err)
+	}
+	return reply
+}
+
 func TestClaudeKeeperSaveSocketConfirmsOnlyItsFixedFiles(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_socket")
@@ -222,26 +313,7 @@ func TestClaudeKeeperSaveSocketConfirmsOnlyItsFixedFiles(t *testing.T) {
 	}
 	go c.k.run()
 	defer func() { c.k.finish(time.Now().Add(saveTimeout)) }()
-	call := func(request keeperRequest) keeperReply {
-		t.Helper()
-		conn, err := net.Dial("unix", path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		if err := conn.SetDeadline(time.Now().Add(saveTimeout)); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.NewEncoder(conn).Encode(request); err != nil {
-			t.Fatal(err)
-		}
-		var reply keeperReply
-		if err := json.NewDecoder(conn).Decode(&reply); err != nil {
-			t.Fatal(err)
-		}
-		return reply
-	}
-	capability := call(keeperRequest{RequestID: "cap", SessionID: claudeSession, Operation: keeperCapability})
+	capability := askKeeper(t, path, keeperRequest{RequestID: "cap", SessionID: claudeSession, Operation: keeperCapability})
 	if capability.Kind != keeperReady || capability.Owner == "" || capability.TranscriptFile != c.transcript {
 		t.Fatalf("capability = %+v", capability)
 	}
@@ -250,15 +322,15 @@ func TestClaudeKeeperSaveSocketConfirmsOnlyItsFixedFiles(t *testing.T) {
 		Journal:  keeperJournal{JournalID: "conversation", Incarnation: capability.Incarnation},
 		Location: keeperBytes{Kind: "bytes", FileID: c.transcript, End: 8, Digest: digestHex([]byte("{\"n\":1}\n"))},
 	}}}
-	if reply := call(request); reply.Kind != keeperCommitted {
+	if reply := askKeeper(t, path, request); reply.Kind != keeperCommitted {
 		t.Fatalf("socket save = %+v", reply)
 	}
 	request.Rows[0].Location.FileID = "/arbitrary/path"
-	if reply := call(request); reply.Kind != keeperUnavailable {
+	if reply := askKeeper(t, path, request); reply.Kind != keeperUnavailable {
 		t.Fatalf("arbitrary path accepted: %+v", reply)
 	}
 	request.SessionID = "another-session"
-	if reply := call(request); reply.Kind != keeperUnavailable {
+	if reply := askKeeper(t, path, request); reply.Kind != keeperUnavailable {
 		t.Fatalf("another session accepted: %+v", reply)
 	}
 }
@@ -327,11 +399,7 @@ func TestClaudeKeeperReadsBackOnlyNewRecordsUntilItsConnectionChanges(t *testing
 		saved += line
 		write(t, path, saved, time.Now())
 		c.k.saveRequested(ctx)
-		return c.k.answer(ctx, keeperRequest{RequestID: "records", SessionID: claudeSession, Operation: keeperSave, RecordsThrough: &keeperPrefix{
-			Binding: keeperBinding{SessionID: claudeSession, JournalID: "conversation"},
-			Journal: keeperJournal{JournalID: "conversation", Incarnation: c.k.incarnation()},
-			End:     int64(len(saved)), Digest: digestHex([]byte(saved)),
-		}})
+		return c.k.answer(ctx, recordRequest(c.k, saved))
 	}
 	if reply := record(strings.Repeat("{\"r\":1}\n", 1<<17)); reply.Kind != keeperCommitted {
 		t.Fatalf("a megabyte of records = %+v", reply)
@@ -349,6 +417,223 @@ func TestClaudeKeeperReadsBackOnlyNewRecordsUntilItsConnectionChanges(t *testing
 	closeSessions(c.k.conn)
 	if reply := record("{\"r\":3}\n"); reply.Kind != keeperUnavailable {
 		t.Errorf("a keeper on a new connection confirmed records that the table no longer holds: %+v", reply)
+	}
+}
+
+func recordRequest(k *claudeKeeper, body string) keeperRequest {
+	return keeperRequest{RequestID: "records", SessionID: k.session, Operation: keeperSave, RecordsThrough: &keeperPrefix{
+		Binding: keeperBinding{SessionID: k.session, JournalID: "conversation"},
+		Journal: keeperJournal{JournalID: "conversation", Incarnation: k.incarnation()},
+		End:     int64(len(body)), Digest: digestHex([]byte(body)),
+	}}
+}
+
+func TestClaudeKeeperReadsEveryRecordBackOnceItsConnectionWasReopened(t *testing.T) {
+	t.Parallel()
+	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_record_reopen")
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(ctx) })
+	c := newKeeperRig(t, dsnFile)
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	path, saved := c.k.hostRecords.path, "{\"r\":1}\n"
+	write(t, path, saved, time.Now())
+	c.k.saveRequested(ctx)
+	request := recordRequest(c.k, saved)
+	for _, when := range []string{"the first time", "again on the same connection"} {
+		if reply := c.k.answer(ctx, request); reply.Kind != keeperCommitted {
+			t.Fatalf("the saved records asked for %s = %+v", when, reply)
+		}
+	}
+	if _, err := admin.Exec(ctx, "UPDATE public.omp_session_files_parts SET content = replace(content, '1', '9') WHERE path = $1", path); err != nil {
+		t.Fatal(err)
+	}
+	var ended bool
+	if err := admin.QueryRow(ctx, "SELECT bool_and(pg_catalog.pg_terminate_backend(pid, 5000)) FROM pg_catalog.pg_stat_activity "+
+		"WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_catalog.pg_backend_pid()").Scan(&ended); err != nil || !ended {
+		t.Fatalf("end the keeper's backend: %t, %v", ended, err)
+	}
+	held := c.k.conn
+	if reply := c.k.answer(ctx, request); reply.Kind != keeperUnavailable {
+		t.Errorf("records that the table no longer holds after its server ended the connection = %+v, want them refused", reply)
+	}
+	if c.k.conn != held {
+		t.Error("the keeper dialed a connection of its own, so this test did not reach the reopening inside the one that it held")
+	}
+}
+
+func TestClaudeKeeperStartPutsTheSavedRecordBackOverALocalFileThatDoesNotExtendIt(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_record_start")
+	const saved = "\n{\"r\":1}\n{\"r\":2}\n"
+	const missing = "missing"
+	for _, tc := range []struct {
+		name, saved, local string
+		kept               bool
+	}{
+		{name: "no file", saved: saved, local: missing},
+		{name: "an empty file", saved: saved},
+		{name: "the empty line of an earlier start", saved: saved, local: "\n"},
+		{name: "a shorter file", saved: saved, local: "\n{\"r\":1}\n"},
+		{name: "a torn last record", saved: saved, local: "\n{\"r\":1}\n{\"r\""},
+		{name: "a shorter file with other bytes", saved: saved, local: "\n{\"r\":9}\n"},
+		{name: "a file of the same length with other bytes", saved: saved, local: "\n{\"r\":9}\n{\"r\":2}\n"},
+		{name: "a longer file with other bytes", saved: saved, local: "\n{\"r\":9}\n{\"r\":8}\n{\"r\":7}\n"},
+		{name: "a longer file whose last saved record runs on", saved: saved, local: "\n{\"r\":1}\n{\"r\":2}{\"r\":3}\n"},
+		{name: "a record that was not saved yet", saved: saved, local: saved + "{\"r\":3}\n", kept: true},
+		{name: "a torn record behind the saved ones", saved: saved, local: saved + "{\"r\"", kept: true},
+		{name: "records from before the first keeper", local: "{\"r\":1}\n", kept: true},
+		{name: "records behind the first keeper's empty line", local: "\n{\"r\":1}\n", kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c := newKeeperRig(t, dsnFile)
+			path := c.k.hostRecords.path
+			write(t, c.transcript, "{\"n\":1}\n", time.Now())
+			if tc.saved != "" {
+				write(t, path, tc.saved, time.Now())
+			}
+			c.save()
+			before := c.k.hostRecords.saved
+			if tc.local == missing {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				write(t, path, tc.local, time.Now())
+			}
+
+			next := keeperOnDisk(t, c, dsnFile, 2)
+			found, records := local(t, path), tc.saved
+			if tc.kept {
+				records = tc.local[:strings.LastIndexByte(tc.local, '\n')+1]
+				if found != tc.local {
+					t.Errorf("the start left %q, want the local file %q as it was", found, tc.local)
+				}
+			} else if semanticTranscript(found) != semanticTranscript(tc.saved) {
+				t.Errorf("the start left %q, want the saved record %q", found, tc.saved)
+			}
+			if err := os.Truncate(path, int64(strings.LastIndexByte(found, '\n')+1)); err != nil {
+				t.Fatal(err)
+			}
+			appendTo(t, path, "{\"r\":4}\n")
+			next.saveRequested(ctx)
+			if reply := next.answer(ctx, recordRequest(next, local(t, path))); reply.Kind != keeperCommitted {
+				t.Fatalf("the next record after the start = %+v; the keeper logged %q", reply, c.log.String())
+			}
+			if next.hostRecords.saved <= before {
+				t.Errorf("the start and its save left the row at %d bytes, want more than the %d before", next.hostRecords.saved, before)
+			}
+
+			keeperOnDisk(t, c, dsnFile, 3)
+			row, _, err := ompsessions.Read(ctx, c.conn, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := semanticTranscript(records + "{\"r\":4}\n")
+			if semanticTranscript(string(row)) != want || semanticTranscript(local(t, path)) != want {
+				t.Errorf("after one more start the table holds %q and the file %q, want the records %q in both", row, local(t, path), want)
+			}
+		})
+	}
+}
+
+func TestClaudeKeeperSavesNothingOverTheRecordWhileTheLocalFileDoesNotExtendIt(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_record_running")
+	const saved = "\n{\"r\":1}\n{\"r\":2}\n"
+	for _, tc := range []struct{ name, local string }{
+		{"an empty file", ""},
+		{"the launcher's empty line", "\n"},
+		{"a shorter file", "\n{\"r\":1}\n"},
+		{"a shorter file with other bytes", "\n{\"r\":9}\n"},
+		{"a file of the same length with other bytes", "\n{\"r\":9}\n{\"r\":2}\n"},
+		{"a longer file with other bytes", "\n{\"r\":9}\n{\"r\":8}\n{\"r\":7}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c := newKeeperRig(t, dsnFile)
+			path := c.k.hostRecords.path
+			write(t, c.transcript, "{\"n\":1}\n", time.Now())
+			write(t, path, saved, time.Now())
+			c.k.saveRequested(ctx)
+			if reply := c.k.answer(ctx, recordRequest(c.k, saved)); reply.Kind != keeperCommitted {
+				t.Fatalf("the record before the damage = %+v", reply)
+			}
+			if err := os.WriteFile(path, []byte(tc.local), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				c.k.saveRequested(ctx)
+				if reply := c.k.answer(ctx, recordRequest(c.k, tc.local)); reply.Kind != keeperUnavailable {
+					t.Errorf("the save of the damaged file = %+v, want it refused", reply)
+				}
+				c.wantRow(path, saved, "after the save of the damaged file")
+			}
+			if n := strings.Count(c.log.String(), "could not save "+path); n != 1 {
+				t.Errorf("the keeper logged the damaged file %d times over two saves, want once: %q", n, c.log.String())
+			}
+			if reply := c.k.answer(ctx, c.rowRequest(t, 0, 8)); reply.Kind != keeperCommitted {
+				t.Errorf("a transcript row beside the damaged record = %+v, want it saved", reply)
+			}
+			whole := saved + "{\"r\":3}\n"
+			write(t, path, whole, time.Now())
+			c.k.saveRequested(ctx)
+			if reply := c.k.answer(ctx, recordRequest(c.k, whole)); reply.Kind != keeperCommitted {
+				t.Errorf("the record once the file extends the saved one again = %+v, want it saved", reply)
+			}
+			c.wantRow(path, whole, "after the file extends the saved record again")
+		})
+	}
+}
+
+func TestClaudeKeeperThatDiesInTheTranscriptsSaveHasSavedNoRecord(t *testing.T) {
+	t.Parallel()
+	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_save_order")
+	ctx := context.Background()
+	c := newKeeperRig(t, dsnFile)
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	c.save()
+	locker, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = locker.Close(ctx) })
+	tx, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT FROM public.omp_session_files WHERE path = $1 FOR UPDATE", c.transcript); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, c.transcript, "{\"n\":2}\n")
+	write(t, c.k.hostRecords.path, "{\"r\":2}\n", time.Now())
+	saving, die := context.WithCancel(ctx)
+	defer die()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		c.k.save(saving)
+	}()
+	testwait.Eventually(t, "the transcript's save to wait on the test's lock", func() bool {
+		var waiting bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks WHERE NOT granted AND "+
+			"pg_catalog.pg_backend_pid() = ANY (pg_catalog.pg_blocking_pids(pid)))").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	die()
+	testwait.Receive(t, "the end of the save that was cut", ended)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.wantConversation("after the save that was cut", `{"n":1}`)
+	if row, _, err := ompsessions.Read(ctx, c.conn, c.k.hostRecords.path); err != nil || !blank(row) {
+		t.Errorf("the table holds the records %q (%v) beside a transcript without its last line, want none of them", row, err)
 	}
 }
 
@@ -390,11 +675,14 @@ func TestClaudeKeeperHigherGenerationFencesALiveRollbackWriter(t *testing.T) {
 	}
 	checkpoint := "{\"kind\":\"initialization\"}\n"
 	write(t, again.hostRecords.path, checkpoint, time.Now())
-	again.saveRequested(ctx)
 	through := &keeperPrefix{Binding: keeperBinding{SessionID: again.session, JournalID: "conversation"},
 		Journal: keeperJournal{JournalID: "conversation", Incarnation: again.incarnation()}, End: int64(len(checkpoint)), Digest: digestHex([]byte(checkpoint))}
 	request := keeperRequest{RequestID: "checkpoint", SessionID: again.session, Operation: keeperAcknowledge,
 		Checkpoint: &keeperCheckpoint{UnfencedWrite: id, RecordsThrough: through}}
+	if reply := again.answer(ctx, request); reply.Kind != keeperUnavailable || again.unfenced == nil {
+		t.Fatalf("the acknowledgement of a checkpoint that is not saved = %+v, want it refused and the evidence kept", reply)
+	}
+	again.saveRequested(ctx)
 	if reply := again.answer(ctx, request); reply.Kind != keeperCommitted {
 		t.Fatalf("durable checkpoint acknowledgement = %+v", reply)
 	}

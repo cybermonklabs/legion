@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { delayedPerson, firstRowOnly, goBack, queueRefused } from "./host-records-codex-captures";
 import {
@@ -26,13 +26,14 @@ import {
   recordDeleted,
   returned,
   unreadMail,
+  upgradedWithoutRecord,
 } from "./host-records-codex-transitions";
 import type { Rig } from "./host-records-host";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { roleMessage } from "./host-records-role";
-import { type Json, Refusal, record, until } from "./host-records-runtime";
+import { agedRecords, agedRows, type Json, Refusal, record, until } from "./host-records-runtime";
 
 export type CodexContext = {
   rig: Rig;
@@ -125,17 +126,7 @@ export class CodexScenarios {
   async settled(host: CodexHost, words: string, since = 0, ms = 120_000): Promise<Json> {
     return until(
       `a done answer for ${words}`,
-      () => {
-        if (this.relay.failure) throw this.relay.failure;
-        return this.relay.deliveries
-          .slice(since)
-          .find(
-            (row) =>
-              row.session === host.id &&
-              row.data.includes(words) &&
-              this.relay.answers(row).some(({ data }) => data === "done")
-          );
-      },
+      () => this.relay.answered(host.id, words, since),
       ms
     );
   }
@@ -437,48 +428,52 @@ export class CodexScenarios {
     await this.shown(host, words);
     await host.capture("collisions");
   }
-  private age(host: CodexHost, messageId: string, hours: number): void {
-    let aged = 0;
-    const rows = host.records().map((row) => {
-      if (row.kind !== "completion" || row.payload.identity.person?.id !== messageId) return row;
-      const { effect } = row.payload.outcome;
-      assert(effect?.confirmedAt, "The person's completion names no confirmed row");
-      aged += 1;
-      return {
-        ...row,
-        recordedAt: row.recordedAt - hours * HOUR_MS,
-        payload: {
-          ...row.payload,
-          outcome: {
-            ...row.payload.outcome,
-            effect: { ...effect, confirmedAt: effect.confirmedAt - hours * HOUR_MS },
-          },
-        },
-      };
-    });
-    assert.equal(aged, 1);
-    writeFileSync(host.recordsPath, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
-    record(join(host.dir, "aged-records.jsonl"), { at: Date.now(), messageId, hours });
+  private age(host: CodexHost, { id, words }: Sent, hours: number): void {
+    const ms = hours * HOUR_MS;
+    const all = new Map<string, string>();
+    for (const { path } of host.rollouts()) {
+      const { conversation, digests } = agedRows(readFileSync(path, "utf8"), words, ms);
+      if (digests.size === 0) continue;
+      writeFileSync(path, conversation);
+      for (const [old, now] of digests) all.set(old, now);
+    }
+    const records = readFileSync(host.recordsPath, "utf8");
+    const older = agedRecords(records, id, all, ms);
+    assert(all.size > 0 && older !== records, "The person's message has no row or no record");
+    writeFileSync(host.recordsPath, older);
+    record(join(host.dir, "aged-records.jsonl"), { at: Date.now(), messageId: id, hours });
   }
   private async laterAttempts(host: CodexHost): Promise<void> {
     const early = await this.handled(host, marker("retry-at-71h"), "person");
     const late = await this.handled(host, marker("retry-at-73h"), "person");
+    const own = await this.handled(host, marker("retry-under-its-own-key"), "person");
     await host.kill();
-    this.age(host, early.id, 71);
-    this.age(host, late.id, 73);
+    this.age(host, early, 71);
+    this.age(host, late, 73);
     await host.resume();
-    for (const [sent, expected] of [
+    const frames: { frame: string; words: string; expected: number }[] = [];
+    for (const [{ id, words, delivery }, expected] of [
       [early, 1],
       [late, 2],
+      [own, 2],
     ] as const) {
-      const { attempt } = await this.relay.retryPerson(sent.id);
-      await this.handed(
-        host,
-        this.relay.laterAttempt(sent.delivery.data, attempt),
-        sent.words,
-        expected
-      );
+      const { attempt } = await this.relay.retryPerson(id);
+      const later = this.relay.laterAttempt(delivery.data, attempt);
+      const frame =
+        id === own.id
+          ? JSON.stringify({
+              ...JSON.parse(later),
+              dedupe_key: `host-records-retry-${randomUUID()}`,
+            })
+          : later;
+      frames.push({ frame, words, expected });
     }
+    for (const { frame, words, expected } of [...frames, ...frames])
+      await this.handed(host, frame, words, expected);
+    await host.kill();
+    await host.resume();
+    for (const { frame, words, expected } of frames)
+      await this.handed(host, frame, words, expected);
     await host.capture("later-attempts");
   }
   private async manyRecords(host: CodexHost): Promise<void> {
@@ -746,6 +741,9 @@ export class CodexScenarios {
         case "lost-record/quoted-native-line":
           await quotedNative(this, dir);
           break;
+        case "lost-record/unseen-post":
+          await upgradedWithoutRecord(this, dir);
+          break;
         case "follows/restart-backlog":
           await follows(this, dir);
           break;
@@ -790,7 +788,14 @@ export class CodexScenarios {
     }
   }
   async close(): Promise<void> {
-    for (const host of this.hosts.splice(0).reverse()) await host.dispose();
+    const failures: unknown[] = [];
+    for (const host of this.hosts.splice(0).reverse())
+      await host.dispose().catch((error) => failures.push(error));
+    if (failures.length > 0)
+      throw new AggregateError(
+        failures,
+        `Stopping the hosts failed: ${failures.map(String).join("; ")}`
+      );
   }
   stop(): void {
     this.model.stop();

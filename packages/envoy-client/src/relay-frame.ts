@@ -73,17 +73,15 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
   if (storedAtMs === undefined) return { error: `bad ${RelayHeader.storedAt}` };
   const firstHandlingEpoch = headers.get(RelayHeader.firstHandling) || undefined;
   const firstHandlingReply = headers.get(RelayHeader.firstHandlingReply) || undefined;
-  const gap = headers.get(RelayHeader.gap) === "true";
   const gapStreamID = headers.get(RelayHeader.gapStreamID) || undefined;
   const gapStreamSeq = headers.get(RelayHeader.gapStreamSeq) || undefined;
-  let gapKey: EnvoyGapKey | undefined;
-  if (gapStreamID !== undefined || gapStreamSeq !== undefined) {
-    const sequence = positiveInteger(gapStreamSeq);
-    if (!gap || gapStreamID === undefined || sequence === undefined) {
-      return { error: "bad Envoy gap identity" };
-    }
-    gapKey = { stream_id: gapStreamID, sequence };
-  }
+  const told = headers.get(RelayHeader.gap) === "true";
+  const sequence = positiveInteger(gapStreamSeq);
+  const gapKey: EnvoyGapKey | undefined =
+    told && gapStreamID !== undefined && sequence !== undefined
+      ? { stream_id: gapStreamID, sequence }
+      : undefined;
+  const gap = told || gapStreamID !== undefined || gapStreamSeq !== undefined;
   return {
     frame: {
       subject,

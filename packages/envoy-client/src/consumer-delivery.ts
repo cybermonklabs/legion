@@ -1,11 +1,4 @@
-import {
-  githubNamedOnlyKind,
-  legacyAgentSubject,
-  perSessionForm,
-  topicForms,
-  topicNamesGithubKind,
-  underPerSessionFormPrefix,
-} from "@legion/contracts";
+import { topicForms } from "@legion/contracts";
 import { z } from "zod";
 import {
   type DedupeIdentity,
@@ -14,9 +7,15 @@ import {
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
+import {
+  FOLLOW_CLOCK_ALLOWANCE_MS,
+  type Follow,
+  isFollowedMail,
+  isForMainConversation,
+  isOwnSubject,
+} from "./host/follows";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
 import { rfc3339Millis } from "./rfc3339";
-import { subjectsOverlap } from "./stream-topics";
 import {
   type DeliveryAnswer,
   type DeliveryRequest,
@@ -71,8 +70,6 @@ export type RefusalSummary =
   `refusal:${"taken" | "closed"}:${number}:${number}:${number}:${string}`;
 
 export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
-
-export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
 
 const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
 
@@ -183,11 +180,8 @@ function parseIdentity(data: string) {
   return event_id === undefined && dedupe_key === undefined ? undefined : identity.data;
 }
 
-function reaches(topic: string, forms: readonly string[], namedOnly: string | undefined): boolean {
-  if (namedOnly !== undefined && !topicNamesGithubKind(topic, namedOnly)) return false;
-  const patterns = topicForms(topic).flatMap((form) => expandSubscriptionTopics([form]));
-  return forms.some((form) => patterns.some((pattern) => subjectsOverlap(pattern, form)));
-}
+const subscribedPatterns = (topic: string): readonly string[] =>
+  topicForms(topic).flatMap((form) => expandSubscriptionTopics([form]));
 
 function every(ms: number, callback: () => void): () => void {
   const timer = setInterval(callback, ms);
@@ -237,9 +231,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const now = options.now ?? Date.now;
   const monotonic = options.monotonic ?? (() => performance.now());
   const repeat = options.every ?? every;
-  const ownSubject = legacyAgentSubject(sessionID);
-  const ownsSubject = (subject: string): boolean =>
-    topicForms(subject).includes(ownSubject) || perSessionForm(subject)?.session === sessionID;
+  const ownsSubject = (subject: string): boolean => isOwnSubject(sessionID, subject);
 
   const receiver = `receipt-v1-${crypto.randomUUID()}.`;
   let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
@@ -355,25 +347,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     tellGap("stream_recreated");
   };
 
-  const covers = (topic: string, storedAtMs: number): boolean => {
-    const since = follows.get(topic);
-    const until = ended.get(topic);
-    return (
-      since !== undefined &&
-      storedAtMs >= since - FOLLOW_CLOCK_ALLOWANCE_MS &&
-      (until === undefined || storedAtMs <= until + FOLLOW_CLOCK_ALLOWANCE_MS)
-    );
-  };
-
-  const reachedThrough = (topics: Iterable<string>, frame: HeldFrame): boolean => {
-    if (underPerSessionFormPrefix(frame.subject)) return false;
-    const forms = topicForms(frame.subject);
-    const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
+  function* spansOf(topics: Iterable<string>): Iterable<Follow> {
     for (const topic of topics) {
-      if (covers(topic, frame.storedAtMs) && reaches(topic, forms, namedOnly)) return true;
+      const since = follows.get(topic);
+      if (since !== undefined) yield [topic, { since, until: ended.get(topic) }];
     }
-    return false;
-  };
+  }
+
+  const reachedThrough = (topics: Iterable<string>, frame: HeldFrame): boolean =>
+    isFollowedMail(spansOf(topics), frame, subscribedPatterns);
 
   const drained = (topic: string, at: number): boolean => {
     if (passed === undefined || passed <= at + FOLLOW_CLOCK_ALLOWANCE_MS) return false;
@@ -617,7 +599,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         ? frame.reply
         : undefined;
     if (firstHandling && firstPending === undefined) send(frame.reply, "received");
-    const unfollowed = !ownsSubject(frame.subject) && !reachedThrough(follows.keys(), frame);
+    const unfollowed = !isForMainConversation(
+      sessionID,
+      spansOf(follows.keys()),
+      frame,
+      subscribedPatterns
+    );
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");

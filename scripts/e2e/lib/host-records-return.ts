@@ -14,11 +14,13 @@ export interface ReturnAndBackOptions {
   readonly interests: () => Promise<readonly string[]>;
   readonly session: () => string;
   readonly shown: (words: string, expected: number) => Promise<unknown>;
-  readonly again: (sent: ReturnedMessage) => Promise<void>;
+  /** How many rows of the conversation hold the words now, also while no build runs. */
+  readonly rows: (words: string) => Promise<number>;
+  readonly again: (sent: ReturnedMessage, expected: number) => Promise<void>;
 }
 
 export async function returnAndBack(options: ReturnAndBackOptions): Promise<void> {
-  const { relay, handle, changeBuild, follow, unfollow, interests, session, shown, again } =
+  const { relay, handle, changeBuild, follow, unfollow, interests, session, shown, rows, again } =
     options;
   const topic = (name: string): string => `notifications.team.host-records-${name}-${randomUUID()}`;
   const [left, added] = [topic("left"), topic("added")];
@@ -30,8 +32,12 @@ export async function returnAndBack(options: ReturnAndBackOptions): Promise<void
   await follow(left);
   const sent = await both("base");
   await changeBuild("head");
-  sent.push(...(await both("head")));
-  for (const each of sent) await again(each);
+  const [ofHead, personOfHead] = [
+    await handle("head-session", "session"),
+    await handle("head-person", "person"),
+  ];
+  sent.push(ofHead, personOfHead);
+  for (const each of sent) await again(each, 1);
 
   await changeBuild("base");
   await follow(added);
@@ -42,17 +48,24 @@ export async function returnAndBack(options: ReturnAndBackOptions): Promise<void
     followed.includes(added) && !followed.includes(left),
     `The base release did not change its follows: ${followed.join(", ")}`
   );
+  const alone = await rows(ofHead.words);
+  await relay.done(await relay.deliverDirectly(session(), ofHead.delivery.data));
+  await until("the base release to show a message of the head again", async () =>
+    (await rows(ofHead.words)) > alone ? true : undefined
+  );
 
   const [owed, notOwed] = [
     `HOST-RECORDS-owed-${randomUUID()}`,
     `HOST-RECORDS-not-owed-${randomUUID()}`,
   ];
+  const stood = new Map<string, number>();
   await changeBuild("head", async () => {
+    for (const { words } of sent) stood.set(words, await rows(words));
     await relay.publish(session(), owed, {}, added);
     await relay.publish(session(), notOwed, {}, left);
   });
   await shown(owed, 1);
-  for (const each of sent) await again(each);
+  for (const each of sent) await again(each, stood.get(each.words)!);
   await handle("head-again-session", "session");
   await shown(notOwed, 0);
   await until(

@@ -277,23 +277,27 @@ A fact passes through one pipeline:
   A pod's home and `/tmp` go with the pod.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
-- A Claude Code keeper acquires its claim/session fence before reading restored files.
-  Every save checks the launch generation and unique opening in the same transaction as the write.
-  Transcript, phase and host-record files retain their original keys in the session store.
-  First acquisition pads existing rows and reserves known absent rows, so an older byte-length-only writer cannot overwrite a replacement's files.
-  Later writes never shrink a row's stored byte length.
-  Source byte offsets remain distinct from the padding in storage.
+- A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.
+  Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
+  A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
+  For the same reason each of its saves leaves the row longer than it was.
+  The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
+  The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
+  A start writes the saved records back where the local file is missing or does not begin with them.
+  A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
 
-- A requested Claude Code save confirms exact transcript ranges and a separate host-record prefix by reading them back from the database.
-  On one connection it reads back only the records that no earlier save confirmed; a new connection starts again from the first byte, since it can reach a restored database.
-  Only the keeper whose fence stands writes the host-record row, and where it replaces the row instead of adding to it, it confirms again from the first byte.
-  The receipt names the original session, journal incarnation, generation and opening.
-  The private save socket accepts only the keeper's fixed files; it exposes neither SQL nor arbitrary paths.
-  A stale opening returns no receipt and stops saving.
-  An unfenced rollback interval stays recorded until the host acknowledges its imported checkpoint.
+- Before a requested save answers that transcript rows or host records are saved, it reads them back from the database and compares them with the file.
+  On one connection it reads back only the records behind the prefix that it confirmed last, where the new prefix extends that one; a new connection starts again from the first byte, since it can reach a restored database.
+  The receipt of a row names its session, journal, transcript incarnation, launch generation and opening.
+  The save socket takes rows of the keeper's own transcript and a prefix of its own host-record file, and refuses a row of any other path.
+  An opening that another one replaced gets no receipt and saves nothing more.
+  A new opening notes a transcript write by a launcher that takes no ownership, as during a rollback, and each later opening reports it until the host acknowledges it with a checkpoint that is saved.
 
 - The Claude bridge reports a sent person's input as withdrawn only when exact lifecycle evidence says it was cancelled before starting.
   Otherwise a Stop returns outcome-not-known without listing it as withdrawn.
+  A line that repeats an input (`repeats`) is a later copy of the same message.
+  It takes the place of a copy that still waits, whose own line then ends as `repeat_pending`, so Claude Code gets the message once.
+  A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
   Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.

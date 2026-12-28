@@ -15,6 +15,7 @@ export interface CodexInboxItem {
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
   readonly identity?: HandledIdentity
+  readonly cardIdentity?: HandledIdentity
   /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
   readonly status?: true
 }
@@ -265,6 +266,8 @@ export interface CodexQueuedDelivery {
 interface SentRecord extends CodexQueuedDelivery {
   readonly at: number
   readonly clientId?: string
+  /** Set where the host's records hold the run too, so that no takeover imports it. */
+  readonly recorded?: true
 }
 
 export interface CodexDeliveries {
@@ -321,6 +324,7 @@ export function recordQueued(
         ? {}
         : { cardDispatchMessageId: item.cardDispatchMessageId }),
       ...(item.take === undefined || clientId !== undefined ? {} : { take: item.take }),
+      ...(item.identity?.person === undefined ? {} : { recorded: true as const }),
     },
   ]
   const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
@@ -332,7 +336,10 @@ export interface LegacyQueueRun {
   readonly runId: string
   readonly at: number
   readonly digest: string
-  readonly take: TakenMessage
+  readonly messageId: string
+  /** The session that took the message. A run of a managed session names none. */
+  readonly sessionId?: string
+  readonly clientId?: string
 }
 
 export async function legacyQueueRuns(directory: string): Promise<readonly LegacyQueueRun[]> {
@@ -348,10 +355,22 @@ export async function legacyQueueRuns(directory: string): Promise<readonly Legac
     const sent = record(JSON.parse(await readFile(join(sentDirectory, name), "utf8")))?.["sent"]
     if (!Array.isArray(sent)) throw new Error(`${join(sentDirectory, name)} holds no queue runs`)
     for (const [index, entry] of sent.entries()) {
-      const at = record(entry)?.["at"]
-      const take = takenMessage(record(entry)?.["take"])
-      if (typeof at === "number" && take !== undefined) {
-        runs.push({ runId: `legacy:${digest}:${index}`, at, digest, take })
+      const fields = record(entry)
+      const at = fields?.["at"]
+      const take = takenMessage(fields?.["take"])
+      const messageId = take?.messageId ?? fields?.["dispatchMessageId"]
+      const clientId = fields?.["clientId"]
+      const isRecorded = fields?.["recorded"] === true
+      if (isRecorded || typeof at !== "number") continue
+      if (typeof messageId === "string" && messageId !== "") {
+        runs.push({
+          runId: `legacy:${digest}:${index}`,
+          at,
+          digest,
+          messageId,
+          ...(take === undefined ? {} : { sessionId: take.sessionId }),
+          ...(typeof clientId === "string" ? { clientId } : {}),
+        })
       }
     }
   }

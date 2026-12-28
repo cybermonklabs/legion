@@ -7,14 +7,14 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, commandKey } from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { createClaudeHostRecords } from "../src/claude-host-records"
+import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
 import {
   type ClaudeRecordRuntime,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
 import type { ChannelNotificationOutcome } from "../src/envoy-channel-server"
-import { ModRequestUnansweredError } from "../src/mod-link"
+import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -23,7 +23,7 @@ import {
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
-import { openDelivery } from "./channel-session-harness"
+import { openDelivery, settled } from "./channel-session-harness"
 import { personSendFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("record-turns-")
@@ -83,6 +83,7 @@ function routerOn(
     readonly command?: () => Promise<string>
     readonly deliver?: ModSession["deliver"]
     readonly fork?: ModSession["fork"]
+    readonly recordedRow?: ModSession["recordedRow"]
   } = {},
 ) {
   return createUserTurnRouter({
@@ -100,10 +101,13 @@ function routerOn(
         warn: () => undefined,
       }),
       connected: () =>
-        [options.command, options.deliver, options.fork].some((call) => call !== undefined),
+        [options.command, options.deliver, options.fork, options.recordedRow].some(
+          (call) => call !== undefined,
+        ),
       ...(options.command === undefined ? {} : { runCommand: options.command }),
       ...(options.deliver === undefined ? {} : { deliver: options.deliver }),
       ...(options.fork === undefined ? {} : { fork: options.fork }),
+      ...(options.recordedRow === undefined ? {} : { recordedRow: options.recordedRow }),
     },
     dispatch: async () =>
       ({
@@ -148,6 +152,64 @@ test("recorded accepted attempt becomes a card without accepting again", async (
   })
   expect(await router.prepareRecorded?.(await inputFor(f))).toBeUndefined()
   expect(accepts).toBe(0)
+})
+
+test.each([
+  ["its own words", "retained accepted words", "conversation"],
+  ["another message's words", "envoy:\n  id: send\n  from: ses_peer\n  message: hello", undefined],
+] as const)(
+  "the row that today's release stored for an event id is the accepted message where it holds %s",
+  async (_, words, found) => {
+    const f = await fixture("retained accepted words")
+    await f.runtime.append([
+      f.runtime.record("acceptance-attempt", { identity: f.identity, acceptedAt: 90 }),
+    ])
+    await writeFile(f.transcriptPath, `${JSON.stringify(storedPrompt("stored-row", words))}\n`)
+    const router = routerOn(f, f.runtime, { recordedRow: async () => "stored-row" })
+    expect(await router.prepareRecorded?.(await inputFor(f))).toBeUndefined()
+    expect((await f.runtime.find(f.identity))?.kind).toBe(found)
+  },
+)
+
+test("a person's message is not accepted at Dispatch while the store does not answer another save", async () => {
+  const f = await fixture("words to accept")
+  let answers = false
+  let tries = 0
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async append(address, batch) {
+        if (answers || !batch.some(({ kind }) => kind === "relay-position")) {
+          return await f.records.append(address, batch)
+        }
+        tries += 1
+        return { kind: "unavailable", reason: "the store is down" }
+      },
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  runtimes.add(runtime)
+  let accepts = 0
+  const router = routerOn(f, runtime, {
+    accepts: () => {
+      accepts++
+    },
+  })
+  const saving = runtime.append([
+    runtime.record("relay-position", { consumer: "stream-1", sequence: 1 }),
+  ])
+  await until("the first refusal", () => tries > 0)
+  const input = await inputFor(f)
+  const preparing = router.prepareRecorded?.(input)
+  const before = tries
+  await until("twenty more refusals", () => tries >= before + 20)
+  expect(accepts).toBe(0)
+  answers = true
+  await Promise.all([saving, preparing])
+  expect(accepts).toBe(1)
 })
 
 test("Stop ambiguity waits for Dispatch then records terminal outcome and late display only", async () => {
@@ -388,12 +450,16 @@ test("Stop during the command reservation save prevents launch and retains start
 })
 
 async function heldMessage(
-  gate: (records: Awaited<ReturnType<typeof fixture>>["records"]) => {
-    readonly read?: Awaited<ReturnType<typeof fixture>>["records"]["read"]
-    readonly append?: Awaited<ReturnType<typeof fixture>>["records"]["append"]
-  },
+  gate: (records: ClaudeHostRecords) => Partial<ClaudeHostRecords>,
+  relay?: { readonly replyOnClose: (reply: () => Promise<"done" | "nak">) => void },
+  earlierSaveRefused?: Promise<void>,
 ) {
   const f = await fixture("held words")
+  if (relay !== undefined) {
+    await f.runtime.append([
+      f.runtime.record("acceptance-attempt", { identity: f.identity, acceptedAt: 90 }),
+    ])
+  }
   const records = { ...f.records, ...gate(f.records) }
   const runtime = createClaudeRecordRuntime({
     binding,
@@ -417,25 +483,44 @@ async function heldMessage(
         )
       },
     },
-    router: () => undefined,
+    router: () => (relay === undefined ? undefined : routerOn(f, runtime)),
     reply: async (_target, result) => {
       told.push(result)
     },
     stderr: () => undefined,
   })
+  const earlier =
+    earlierSaveRefused === undefined
+      ? undefined
+      : delivery.enqueue(
+          {
+            subject,
+            raw: JSON.stringify({
+              source: "agent",
+              source_session: "sender",
+              event_id: "earlier",
+              topic: subject,
+              payload_summary: "the earlier message",
+            }),
+          },
+          openDelivery,
+        )
+  await earlierSaveRefused
   return {
+    earlier,
     f,
+    runtime,
     delivery,
     shown,
     told,
-    pending: delivery.enqueue({ subject, raw: f.raw }, openDelivery),
+    pending: delivery.enqueue({ subject, raw: f.raw }, { ...openDelivery, ...relay }),
   }
 }
 
 async function firstAttempt(f: Awaited<ReturnType<typeof fixture>>): Promise<string | undefined> {
   const key = attemptKey(f.identity)
   if (key === undefined) throw new Error("expected a person's attempt")
-  return (await f.runtime.read()).handledByIdentity.get(key)?.outcome.kind
+  return (await f.runtime.read()).completionByAttempt.get(key)?.outcome.kind
 }
 
 const RETRIED = '\\"attempt\\":2'
@@ -473,6 +558,41 @@ test("a Stop while the records cannot be read says that a held message's outcome
   expect(shown).toHaveLength(1)
 })
 
+test("a card that comes while a Stop holds an earlier message shows after it", async () => {
+  let reads = 0
+  const laterRead = Promise.withResolvers<void>()
+  const { delivery, shown, pending } = await heldMessage((records) => ({
+    async read(address) {
+      const view = await records.read(address)
+      reads += 1
+      if (reads === 2) laterRead.resolve()
+      return view
+    },
+  }))
+  const stop = delivery.markWaitingPersonMessages()
+  const later = delivery.enqueue(
+    {
+      subject,
+      raw: JSON.stringify({
+        source: "agent",
+        source_session: "sender",
+        event_id: "later",
+        topic: subject,
+        payload_summary: "the later message",
+      }),
+    },
+    openDelivery,
+  )
+  await laterRead.promise
+  await settled()
+  stop.finish(undefined)
+  await Promise.all([pending, later])
+  expect(shown).toEqual([
+    expect.stringContaining("held words"),
+    expect.stringContaining("the later message"),
+  ])
+})
+
 test("a withdrawal that is saved after the Stop's answer gives way to what the person was told", async () => {
   const writing = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -496,6 +616,89 @@ test("a withdrawal that is saved after the Stop's answer gives way to what the p
   expect(told).toEqual([{ error: expect.stringContaining("not known") }])
   expect(await firstAttempt(f)).toBe("stop-not-known")
 })
+
+test("a Stop while the store owes another message's save tells the person and holds the message for good", async () => {
+  const refused = Promise.withResolvers<void>()
+  let answers = false
+  const { f, runtime, delivery, earlier, shown, told, pending } = await heldMessage(
+    (records) => ({
+      async confirmRow(address, row) {
+        if (answers) return await records.confirmRow(address, row)
+        refused.resolve()
+        return { kind: "unavailable", reason: "the store is down" }
+      },
+    }),
+    undefined,
+    refused.promise,
+  )
+  await settled()
+  expect(shown).toEqual([expect.stringContaining("the earlier message")])
+  const withdrawn = delivery.markWaitingPersonMessages().finish([])
+  expect(withdrawn).toEqual([messageId])
+  expect(await delivery.savedWithdrawals(withdrawn)).toEqual([])
+  await until("the person to be told while the store is down", () => told.length > 0)
+  expect(told).toEqual([{ error: expect.stringContaining("not known") }])
+  expect(runtime.hold.waiting()).toBe(true)
+  answers = true
+  await Promise.all([earlier, pending])
+  expect(shown).toHaveLength(1)
+  expect(told).toHaveLength(1)
+  expect(await firstAttempt(f)).toBe("stop-not-known")
+})
+
+test.each([
+  { when: "before its turn", saved: true },
+  { when: "before its turn", saved: false },
+  { when: "while its card is made", saved: true },
+  { when: "while its card is made", saved: false },
+] as const)(
+  "a close answers a message that a Stop withdrew $when by whether that was saved ($saved)",
+  async ({ when, saved }) => {
+    const down = { kind: "unavailable", reason: "the store is down" } as const
+    const closes = Promise.withResolvers<{ readonly reply: () => Promise<"done" | "nak"> }>()
+    const reached = Promise.withResolvers<void>()
+    const refused = Promise.withResolvers<void>()
+    let stopped = false
+    let answers = false
+    const { f, runtime, delivery, shown, pending } = await heldMessage(
+      (records) =>
+        when === "before its turn"
+          ? {
+              async read(address) {
+                if (answers) return await records.read(address)
+                reached.resolve()
+                if (stopped) refused.resolve()
+                return down
+              },
+            }
+          : {
+              async prepareCard(identity, content) {
+                reached.resolve()
+                return stopped ? await records.prepareCard(identity, content) : down
+              },
+              async append(address, batch) {
+                if (answers) return await records.append(address, batch)
+                refused.resolve()
+                return down
+              },
+            },
+      { replyOnClose: (reply) => closes.resolve({ reply }) },
+    )
+    const ended = pending.catch(() => undefined)
+    const { reply } = await closes.promise
+    await reached.promise
+    expect(delivery.markWaitingPersonMessages().finish([])).toEqual([messageId])
+    stopped = true
+    await refused.promise
+    const closing = reply()
+    if (saved) answers = true
+    else await runtime.close()
+    expect(await closing).toBe(saved ? "done" : "nak")
+    expect(await firstAttempt(f)).toBe(saved ? "withdrawn" : undefined)
+    await ended
+    expect(shown).toEqual([])
+  },
+)
 
 test("a final command answer and its completion wait for a known-landed Dispatch reply", async () => {
   const f = await fixture("/version")
@@ -538,6 +741,84 @@ test("a final command answer and its completion wait for a known-landed Dispatch
   expect((await f.runtime.read()).completions[0]?.outcome.kind).toBe("answered-command")
 })
 
+test("a command whose mark for the release without records cannot be saved does not start, and its person is told that its result is not known", async () => {
+  const f = await fixture("/version")
+  let launched = 0
+  const router = routerOn(f, f.runtime, {
+    command: async () => {
+      launched++
+      return "version"
+    },
+  })
+  const marked: unknown[] = []
+  const told: DeliveryReplyArgs[] = []
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => f.runtime,
+    notifier: {
+      async notification() {
+        throw new Error("a command must not become a card")
+      },
+    },
+    router: () => router,
+    reply: async (_target, result) => {
+      told.push(result)
+    },
+    markStarted: async (key) => {
+      const { commands } = await f.runtime.read()
+      marked.push([key, Array.from(commands.values(), ({ state }) => state)])
+      throw new Error("the disk is full")
+    },
+    stderr: () => undefined,
+  })
+  await expect(delivery.enqueue({ subject, raw: f.raw }, openDelivery)).rejects.toThrow(
+    "the disk is full",
+  )
+  expect(marked).toEqual([[`${messageId}#1`, ["started"]]])
+  expect(told).toEqual([])
+
+  await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
+  expect({ launched, marks: marked.length }).toEqual({ launched: 0, marks: 1 })
+  expect(told).toEqual([
+    { body: expect.stringContaining("its result is not known"), followUp: true },
+  ])
+})
+
+test.each([
+  {
+    error: new ModRequestUnansweredError("no answer in time"),
+    told: { followUp: true, body: expect.stringContaining("is not known") },
+    commandOutcome: "not-known",
+  },
+  {
+    error: new ModRequestNotSentError("the link is down"),
+    told: {
+      followUp: true,
+      body: expect.stringContaining("the link is down"),
+      command_outcome: "not_sent",
+    },
+    commandOutcome: "failed",
+  },
+] as const)(
+  "a started command that ends with $error.name is told and recorded as $commandOutcome",
+  async ({ error, told, commandOutcome }) => {
+    const f = await fixture("/version")
+    const replies: DeliveryReplyArgs[] = []
+    const router = routerOn(f, f.runtime, {
+      command: () => Promise.reject(error),
+      reply: async (_target, result) => {
+        replies.push(result)
+      },
+    })
+    const prepared = await router.prepareRecorded?.(await inputFor(f))
+    if (prepared === undefined) throw new Error("expected a command")
+    const outcome = await f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+      .effect
+    expect(replies).toEqual([told])
+    expect(outcome).toMatchObject({ kind: "answered-command", answer: { commandOutcome } })
+  },
+)
+
 test("a command sent before the upgrade is answered once as not known and never runs", async () => {
   const f = await fixture("/version", { firstUpgradedAt: 1_760_000_000_000 })
   let launched = 0
@@ -574,39 +855,55 @@ test("a command sent before the upgrade is answered once as not known and never 
   ])
 })
 
-test("a side question is done only once Dispatch has its answer, and a repeat asks nothing", async () => {
+test("a side question is done only once Dispatch has its answer, and a repeat asks nothing, also after a restart", async () => {
   const f = await fixture("what blocks it?", { mode: "btw" })
   const posted = Promise.withResolvers<void>()
   let asked = 0
-  let posting = false
-  const router = routerOn(f, f.runtime, {
-    fork: async () => {
-      asked++
-      return "the migration guard"
-    },
-    reply: async () => {
-      posting = true
-      await posted.promise
-    },
-  })
-  const delivery = createClaudeRecordDelivery({
-    identity: new SessionIdentity(sessionId, "/tmp"),
-    runtime: () => f.runtime,
-    notifier: {
-      async notification() {
-        throw new Error("a side question must not become a card")
+  let answered = 0
+  const deliveryOn = (runtime: ClaudeRecordRuntime) => {
+    const router = routerOn(f, runtime, {
+      fork: async () => {
+        asked++
+        return "the migration guard"
       },
-    },
-    router: () => router,
-    reply: async () => undefined,
-    stderr: () => undefined,
-  })
+      reply: async () => {
+        answered++
+        await posted.promise
+      },
+    })
+    return createClaudeRecordDelivery({
+      identity: new SessionIdentity(sessionId, "/tmp"),
+      runtime: () => runtime,
+      notifier: {
+        async notification() {
+          throw new Error("a side question must not become a card")
+        },
+      },
+      router: () => router,
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+  }
+  const delivery = deliveryOn(f.runtime)
   const pending = delivery.enqueue({ subject, raw: f.raw }, openDelivery)
-  await until("the side question's answer starts posting", () => posting)
+  await until("the side question's answer starts posting", () => answered > 0)
   expect((await f.runtime.read()).completions).toEqual([])
   posted.resolve()
   await pending
   expect((await f.runtime.read()).completions[0]?.outcome.kind).toBe("answered-side-question")
   await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
   expect(asked).toBe(1)
+
+  await f.runtime.close()
+  const restarted = createClaudeRecordRuntime({ binding, records: f.records })
+  runtimes.add(restarted)
+  for (const late of [false, true]) {
+    await deliveryOn(restarted).enqueue({ subject, raw: f.raw, late }, openDelivery)
+  }
+  const { completions } = await restarted.read()
+  expect({ asked, answered, records: completions.length }).toEqual({
+    asked: 1,
+    answered: 1,
+    records: 1,
+  })
 })

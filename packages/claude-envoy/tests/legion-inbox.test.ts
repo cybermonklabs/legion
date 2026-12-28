@@ -341,6 +341,190 @@ test("a lost inbox rejects each delivery it owed, and the next connection asks f
   ])
 })
 
+function personsMessage(name: string) {
+  return { ...notification(`words of ${name}`, `evt-${name}`), messageId: name, inputUuid }
+}
+
+test.each([
+  { outcome: "stopped", ends: "withdrawn", reached: ["evt-card"] },
+  { outcome: "nothing", ends: "taken", reached: ["evt-person", "evt-card"] },
+  { outcome: "not_taken", ends: "taken", reached: ["evt-person", "evt-card"] },
+] as const)(
+  "a person's message that waits for the bridge's capabilities is $ends by a Stop that the bridge answers with $outcome, and the card behind it goes on",
+  async ({ outcome, ends, reached }) => {
+    const asked = Promise.withResolvers<{ readonly id: string; readonly socket: Socket }>()
+    const stopping = Promise.withResolvers<{ readonly id: string; readonly socket: Socket }>()
+    const { socketPath, lines } = await inbox((line, socket) => {
+      if (line.kind === "capabilities") asked.resolve({ id: line.id, socket })
+      else if (line.kind === "stop") stopping.resolve({ id: line.id, socket })
+      else return { id: line.id, ok: true }
+      return undefined
+    })
+    const notifier = createInboxNotifier(socketPath)
+    const person = notifier.notification(personsMessage("person"))
+    const card = notifier.notification(notification("card", "evt-card"))
+    const capabilities = await asked.promise
+    const stopped = notifier.stopTurn("bridge-turn")
+    const stop = await stopping.promise
+    send(capabilities.socket, offer(capabilities.id))
+    await notifier.capabilities()
+    const withdrawn = outcome === "stopped" ? { withdrawn: [] } : {}
+    send(stop.socket, { id: stop.id, ok: true, outcome, ...withdrawn })
+    expect(await stopped).toEqual(
+      outcome === "stopped" ? { outcome, withdrawn: ["person"] } : { outcome },
+    )
+    expect(await person).toEqual(
+      ends === "taken" ? "taken" : { outcome: "withdrawn", reason: expect.any(String) },
+    )
+    expect(await card).toBe("taken")
+    expect(lines.filter((line) => line.kind === undefined).map((line) => line.id)).toEqual([
+      ...reached,
+    ])
+  },
+)
+
+test.each([
+  {
+    says: "that this input is withdrawn",
+    ends: "withdrawn",
+    answer: { withdrawn: ["person"], withdrawnInputs: [inputUuid] },
+  },
+  { says: "nothing of the message", ends: "not-known", answer: { withdrawn: [] } },
+  {
+    says: "that another attempt of the message is withdrawn",
+    ends: "not-known",
+    answer: { withdrawn: ["person"], withdrawnInputs: ["another input"] },
+  },
+])(
+  "a person's card that repeats an input and waits for the bridge's capabilities is $ends by a Stop whose answer says $says",
+  async ({ answer, ends }) => {
+    const asked = Promise.withResolvers<{ readonly id: string; readonly socket: Socket }>()
+    const { socketPath, lines } = await inbox((line, socket) => {
+      if (line.kind === "stop") return { id: line.id, ok: true, outcome: "stopped", ...answer }
+      if (line.kind !== "capabilities") return { id: line.id, ok: true }
+      asked.resolve({ id: line.id, socket })
+      return undefined
+    })
+    const notifier = createInboxNotifier(socketPath)
+    const capabilities = notifier.capabilities()
+    const card = notifier.notification({
+      ...notification("card", "evt-card"),
+      messageId: "person",
+      repeats: inputUuid,
+    })
+    const { id, socket } = await asked.promise
+    expect(await notifier.stopTurn("bridge-turn")).toEqual({ outcome: "stopped", ...answer })
+    expect(await card).toEqual({ outcome: ends, reason: expect.any(String) })
+    send(socket, offer(id))
+    await capabilities
+    expect(await notifier.notification(notification("next", "evt-next"))).toBe("taken")
+    expect(lines.filter((line) => line.kind === undefined).map((line) => line.id)).toEqual([
+      "evt-next",
+    ])
+  },
+)
+
+test("a Stop reaches the bridge after the link of the deliveries broke", async () => {
+  const { socketPath } = await inbox((line, socket) => {
+    if (line.kind === "stop") return { id: line.id, ok: true, outcome: "nothing" }
+    socket.destroy()
+    return undefined
+  })
+  const notifier = createInboxNotifier(socketPath)
+  await expect(notifier.notification(notification("card", "evt-card"))).rejects.toThrow("closed")
+  expect(await notifier.stopTurn("bridge-turn")).toEqual({ outcome: "nothing" })
+})
+
+test("a Stop that the bridge refuses leaves the deliveries before it their answers", async () => {
+  const waiting = Promise.withResolvers<{ readonly id: string; readonly socket: Socket }>()
+  const { socketPath } = await inbox((line, socket) => {
+    if (line.kind === "capabilities") return offer(line.id)
+    if (line.kind === "stop") return { id: line.id, ok: false, error: "Claude Code has exited" }
+    waiting.resolve({ id: line.id, socket })
+    return undefined
+  })
+  const notifier = createInboxNotifier(socketPath)
+  await notifier.capabilities()
+  const card = notifier.notification(notification("card", "evt-card"))
+  await expect(notifier.stopTurn("bridge-turn")).rejects.toThrow("Claude Code has exited")
+  const { id, socket } = await waiting.promise
+  send(socket, { id, ok: true })
+  expect(await card).toBe("taken")
+})
+
+const BRIDGE_OWES_MAX = 64
+
+async function readingBridge() {
+  const unread = new Map<Socket, InboxLine[]>()
+  const queued: { readonly line: InboxLine; readonly socket: Socket }[] = []
+  const lagging = new Set<Socket>()
+  const take = (line: InboxLine, socket: Socket): void => {
+    if (line.kind === "capabilities") send(socket, offer(line.id))
+    else if (line.kind === undefined) queued.push({ line, socket })
+    else {
+      const withdrawn = queued.splice(0).map((held) => {
+        send(held.socket, { id: held.line.id, ok: false, code: "withdrawn", error: "stopped" })
+        return held.line.message
+      })
+      send(socket, { id: line.id, ok: true, outcome: "stopped", withdrawn })
+    }
+  }
+  const read = (socket: Socket): void => {
+    const lines = unread.get(socket) ?? []
+    while (!lagging.has(socket)) {
+      if (queued.filter((held) => held.socket === socket).length === BRIDGE_OWES_MAX) return
+      const line = lines.shift()
+      if (line === undefined) return
+      take(line, socket)
+    }
+  }
+  const { socketPath, lines } = await inbox((line, socket) => {
+    unread.set(socket, [...(unread.get(socket) ?? []), line])
+    read(socket)
+    return undefined
+  })
+  return {
+    socketPath,
+    lines,
+    queued,
+    lag() {
+      for (const socket of unread.keys()) lagging.add(socket)
+    },
+    catchUp() {
+      lagging.clear()
+      for (const socket of unread.keys()) read(socket)
+    },
+  }
+}
+
+test("a Stop reaches more of the person's messages than the bridge reads at one time", async () => {
+  const { socketPath, queued } = await readingBridge()
+  const notifier = createInboxNotifier(socketPath)
+  await notifier.capabilities()
+  const names = Array.from({ length: BRIDGE_OWES_MAX + 6 }, (_, index) => `person-${index}`)
+  const sent = names.map((name) => notifier.notification(personsMessage(name)))
+  await waitFor(async () => queued.length >= BRIDGE_OWES_MAX - 1, "the bridge's full queue")
+  expect(await notifier.stopTurn("bridge-turn")).toEqual({ outcome: "stopped", withdrawn: names })
+  for (const outcome of await Promise.all(sent)) {
+    expect(outcome).toMatchObject({ outcome: "withdrawn" })
+  }
+})
+
+test("a Stop goes behind a person's message that the bridge has not read yet", async () => {
+  const { socketPath, queued, lines, lag, catchUp } = await readingBridge()
+  const notifier = createInboxNotifier(socketPath)
+  await notifier.capabilities()
+  const first = notifier.notification(personsMessage("first"))
+  await waitFor(async () => queued.length === 1, "the first message in the bridge's queue")
+  lag()
+  const second = notifier.notification(personsMessage("second"))
+  const stopped = notifier.stopTurn("bridge-turn")
+  await waitFor(async () => lines.some((line) => line.kind === "stop"), "the stop line")
+  catchUp()
+  expect(await stopped).toEqual({ outcome: "stopped", withdrawn: ["first", "second"] })
+  for (const sent of [first, second]) expect(await sent).toMatchObject({ outcome: "withdrawn" })
+})
+
 test("a turns watch drops a wrong id, reconnects with a new id, and clears a lost turn", async () => {
   const { socketPath, lines } = await inbox((line, socket) => {
     switch (lines.length) {
