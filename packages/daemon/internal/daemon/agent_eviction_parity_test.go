@@ -65,6 +65,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	rt.HoldResume(func() { <-gate })
+	rt.OnSpawn = func(context.Context) error { <-gate; return nil }
 	defer gateOnce.Do(func() { close(gate) })
 	grants := credential.New(nil)
 	grant, err := grants.MintOperatorController(0)
