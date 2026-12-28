@@ -316,7 +316,6 @@
 ["TestLegionGhPassesARunWatchHelpCall"]	300
 ["TestLegionGhPrintsNoCredentialARemotesURLCarries"]	300
 ["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]	300
-["TestLegionGhPrivateNamesAlias"]	300
 ["TestLegionGhQuotaDoesNotWriteToTheCallerWithoutAShimPipe"]	300
 ["TestLegionGhQuotaExcludesOverview"]	300
 ["TestLegionGhQuotaInspectsConcatenatedGzipRefusal"]	300
