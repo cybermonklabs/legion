@@ -97,7 +97,19 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if matched {
 		answer.Architect = owner
 	} else {
-		answer = owedBy(c, *position, owner)
+		var kind owedKind
+		answer, kind = owedOf(c, *position, owner)
+		if kind == owedPhase {
+			bound, err := s.phaseCompletionBound(r.Context(), c, *position)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: the binding of a claim could not be read for what it owes", "claim", req.ClaimToken)
+				s.refuse(w, r, http.StatusInternalServerError, "read the binding of the claim: "+err.Error())
+				return
+			}
+			if !bound {
+				answer = OwedResponse{Architect: owner}
+			}
+		}
 	}
 	if position.issue != nil && answer.Wait == nil {
 		run, standing, err := s.claimRun(r.Context(), c, *position.issue)
@@ -194,6 +206,25 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
 	answer, _ := owedOf(c, position, owner)
 	return answer
+}
+
+// phaseCompletionBound reports whether the completion route takes this claim's phase completion,
+// so that owed names no phase the route refuses (R34: only the current authorized launch supplies a
+// current result). The route stages a plain completion only where the task workflow import binds
+// the claim, or sends it to Dispatch where a live task launch binds the process of a plugin below
+// the dispatch-run-reports entry (stageLegacyCompletion, forwardTaskLaunchCompletion), and refuses
+// every other one HANDOFF_NO_RUN. A merger in merging completes with a merge report, which the route
+// takes from its merge run with no import (answerClaimCompletion).
+func (s *server) phaseCompletionBound(ctx context.Context, c supervise.Claim, position completionPosition) (bool, error) {
+	if position.stepRole(c.Role) == claim.RoleMerger && position.phase == phase.Merging {
+		return true, nil
+	}
+	bound, err := store.LegacyTaskReportBinds(ctx, s.pool, c.Issue, c.Token, c.Session, c.Generation)
+	if err != nil || bound || c.PluginContract >= DaemonAPIDispatchRunReports() {
+		return bound, err
+	}
+	_, launched, err := store.LiveTaskLaunchOfClaim(ctx, s.pool, c.Token, c.Session, c.Generation)
+	return launched, err
 }
 
 type owedKind int

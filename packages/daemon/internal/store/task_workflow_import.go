@@ -1221,3 +1221,65 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		return nil
 	})
 }
+
+// LegacyTaskReportBinds reports whether the task workflow import binds this claim's process to an
+// open run of its own: the scope in which StageLegacyTaskWorkflowReport stages a report as current
+// work, not as the replay of an ended run. It reads as that staging does, and locks and writes nothing.
+func LegacyTaskReportBinds(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64) (bool, error) {
+	return ReadOnly(ctx, pool, "read whether the task workflow import binds a claim", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var legacy, tasks, payload json.RawMessage
+		var issueGeneration int64
+		err := tx.QueryRow(ctx, `select r.legacy, r.tasks,
+			case when r.pending_run is null then r.payload end, r.generation
+			from task_workflow_imports i join task_workflow_recovery r using (issue) where i.issue = $1`, issue).
+			Scan(&legacy, &tasks, &payload, &issueGeneration)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var source LegacyTaskSource
+		if err := json.Unmarshal(legacy, &source); err != nil {
+			return false, err
+		}
+		if source, err = source.WithUncountedRuns(issue, issueGeneration, tasks); err != nil {
+			return false, err
+		}
+		if !slices.ContainsFunc(source.Claims, func(c LegacyTaskClaim) bool {
+			return c.live() && c.Token == string(token) && c.Session == session && c.Generation == generation
+		}) {
+			return false, nil
+		}
+		var attempt string
+		if len(payload) == 0 {
+			bindings, err := readLegacyTaskBindings(ctx, tx, issue)
+			if err != nil {
+				return false, err
+			}
+			live, err := source.LiveTaskLaunches(issue, issueGeneration, bindings)
+			if err != nil {
+				return false, err
+			}
+			for id, held := range live {
+				if held.Claim == string(token) && held.Session == session && held.Number == generation {
+					attempt = id
+					break
+				}
+			}
+		} else if attempt, err = retainedReportAttempt(payload, issue, session, generation, string(token)); err != nil {
+			return false, err
+		}
+		for _, run := range source.Runs {
+			if attempt == "" || run.Claim != string(token) || !source.open(run) || run.ID(issue) != attempt {
+				continue
+			}
+			if len(payload) == 0 && run.Kind == "step" {
+				_, stopped, err := source.SelectedTaskForRun(issue, tasks, issueGeneration, run)
+				return err == nil && !stopped, err
+			}
+			return true, nil
+		}
+		return false, nil
+	})
+}
