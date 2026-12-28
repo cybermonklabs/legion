@@ -57,6 +57,7 @@ go_test(
         "export_test.go",
         "failed_checks_running_test.go",
         "grant_test.go",
+        "held_behind_copy_test.go",
         "held_head_test.go",
         "held_notes_test.go",
         "held_record_test.go",

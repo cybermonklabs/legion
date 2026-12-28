@@ -101,6 +101,8 @@ type Progress struct {
 	CaughtUp bool
 	Applied  uint64
 	LastSeq  uint64
+	// Waited is whether the copy was behind at WaitCaughtUp's first look.
+	Waited bool
 }
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
@@ -119,10 +121,11 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		defer timer.Stop()
 		passed = fired
 	}
+	waited := false
 	w.mu.Lock()
 	epoch := w.epoch
 	for {
-		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
+		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq, Waited: waited}
 		switch {
 		case w.epoch != epoch || w.stream.IsZero() || !state.Created.Equal(w.stream):
 			w.mu.Unlock()
@@ -140,6 +143,7 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		}
 		changed := w.appliedChanged
 		w.mu.Unlock()
+		waited, progress.Waited = true, true
 		select {
 		case <-changed:
 		case <-passed:

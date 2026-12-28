@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The listener no longer drops a CI result that names no pull request when it arrives before the
+  listener's copy of the CI records holds the commit's first record. It answered such a delivery
+  200 and lost it, so a head could be announced as settled without the result, even while that
+  check still ran. The delivery now waits up to 2 s for the copy, and gets a 503 when the copy
+  does not get there, so that it is sent again. The new metric `envoy_ci_copy_wait_seconds`
+  shows how often and how long deliveries wait.
+time: 2026-12-28T11:30:00Z
+custom:
+  Issue: INFRA-9656

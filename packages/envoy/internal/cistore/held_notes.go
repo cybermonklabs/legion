@@ -109,7 +109,11 @@ func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, mut
 	if err := s.watcher.Servable(); err != nil {
 		return err
 	}
-	return s.noteOnto(ctx, s.heldHeads(owner, repo, sha), note, mutate)
+	heads, err := s.commitHeads(ctx, owner, repo, sha)
+	if err != nil {
+		return err
+	}
+	return s.noteOnto(ctx, heads, note, mutate)
 }
 
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, mutate func(*State) bool) error {
