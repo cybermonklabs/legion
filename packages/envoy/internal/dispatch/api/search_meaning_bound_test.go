@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -815,16 +816,29 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
 	}
 
-	over := func(path string, query url.Values) func(*testing.T) displaymodel.SearchResponse {
-		return func(t *testing.T) displaymodel.SearchResponse {
+	type searchServer struct {
+		handler    http.Handler
+		deps       Deps
+		statements *backendStatements
+	}
+	const searchServerLimit = 4
+	servers := []searchServer{{handler, deps, statements}}
+	for len(servers) < min(searchServerLimit, runtime.GOMAXPROCS(0)) {
+		recorded := &backendStatements{}
+		handler, _, deps := newTestServer(t, testServerOptions{store: database, embedder: embedder, tracer: recorded})
+		servers = append(servers, searchServer{handler, deps, recorded})
+	}
+
+	over := func(path string, query url.Values) func(*testing.T, searchServer) displaymodel.SearchResponse {
+		return func(t *testing.T, on searchServer) displaymodel.SearchResponse {
 			t.Helper()
-			return searchResponseOn(t, handler, path, query.Encode())
+			return searchResponseOn(t, on.handler, path, query.Encode())
 		}
 	}
-	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
-		return func(t *testing.T) displaymodel.SearchResponse {
+	direct := func(parameters searchParameters) func(*testing.T, searchServer) displaymodel.SearchResponse {
+		return func(t *testing.T, on searchServer) displaymodel.SearchResponse {
 			t.Helper()
-			served := directServer(deps)
+			served := directServer(on.deps)
 			response, err := served.runSearch(withHeldViewer(context.Background(), parameters.viewer), directSearchOrigin(), parameters)
 			served.detached.Wait()
 			if err != nil {
@@ -835,7 +849,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	type searchShape struct {
 		name      string
-		search    func(*testing.T) displaymodel.SearchResponse
+		search    func(*testing.T, searchServer) displaymodel.SearchResponse
 		statement string
 		read      string
 		degraded  bool
@@ -892,11 +906,12 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		)
 	}
 
+	var coveredMu sync.Mutex
 	covered := map[string]bool{}
-	for _, shape := range shapes {
+	run := func(on searchServer, shape searchShape) {
 		t.Run(shape.name, func(t *testing.T) {
-			mark := len(statements.statements())
-			response := shape.search(t)
+			mark := len(on.statements.statements())
+			response := shape.search(t, on)
 			if (response.Degraded != "") != shape.degraded {
 				t.Fatalf("the search answered degraded=%q, want degraded %v: the fixture no longer reaches this shape",
 					response.Degraded, shape.degraded)
@@ -906,7 +921,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}) {
 				t.Fatalf("the any-word search did not find issue %s: %+v", issue.Key, response.Results)
 			}
-			seen := statements.statements()
+			seen := on.statements.statements()
 			ran := map[string]int{}
 			readAt, countAt := -1, -1
 			for at := mark; at < len(seen); at++ {
@@ -924,7 +939,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
+					coveredMu.Lock()
 					covered[name] = true
+					coveredMu.Unlock()
 				}
 				var why string
 				switch {
@@ -942,6 +959,20 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}
 		})
 	}
+	next := make(chan searchShape, len(shapes))
+	for _, shape := range shapes {
+		next <- shape
+	}
+	close(next)
+	var searching sync.WaitGroup
+	for _, on := range servers {
+		searching.Go(func() {
+			for shape := range next {
+				run(on, shape)
+			}
+		})
+	}
+	searching.Wait()
 	for set := range searchKinds(sets) {
 		for _, field := range set.statements().fields() {
 			if name := texts[field.text]; !covered[name] {
@@ -995,8 +1026,8 @@ func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) stri
 // under its bound and the same connection check as a search of the present. The
 // keyword scan's bound is the server's 15 s, and the meaning scan's 9 s, the 15 s less the 6 s a
 // search at a cut keeps for the keyword statement its meaning timeout falls back to
-// (searchBoundsAtACut). At a cut the store refuses the list of statements beginSearchScan sends
-// the settings in at the present (asof.Bind), so it sends each of them in an Exec of its own
+// (searchBoundsAtACut). At a cut the decorator refuses the list of statements beginSearchScan
+// sends the settings in at the present (asof.Bind), so it sends each of them in an Exec of its own
 // there: a scan whose settings went in one Exec would fail to begin here. Each scan is begun on a
 // context that carries a cut, and the bound and the check are read with `show` inside it, and
 // the server's own defaults on the pool after
@@ -1205,7 +1236,7 @@ const keywordStatementAtACutHeld = 3 * time.Second
 // read (searchPageAndTailReading), so the fallback's statement waits too. Once Postgres shows the
 // backend that runs that statement waiting on a lock, the row holds message_blocks
 // keywordStatementAtACutHeld longer, or until the search answers, and then lets it go. The
-// statement is told by its text, bound to the cut as the store sends it, and its backend by the
+// statement is told by its text, bound to the cut as the decorator sends it, and its backend by the
 // tracer (statementTrace); a keywords-only search at the cut shows the text is the one the
 // fallback runs.
 // If this test fails because it is brittle, delete it.
