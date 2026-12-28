@@ -447,7 +447,10 @@ A broker token that proves the daemon's session but holds no `legion-status` wri
 That rule reads the credential alone, so its refusal is the same for an issue that the caller does not see, a missing one and any other.
 The project check then holds the token to the issue's own project, and both run before the request key is claimed, so none of their answers is stored.
 The handler then takes only that session as the body's actor (`403 ACTOR_SESSION_MISMATCH`).
-A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
+Removing a Legion issue's `legion` label needs a person or the project's proven controller in every project.
+Where the project's `proven_sessions` is on, a move to `triage`, `icebox`, `backlog` or `done` of an issue Legion runs (it or a same-project ancestor carries `legion`) and a change of its parent need one too, with three exceptions: the daemon's status writes (its lifecycle writes and the controller's or operator's `set_status`), which only the parent-status rule's rights judge; in a project that rule does not list, a proven managing architect's move of its child in `todo` or in flight to `backlog`; and a proven architect's move of the issue under another issue of the Legion tree its role covers (`authorizeManagementWrite` in [`issue_status_rights.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_status_rights.go)).
+In a project the parent-status rule lists, a Legion child's status and a Legion root's move to `backlog` follow that rule's rights too ([Statuses](/legion/dispatch/issues-and-projects/#statuses)).
+Writes of a Legion issue that this section does not name are taken from every credential that may write the project, as any other issue's are.
 
 ## Project scope
 
