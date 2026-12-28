@@ -108,6 +108,12 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
   });
   const cdp = await context.newCDPSession(page);
   await cdp.send("Performance.enable");
+  let late = 0;
+  await page.route("**/*.js", async (route) => {
+    late += 1;
+    await new Promise((done) => setTimeout(done, 150));
+    await route.fallback();
+  });
   const draws: Record<"highlighted" | "plain", number[]> = { highlighted: [], plain: [] };
   for (let load = 0; load < 7; load += 1) {
     draws.plain.push(
@@ -131,6 +137,7 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
   drawn.resolve();
   await expect(tokens.first()).toBeAttached({ timeout: 0 });
   const reading = JSON.stringify(draws);
+  console.log(`LATE ${late} ${reading}`);
   test.info().annotations.push({
     description: reading,
     type: "main thread up to the first draw (ms)",
