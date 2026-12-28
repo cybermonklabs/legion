@@ -153,7 +153,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 
 var projectKeyedKinds = []record.OutboxKind{
 	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
-	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
+	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot, record.OutboxKindReleaseCompleted,
 	record.OutboxKindWorkerEvent,
 }
 
