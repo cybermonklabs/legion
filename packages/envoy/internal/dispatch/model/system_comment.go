@@ -37,6 +37,10 @@ const (
 	MayHaveArrived Arrival = "may have arrived"
 )
 
+// MayHaveArrivedAdvice is what a comment advises about a send that may have arrived.
+const MayHaveArrivedAdvice = "An agent that held this role may have received it and acted on it. " +
+	"Check whether the work is done before you ask for it again."
+
 // UndeliveredSend is a send to a role that ended with no session known to have taken it, as the
 // comment that Dispatch writes about it tells it.
 type UndeliveredSend struct {
@@ -57,7 +61,7 @@ func (s UndeliveredSend) Comment() string {
 	advice := "To deliver it, find the session that should hold this role, and send it the work again."
 	if s.Arrival == MayHaveArrived {
 		outcome = fmt.Sprintf("Dispatch does not know whether %s reached the role `%s`", s.What, s.Role)
-		advice = "The agent may have acted on it all the same: look before you ask for the work again."
+		advice = MayHaveArrivedAdvice
 	}
 	return fmt.Sprintf("%s. It was first kept at %s, and Dispatch stopped at %s: %s. %s",
 		outcome, CommentTime(s.FirstKept), CommentTime(s.Stopped), s.Reason, advice)

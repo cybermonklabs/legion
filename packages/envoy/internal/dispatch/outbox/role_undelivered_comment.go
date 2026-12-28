@@ -115,7 +115,7 @@ func (e undeliveredEvent) owner() (issueKey, artifactID *string) {
 }
 
 func (e undeliveredEvent) name() string {
-	about := e.reference()
+	about, isDocument := e.reference()
 	switch _, artifactID := e.owner(); {
 	case about == "":
 		about = "this issue"
@@ -126,11 +126,14 @@ func (e undeliveredEvent) name() string {
 		about += ", written at " + model.CommentTime(e.writtenAt) + ","
 	case text.Units16(about) > undeliveredReferenceUnits && e.document.id != nil:
 		about = "the document with id " + *e.document.id
+	case isDocument:
+		// The page can show a document's reference as its issue's title.
+		about = "the document " + about
 	}
 	return fmt.Sprintf("`%s` about %s", e.eventType, about)
 }
 
-func (e undeliveredEvent) reference() string {
+func (e undeliveredEvent) reference() (reference string, isDocument bool) {
 	document := ""
 	if e.document.slug != "" {
 		document = refs.ArtifactRef(e.document.issueKey, e.document.project, e.document.session, e.document.slug, e.document.kind, e.document.primary)
@@ -141,11 +144,11 @@ func (e undeliveredEvent) reference() string {
 	}
 	switch {
 	case post != "" && e.issueKey != nil:
-		return "dispatch://" + *e.issueKey + post
+		return "dispatch://" + *e.issueKey + post, false
 	case post != "" && document != "" && e.document.issueKey == nil:
-		return document + post
+		return document + post, false
 	}
-	return document
+	return document, document != ""
 }
 
 func dispatchPostKind(eventType string) string {

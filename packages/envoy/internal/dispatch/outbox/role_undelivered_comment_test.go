@@ -177,7 +177,7 @@ func TestTheCommentDoesNotDenyACopyThatMayHaveArrived(t *testing.T) {
 	want := "Dispatch does not know whether `message.created` about dispatch://TT-1/message/8f14e45f-ceea-467a-9c1e-000000000001 reached the role `" + role + "`. " +
 		"It was first kept at 2026-11-03 10:02 UTC, and Dispatch stopped at " + stopped.UTC().Format("2006-01-02 15:04") + " UTC: " +
 		"it waited for this role three times, for an hour each, and Envoy did not confirm whether the last copy arrived. " +
-		"The agent may have acted on it all the same: look before you ask for the work again."
+		"An agent that held this role may have received it and acted on it. Check whether the work is done before you ask for it again."
 	if comment.body != want {
 		t.Fatalf("the comment on TT-1 is\n%s\nwant\n%s", comment.body, want)
 	}
@@ -263,7 +263,7 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 	}{
 		{name: "an issue's document", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
 			event := issueDocumentEdit(t, rig, role)
-			return event.ID, undeliveredComment{issue: "T-1", body: "`artifact.human_edited` about dispatch://T-1/spec"}, nil
+			return event.ID, undeliveredComment{issue: "T-1", body: "`artifact.human_edited` about the document dispatch://T-1/spec"}, nil
 		}},
 		{name: "a project's document", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
 			event, askID, documentID := projectDocumentAnswer(t, rig, role)
@@ -564,7 +564,10 @@ func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
 		{"an issue's answer", undeliveredEvent{eventType: "ask.answered", issueKey: issue, postID: "a1"}, "`ask.answered` about dispatch://T-1/ask/a1"},
 		{"a project document's comment", undeliveredEvent{eventType: "comment.created", artifactID: document, postID: "c3", document: notes},
 			"`comment.created` about dispatch://TT/artifact/notes-md/comment/c3"},
-		{"an issue's document", undeliveredEvent{eventType: "artifact.version", issueKey: issue, document: spec}, "`artifact.version` about dispatch://T-1/spec"},
+		{"a comment on an issue's document", undeliveredEvent{eventType: "comment.created", issueKey: issue, postID: "c4", document: spec}, "`comment.created` about dispatch://T-1/comment/c4"},
+		{"an issue's document", undeliveredEvent{eventType: "artifact.version", issueKey: issue, document: spec}, "`artifact.version` about the document dispatch://T-1/spec"},
+		{"a project's document", undeliveredEvent{eventType: "artifact.version", artifactID: document, document: notes},
+			"`artifact.version` about the document dispatch://TT/artifact/notes-md"},
 		{"an issue's event with no reference", undeliveredEvent{eventType: "issue.updated", issueKey: issue, writtenAt: writtenAt},
 			"`issue.updated` about this issue, written at 2026-12-27 21:15 UTC,"},
 		{"a project document's event with no reference", undeliveredEvent{eventType: "artifact.renamed", artifactID: document, writtenAt: writtenAt},
