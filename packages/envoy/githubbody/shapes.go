@@ -54,7 +54,6 @@ type slimReviewEvent struct {
 	Review struct {
 		ID          int64
 		NodeID      string `json:"node_id"`
-		State       string
 		CommitID    string     `json:"commit_id"`
 		SubmittedAt *time.Time `json:"submitted_at"`
 		User        struct {
