@@ -395,8 +395,12 @@ func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uplo
 	t.Helper()
 	var probe uploadLockProbe
 	return testwait.Until(t, "issue "+issue+"'s owner lock to be taken while its upload's bytes are in flight, or its holder named as an upload's own transaction", func() (uploadLockProbe, bool) {
-		taken, err := store.TryLockOwners(context.Background(), database.Pool, store.IssueOwner(issue))
-		if err != nil {
+		var taken []store.Owner
+		if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
+			var err error
+			taken, err = store.TryLockOwners(context.Background(), tx, store.IssueOwner(issue))
+			return err
+		}); err != nil {
 			t.Fatalf("try the issue's owner lock while its upload's bytes are in flight: %v", err)
 		}
 		if len(taken) == 1 {

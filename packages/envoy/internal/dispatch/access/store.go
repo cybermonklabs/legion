@@ -709,7 +709,7 @@ end
 // canonical login (model.CanonicalLogin) of a broker-issued token that proved the session
 // (session_owners): the tie the live agent view reads (SessionContentClause). A pair a row holds
 // already is not written again; a statement that writes one announces it on
-// events.SessionAccessChannel. It takes login's accessrule.SessionOwnerLock shared for the statement,
+// events.SessionAccessChannel. It takes login's store.SessionOwnerLock shared for the statement,
 // so it is ordered with a change that takes a project from that person
 // (accessrule.RecordReachedProjects).
 func TieSession(ctx context.Context, q store.Queryer, session, login string) error {
@@ -725,7 +725,7 @@ func TieSession(ctx context.Context, q store.Queryer, session, login string) err
 			returning 1
 		)
 		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login, accessrule.SessionOwnerLock).Scan(&written, nil); err != nil {
+	`, session, login, store.SessionOwnerLock).Scan(&written, nil); err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil

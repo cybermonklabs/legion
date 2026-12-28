@@ -139,8 +139,8 @@ func (run *acknowledgedEditsRun) sendWhileTheAgentWrites(t *testing.T) {
 	}
 	requireNoDrop := func(tally browserTally) {
 		if tally.ended || tally.notStored > 0 || tally.noAnswer > 0 {
-			t.Fatalf("while nothing stopped A, the browser's socket ended or the room answered one of its edits 0: %+v\nA:\n%s",
-				tally, run.pair.a.Output.String())
+			t.Fatalf("while nothing stopped A, the browser's socket ended or the room answered one of its edits 0: %+v; socket error: %v\nA:\n%s",
+				tally, run.browser.ending(run.browser.current()), run.pair.a.Output.String())
 		}
 	}
 	for {

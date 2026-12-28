@@ -124,7 +124,7 @@ func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (s
 func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
-	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
+	asTheSession, noted, sessionErr := resolveBearerSession(r, actor, named)
 	if person && (sessionErr != nil || asTheSession.ID != sessionID) {
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
@@ -140,6 +140,7 @@ func (s *server) askFollowerActor(
 		s.writeHandlerError(w, r, errFollowerOfAnotherSession)
 		return model.Actor{}, false
 	}
+	noteActorSession(r, noted, named)
 	return asTheSession, true
 }
 

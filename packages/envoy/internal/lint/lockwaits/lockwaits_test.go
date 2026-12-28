@@ -12,8 +12,8 @@ import (
 
 var testHelperSites = map[string][]string{
 	"internal/dispatch/api/helpers.go": {
-		"builders.lock", "goneHelper", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings", "lockThingsSQL",
-		"lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
+		"builders.lock", "goneHelper", "lockByVariable", "lockDelivered", "lockLocal", "lockSession", "lockStatements", "lockThings",
+		"lockThingsSQL", "lockTwice", "ownersLockWell", "queueByHand", "setMemberKind", "unlockedHelper"},
 	"internal/dispatch/dashboard/dashboard.go": {"lockAssets"},
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
 }
@@ -52,15 +52,16 @@ var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 // function, the owner lock function, a row lock clause held in a folded local, a lock's constant,
 // and a lock planted in an exempt function that no entry names, a table lock and an advisory lock
 // from a list. A helper site that runs its lock through a call that is no helper (tx.Exec, a Queue
-// before the lift) or holds it in a local the rule does not fold is reported, and so is each call
-// of a builder (a function, a function that builds several, a field's function literal, and
-// another package's function, through its fact) whose answer reaches no helper, and each call that
-// passes a lock value (this package's, and another package's, through its fact) to no helper. An
+// after a lift of the default queued by hand) or holds it in a local the rule does not fold is
+// reported, and so is each call of a builder (a function, a function that builds several, a
+// field's function literal, and another package's function, through its fact) whose answer
+// reaches no helper, and each call that passes a lock value (this package's, and another
+// package's, through its fact) to no helper. An
 // exemption whose reason its statement does not bear out, two entries that name one lock, an entry
 // that names two, a site on both lists, and an entry of either list that names no lock (its
 // function's, its function gone, its file gone) are reported, and so is a package with a helper
 // site whose test files declare no test whose name ends in PastTheRolesDefault, in the pass that
-// holds those test files. The helpers themselves, a Queue after a lift of the default, a builder
+// holds those test files. The helpers themselves (store.ExecSessionLockWait among them), a builder
 // whose answer reaches a helper (as an argument, or through a range each element of which reaches
 // one), a value that is not text, the exemptions whose reasons hold, locks that wait for nothing (a
 // try, skip locked, nowait), the two spellings of a table lock beyond the rule's reach, a test file,
@@ -73,6 +74,18 @@ func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/storetest",
 		module+"other", module+"pgmigrate")
 	linttest.Expect(t, got)
+}
+
+func TestAnAdvisoryLockCannotClaimToReadARow(t *testing.T) {
+	t.Parallel()
+	for _, statement := range []string{
+		`select pg_advisory_xact_lock(12)`,
+		`select pg_catalog.pg_advisory_xact_lock(12)`,
+	} {
+		if problem := rowLockReadsItsAnswer.problem(site{statement: statement}, nil, nil); problem == "" {
+			t.Errorf("%q was accepted as a row lock whose answer its caller reads", statement)
+		}
+	}
 }
 
 // takesALockThatWaits reads each spelling Postgres takes of a table lock that waits, with or

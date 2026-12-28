@@ -146,13 +146,10 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	}
 	queued, builds := b.batch.QueuedQueries, b.builds
 	b.batch, b.builds = pgx.Batch{}, nil
-	measured := make([]int, len(queued))
-	for index := range measured {
-		measured[index] = -1
-	}
+	measured, bytes := -1, 0
 	size := func(index int) (int, error) {
-		if measured[index] >= 0 {
-			return measured[index], nil
+		if index == measured {
+			return bytes, nil
 		}
 		if build := builds[index]; build != nil {
 			arguments, err := build()
@@ -160,16 +157,15 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 				return 0, err
 			}
 			queued[index].Arguments = arguments
+			builds[index] = nil
 		}
-		bytes := 0
-		for _, argument := range queued[index].Arguments {
-			bytes += argumentBytes(argument)
-		}
-		measured[index] = bytes
+		bytes = argumentsBytes(queued[index].Arguments)
+		measured = index
 		return bytes, nil
 	}
+	lifted := false
 	for start := 0; start < len(queued); {
-		end, buildErr := partEnd(start, len(queued), sendBound, size)
+		end, nextLifted, buildErr := partEnd(queued, start, sendBound, size, lifted)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
@@ -182,26 +178,44 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		if buildErr != nil {
 			return buildErr
 		}
-		start = end
+		start, lifted = end, nextLifted
 	}
 	return nil
 }
 
 const sendBound = 16 << 20
 
-func partEnd(start, count, bound int, size func(index int) (int, error)) (int, error) {
+func partEnd(queued []*pgx.QueuedQuery, start, bound int, size func(index int) (int, error), lifted bool) (int, bool, error) {
+	beganLifted := lifted
 	total := 0
-	for index := start; index < count; index++ {
+	for index := start; index < len(queued); index++ {
 		bytes, err := size(index)
 		if err != nil {
-			return index, err
+			return index, lifted, err
 		}
 		if index > start && total+bytes > bound {
-			return index, nil
+			return index, lifted, nil
 		}
 		total += bytes
+		switch queued[index].SQL {
+		case LiftDefaultStatementTimeout:
+			lifted = true
+			if !beganLifted && index+1 < len(queued) && mayDependOnRelation(queued[index+1].SQL) {
+				return index + 1, lifted, nil
+			}
+		case RestoreStatementTimeout:
+			lifted = false
+		}
 	}
-	return count, nil
+	return len(queued), lifted, nil
+}
+
+func argumentsBytes(arguments []any) int {
+	bytes := 0
+	for _, argument := range arguments {
+		bytes += argumentBytes(argument)
+	}
+	return bytes
 }
 
 func argumentBytes(argument any) int {
