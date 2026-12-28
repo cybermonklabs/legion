@@ -982,7 +982,9 @@ export async function startClaudeSession(
 interface CodexSession {
   readonly label: string;
   readonly sid: string;
-  prompt(message: string): Promise<void>;
+  /** Pastes `message` into Codex's terminal and presses Enter, as a person does: Codex reads what
+   *  `codex queue` hands an idle session only every ten seconds. */
+  prompt(message: string): void;
 }
 
 export async function startCodexSession(
@@ -1120,7 +1122,10 @@ export async function startCodexSession(
     return {
       label,
       sid,
-      prompt: (message) => codex("queue", "--thread", sid, `--message=${message}`),
+      prompt: (message) => {
+        terminal.write(`\u001b[200~${message}\u001b[201~`);
+        terminal.write("\r");
+      },
     };
   } catch (error) {
     throw new Error(
