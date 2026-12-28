@@ -29,7 +29,7 @@ import (
 const (
 	pilotSession = "pilot-session"
 	pilotUID     = "actor-uid"
-	pilotOwner   = "theorem-session"
+	pilotOwner   = "example-session"
 
 	fixedAccount = "system:serviceaccount:example-ns:example-fixed"
 	fixedSession = "example-fixed-session"

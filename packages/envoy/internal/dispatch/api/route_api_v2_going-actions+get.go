@@ -7,7 +7,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/going-actions", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/going-actions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightDeployment,
 		Read:  declaredRead("GET " + goingCataloguePath),
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+

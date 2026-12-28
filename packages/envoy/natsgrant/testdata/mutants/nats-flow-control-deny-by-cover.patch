@@ -1,0 +1,14 @@
+# nats-flow-control-deny-by-cover: the flow-control rule adds the denies only when a form covers the allow, so an allow wider than a form, > or $JS.FC.>, gets none.
+# package: ./natsgrant/
+# must fail: TestEveryGrantOverlappingAFlowControlFormDeniesBoth/broad-allow
+--- a/packages/envoy/natsgrant/flow_control.go
++++ b/packages/envoy/natsgrant/flow_control.go
+@@ -29,7 +29,7 @@
+ // crossing row that spells the domain token as * is judged against the _ forms as any other
+ // subject is.
+ func OverlapsFlowControlForm(subject string) bool {
+-	return slices.ContainsFunc(flowControlForms[:], func(form string) bool { return SubjectsOverlap(subject, form) })
++	return slices.ContainsFunc(flowControlForms[:], func(form string) bool { return bus.SubjectContains(form, subject) })
+ }
+ 
+ // WithFlowControlDeny is p with each flow-control form its publish deny lacks added after the
