@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -43,6 +44,68 @@ func seedStatementAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"place the lens of PUB on the result PRIV-1 recorded against PUB-1's check", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
 			('lens', '` + accessPublicLens + `', 'part_of', 'result', '` + accessResultOnPrivate + `', now(), ` + alice + `, 0, true)`},
 	})
+}
+
+type ownBlockLinks struct{ rows, nodes []string }
+
+// linkToOwnBlocks links to a block of X's document and to one of X's comment: each from a block of
+// a comment, an ask and a message of issue and of a document of project, and from a comment of
+// issue as a whole. It answers the row the links-in statement holds for each, and the node that
+// links.
+func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue, project string) ownBlockLinks {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the links from %s: %v", issue, err)
+	}
+	defer tx.Rollback(ctx)
+	var links ownBlockLinks
+	add := func(kind, id, rowID string) {
+		links.rows = append(links.rows, kind+" "+rowID+" [mentions]")
+		links.nodes = append(links.nodes, kind+" "+id)
+	}
+	for _, target := range []struct{ slug, kind, node string }{
+		{"links-to-a-documents-block", BlockNodeKind, "PUB-1/open#b1"},
+		{"links-to-a-comments-block", ItemComment.BlockKind(), itemBlockNodeID(ItemComment, accessPublicComment, "b1")},
+	} {
+		for _, kind := range itemKinds {
+			tables, err := kind.tables()
+			if err != nil {
+				t.Fatal(err)
+			}
+			made, value := "changed_revision", "1"
+			if kind == ItemMessage {
+				made, value = "made_at", "now()"
+			}
+			id := uuid.NewString()
+			node := itemBlockNodeID(kind, id, "b1")
+			insertItemWithID(t, tx, kind, id, issue)
+			if _, err := tx.Exec(ctx, `
+				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, `+made+`, changed_at)
+				values ($1::uuid, 'b1', $2, 0, 'paragraph', 'sha', 'cites', `+value+`, now())
+			`, id, node); err != nil {
+				t.Fatalf("index the block of the %s of %s: %v", kind, issue, err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind) values ($1::uuid, 'b1', $2, $3, $4, 'mentions')
+			`, id, node, target.kind, target.node); err != nil {
+				t.Fatalf("link the %s of %s to %s: %v", kind, issue, target.node, err)
+			}
+			add(string(kind), id, id)
+		}
+		document, refKey := createReferenceArtifact(t, tx, "", project, target.slug)
+		insertDocumentBlock(t, tx, document, "b1", refKey+"#b1")
+		insertHiddenFixtureBlockLink(t, tx, document, "b1", refKey+"#b1", target.kind, target.node)
+		add("artifact", document, refKey)
+		whole := uuid.NewString()
+		insertItemWithID(t, tx, ItemComment, whole, issue)
+		insertReference(t, tx, "comment", whole, target.kind, target.node)
+		add("comment", whole, whole)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the links from %s: %v", issue, err)
+	}
+	return links
 }
 
 type statementReader struct {
@@ -105,7 +168,9 @@ func closureStatementLines(t *testing.T, ctx context.Context, pool *store.Pool, 
 // both closure statements send, before node resolution, for bob, who may not read PRIV, and alice,
 // who may, each held (accessOutsider, accessInsider) and with a viewer that sees every row. A row
 // whose other end bob may not read is no row of his held inbound read. On his held outbound edge
-// read a tie to such an end is none and a text link to it stays. His outbound closure statement
+// read a tie to such an end is none and a text link to it stays. A link to a block of X's own is
+// held as a link to X is, though the links-in statement finds it by the block's range and not by
+// X's key. His outbound closure statement
 // answers every row. The loaders withhold the far end of each that stays, as his answers show.
 // Every other read answers every row.
 func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
@@ -114,6 +179,7 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 	database := storetest.Open(t)
 	seedStatementAccess(t, ctx, database.Pool)
 	pool := database.Pool
+	hidden, readable := linkToOwnBlocks(t, ctx, pool, "PRIV-1", "PRIV"), linkToOwnBlocks(t, ctx, pool, "PUB-2", "PUB")
 
 	type rows struct{ every, bobHeld []string }
 	edgeReads := []struct {
@@ -143,8 +209,9 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 		bobHeld: []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [decided_by]"},
 	}
 	linksIn := rows{
-		every:   []string{"artifact PRIV-1/secret [mentions]", "comment " + accessPrivateComment + " [mentions]", "issue PUB-2 [mentions]"},
-		bobHeld: []string{"issue PUB-2 [mentions]"},
+		every: slices.Concat([]string{"artifact PRIV-1/secret [mentions]", "comment " + accessPrivateComment + " [mentions]", "issue PUB-2 [mentions]"},
+			hidden.rows, readable.rows),
+		bobHeld: slices.Concat([]string{"issue PUB-2 [mentions]"}, readable.rows),
 	}
 
 	for _, reader := range statementReaders {
@@ -190,7 +257,8 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 		for _, link := range references.LinkedFrom {
 			linkedFrom = append(linkedFrom, link.Node.Kind+" "+link.Node.ID)
 		}
-		if want := []string{"issue PUB-2"}; !slices.Equal(linkedFrom, want) {
+		slices.Sort(linkedFrom)
+		if want := slices.Sorted(slices.Values(append(readable.nodes, "issue PUB-2"))); !slices.Equal(linkedFrom, want) {
 			t.Errorf("the references of X list linked_from %q for bob, want %q", linkedFrom, want)
 		}
 	})
