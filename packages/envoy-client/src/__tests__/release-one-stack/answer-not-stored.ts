@@ -6,6 +6,7 @@ import { z } from "zod";
 import { type Block, type Cleanup, toolResultsIn } from "../../../../pi-shared/test/omp-harness";
 import { commandOf, ROUTE_TRIES } from "../../../test/direct-reply-stand-in";
 import {
+  type ModelTurn,
   newInputText,
   type SessionStack,
   startRecordingProxy,
@@ -64,6 +65,15 @@ export async function tellsWhatWasNotStored(
       .map((request) => request.status);
 
   let ran = 0;
+  const nextResult = async (args: readonly string[]): Promise<string> => {
+    const results = await until(`the result of ${label}'s dispatch ${args.join(" ")}`, () =>
+      turnsOf(label, 0)
+        .map((turn) => toolResultsIn(turn.request))
+        .find((found) => found.length > ran)
+    );
+    ran += 1;
+    return results[ran - 1]?.text ?? "";
+  };
   const runs = async (args: readonly string[]): Promise<string> => {
     const asked = `Run your next command ${randomUUID()}.`;
     stand().answer((turn) =>
@@ -72,30 +82,32 @@ export async function tellsWhatWasNotStored(
         : undefined
     );
     await session.prompt(asked);
-    const results = await until(`the result of ${label}'s dispatch ${args.join(" ")}`, () =>
-      turnsOf(label, 0)
-        .map((turn) => toolResultsIn(turn.request))
-        .find((found) => found.length > ran)
-    );
-    ran = results.length;
-    return results.at(-1)?.text ?? "";
+    return nextResult(args);
   };
 
-  const noticeOf = (post: string): Promise<string> => {
-    const words = new RegExp(
+  const noticeIn = (turn: ModelTurn, post: string): string | undefined =>
+    new RegExp(
       `Dispatch did not store [^\\n]*\\(comment ${post}\\)[\\s\\S]*?\\nTo send it again: dispatch comment [^\\n]*`
-    );
-    return until(`${label} to hold the notice of its answer to ${post}`, async () => {
+    ).exec(stringsIn(turn.request.body.messages).join("\n"))?.[0];
+  const noticeOf = (post: string): Promise<string> => {
+    const held = (): string | undefined => {
       for (const turn of turnsOf(label, 0)) {
-        const notice = words.exec(stringsIn(turn.request.body.messages).join("\n"));
-        if (notice !== null) return notice[0];
+        const notice = noticeIn(turn, post);
+        if (notice !== undefined) return notice;
       }
+      return undefined;
+    };
+    return until(`${label} to hold the notice of its answer to ${post}`, async () => {
+      if (held() !== undefined) return held();
       const asked = `Read what came in ${randomUUID()}.`;
       await session.prompt(asked);
-      await until(`${label}'s turn on "${asked}"`, () =>
-        turnsOf(label, 0).some((turn) => newInputText(turn).includes(asked))
+      await until(
+        `${label}'s turn on "${asked}", or on the notice`,
+        () =>
+          held() !== undefined ||
+          turnsOf(label, 0).some((turn) => newInputText(turn).includes(asked))
       );
-      return undefined;
+      return held();
     });
   };
 
@@ -125,6 +137,16 @@ export async function tellsWhatWasNotStored(
   const first = lost[0];
   if (first === undefined) throw new Error("the row names no post");
 
+  const holdsEachNotice = (turn: ModelTurn): boolean =>
+    turn.label === label && lost.every(({ post }) => noticeIn(turn, post) !== undefined);
+  const commands: string[][] = [];
+  const servesAgain = Promise.withResolvers<void>();
+  stand().answer(async (turn) => {
+    if (!holdsEachNotice(turn)) return undefined;
+    await servesAgain.promise;
+    const args = commands.shift();
+    return args === undefined ? undefined : [session.dispatch(args)];
+  });
   let triesLeft = true;
   const triesOver = Promise.withResolvers<void>();
   stand().answer(async (turn) => {
@@ -132,7 +154,7 @@ export async function tellsWhatWasNotStored(
       return undefined;
     }
     await triesOver.promise;
-    return [{ type: "text", text: "Done." }];
+    return holdsEachNotice(turn) ? undefined : [{ type: "text", text: "Done." }];
   });
 
   await phase("release 1's stop", () => dispatch.stopFirst());
@@ -166,8 +188,10 @@ export async function tellsWhatWasNotStored(
     dispatch.startProcess({ binary: await harness.dispatchServer() })
   );
   serving = release1.url;
+  commands.push(...again.map(({ args }) => args));
+  servesAgain.resolve();
   for (const { post, text, args } of again) {
-    const result = await runs(args);
+    const result = await nextResult(args);
     expect(
       (await repliesTo(post)).filter((reply) => reply.body === text),
       `the answer to ${post} that ${label} sent again, whose command said: ${result}`
