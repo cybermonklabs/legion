@@ -323,6 +323,7 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 		}
 		return coldFold{}, err
 	}
+	s.requestOlderRoomCatchUp(artifactID, loaded.Generation)
 	fold, _ = foldLoaded(artifactID, loaded)
 	if fold.read != nil {
 		s.reads.put(fold.read)
