@@ -22,7 +22,7 @@ func Jittered(d time.Duration) time.Duration {
 }
 
 func JitteredWithin(d time.Duration) time.Duration {
-	return d - jitterN(d/10)
+	return d - jitterN(d/5)
 }
 
 func LeasePeriod(d time.Duration) time.Duration {
