@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1378,5 +1379,89 @@ func TestTheJudgeKnowsEachCommittedCorpusInItsManifestsOrder(t *testing.T) {
 	}
 	if !maps.EqualFunc(corpusDeliveries, want, slices.Equal) {
 		t.Errorf("the judge knows the corpora as %v, and their manifests hold %v", corpusDeliveries, want)
+	}
+}
+
+// lateReceipt lists two receipts of different sessions the other way round from their times, in the phase
+// and in each copy of its list that an event keeps, as a session's own record of its receipts can do.
+func lateReceipt(m jobj) {
+	receipts, _ := phaseOf(m, 0)["recipient_transcripts"].([]any)
+	i := 1
+	for ; i < len(receipts); i++ {
+		if before, after := receipts[i-1].(jobj), receipts[i].(jobj); before["SessionID"] != after["SessionID"] && before["ReceivedAt"] != after["ReceivedAt"] {
+			break
+		}
+	}
+	if i >= len(receipts) {
+		return
+	}
+	before, after := receipts[i-1].(jobj), receipts[i].(jobj)
+	receipts[i-1], receipts[i] = after, before
+	events, _ := m["events"].(jobj)
+	for _, records := range events {
+		for _, record := range records.([]any) {
+			evidence, _ := record.(jobj)["evidence"].([]any)
+			for _, shown := range evidence {
+				if shown := shown.(jobj); strings.HasSuffix(shown["kind"].(string), "recipient_transcripts") {
+					var copies []json.RawMessage // the judge compares them as they are written
+					if err := json.Unmarshal([]byte(shown["detail"].(string)), &copies); err != nil {
+						panic(err)
+					}
+					for i := 1; i < len(copies); i++ {
+						if reflect.DeepEqual(madeJSON[jobj](copies[i-1]), before) && reflect.DeepEqual(madeJSON[jobj](copies[i]), after) {
+							copies[i-1], copies[i] = copies[i], copies[i-1]
+							break
+						}
+					}
+					shown["detail"] = string(workloadRaw(copies))
+				}
+			}
+		}
+	}
+}
+
+// The sweep of the short records judges each change with what it read of the unchanged record. A
+// verdict that rests on what an earlier judgement left in the cache is no verdict on the change.
+func TestAWarmCacheChangesNoVerdict(t *testing.T) {
+	t.Parallel()
+	for check, whole := range judgeTestRuns {
+		t.Run(check, func(t *testing.T) {
+			t.Parallel()
+			make := func() jobj {
+				m := whole()
+				lateReceipt(m)
+				return m
+			}
+			judge := func(m jobj, cache *judgeCache) string {
+				opts := JudgeOptions{cache: cache}
+				if check == "h-v-production" {
+					opts.MergeCommit = testHarnessCommit
+				}
+				report := judgeOK(t, sideAJudges(), check, m, opts)
+				return report.Status + " " + report.Error + "\n" + verdictText(report)
+			}
+			warm := newJudgeCache()
+			if first := judge(make(), warm); !strings.HasPrefix(first, ReportPass) {
+				t.Fatalf("the unchanged record reads %s", first)
+			}
+			for _, list := range []string{"stored_messages", "registration_transcripts", "recipient_transcripts", "session_stops"} {
+				changed := func() jobj {
+					m := make()
+					rows, _ := phaseOf(m, 0)[list].([]any)
+					if len(rows) > 0 {
+						row := rows[len(rows)-1].(jobj)
+						for _, key := range []string{"Bytes", "ConsumerStart", "StreamID", "client_instance_id"} {
+							if _, held := row[key]; held {
+								row[key] = otherValue(row[key])
+							}
+						}
+					}
+					return m
+				}
+				if got, want := judge(changed(), warm), judge(changed(), nil); got != want {
+					t.Errorf("with a changed row of %s a warm cache reads\n%s\nand none\n%s", list, got, want)
+				}
+			}
+		})
 	}
 }

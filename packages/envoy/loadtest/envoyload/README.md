@@ -1214,6 +1214,7 @@ For each check, `TestEachValueOf…Counts` first judges the unchanged record aga
 It then changes one value at a time in the record, in the Job's record, in the run file together with `run.effective`, and in each stored part, and the judge must fail each time.
 It removes, empties and changes each field once, fills each empty list, and drops, repeats and changes one row of each list; a value that stands in several places is also changed in all of them together.
 `testdata/short/may-change.json` names each change that may pass, one a line: the check or the run file, the field, the kind of change and the reason.
+A reason with the words "No second source is compared yet" names a gap of the judge: the value can be wrong unseen, and the reason says what would show it.
 A line excuses no other kind of change of its field and no other check, and a line that no record needs fails the test.
 A change that makes no JSON fails the test too, because the judge never saw it.
 `TestAShortRunFailsTheCommittedRunFile` judges the same record against the committed run file, where it must fail.
