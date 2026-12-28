@@ -7,8 +7,8 @@
 -- and finds it by the comment's id, which that event's payload holds under comment_id. No other
 -- index of events is keyed by it: through the owner's index the read took every event of the
 -- comment's issue once for each attempt. On a generated database of 1.04 million events, the
--- comments of an issue of 4,561 comments, 1,254 attempts and 61,096 events took over 30 s at a
--- cut, and 0.55 s with this index.
+-- comments of an issue of 4,561 comments, 1,245 attempts and 61,298 events took over 30 s at a
+-- cut, and 0.57 s with this index.
 --
 -- The key is the comment's id, then the event's id newest first. The predicate is the read's own
 -- list of types word for word (asof.CommentReceiptTypes), so that the planner can prove that the
