@@ -1902,54 +1902,54 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		login     string
 		hasPerson bool
 		seesPB    bool
-		send      func(target string) *httptest.ResponseRecorder
+		send      func(t *testing.T, target string) *httptest.ResponseRecorder
 	}
 	creds := []accessCred{
 		{
 			name: "member-browser", login: corpus.Member, hasPerson: true, seesPB: true,
-			send: func(target string) *httptest.ResponseRecorder {
+			send: func(t *testing.T, target string) *httptest.ResponseRecorder {
 				return dispatchRequest(t, rig.handler, http.MethodGet, target, nil, corpus.Member)
 			},
 		},
 		{
 			name: "member-personal-token", login: corpus.Member, hasPerson: true, seesPB: false,
-			send: func(target string) *httptest.ResponseRecorder {
+			send: func(t *testing.T, target string) *httptest.ResponseRecorder {
 				return agentRequest(t, rig.handler, http.MethodGet, target, nil, memberPersonal)
 			},
 		},
 		{
 			name: "outsider-personal-token", login: corpus.Outsider, hasPerson: true, seesPB: false,
-			send: func(target string) *httptest.ResponseRecorder {
+			send: func(t *testing.T, target string) *httptest.ResponseRecorder {
 				return agentRequest(t, rig.handler, http.MethodGet, target, nil, outsiderPersonal)
 			},
 		},
 		{
 			name: "project-scoped-narrower-than-member", login: corpus.Member, hasPerson: false, seesPB: false,
-			send: func(target string) *httptest.ResponseRecorder {
+			send: func(t *testing.T, target string) *httptest.ResponseRecorder {
 				return rig.serve(caller.presenting(t, http.MethodGet, target, brokerMemberNarrowPA, nil))
 			},
 		},
 		{
 			name: "shared-agent-token", login: "", hasPerson: false, seesPB: false,
-			send: func(target string) *httptest.ResponseRecorder {
+			send: func(t *testing.T, target string) *httptest.ResponseRecorder {
 				return agentRequest(t, rig.handler, http.MethodGet, target, nil, "agent-token")
 			},
 		},
 		{
 			name: "broker-token-for-person-member", login: corpus.Member, hasPerson: true, seesPB: false,
-			send: func(target string) *httptest.ResponseRecorder {
+			send: func(t *testing.T, target string) *httptest.ResponseRecorder {
 				return rig.serve(caller.presenting(t, http.MethodGet, target, brokerPersonMember, nil))
 			},
 		},
 		{
 			name: "broker-token-for-member-with-PB", login: corpus.Member, hasPerson: false, seesPB: true,
-			send: func(target string) *httptest.ResponseRecorder {
+			send: func(t *testing.T, target string) *httptest.ResponseRecorder {
 				return rig.serve(caller.presenting(t, http.MethodGet, target, brokerMemberPB, nil))
 			},
 		},
 		{
 			name: "broker-token-for-outsider-listing-PB", login: corpus.Outsider, hasPerson: false, seesPB: false,
-			send: func(target string) *httptest.ResponseRecorder {
+			send: func(t *testing.T, target string) *httptest.ResponseRecorder {
 				return rig.serve(caller.presenting(t, http.MethodGet, target, brokerOutsiderPB, nil))
 			},
 		},
@@ -2280,7 +2280,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			for _, cred := range rowCreds {
 				run(cred.name, func(t *testing.T) {
 					if row.pinned && !cred.hasPerson {
-						resp := cred.send(row.target)
+						resp := cred.send(t, row.target)
 						if resp.Code != http.StatusForbidden {
 							t.Fatalf("%s as %s: status=%d body=%s, want 403", row.target, cred.name, resp.Code, resp.Body.String())
 						}
@@ -2289,7 +2289,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					if row.pastEnd {
 						want := row.expected(cred)
 						target := withQuery(row.target, fmt.Sprintf("limit=250&offset=%d", (len(want)/250+1)*250))
-						resp := cred.send(target)
+						resp := cred.send(t, target)
 						if resp.Code != http.StatusOK {
 							t.Fatalf("%s as %s: status=%d body=%s", target, cred.name, resp.Code, resp.Body.String())
 						}
@@ -2306,11 +2306,11 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						if !shared {
 							if row.changedAfter {
 								answer.items, _ = readChangedPages(t, func(target string) v2ChangedAfterTestPage {
-									return decodeChangedAfterPage(t, cred.send(target))
+									return decodeChangedAfterPage(t, cred.send(t, target))
 								}, target, changedCursor)
 								answer.total = -1
 							} else {
-								answer.items, answer.total = fetchAllV2IssuePages(t, cred.send, target, 250)
+								answer.items, answer.total = fetchAllV2IssuePages(t, func(target string) *httptest.ResponseRecorder { return cred.send(t, target) }, target, 250)
 							}
 							checkReadableFields(t, target+" as "+cred.name, answer.items, issues, blockers, stated, seesOf(cred))
 							answers.Lock()
@@ -2319,7 +2319,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						}
 						if strings.HasSuffix(row.name, "_count") {
 							past := withQuery(target, fmt.Sprintf("limit=250&offset=%d", (len(answer.items)/250+1)*250))
-							if page := decodeV2IssueListPage(t, cred.send(past)); len(page.Items) != 0 || page.Total == nil || *page.Total != answer.total {
+							if page := decodeV2IssueListPage(t, cred.send(t, past)); len(page.Items) != 0 || page.Total == nil || *page.Total != answer.total {
 								t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", past, cred.name, answer.total, len(page.Items), page.Total)
 							}
 						}
@@ -2339,7 +2339,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						}
 					}
 					if row.refused {
-						resp := cred.send(row.target)
+						resp := cred.send(t, row.target)
 						if len(row.expected(cred)) == 0 {
 							if page := decodeBody[issueListPageV2](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
 								t.Fatalf("%s as %s with the listener down: status=%d body=%s, want an empty page", row.target, cred.name, resp.Code, resp.Body.String())
@@ -3252,7 +3252,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	// the first's writes, so each reads a copy of the database those writes left (afterFirst).
 	source := database.Pool.Config().ConnString()
 	sourceHorizon := fixture.maxEventID()
-	database.Pool.Close()
+	testwait.Returns(t, "every connection of the changed_after fixture's database to come back, so its pool closes before its copies", database.Pool.Close)
 	if err := storetest.WaitForNoClientSessions(t, source); err != nil {
 		t.Fatalf("the changed_after fixture's database before its copies: %v", err)
 	}
@@ -3341,7 +3341,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		copied.database = database
 		writeFirst(t, database, &copied)
 		after := database.Pool.Config().ConnString()
-		database.Pool.Close()
+		testwait.Returns(t, "every connection of the copy after the first subtest's writes to come back, so its pool closes before its copies", database.Pool.Close)
 		if err := storetest.WaitForNoClientSessions(t, after); err != nil {
 			t.Fatalf("the copy after the first subtest's writes: %v", err)
 		}
@@ -3741,11 +3741,34 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 
 	runBeside("a cursor above the horizon", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
-		fixture := c.fixture
-		// P02's newest change is older than the global horizon, as it was after the subtests before
-		// this one, so a project route that answered its project's newest change fails.
-		fixture.change(fixture.anchor)
+		database, fixture := c.database, c.fixture
+		// The subtests before this one, one after another, changed the anchor's 1,500 descendants (P03)
+		// and then the 99 children of P05-1 and P05-1 itself, so each target below had changes older
+		// than the global horizon, which P05-1's change set. A read that answered its own scope's
+		// newest change in place of the horizon failed; this copy replays those writes so it still does.
+		fixture.change(fixture.descendants...)
+		fixture.change(fixture.children99...)
+		fixture.change(fixture.parentOf99)
 		horizon := fixture.maxEventID()
+		issues := loadStoredIssues(t, database)
+		for _, scope := range []struct {
+			what string
+			in   func(storedIssueMeta) bool
+		}{
+			{"P02", func(m storedIssueMeta) bool { return m.Project == "P02" }},
+			{"the anchor's descendants", func(m storedIssueMeta) bool { return slices.Contains(fixture.descendants, m.Key) }},
+			{fixture.flat[0], func(m storedIssueMeta) bool { return m.Key == fixture.flat[0] }},
+		} {
+			var newest int64
+			for _, m := range issues {
+				if scope.in(m) && m.LastEventID != nil {
+					newest = max(newest, *m.LastEventID)
+				}
+			}
+			if newest == 0 || newest >= horizon {
+				t.Fatalf("the newest change of %s is %d with the horizon at %d, want one below it, or the reads above the horizon prove nothing of their scope", scope.what, newest, horizon)
+			}
+		}
 		for _, target := range []string{"/api/v2/issues", "/api/v2/projects/P02/issues", "/api/v2/issues?key=" + fixture.flat[0], "/api/v2/issues?ancestor=" + fixture.anchor} {
 			page := read(t, owner, fromCursor(target, horizon+50))
 			if len(page.Items) != 0 || !page.ChangedComplete || page.ChangedThrough != horizon {
@@ -3997,7 +4020,7 @@ func TestTheChangedAfterFixtureWritesWhatItsInsertWrites(t *testing.T) {
 		t.Fatalf("make the anchor issue advance the priority: %v", err)
 	}
 	source := setup.Pool.Config().ConnString()
-	setup.Pool.Close()
+	testwait.Returns(t, "every connection of the fixture's setup to come back, so its pool closes before its copies", setup.Pool.Close)
 	if err := storetest.WaitForNoClientSessions(t, source); err != nil {
 		t.Fatalf("the fixture's setup before its copies: %v", err)
 	}

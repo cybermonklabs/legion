@@ -56,7 +56,9 @@ func Bracket(t testing.TB, database *store.Store, write func()) Write {
 //     the rows one transaction wrote read alike, and a transaction id taken from another
 //     transaction differs. An xid8 is within write by its whole value, so one an epoch away is not.
 //   - Every table, a partition and an empty one included, reads as its count of rows, so a table
-//     one database holds and the other lacks differs though it holds no row.
+//     one database holds and the other lacks differs though it holds no row; each row names the
+//     table or partition that holds it.
+//   - Every sequence reads as its last value, so a write that took a value it left unused differs.
 //   - search_coverage_issues.inputs, a fingerprint, reads with its issue's created_at and its
 //     embedding's id and xmin named, since EveryRow reads those where their rows are. Every
 //     fingerprint of an issue must start with them: one that does not fails t, so a wrong
@@ -90,7 +92,7 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 	// span that wrapped round, so within it the low bits keep the ids' order. An xid8 is within
 	// write by its whole value (wide), and then read by its low bits like the others.
 	low := func(column string) string { return "(" + column + "::text::bigint % 4294967296)" }
-	wide := func(column string) string { return "(" + column + "::text::bigint)" }
+	wide := func(column string) string { return "(" + column + "::text::numeric)" }
 	inWrite := fmt.Sprintf("between %d and %d", write.xidFrom%(1<<32), write.xidTo%(1<<32)-1)
 	inWriteWide := fmt.Sprintf("between %d and %d", write.xidFrom, write.xidTo-1)
 	var stamped, assigned []string
@@ -127,7 +129,7 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 	}
 	var lines []string
 	for _, each := range tables {
-		readAs := []string{`'xmin', ` + xact("r.xmin", low("r.xmin")+" "+inWrite)}
+		readAs := []string{`'relation', r.tableoid::regclass::text`, `'xmin', ` + xact("r.xmin", low("r.xmin")+" "+inWrite)}
 		for _, stamp := range each.stamps {
 			name := pgx.Identifier{stamp}.Sanitize()
 			readAs = append(readAs, fmt.Sprintf(`%s, coalesce(to_jsonb('written ' || array_position(w.stamps, r.%s::timestamptz)), to_jsonb(r.*) -> %s)`,
@@ -194,6 +196,16 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 		t.Fatalf("storetest: count the rows of every table and partition: %v", err)
 	}
 	lines = append(lines, counts...)
+	rows, err = database.Pool.Query(ctx, `select format('sequence %s %s', sequencename, coalesce(last_value::text, 'unused'))
+		from pg_sequences where schemaname = 'public' order by 1`)
+	if err != nil {
+		t.Fatalf("storetest: read the sequences: %v", err)
+	}
+	sequences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("storetest: read the sequences: %v", err)
+	}
+	lines = append(lines, sequences...)
 	rows, err = database.Pool.Query(ctx, `select format('trigger %s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`)
 	if err != nil {
 		t.Fatalf("storetest: read the triggers: %v", err)
