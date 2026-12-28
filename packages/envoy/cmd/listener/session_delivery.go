@@ -1481,7 +1481,7 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		return nil
 	}
 	if !admissionAfterRow {
-		return errors.New("the known-session record moved before this registration's post-row fence")
+		return errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
 	}
 	held, revision, found, err := d.known.ReadFullWithin(ctx, requested.SessionID, admission)
 	if err != nil {

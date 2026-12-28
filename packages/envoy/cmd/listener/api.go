@@ -1973,9 +1973,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // inside this route's budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after
 // the request arrived. A narrowing that did not land by then is logged at WARN naming the role,
 // the lane and both sessions, and the lane stays on the former holder's consumer until its next
-// registration (a heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no
-// entry, so its record keeps the lane, which the publish count judges by the claim
-// (recipientCounts).
+// registration (a heartbeat, at most 90 s) or its relay's restart.
 //
 // The refresh of the claimant's registration can make its session live again, as a registration
 // that returns a session does (subscribeHandler): a process that resumed a session claims its role
@@ -3302,10 +3300,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.afterRegistrationUnlock(body.SessionID)
 			}
 			answer, _ := registrationAnswer(ctx, r, body, requested, hold, released, registered)
-			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
-			holds := d.known.LeaderHoldsAdmission(fenceCtx, body.SessionID, admission)
-			cancelFence()
-			if holds {
+			if leaderHoldsAdmissionWithinBound(r.Context(), d, body.SessionID, admission) {
 				logRegistration(logger, body, true)
 				logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 				notice.answeredOK()
@@ -3365,9 +3360,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if registered.wroteRow {
 			admission = admission.WroteRow()
 		}
-		afterRowCtx, cancelAfterRow := clock.WithShownTimeout(d.clk(), ctx, knownRecordWriteBound())
-		admissionAfterRow := d.known.LeaderHoldsAdmission(afterRowCtx, record.SessionID, admission)
-		cancelAfterRow()
+		admissionAfterRow := leaderHoldsAdmissionWithinBound(ctx, d, record.SessionID, admission)
 		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, admissionAfterRow, record, answer, proof, &body, notice, move, logger)
 		accepted = stored
 		if landed && rekey != "" {
@@ -3444,6 +3437,12 @@ const knownRecordWriteTimeout = 1 * time.Second
 
 func knownRecordWriteBound() time.Duration {
 	return max(knownRecordWriteTimeout, sendRequestBound(knownRecordWriteTimeout))
+}
+
+func leaderHoldsAdmissionWithinBound(ctx context.Context, d *listenerDeps, sessionID string, admission session.Admission) bool {
+	bounded, cancel := clock.WithShownTimeout(d.clk(), ctx, knownRecordWriteBound())
+	defer cancel()
+	return d.known.LeaderHoldsAdmission(bounded, sessionID, admission)
 }
 
 const (
