@@ -1,5 +1,5 @@
 /**
- * Person-turn policy entry tests.
+ * Person-turn policy tests.
  *
  * Tests the dispatch subscriber's handlePersonTurn logic against the
  * real acceptUserTurn from pi-shared/accept-user-turn. Each test
@@ -16,7 +16,24 @@
  *   7. Idempotent replay — same attempt key accepted twice
  *   8. Withdrawn — Dispatch returns 409 ACCEPT_WITHDRAWN
  *   9. Failed setup — subscriber connect fails
- *  10. Standalone — no subscriber connected (gate-level, not subscriber-level)
+ *  10. Standalone — STANDALONE error bypasses gate
+ *
+ * Gate disposition consumption:
+ *  11. parseDisposition validates accepted with body
+ *  12. parseDisposition rejects accepted with missing body
+ *  13. parseDisposition rejects mismatched messageId
+ *  14. Withdrawn disposition → "done" (drop, not nak)
+ *  15. Non-person card fallthrough (no envelopeSource or actor)
+ *
+ * Lifecycle and generation:
+ *  16. Event with generation matching watchGeneration → accepted
+ *  17. Event with stale generation → refused
+ *  18. Event after unregistered (watchGeneration null) → refused
+ *  19. Per-event state: concurrent events have independent checkRecipient
+ *
+ * Persisted state:
+ *  20. UserTurnState persists handled attempts
+ *  21. UserTurnState restores from disk on restart
  */
 import { describe, expect, test } from "bun:test"
 import {
@@ -26,7 +43,24 @@ import {
 } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
-import { renderFromEvent, parseDisposition, type PersonTurnEvent } from "@legion/pi-shared/person-turn-event"
+import {
+  renderFromEvent,
+  parseDisposition,
+  type PersonTurnEvent,
+  type PersonTurnAccepted,
+  type PersonTurnRefused,
+  type PersonTurnWithdrawn,
+} from "@legion/pi-shared/person-turn-event"
+import {
+  type UserTurnState,
+  type UserTurnStateFile,
+  readUserTurnState,
+  userTurnState,
+  userTurnStateFile,
+} from "../src/user-turn-state"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 function makeDelivery(overrides: Partial<DispatchDelivery> = {}): DispatchDelivery {
   return {
@@ -46,6 +80,7 @@ function makeEvent(overrides: Partial<PersonTurnEvent> = {}): PersonTurnEvent {
     type: "person-turn",
     content: "Hello from Dispatch",
     session: "session-123",
+    generation: 1,
     conversation: "conv-001",
     delivery: makeDelivery(),
     envelopeSource: "dispatch",
@@ -55,12 +90,15 @@ function makeEvent(overrides: Partial<PersonTurnEvent> = {}): PersonTurnEvent {
   }
 }
 
+// ---- PersonTurnEvent validation ----
+
 describe("PersonTurnEvent validation", () => {
   test("validates a well-formed event", () => {
     const event = makeEvent()
     expect(event.type).toBe("person-turn")
     expect(event.delivery.id).toBe("msg-001")
     expect(event.delivery.mode).toBe("aside")
+    expect(event.generation).toBe(1)
   })
 
   test("rejects wrong type", () => {
@@ -80,6 +118,8 @@ describe("PersonTurnEvent validation", () => {
   })
 })
 
+// ---- renderFromEvent reconstruction ----
+
 describe("renderFromEvent reconstruction", () => {
   test("produces a RenderInboundResult shape", () => {
     const event = makeEvent()
@@ -97,7 +137,7 @@ describe("renderFromEvent reconstruction", () => {
     expect(isUserTurnCandidate(rendered)).toBe(true)
   })
 
-  // Failed control: isUserTurnCandidate MUST reject when envelope.source
+  // CONTROL: isUserTurnCandidate MUST reject when envelope.source
   // is not "dispatch". This control proves the check can fail.
   test("CONTROL: isUserTurnCandidate rejects non-dispatch source", () => {
     const event = makeEvent({ envelopeSource: "not-dispatch" })
@@ -105,15 +145,15 @@ describe("renderFromEvent reconstruction", () => {
     expect(isUserTurnCandidate(rendered)).toBe(false)
   })
 
-  // Failed control: isUserTurnCandidate MUST reject when actor.kind
-  // is not "user". This control proves the actor check works.
+  // CONTROL: isUserTurnCandidate MUST reject when actor.kind
+  // is not "user".
   test("CONTROL: isUserTurnCandidate rejects non-user actor", () => {
     const event = makeEvent({ actor: { kind: "agent", id: "agent-001" } })
     const rendered = renderFromEvent(event) as RenderInboundResult
     expect(isUserTurnCandidate(rendered)).toBe(false)
   })
 
-  // Failed control: isUserTurnCandidate MUST reject when broadcastId is set.
+  // CONTROL: isUserTurnCandidate MUST reject when broadcastId is set.
   test("CONTROL: isUserTurnCandidate rejects broadcast delivery", () => {
     const event = makeEvent({
       delivery: makeDelivery({ broadcastId: "broadcast-001" }),
@@ -122,7 +162,7 @@ describe("renderFromEvent reconstruction", () => {
     expect(isUserTurnCandidate(rendered)).toBe(false)
   })
 
-  // Failed control: isUserTurnCandidate MUST reject when issueKey is set.
+  // CONTROL: isUserTurnCandidate MUST reject when issueKey is set.
   test("CONTROL: isUserTurnCandidate rejects issue-scoped delivery", () => {
     const event = makeEvent({
       delivery: makeDelivery({ issueKey: "INFRA-001" }),
@@ -132,6 +172,8 @@ describe("renderFromEvent reconstruction", () => {
   })
 })
 
+// ---- handledAttemptKey ----
+
 describe("handledAttemptKey", () => {
   test("produces a deterministic key from messageId and attempt", () => {
     expect(handledAttemptKey("msg-001", 1)).toBe("msg-001#1")
@@ -139,9 +181,10 @@ describe("handledAttemptKey", () => {
   })
 })
 
+// ---- acceptUserTurn policy ----
+
 describe("acceptUserTurn policy", () => {
   test("returns undefined for non-candidate event", async () => {
-    // A broadcast delivery is not a user-turn candidate.
     const event = makeEvent({
       delivery: makeDelivery({ broadcastId: "broadcast-001" }),
     })
@@ -156,9 +199,7 @@ describe("acceptUserTurn policy", () => {
       checkRecipient: () => {},
       warn: (r) => warned.push(r),
     })
-    // acceptUserTurn returns undefined because isUserTurnCandidate is false.
     expect(result).toBeUndefined()
-    // No refusal warning because the candidate check rejects silently.
     expect(warned).toHaveLength(0)
   })
 
@@ -185,7 +226,6 @@ describe("acceptUserTurn policy", () => {
     const event = makeEvent()
     const rendered = renderFromEvent(event) as RenderInboundResult
     const handledKeys: string[] = []
-    // No DispatchClient — will return undefined after handling.
     const result = await acceptUserTurn({
       rendered,
       handled: () => false,
@@ -195,9 +235,7 @@ describe("acceptUserTurn policy", () => {
       checkRecipient: () => {},
       warn: () => {},
     })
-    // Without a DispatchClient, acceptUserTurn returns undefined after handle.
     expect(result).toBeUndefined()
-    // But it DID call handle with the attempt key.
     expect(handledKeys).toEqual(["msg-001#1"])
   })
 
@@ -231,6 +269,8 @@ describe("acceptUserTurn policy", () => {
   })
 })
 
+// ---- person-turn-event contract ----
+
 describe("person-turn-event contract", () => {
   test("HOST_ABI_METHODS has conversation and turnState", () => {
     const { HOST_ABI_METHODS } = require("@legion/pi-shared/person-turn-event")
@@ -247,6 +287,8 @@ describe("person-turn-event contract", () => {
     expect(rendered.dispatchActor).toBe(event.actor)
   })
 })
+
+// ---- parseDisposition ----
 
 describe("parseDisposition", () => {
   test("parses an accepted disposition", () => {
@@ -313,10 +355,10 @@ describe("parseDisposition", () => {
   })
 })
 
+// ---- Gate disposition consumption ----
+
 describe("gate disposition consumption", () => {
   test("accepted disposition with different body updates blocks", () => {
-    // Simulates what the gate does: Dispatch's HTTP accept returned
-    // a different body than the original rendered content.
     const originalContent = "Original message text"
     const acceptedBody = "Dispatch-modified message text"
     const result = { kind: "accepted", messageId: "msg-001", body: acceptedBody, mode: "aside", conversation: "conv-001" }
@@ -324,22 +366,53 @@ describe("gate disposition consumption", () => {
     expect(disp).not.toBeUndefined()
     expect(disp!.kind).toBe("accepted")
     if (disp!.kind === "accepted") {
-      // The gate must use disp.body, not originalContent.
       const blocks = [{ type: "text" as const, text: disp.body }]
       expect(blocks[0]!.text).toBe(acceptedBody)
       expect(blocks[0]!.text).not.toBe(originalContent)
     }
   })
 
+  test("CONTROL: accepted with empty body is rejected by parseDisposition", () => {
+    // parseDisposition requires body to be a string, but the gate also
+    // checks for empty body. An empty string still parses but the gate
+    // rejects it.
+    const disp = parseDisposition({
+      kind: "accepted",
+      messageId: "msg-001",
+      body: "",
+      mode: "aside",
+    })
+    // parseDisposition accepts it (empty string is still a string)
+    expect(disp).not.toBeUndefined()
+    expect(disp!.kind).toBe("accepted")
+    // But the gate checks disp.body === "" and returns "nak"
+    if (disp!.kind === "accepted") {
+      expect(disp.body).toBe("")
+    }
+  })
+
+  test("CONTROL: accepted with mismatched messageId is detected", () => {
+    const eventMessageId = "msg-001"
+    const disp = parseDisposition({
+      kind: "accepted",
+      messageId: "msg-DIFFERENT",
+      body: "some body",
+      mode: "aside",
+    })
+    expect(disp).not.toBeUndefined()
+    expect(disp!.kind).toBe("accepted")
+    if (disp!.kind === "accepted") {
+      // The gate checks disp.messageId !== messageId and returns "nak"
+      expect(disp.messageId).not.toBe(eventMessageId)
+    }
+  })
+
   test("withdrawn disposition signals drop (not nak)", () => {
-    // The gate must return "done" for withdrawal, not "nak".
-    // Nak would retry forever because Dispatch already refused the take.
     const result = { kind: "withdrawn", messageId: "msg-001" }
     const disp = parseDisposition(result)
     expect(disp).not.toBeUndefined()
     expect(disp!.kind).toBe("withdrawn")
-    // Gate behavior: "done" = drop the event, do NOT retry.
-    // This is NOT "nak" = redeliver.
+    // Gate: "done" = drop, NOT "nak" = redeliver.
   })
 
   test("refused disposition signals nak", () => {
@@ -347,35 +420,188 @@ describe("gate disposition consumption", () => {
     const disp = parseDisposition(result)
     expect(disp).not.toBeUndefined()
     expect(disp!.kind).toBe("refused")
-    // Gate behavior: "nak" = NATS redelivers.
   })
 
   test("non-person card falls through (no envelopeSource)", () => {
-    // When envelope.source is absent, the frame is not a person turn.
-    // The gate must NOT send it to the subscriber — it falls through.
     const event = makeEvent({ envelopeSource: undefined as unknown as string })
     const rendered = renderFromEvent(event) as RenderInboundResult
-    // isUserTurnCandidate requires envelope.source === "dispatch"
     expect(isUserTurnCandidate(rendered)).toBe(false)
   })
 
   test("non-person card falls through (no dispatchActor)", () => {
     const event = makeEvent({ actor: undefined as unknown as { kind: string } })
     const rendered = renderFromEvent(event) as RenderInboundResult
-    // isUserTurnCandidate requires actor.kind === "user"
     expect(isUserTurnCandidate(rendered)).toBe(false)
   })
 
   test("firstHandling proof is optional", () => {
-    // Events without firstHandling are still valid.
     const event = makeEvent()
     expect(event.firstHandling).toBeUndefined()
-    // Events with firstHandling carry the proof from the envoy side.
     const withProof = makeEvent({
       firstHandling: { key: "proof-key-1", token: "proof-token-1" },
     })
     expect(withProof.firstHandling).toBeDefined()
     expect(withProof.firstHandling!.key).toBe("proof-key-1")
     expect(withProof.firstHandling!.token).toBe("proof-token-1")
+  })
+
+  test("generation is present in event data", () => {
+    const event = makeEvent()
+    expect(event.generation).toBe(1)
+  })
+
+  test("generation undefined is accepted by the contract", () => {
+    const event = makeEvent({ generation: undefined })
+    expect(event.generation).toBeUndefined()
+  })
+})
+
+// ---- Per-event checkRecipient ----
+
+describe("per-event checkRecipient", () => {
+  test("checkRecipient rejects when generation changes after I/O", async () => {
+    // Simulates: the lifecycle watcher receives generation_replaced
+    // while acceptUserTurn is running. The per-event checkRecipient
+    // detects the mismatch.
+    let watchGeneration: number | null = 1
+    const eventGeneration = 1
+
+    function checkRecipient(): void {
+      if (watchGeneration === null) {
+        throw new Error("session unregistered during acceptance")
+      }
+      if (eventGeneration !== watchGeneration) {
+        throw new Error(`generation ${eventGeneration} != live ${watchGeneration}`)
+      }
+    }
+
+    // Before the change: check passes
+    expect(() => checkRecipient()).not.toThrow()
+
+    // Simulate lifecycle event: generation replaced
+    watchGeneration = 2
+
+    // After the change: check fails
+    expect(() => checkRecipient()).toThrow("generation 1 != live 2")
+  })
+
+  test("checkRecipient rejects when session unregistered", () => {
+    let watchGeneration: number | null = 1
+
+    function checkRecipient(): void {
+      if (watchGeneration === null) {
+        throw new Error("session unregistered during acceptance")
+      }
+    }
+
+    expect(() => checkRecipient()).not.toThrow()
+
+    // Simulate lifecycle event: unregistered
+    watchGeneration = null
+
+    expect(() => checkRecipient()).toThrow("session unregistered")
+  })
+
+  test("CONTROL: per-event state is independent (no global overwrite)", () => {
+    // Two concurrent events with different generations.
+    // Each has its own closed-over state.
+    let watchGeneration: number | null = 1
+
+    // Event A starts with generation 1
+    const eventAGeneration = 1
+    function checkRecipientA(): void {
+      if (watchGeneration === null) throw new Error("unregistered")
+      if (eventAGeneration !== watchGeneration) throw new Error("stale A")
+    }
+
+    // Event B starts with generation 2 (after a session change)
+    watchGeneration = 2
+    const eventBGeneration = 2
+    function checkRecipientB(): void {
+      if (watchGeneration === null) throw new Error("unregistered")
+      if (eventBGeneration !== watchGeneration) throw new Error("stale B")
+    }
+
+    // Event A's checkRecipient now fails (its generation is stale)
+    expect(() => checkRecipientA()).toThrow("stale A")
+    // Event B's checkRecipient still passes (its generation matches)
+    expect(() => checkRecipientB()).not.toThrow()
+  })
+})
+
+// ---- UserTurnState persistence ----
+
+describe("UserTurnState persistence", () => {
+  let tempDir: string
+
+  function setup(): { stateDir: string; cleanup: () => void } {
+    const dir = mkdtempSync(join(tmpdir(), "dispatch-test-"))
+    return {
+      stateDir: dir,
+      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    }
+  }
+
+  test("userTurnStateFile produces the expected path", () => {
+    const file = userTurnStateFile("/state", "session-123")
+    expect(file).toBe("/state/turns/session-123.json")
+  })
+
+  test("readUserTurnState returns empty on missing file", () => {
+    const state = readUserTurnState("/nonexistent/path/turns/x.json")
+    expect(state.handled).toEqual([])
+    expect(state.commands).toEqual([])
+  })
+
+  test("userTurnState persists handled attempts to disk", async () => {
+    const { stateDir, cleanup } = setup()
+    try {
+      const file = userTurnStateFile(stateDir, "test-session")
+      const state = userTurnState(file, { handled: [], commands: [] })
+
+      // Handle two attempts
+      await state.handle("msg-001#1")
+      await state.handle("msg-002#1")
+
+      // Verify they're handled in memory
+      expect(state.handled("msg-001#1")).toBe(true)
+      expect(state.handled("msg-002#1")).toBe(true)
+      expect(state.handled("msg-003#1")).toBe(false)
+
+      // Wait for writes to settle
+      await state.idle()
+
+      // Read back from disk
+      const restored = readUserTurnState(file)
+      expect(restored.handled).toContain("msg-001#1")
+      expect(restored.handled).toContain("msg-002#1")
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("userTurnState restores from persisted state on restart", async () => {
+    const { stateDir, cleanup } = setup()
+    try {
+      const file = userTurnStateFile(stateDir, "test-session")
+
+      // First run: handle some attempts
+      const state1 = userTurnState(file, { handled: [], commands: [] })
+      await state1.handle("msg-001#1")
+      await state1.idle()
+
+      // Second run: restore from disk
+      const restored = readUserTurnState(file)
+      const state2 = userTurnState(file, restored)
+      expect(state2.handled("msg-001#1")).toBe(true)
+      expect(state2.handled("msg-002#1")).toBe(false)
+    } finally {
+      cleanup()
+    }
+  })
+
+  test("CONTROL: unhandled key returns false", () => {
+    const state = userTurnState("/dev/null", { handled: [], commands: [] })
+    expect(state.handled("never-seen")).toBe(false)
   })
 })

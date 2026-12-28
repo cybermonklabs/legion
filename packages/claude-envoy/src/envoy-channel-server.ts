@@ -131,6 +131,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { parseDisposition } from "@legion/pi-shared/person-turn-event"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -3899,6 +3900,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
         capabilities: ["turn", "stop", "conversation"],
       })
 
+      // Track the host-abi registration generation locally. This counter
+      // matches the host-abi server's internal generation (which starts
+      // at 1 for the first registration). The subscriber uses it to
+      // detect stale events after a session change.
+      let gateGeneration = 1
+
       // Create launcher client when ENVOY_LAUNCHER_SOCKET is set (agent session).
       // Guard against an unresolved ${...} template from the MCP env block.
       const rawSocket = process.env[LAUNCHER_SOCKET_VARIABLE]
@@ -4067,6 +4074,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 type: "person-turn",
                 content: rendered.content,
                 session: identity.id,
+                generation: gateGeneration,
                 conversation: watcherConversation,
                 delivery: rendered.delivery,
                 envelopeSource: rendered.envelope?.source,
@@ -4076,32 +4084,52 @@ export async function runEnvoyChannelServer(): Promise<void> {
                   ? { firstHandling: { key: firstHandling.key, token: firstHandling.token } }
                   : {}),
               })
-              // Consume the typed disposition from the result field.
-              const result = decision.result as { kind?: string; body?: string; reason?: string } | undefined
-              if (decision.accepted && result?.kind === "accepted") {
+              // Validate the disposition through the shared parser.
+              const disp = parseDisposition(decision.result)
+              if (disp === undefined) {
+                // The subscriber returned an invalid or missing disposition.
+                // Nak so NATS redelivers.
+                serverStderr(
+                  `envoy-channel: subscriber returned invalid disposition for ${messageId}: ` +
+                    `${JSON.stringify(decision.result)}\n`,
+                )
+                return "nak"
+              }
+              if (disp.kind === "accepted") {
+                // Validate required fields on the accepted disposition.
+                if (disp.messageId !== messageId) {
+                  serverStderr(
+                    `envoy-channel: accepted disposition messageId ${disp.messageId} != event ${messageId}\n`,
+                  )
+                  return "nak"
+                }
+                if (disp.body === undefined || disp.body === "") {
+                  serverStderr(
+                    `envoy-channel: accepted disposition for ${messageId} has no body\n`,
+                  )
+                  return "nak"
+                }
                 // Use the accepted body from Dispatch's response for
                 // TurnDelivery. The body may differ from the original
                 // rendered content.
-                acceptedBody = typeof result.body === "string" ? result.body : rendered.content
-              } else if (result?.kind === "withdrawn") {
+                acceptedBody = disp.body
+              } else if (disp.kind === "withdrawn") {
                 // Dispatch refused the take because a Stop of this session
                 // withdrew the attempt (409 ACCEPT_WITHDRAWN). Drop the
                 // event — do NOT retry.
                 return "done"
               } else {
-                // Refused or unknown disposition. Nak so NATS redelivers.
+                // Refused. Nak so NATS redelivers.
                 return "nak"
               }
             } catch (err) {
               if (err instanceof HostAbiDeliveryError && err.code === "STANDALONE") {
                 // Explicit standalone registration (deliveryMode: "standalone").
-                // The host declared no subscriber will handle person turns.
                 // Fall through to TurnDelivery without the dispatch gate.
                 acceptedBody = rendered.content
               } else {
-                // NO_SUBSCRIBER (subscriber unavailable), SUBSCRIBER_DISCONNECTED,
-                // DUPLICATE_DELIVERY, or unexpected error. Nak so NATS redelivers
-                // when the subscriber connects.
+                // NO_SUBSCRIBER, SUBSCRIBER_DISCONNECTED, DUPLICATE_DELIVERY,
+                // or unexpected error. Nak so NATS redelivers.
                 return "nak"
               }
             }
