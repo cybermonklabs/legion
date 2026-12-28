@@ -4,7 +4,9 @@ body: |-
   wherever it waits: in the plugin, on the link to the bridge or in the bridge's queue. Before,
   such a card started a turn after the Stop. A Stop names a message as withdrawn only once the
   records hold that, and never while Claude Code may have a copy of it: Dispatch then says that
-  the outcome is not known.
+  the outcome is not known. A message that comes again after a broken link or a restart of the
+  plugin reaches Claude Code once while its first copy still waits at the bridge, while Claude
+  Code has just got it, and after Claude Code confirmed it.
 time: 2026-12-28T12:50:00Z
 custom:
   Issue: INFRA-8612

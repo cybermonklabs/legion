@@ -301,6 +301,52 @@ test("a Stop takes a person's first card back while the records save its input",
   ])
 })
 
+test("a Stop that withdraws a Retry at the bridge calls a first attempt that comes again not known", async () => {
+  const f = await fixture()
+  const inputs: (string | undefined)[] = []
+  const atBridge = Promise.withResolvers<ChannelNotificationOutcome>()
+  const delivery = deliveryOn(
+    f.runtime,
+    {
+      async notification({ inputUuid }) {
+        inputs.push(inputUuid)
+        if (inputs.length === 1) throw new Error("the Legion inbox closed before it answered")
+        return await atBridge.promise
+      },
+    },
+    true,
+  )
+  const postId = "44444444-4444-4444-8444-444444444444"
+  const mail = (attempt: number) => ({
+    subject,
+    raw: personPostFrame({
+      session: sessionId,
+      eventId: `event-${attempt}`,
+      postId,
+      body: "Look at the build.",
+      attempt,
+    }),
+  })
+  await expect(delivery.enqueue(mail(1), openDelivery)).rejects.toThrow("closed before it answered")
+  const retry = delivery.enqueue(mail(2), openDelivery)
+  await until("the bridge to get the Retry", () => inputs.length === 2)
+  const again = delivery.enqueue(mail(1), openDelivery)
+  const waiting = delivery.markWaitingPersonMessages().finish(
+    [postId],
+    inputs.slice(1).filter((input) => input !== undefined),
+  )
+  atBridge.resolve({ outcome: "withdrawn", reason: "a Stop" })
+  expect(await delivery.savedWithdrawals(waiting)).toEqual([postId])
+  await Promise.all([retry, again])
+  expect(inputs).toHaveLength(2)
+  const { completions } = await f.runtime.read()
+  expect(
+    completions
+      .map(({ identity, outcome }) => `${identity.person?.attempt} ${outcome.kind}`)
+      .sort(),
+  ).toEqual(["1 stop-not-known", "2 withdrawn"])
+})
+
 test("a host without the bridge, whose records name no row by an input, shows a person's card", async () => {
   const f = await fixture()
   const { recordPersonAttribution: _, ...records } = f.records

@@ -1,5 +1,6 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, it, spyOn } from "bun:test"
 import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
+import { basename, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import {
   createEnvoyClient,
@@ -7,6 +8,8 @@ import {
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
 import { settled } from "@legion/test-fixtures/wait"
+import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
+import { claudeRecordReplay } from "../src/claude-record-takeover"
 import {
   type ChannelNotification,
   type ChannelSession,
@@ -19,9 +22,13 @@ import {
   type FakeClient,
   FakeNats,
   noInterest,
+  type OptionsOn,
   openDelivery,
+  optionsWithoutRecords,
+  PATHS,
   recordingClient,
   sessionOptions,
+  testOnBothPaths as test,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -142,13 +149,24 @@ function registryClient(topics: readonly string[] = []): Registry {
   return registry
 }
 
+async function followsOf(
+  optionsOn: OptionsOn,
+  directory: string,
+): Promise<ReplayStateFile["state"]> {
+  if (optionsOn === optionsWithoutRecords) return (await stateOf(directory, SESSION)).state
+  const binding = { sessionId: SESSION, journalId: SESSION }
+  const read = await createClaudeHostRecords({ binding, configDir: directory }).read(binding)
+  if (read.kind !== "found") throw new Error(`no records: ${JSON.stringify(read)}`)
+  return claudeRecordReplay(read.value).state
+}
+
 async function stateOf(directory: string, sessionID: string): Promise<ReplayStateFile> {
   return JSON.parse(
     await readFile(replayStateFile(directory, sessionID), "utf8"),
   ) as ReplayStateFile
 }
 
-test("a frame the channel never takes is named in one notice on its third delivery, and never shown after a restart", async () => {
+test("a frame the channel never takes is named in one notice on its third delivery, and never shown after a restart", async (optionsOn) => {
   const directory = scratchState()
   const frame = peerMessage(SESSION, "refused")
   let attempts = 0
@@ -159,7 +177,7 @@ test("a frame the channel never takes is named in one notice on its third delive
   })
   const nats = new FakeNats()
   const first = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: sink.notifier,
       client: registryClient().client,
@@ -198,7 +216,7 @@ test("a frame the channel never takes is named in one notice on its third delive
 
   const laterNats = new FakeNats()
   const second = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: laterNats,
       notifier: sink.notifier,
       client: registryClient().client,
@@ -220,7 +238,7 @@ test("a frame the channel never takes is named in one notice on its third delive
   }
 })
 
-test("a session the listener reaped follows its remembered topics again and registers them", async () => {
+test("a session the listener reaped follows its remembered topics again and registers them", async (optionsOn) => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -228,7 +246,7 @@ test("a session the listener reaped follows its remembered topics again and regi
   })
   const registry = registryClient()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: new FakeNats(),
       client: registry.client,
     }),
@@ -246,14 +264,14 @@ test("a session the listener reaped follows its remembered topics again and regi
 const SHORT_PR = "github.acme.widgets.pr.7"
 const FULL_PR = "notifications.github.acme.widgets.pr.7"
 
-test("a short pull request follow restored from the replay file can be removed by name", async () => {
+test("a short pull request follow restored from the replay file can be removed by name", async (optionsOn) => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
     state: { topics: [DIRECT, `${SHORT_PR}.>`] },
   })
   const registry = registryClient()
-  const session = await startOn(directory, registry)
+  const session = await startOn(optionsOn, directory, registry)
   try {
     expect(session.topics()).toEqual([DIRECT, FULL_PR, `${FULL_PR}.>`])
     expect(await session.unfollow([`${FULL_PR}.>`])).toEqual({ removed: [FULL_PR, `${FULL_PR}.>`] })
@@ -263,14 +281,14 @@ test("a short pull request follow restored from the replay file can be removed b
   }
 })
 
-test("unsubscribe all does not release the inbox or a role saved under a short name", async () => {
+test("unsubscribe all does not release the inbox or a role saved under a short name", async (optionsOn) => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
     state: { topics: [`agent.${SESSION}`, "role.release-captain", "team.deploys"] },
   })
   const registry = registryClient()
-  const session = await startOn(directory, registry)
+  const session = await startOn(optionsOn, directory, registry)
   try {
     expect(await session.unfollow(undefined)).toEqual({ removed: ["notifications.team.deploys"] })
     expect(session.topics()).toEqual([DIRECT])
@@ -280,7 +298,7 @@ test("unsubscribe all does not release the inbox or a role saved under a short n
   }
 })
 
-test.each([
+const SHORT_KEY_CASES = [
   ["saved follow", "succeeds"],
   ["saved follow", "restart"],
   ["registry only", "succeeds"],
@@ -289,9 +307,15 @@ test.each([
   ["registry only", "heartbeat"],
   ["registry only", "canonical alongside raw"],
   ["registry only", "canonical after prune"],
-] as const)(
-  "unsubscribing an actual short registry key after failed registration (%s, %s)",
-  async (source, outcome) => {
+] as const
+
+it.each(
+  PATHS.flatMap(([path, optionsOn]) =>
+    SHORT_KEY_CASES.map(([source, outcome]) => ({ source, outcome, path, optionsOn })),
+  ),
+)(
+  "unsubscribing an actual short registry key after failed registration ($source, $outcome, $path)",
+  async ({ source, outcome, optionsOn }) => {
     const competing = outcome === "canonical alongside raw" || outcome === "canonical after prune"
     const pruned = outcome === "canonical after prune"
     const directory = scratchState()
@@ -326,7 +350,7 @@ test.each([
     const identity = new SessionIdentity(SESSION, "/tmp")
     const start = () =>
       startChannelSession(
-        sessionOptions(identity, directory, {
+        optionsOn(identity, directory, {
           connection: new FakeNats(),
           ...(outcome === "heartbeat" ? { heartbeatMs: 20 } : {}),
           client: { ...registry.client, unsubscribe: client.unsubscribe },
@@ -357,7 +381,7 @@ test.each([
         expect(result).toHaveProperty("registrationError")
         expect(result).toMatchObject({ removed: saved ? [FULL_PR, `${FULL_PR}.>`] : [], kept: [] })
         expect(registry.topicsOf(SESSION)).toEqual(rawRow)
-        const state = (await stateOf(directory, SESSION)).state
+        const state = await followsOf(optionsOn, directory)
         if (saved) {
           expect(state?.unfollowed).toEqual(canonical)
         } else {
@@ -398,7 +422,7 @@ test.each([
       expect(registry.releases.slice(1)).toEqual(
         pruned || outcome.endsWith("succeeds") ? [] : [firstWire],
       )
-      const state = (await stateOf(directory, SESSION)).state
+      const state = await followsOf(optionsOn, directory)
       expect(state?.unfollowed).toBeUndefined()
       expect(state).not.toHaveProperty("unreleasedShortKeys")
     } finally {
@@ -408,10 +432,10 @@ test.each([
   150_000,
 )
 
-test("a short registry key without a replay-file follow is not adopted", async () => {
+test("a short registry key without a replay-file follow is not adopted", async (optionsOn) => {
   const registry = registryClient([DIRECT, `${SHORT_PR}.>`])
   registry.refusingRegistration = true
-  const session = await startOn(scratchState(), registry)
+  const session = await startOn(optionsOn, scratchState(), registry)
   try {
     expect(session.topics()).toEqual([DIRECT])
     expect(await session.unfollow(undefined)).toEqual({ removed: [] })
@@ -422,12 +446,12 @@ test("a short registry key without a replay-file follow is not adopted", async (
   }
 })
 
-test("a removal the relay delivers after a restart re-registered the topic takes it out of the registry, so a later restart does not follow it", async () => {
+test("a removal the relay delivers after a restart re-registered the topic takes it out of the registry, so a later restart does not follow it", async (optionsOn) => {
   const directory = scratchState()
   const registry = registryClient()
   const start = async (connection: FakeNats) =>
     startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection,
         client: registry.client,
       }),
@@ -470,9 +494,13 @@ test("a removal the relay delivers after a restart re-registered the topic takes
 const TEAM_TOPIC = "notifications.team.deploys"
 const UNFOLLOWED = "notifications.team.alpha"
 
-function startOn(directory: string, registry: Registry): Promise<ChannelSession> {
+function startOn(
+  optionsOn: OptionsOn,
+  directory: string,
+  registry: Registry,
+): Promise<ChannelSession> {
   return startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: new FakeNats(),
       client: registry.client,
     }),
@@ -490,10 +518,10 @@ async function unfollowRefused(
   expect(answer.registrationError).toBe("the listener is down")
 }
 
-test("a restart releases a topic the person unfollowed whose release failed, and does not follow it again", async () => {
+test("a restart releases a topic the person unfollowed whose release failed, and does not follow it again", async (optionsOn) => {
   const directory = scratchState()
   const registry = registryClient()
-  const first = await startOn(directory, registry)
+  const first = await startOn(optionsOn, directory, registry)
   try {
     await first.follow([ISSUE_TOPIC])
     await unfollowRefused(first, registry, [ISSUE_TOPIC])
@@ -502,19 +530,43 @@ test("a restart releases a topic the person unfollowed whose release failed, and
   }
   expect(registry.topicsOf(SESSION)).toEqual(expect.arrayContaining([ISSUE_TOPIC, ISSUE_BASE]))
 
-  const second = await startOn(directory, registry)
+  const second = await startOn(optionsOn, directory, registry)
   try {
     expect(second.topics()).not.toContain(ISSUE_TOPIC)
     expect(second.topics()).not.toContain(ISSUE_BASE)
     expect(registry.topicsOf(SESSION)).not.toContain(ISSUE_TOPIC)
     expect(registry.topicsOf(SESSION)).not.toContain(ISSUE_BASE)
-    expect((await stateOf(directory, SESSION)).state?.unfollowed).toBeUndefined()
+    expect((await followsOf(optionsOn, directory))?.unfollowed).toBeUndefined()
   } finally {
     await second.shutdown()
   }
 })
 
-test("a restart follows again a topic whose follow the state file never took, and releases the person's unfollow", async () => {
+test("a restart follows again a topic that only the listener's row holds, and releases the person's unfollow", async (optionsOn) => {
+  const directory = scratchState()
+  const registry = registryClient()
+  const first = await startOn(optionsOn, directory, registry)
+  try {
+    await first.follow([UNFOLLOWED])
+    await unfollowRefused(first, registry, [UNFOLLOWED])
+  } finally {
+    await first.shutdown()
+  }
+  registry.replaceTopics(SESSION, [...registry.topicsOf(SESSION), TEAM_TOPIC])
+
+  const releasesBefore = registry.releases.length
+  const second = await startOn(optionsOn, directory, registry)
+  try {
+    expect(second.topics()).toContain(TEAM_TOPIC)
+    expect(second.topics()).not.toContain(UNFOLLOWED)
+    expect(registry.topicsOf(SESSION)).not.toContain(UNFOLLOWED)
+    expect(registry.releases.slice(releasesBefore).flat()).toEqual([UNFOLLOWED])
+  } finally {
+    await second.shutdown()
+  }
+})
+
+it("a restart follows again a topic whose follow the state file never took, and releases the person's unfollow", async () => {
   const directory = scratchState()
   const registry = registryClient()
   const file = replayStateFile(directory, SESSION)
@@ -525,7 +577,7 @@ test("a restart follows again a topic whose follow the state file never took, an
   })
   let lastWritten: ReplayStateFile = { ledger: [] }
   try {
-    const first = await startOn(directory, registry)
+    const first = await startOn(optionsWithoutRecords, directory, registry)
     try {
       await first.follow([UNFOLLOWED])
       await unfollowRefused(first, registry, [UNFOLLOWED])
@@ -546,7 +598,7 @@ test("a restart follows again a topic whose follow the state file never took, an
   expect(lastWritten.state?.topics).not.toContain(TEAM_TOPIC)
 
   const releasesBefore = registry.releases.length
-  const second = await startOn(directory, registry)
+  const second = await startOn(optionsWithoutRecords, directory, registry)
   try {
     expect(second.topics()).toContain(TEAM_TOPIC)
     expect(registry.topicsOf(SESSION)).toContain(TEAM_TOPIC)
@@ -558,10 +610,10 @@ test("a restart follows again a topic whose follow the state file never took, an
   }
 })
 
-test("a restart follows again the base an X.> follow derived after the person unfollowed it, and releases the person's unfollow", async () => {
+test("a restart follows again the base an X.> follow derived after the person unfollowed it, and releases the person's unfollow", async (optionsOn) => {
   const directory = scratchState()
   const registry = registryClient()
-  const first = await startOn(directory, registry)
+  const first = await startOn(optionsOn, directory, registry)
   try {
     await first.follow([ISSUE_BASE, UNFOLLOWED])
     await unfollowRefused(first, registry, [ISSUE_BASE, UNFOLLOWED])
@@ -572,7 +624,7 @@ test("a restart follows again the base an X.> follow derived after the person un
   }
 
   const releasesBefore = registry.releases.length
-  const second = await startOn(directory, registry)
+  const second = await startOn(optionsOn, directory, registry)
   try {
     expect(second.topics()).toEqual(expect.arrayContaining([ISSUE_BASE, ISSUE_TOPIC]))
     expect(registry.topicsOf(SESSION)).toEqual(expect.arrayContaining([ISSUE_BASE, ISSUE_TOPIC]))
@@ -584,11 +636,11 @@ test("a restart follows again the base an X.> follow derived after the person un
   }
 })
 
-test("a followed topic reaching a private stream subject is followed and never registered", async () => {
+test("a followed topic reaching a private stream subject is followed and never registered", async (optionsOn) => {
   const directory = scratchState()
   const registry = registryClient()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: new FakeNats(),
       client: registry.client,
     }),
@@ -612,10 +664,10 @@ test("a followed topic reaching a private stream subject is followed and never r
   }
 })
 
-test("the delivery state file is private to its user and replaced whole by each write", async () => {
+it("the delivery state file is private to its user and replaced whole by each write", async () => {
   const directory = scratchState()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: new FakeNats(),
       client: registryClient().client,
     }),
@@ -659,7 +711,22 @@ test("the delivery state file is private to its user and replaced whole by each 
   }
 })
 
-test("a state file that cannot be written is logged, and what the session was shown stays shown", async () => {
+it("the files of a session's records are private to their user", async () => {
+  const directory = scratchState()
+  const session = await startOn(sessionOptions, directory, registryClient())
+  try {
+    const records = basename(claudeHostRecordsFile(directory, SESSION))
+    const files = (await readdir(directory)).filter((name) => name.startsWith(records))
+    expect(files).toContain(records)
+    for (const name of files) {
+      expect([name, (await stat(join(directory, name))).mode & 0o777]).toEqual([name, 0o600])
+    }
+  } finally {
+    await session.shutdown()
+  }
+})
+
+it("a state file that cannot be written is logged, and what the session was shown stays shown", async () => {
   const directory = scratchState()
   await mkdir(replayStateFile(directory, SESSION))
   const sink = channelSink()
@@ -670,7 +737,7 @@ test("a state file that cannot be written is logged, and what the session was sh
   })
   const nats = new FakeNats()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: sink.notifier,
       client: registryClient().client,
@@ -700,7 +767,7 @@ test("a state file that cannot be written is logged, and what the session was sh
 })
 
 // If this test fails because it is brittle, delete it.
-test("a /clear handoff to a new session id starts a fresh delivery state in a file of its own", async () => {
+it("a /clear handoff to a new session id starts a fresh delivery state in a file of its own", async () => {
   const directory = scratchState()
   const registry = registryClient()
   const handoff = sessionHandoffFile(directory, 931)
@@ -709,7 +776,7 @@ test("a /clear handoff to a new session id starts a fresh delivery state in a fi
   const nats = new FakeNats()
   const identity = new SessionIdentity("ses_old", "/tmp")
   const session = await startChannelSession(
-    sessionOptions(identity, directory, {
+    optionsWithoutRecords(identity, directory, {
       connection: nats,
       notifier: sink.notifier,
       client: registry.client,
@@ -763,7 +830,7 @@ test("a /clear handoff to a new session id starts a fresh delivery state in a fi
   }
 })
 
-test("shows the id a /clear moved to nothing of a frame whose notice was in flight", async () => {
+it("shows the id a /clear moved to nothing of a frame whose notice was in flight", async () => {
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, 932)
   await writeSessionHandoff(handoff, "ses_old")
@@ -799,7 +866,7 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
   const logged = (line: string) => stderr.mock.calls.some(([chunk]) => String(chunk).includes(line))
   const nats = new FakeNats()
   session = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_old", "/tmp"), directory, {
+    optionsWithoutRecords(new SessionIdentity("ses_old", "/tmp"), directory, {
       connection: nats,
       notifier,
       client: registry.client,

@@ -7,6 +7,7 @@ import {
   type LedgerState,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
+import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { storedFacts, stringField } from "@legion/pi-shared/read-once";
 
@@ -49,9 +50,30 @@ export function writtenCardIdentity(message: unknown): LedgerIdentity | undefine
   return cardEvent === undefined ? undefined : { event_id: cardEvent };
 }
 
+export function deliveredByOlderPlugin(
+  entries: readonly unknown[],
+  { eventId, dedupeKey }: Pick<HandledIdentity, "dedupeKey" | "eventId">
+): boolean {
+  return customEntries(entries, REPLAY_DELIVERED_ENTRY).some(
+    (data) =>
+      (eventId !== undefined && stringField(data, "event_id") === eventId) ||
+      (dedupeKey !== undefined && stringField(data, "dedupe_key") === dedupeKey)
+  );
+}
+
 export interface ReplayNotices {
   readonly held: readonly HeldReplayNotice[];
   readonly handed: ReadonlySet<string>;
+}
+
+export const hasLastingId = (noticeId: string): boolean =>
+  /^(?:answer-lost|answer-waits|gap):/.test(noticeId);
+
+function writtenNoticeId(entry: unknown): string | undefined {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  if (stringField(entry, "customType") !== ENVOY_MESSAGE) return undefined;
+  const identity: unknown = storedFacts(entry).details?.envoyIdentity;
+  return stringField(identity, "source") === "envoy" ? stringField(identity, "eventId") : undefined;
 }
 
 export function replayNotices(entries: readonly unknown[]): ReplayNotices {
@@ -67,6 +89,10 @@ export function replayNotices(entries: readonly unknown[]): ReplayNotices {
     }
     const content = stringField(data, "content");
     if (content !== undefined && !held.has(id)) held.set(id, content);
+  }
+  for (const entry of entries) {
+    const id = writtenNoticeId(entry);
+    if (id !== undefined) handed.add(id);
   }
   const notices: HeldReplayNotice[] = [];
   for (const [id, content] of held) {

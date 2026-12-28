@@ -1,4 +1,4 @@
-import { expect, setSystemTime, spyOn, test } from "bun:test"
+import { expect, it, setSystemTime, spyOn } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
@@ -18,21 +18,30 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { createUserTurnRouter, takeWithdrawn } from "../src/user-turn-router"
+import {
+  createUserTurnRouter,
+  type TellSession,
+  takeWithdrawn,
+  type UserTurnRouterOptions,
+} from "../src/user-turn-router"
+import type { UserTurnState } from "../src/user-turn-state"
 import { inboundUnavailableWithTopics } from "../src/withheld-topics-outage"
 import {
   FakeNats,
   FakeNotifier,
   heldNotifier,
   noInterest,
+  optionsWithoutRecords,
   recordingClient,
   sessionOptions,
   settled,
+  testOnBothPaths as test,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -88,13 +97,13 @@ function listener(answer: (input: SubscribeInput) => SubscribeResult) {
 
 const delivery = (input: SubscribeInput | undefined): DeliveryRequest | undefined => input?.delivery
 
-test("a terminal session answers a relay frame received at once and done only once the write into the conversation resolves", async () => {
+test("a terminal session answers a relay frame received at once and done only once the write into the conversation resolves", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const held = heldNotifier()
   const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: held.notifier,
       client,
@@ -119,14 +128,18 @@ test("a terminal session answers a relay frame received at once and done only on
   }
 })
 
-test("a relay frame that reaches the session after it moved to another id is refused as switch", async () => {
+test("a relay frame that reaches the session after it moved to another id is refused as switch", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const held = heldNotifier()
   const identity = new SessionIdentity(SESSION, "/tmp")
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(identity, directory, { connection: nats, notifier: held.notifier, client }),
+    optionsOn(identity, directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
   )
   try {
     identity.set("ses_claude_cleared")
@@ -152,14 +165,14 @@ test("a relay frame that reaches the session after it moved to another id is ref
   }
 })
 
-test("a relay frame that reaches the session once its stop began is refused as shutdown", async () => {
+test("a relay frame that reaches the session once its stop began is refused as shutdown", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const held = heldNotifier()
   const stop = new AbortController()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: held.notifier,
       client,
@@ -175,27 +188,27 @@ test("a relay frame that reaches the session once its stop began is refused as s
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: late.raw, reply: "_INBOX.late" })
     await waitFor(async () => nats.repliesOn("_INBOX.late").includes("nak"), "the late nak")
     held.pending[0]?.resolve()
-    await waitFor(async () => nats.repliesOn("_INBOX.writing").includes("done"), "the first done")
+    await nats.settled("_INBOX.writing")
 
     expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "refused:shutdown", "nak"])
-    expect(nats.repliesOn("_INBOX.writing")).toEqual([
-      "received",
-      expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/),
-      "done",
-    ])
+    expect(nats.repliesOn("_INBOX.writing")).toEqual(
+      optionsOn === sessionOptions
+        ? ["received", "refused:shutdown", "nak"]
+        : ["received", expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/), "done"],
+    )
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
   }
 })
 
-test("a shutdown that closes the relay under a frame the session still writes sends refused:shutdown, then nak", async () => {
+test("a shutdown that closes the relay under a frame the session still writes sends refused:shutdown, then nak", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const held = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: held.notifier,
       client,
@@ -278,13 +291,13 @@ async function heldInbox() {
   }
 }
 
-test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async () => {
+test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async (optionsOn) => {
   const directory = scratchState()
   const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: inbox.notifier,
       capabilities: () => INBOX_CAPABILITIES,
@@ -330,7 +343,7 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
   }
 })
 
-test("bridge mode answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
+it("bridge mode answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
   const directory = scratchState()
   const inbox = await heldInbox()
   const nats = new FakeNats()
@@ -366,7 +379,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
   })
   const accepted: string[] = []
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+    optionsWithoutRecords(new SessionIdentity(SESSION, process.cwd()), directory, {
       connection: nats,
       notifier: inbox.notifier,
       capabilities: () => INBOX_CAPABILITIES,
@@ -438,7 +451,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
 })
 
 // If this test fails because it is brittle, delete it.
-test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is answered done, neither a turn nor a card, and is not taken again", async () => {
+test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is answered done, neither a turn nor a card, and is not taken again", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
@@ -475,12 +488,19 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
   const modCalls: string[] = []
   const warnings: string[] = []
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+    optionsOn(new SessionIdentity(SESSION, process.cwd()), directory, {
       connection: nats,
       notifier,
       client,
-      router: (state, reply, taken) =>
+      router: (
+        state: UserTurnState,
+        reply: UserTurnRouterOptions["reply"],
+        taken: UserTurnRouterOptions["taken"],
+        _tell: TellSession,
+        records?: ClaudeRecordRuntime,
+      ) =>
         createUserTurnRouter({
+          ...(records === undefined ? {} : { records }),
           state,
           reply,
           taken,
@@ -534,14 +554,14 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
   }
 })
 
-test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {
+test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async (optionsOn) => {
   const directory = scratchState()
   const message = peerMessage("once")
   const first = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const firstNats = new FakeNats()
   const firstNotifier = heldNotifier()
   const before = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: firstNats,
       notifier: firstNotifier.notifier,
       client: first.client,
@@ -560,7 +580,7 @@ test("a frame written before a restart is answered done unshown after it, and th
   const secondNats = new FakeNats()
   const secondNotifier = heldNotifier()
   const after = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: secondNats,
       notifier: secondNotifier.notifier,
       client: second.client,
@@ -590,7 +610,7 @@ for (const refusal of [
   { status: 413, reason: "too_large" },
 ] as const) {
   // If this test fails because it is brittle, delete it.
-  test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async () => {
+  test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async (optionsOn) => {
     const directory = scratchState()
     const nats = new FakeNats()
     const notifier = heldNotifier()
@@ -608,7 +628,7 @@ for (const refusal of [
       })
     })
     const session = await startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: nats,
         notifier: notifier.notifier,
         client,
@@ -677,7 +697,7 @@ for (const refusal of [
 }
 
 // If this test fails because it is brittle, delete it.
-test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async () => {
+test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async (optionsOn) => {
   const unrecorded = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`
   const directory = scratchState()
   const nats = new FakeNats()
@@ -698,7 +718,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     return true
   })
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -741,7 +761,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
 })
 
 // If this test fails because it is brittle, delete it.
-test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async () => {
+test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async (optionsOn) => {
   const error =
     "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly"
   const why = `${error} (reason: repositories_unknown)`
@@ -764,7 +784,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
     return true
   })
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -808,7 +828,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
 })
 
 // If this test fails because it is brittle, delete it.
-test("a first relay open that fails at the start is told only past the bound, and the registration that opens the relay tells the session it receives again", async () => {
+test("a first relay open that fails at the start is told only past the bound, and the registration that opens the relay tells the session it receives again", async (optionsOn) => {
   const directory = scratchState()
   const first = new FakeNats()
   const second = new FakeNats()
@@ -828,7 +848,7 @@ test("a first relay open that fails at the start is told only past the bound, an
   })
   let tried = 0
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: first,
       notifier,
       client,
@@ -926,13 +946,13 @@ function btwFrame(label: string): { readonly raw: string; readonly id: string } 
   }
 }
 
-test("a late BTW is passed over and answered done, and the frame after it is shown", async () => {
+test("a late BTW is passed over and answered done, and the frame after it is shown", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -958,13 +978,13 @@ test("a late BTW is passed over and answered done, and the frame after it is sho
   }
 })
 
-test("a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async () => {
+test("a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1007,13 +1027,13 @@ test("a BTW the session failed to take is passed over when an ack-floor restart 
   }
 })
 
-test("a passed-over BTW that a later ack-floor restart counts 1 again is not run", async () => {
+test("a passed-over BTW that a later ack-floor restart counts 1 again is not run", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1042,13 +1062,13 @@ test("a passed-over BTW that a later ack-floor restart counts 1 again is not run
   }
 })
 
-test("a BTW passed over as delivered twice is not run when a restart counts it 1", async () => {
+test("a BTW passed over as delivered twice is not run when a restart counts it 1", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1085,13 +1105,13 @@ test("a BTW passed over as delivered twice is not run when a restart counts it 1
   }
 })
 
-test("holds exactly its relay subject after registration, and no other subscription", async () => {
+test("holds exactly its relay subject after registration, and no other subscription", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1117,7 +1137,7 @@ test("holds exactly its relay subject after registration, and no other subscript
   }
 })
 
-test("a connection probe on the relay subject is answered, follows a session-id change, and meets no subscriber once the session closes its connection", async () => {
+test("a connection probe on the relay subject is answered, follows a session-id change, and meets no subscriber once the session closes its connection", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -1127,7 +1147,7 @@ test("a connection probe on the relay subject is answered, follows a session-id 
   await writeSessionHandoff(handoff, SESSION)
   const { client, registrations } = listener((input) => noInterest(input.sessionID))
   const session = await startChannelSession(
-    sessionOptions(identity, directory, {
+    optionsOn(identity, directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1162,12 +1182,12 @@ test("a connection probe on the relay subject is answered, follows a session-id 
   }
 })
 
-test("a reconnect begins a new epoch and registers it at once", async () => {
+test("a reconnect begins a new epoch and registers it at once", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       client,
     }),
@@ -1186,7 +1206,7 @@ test("a reconnect begins a new epoch and registers it at once", async () => {
   }
 })
 
-test("a gap the registration reports is told once, through the notice path", async () => {
+test("a gap the registration reports is told once, through the notice path", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -1197,7 +1217,7 @@ test("a gap the registration reports is told once, through the notice path", asy
     return answer
   })
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1226,7 +1246,7 @@ test("a gap the registration reports is told once, through the notice path", asy
   }
 })
 
-test("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
+it("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
   const refusal = (reason: string) =>
     new EnvoyApiError({
       method: "POST",

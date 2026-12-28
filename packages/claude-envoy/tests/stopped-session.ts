@@ -18,7 +18,11 @@ import { until } from "@legion/test-fixtures/wait"
 import type { ModCallArguments, ModRowAttribution } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
-import { createClaudeRecordRuntime, type DeliveryRecords } from "../src/claude-record-delivery"
+import {
+  type ClaudeRecordRuntime,
+  createClaudeRecordRuntime,
+  type DeliveryRecords,
+} from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import {
@@ -32,8 +36,14 @@ import {
 import { createInboxNotifier } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { createUserTurnRouter } from "../src/user-turn-router"
-import { FakeNats, noInterest, recordingClient, sessionOptions } from "./channel-session-harness"
+import { createUserTurnRouter, type TellSession } from "../src/user-turn-router"
+import {
+  FakeNats,
+  noInterest,
+  optionsWithoutRecords,
+  recordingClient,
+  sessionOptions,
+} from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
@@ -189,22 +199,29 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
   }
 }
 
+type Part = "the process" | "the plugin"
+
 interface BridgeLink {
   readonly lose: (abilities: "given" | "withheld") => Promise<void>
   readonly giveAbilities: () => void
   readonly withdraw: () => void
   readonly echo: () => Promise<void>
-  readonly queued: () => number
+  readonly drop: () => void
+  readonly send: () => Promise<void>
+  readonly copies: () => number
 }
 
 interface Claude {
-  readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier" | "router">
+  readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier"> & {
+    readonly router: ReturnType<typeof routing>
+  }
   readonly holds: () => boolean
   readonly link?: BridgeLink
   readonly startTurn: () => string
   readonly endTurn: () => Promise<void>
   readonly writeLostRow: () => Promise<void>
-  readonly end: () => void
+  readonly nextPlugin?: (around: Around) => Claude
+  readonly end: (part: Part) => void
 }
 
 interface Around {
@@ -220,12 +237,14 @@ interface Around {
 type RouterOptions = Parameters<typeof createUserTurnRouter>[0]
 
 const routing =
+  (around: Around, session: RouterOptions["session"], inbox?: RouterOptions["inbox"]) =>
   (
-    around: Around,
-    session: RouterOptions["session"],
-    inbox?: RouterOptions["inbox"],
-  ): NonNullable<ChannelSessionOptions["router"]> =>
-  (state, reply, taken, records) =>
+    state: RouterOptions["state"],
+    reply: RouterOptions["reply"],
+    taken: RouterOptions["taken"],
+    tell: TellSession,
+    records?: ClaudeRecordRuntime,
+  ) =>
     createUserTurnRouter({
       state,
       reply,
@@ -233,6 +252,7 @@ const routing =
       session,
       dispatch: around.dispatch,
       sessionId: () => around.identity.id,
+      tell,
       ...(records === undefined ? {} : { records }),
       ...(inbox === undefined ? {} : { inbox }),
       refreshSettings: () => undefined,
@@ -240,8 +260,9 @@ const routing =
       warn: () => undefined,
     })
 
-async function bridge(around: Around): Promise<Claude> {
-  const { machine, identity } = around
+async function bridge(first: Around): Promise<Claude> {
+  const { machine, identity } = first
+  let { harness } = first
   interface Line {
     readonly id: string
     readonly kind?: string
@@ -250,10 +271,13 @@ async function bridge(around: Around): Promise<Claude> {
     readonly message?: string
     readonly repeats?: string
   }
-  const held: { readonly line: Line; readonly answer: (fields: object) => void }[] = []
+  const firstInput = ({ repeats, inputUuid }: Line): string | undefined => repeats ?? inputUuid
+  const held: { readonly line: Line; answer: (fields: object) => void }[] = []
   const given = new Set<Line>()
+  const confirmed = new Set<string | undefined>()
   const run = async (line: Line, answer: (fields: object) => void): Promise<void> => {
     await machine.row(identity.id, line.inputUuid ?? crypto.randomUUID(), line.content)
+    confirmed.add(firstInput(line))
     answer({ ok: true })
   }
   let lost: Line | undefined
@@ -264,6 +288,7 @@ async function bridge(around: Around): Promise<Claude> {
   let gives = true
   const withheld: (() => void)[] = []
   let handed = 0
+  let copies = 0
   const take = async (line: Line, answer: (fields: object) => void): Promise<void> => {
     if (line.kind === "capabilities") {
       offers += 1
@@ -271,36 +296,54 @@ async function bridge(around: Around): Promise<Claude> {
         answer({ ok: true, capabilities: { inputUuid: true, correlatedAnswers: true } })
       if (gives) offer()
       else withheld.push(offer)
-    } else if (line.kind === "stop") {
+      return
+    }
+    if (line.kind === "stop") {
       lost = held[0]?.line
       const withdrawn: string[] = []
-      const notKnown: string[] = []
+      const withdrawnInputs: string[] = []
       const staying: typeof held = []
-      const mayRun = ({ line: { message = "", repeats }, line }: (typeof held)[number]): boolean =>
-        given.has(line) ||
-        notKnown.includes(message) ||
-        [...given].some(({ inputUuid }) => inputUuid !== undefined && inputUuid === repeats)
       for (const input of held.splice(0)) {
         const { message } = input.line
         if (message === undefined) {
           staying.push(input)
           continue
         }
-        const isInDoubt = mayRun(input)
-        const named = isInDoubt ? notKnown : withdrawn
-        named.push(message)
-        const code = isInDoubt ? "not_known" : "withdrawn"
+        const own = firstInput(input.line)
+        const mayRun = [...given].some((other) => other === input.line || firstInput(other) === own)
+        if (!mayRun) {
+          withdrawn.push(message)
+          if (own !== undefined) withdrawnInputs.push(own)
+        }
+        const code = mayRun ? "not_known" : "withdrawn"
         input.answer({ ok: false, code, error: "stopped by a test" })
       }
-      const doubted = notKnown.length === 0 ? {} : { notKnown }
-      answer({ ok: true, outcome: "stopped", withdrawn, ...doubted })
+      answer({ ok: true, outcome: "stopped", withdrawn, withdrawnInputs })
       for (const input of staying) await run(input.line, input.answer)
-    } else if (around.harness() !== "writes its row") {
-      if (around.harness() === "took it and lost its row") given.add(line)
-      held.push({ line, answer })
-    } else {
-      await run(line, answer)
+      return
     }
+    copies += 1
+    if (line.repeats !== undefined && confirmed.has(line.repeats)) {
+      answer({ ok: false, code: "repeat_pending", error: "Claude Code confirmed the message" })
+      return
+    }
+    const waiting = held.find(
+      (input) =>
+        line.repeats !== undefined &&
+        !given.has(input.line) &&
+        firstInput(input.line) === line.repeats,
+    )
+    if (waiting !== undefined) {
+      waiting.answer({ ok: false, code: "repeat_pending", error: "a later copy took its place" })
+      waiting.answer = answer
+      return
+    }
+    if (harness() === "writes its row") {
+      await run(line, answer)
+      return
+    }
+    if (harness() === "took it and lost its row") given.add(line)
+    held.push({ line, answer })
   }
   const server = createServer((socket) => {
     connections.add(socket)
@@ -320,7 +363,6 @@ async function bridge(around: Around): Promise<Claude> {
   })
   server.listen(path)
   await once(server, "listening")
-  const inbox = createInboxNotifier(path)
   const unlinked = modSession({
     link: {
       connected: () => false,
@@ -330,53 +372,67 @@ async function bridge(around: Around): Promise<Claude> {
     },
     warn: () => undefined,
   })
-  return {
-    options: {
-      notifier: inbox,
-      claudeStop: { inboxSocket: path, stopSocket: path, inbox },
-      router: routing(around, unlinked, (input) => {
-        handed += 1
-        return inbox.notification(input)
-      }),
-    },
-    holds: () => held.length > 0 || (withheld.length > 0 && handed > 0),
-    link: {
-      async lose(abilities) {
-        const earlier = offers
-        gives = abilities === "given"
+  const send = async (): Promise<void> => {
+    for (const { line, answer } of held.splice(0)) await run(line, answer)
+  }
+  const refuse = (fields: { readonly error: string; readonly code?: string }): void => {
+    for (const { answer } of held.splice(0)) answer({ ok: false, ...fields })
+  }
+  const plugin = (around: Around): Claude => {
+    harness = around.harness
+    const inbox = createInboxNotifier(path)
+    return {
+      options: {
+        notifier: inbox,
+        claudeStop: { inboxSocket: path, stopSocket: path, inbox },
+        router: routing(around, unlinked, (input) => {
+          handed += 1
+          return inbox.notification(input)
+        }),
+      },
+      holds: () => held.length > 0 || (withheld.length > 0 && handed > 0),
+      link: {
+        async lose(abilities) {
+          const earlier = offers
+          gives = abilities === "given"
+          for (const socket of connections) socket.destroy()
+          connections.clear()
+          await until("the plugin to open its next link to the bridge", () => {
+            void inbox.capabilities().catch(() => undefined)
+            return offers > earlier
+          })
+        },
+        giveAbilities() {
+          gives = true
+          for (const offer of withheld.splice(0)) offer()
+        },
+        withdraw: () =>
+          refuse({ code: "withdrawn", error: "withdrawn by a stop of another client" }),
+        drop: () => refuse({ error: "Claude Code ended the step without taking the delivery" }),
+        send,
+        async echo() {
+          const line = held.shift()?.line
+          if (line === undefined) throw new Error("the bridge holds no message")
+          await machine.row(identity.id, line.inputUuid ?? crypto.randomUUID(), line.content)
+          confirmed.add(firstInput(line))
+        },
+        copies: () => copies,
+      },
+      startTurn: () => `bridge-turn-${++turns}`,
+      endTurn: async () => undefined,
+      async writeLostRow() {
+        if (lost?.inputUuid === undefined) throw new Error("the bridge lost no row")
+        await machine.row(identity.id, lost.inputUuid, lost.content)
+      },
+      nextPlugin: plugin,
+      end(part) {
+        if (part === "the process") server.close()
         for (const socket of connections) socket.destroy()
         connections.clear()
-        await until("the plugin to open its next link to the bridge", () => {
-          void inbox.capabilities().catch(() => undefined)
-          return offers > earlier
-        })
       },
-      giveAbilities() {
-        gives = true
-        for (const offer of withheld.splice(0)) offer()
-      },
-      withdraw() {
-        const error = "withdrawn by a stop of another client"
-        for (const input of held.splice(0)) input.answer({ ok: false, code: "withdrawn", error })
-      },
-      async echo() {
-        const line = held.shift()?.line
-        if (line === undefined) throw new Error("the bridge holds no message")
-        await machine.row(identity.id, line.inputUuid ?? crypto.randomUUID(), line.content)
-      },
-      queued: () => held.length,
-    },
-    startTurn: () => `bridge-turn-${++turns}`,
-    endTurn: async () => undefined,
-    async writeLostRow() {
-      if (lost?.inputUuid === undefined) throw new Error("the bridge lost no row")
-      await machine.row(identity.id, lost.inputUuid, lost.content)
-    },
-    end() {
-      server.close()
-      for (const socket of connections) socket.destroy()
-    },
+    }
   }
+  return plugin(first)
 }
 
 function terminal(around: Around): Claude {
@@ -534,6 +590,7 @@ export async function claudeProcess(
     readonly heartbeatMs?: number
     readonly command?: () => Promise<string>
     readonly keepsRecords?: boolean
+    readonly plugin?: Claude["nextPlugin"]
   } = {},
 ) {
   let harness: Harness = "writes its row"
@@ -569,7 +626,8 @@ export async function claudeProcess(
     prompts,
     command: options.command ?? (async () => "it ran"),
   }
-  const claude = host === "a terminal" ? terminal(around) : await bridge(around)
+  const claude =
+    options.plugin?.(around) ?? (host === "a terminal" ? terminal(around) : await bridge(around))
   let turn = claude.startTurn()
   const handoff = sessionHandoffFile(machine.stateDirectory, HANDOFF_PID)
   await writeSessionHandoff(handoff, SESSION)
@@ -578,55 +636,56 @@ export async function claudeProcess(
   let refusesRegistrations = false
   let refusesOpening = false
   let refusedOpenings = 0
-  const session = await startChannelSession(
-    sessionOptions(identity, machine.stateDirectory, {
-      ...claude.options,
-      connection: nats,
-      configFile,
-      dispatch: around.dispatch,
-      handoffPid: HANDOFF_PID,
-      registrationSettleMs: 50,
-      heartbeatMs: options.heartbeatMs ?? 60_000,
-      client: recordingClient([], {
-        async subscribe({ sessionID }) {
-          if (!refusesRegistrations) return noInterest(sessionID)
-          throw new EnvoyApiError({
-            method: "POST",
-            url: "http://listener/v1/interests/subscribe",
-            status: 409,
-            responseBody: JSON.stringify({ error: "the listener takes no session" }),
-          })
-        },
-      }),
-      ...(options.keepsRecords === false
-        ? {}
-        : {
-            hostRecords: {
-              file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
-              async open({ binding, listenerTopics, steps }) {
-                if (refusesOpening) {
-                  refusedOpenings += 1
-                  return { kind: "unavailable", reason: "the records' store did not open" }
-                }
-                const { configDir } = machine
-                const records = createClaudeHostRecords({ binding, configDir, steps })
-                const view = await takeOverClaudeRecords({
-                  binding,
-                  records,
-                  stateDirectory: machine.stateDirectory,
-                  listenerTopics,
-                })
-                if (view.kind !== "found") return view
-                const opening: Opening = { refuses: "nothing" }
-                openings.push(opening)
-                return {
-                  kind: "found",
-                  value: { records: throughOutages(records, opening), view: view.value },
-                }
-              },
-            },
-          }),
+  const shared = {
+    ...claude.options,
+    connection: nats,
+    configFile,
+    dispatch: around.dispatch,
+    handoffPid: HANDOFF_PID,
+    registrationSettleMs: 50,
+    heartbeatMs: options.heartbeatMs ?? 60_000,
+    client: recordingClient([], {
+      async subscribe({ sessionID }) {
+        if (!refusesRegistrations) return noInterest(sessionID)
+        throw new EnvoyApiError({
+          method: "POST",
+          url: "http://listener/v1/interests/subscribe",
+          status: 409,
+          responseBody: JSON.stringify({ error: "the listener takes no session" }),
+        })
+      },
     }),
+  }
+  const session = await startChannelSession(
+    options.keepsRecords === false
+      ? optionsWithoutRecords(identity, machine.stateDirectory, shared)
+      : sessionOptions(identity, machine.stateDirectory, {
+          ...shared,
+          hostRecords: {
+            file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
+            async open({ binding, listenerTopics, steps }) {
+              if (refusesOpening) {
+                refusedOpenings += 1
+                return { kind: "unavailable", reason: "the records' store did not open" }
+              }
+              const { configDir } = machine
+              const records = createClaudeHostRecords({ binding, configDir, steps })
+              const view = await takeOverClaudeRecords({
+                binding,
+                records,
+                stateDirectory: machine.stateDirectory,
+                listenerTopics,
+              })
+              if (view.kind !== "found") return view
+              const opening: Opening = { refuses: "nothing" }
+              openings.push(opening)
+              return {
+                kind: "found",
+                value: { records: throughOutages(records, opening), view: view.value },
+              }
+            },
+          },
+        }),
     claudeTurnStopParts,
   )
   let relayed = 0
@@ -652,7 +711,11 @@ export async function claudeProcess(
       if (opening === undefined) throw new Error("the session has no records open")
       opening.refuses = what
     },
-    relay(raw: string, seq = 1): string {
+    relay(
+      raw: string,
+      seq = 1,
+      frame: { readonly delivered?: number; readonly storedAt?: string } = {},
+    ): string {
       relayed += 1
       const reply = `_INBOX.${relayed}`
       nats.emitRelay(SESSION, {
@@ -661,10 +724,13 @@ export async function claudeProcess(
         raw,
         reply,
         delivered: relayed,
+        ...frame,
       })
       return reply
     },
     settled: (reply: string): Promise<string> => nats.settled(reply),
+    ends: (reply: string): readonly string[] =>
+      nats.repliesOn(reply).filter((body) => body === "done" || body === "nak"),
     async stop(): Promise<readonly string[]> {
       const outcome = await session.turnStop?.stopTurn(turn)
       if (outcome?.outcome !== "stopped") throw new Error(JSON.stringify(outcome))
@@ -688,10 +754,11 @@ export async function claudeProcess(
       await writeSessionHandoff(handoff, ELSEWHERE)
       await until("the next session's records to stay closed", () => refusedOpenings > 0)
     },
-    async kill(): Promise<void> {
+    nextPlugin: claude.nextPlugin,
+    async kill(part: Part = "the process"): Promise<void> {
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
-      claude.end()
+      claude.end(part)
       await service.stop(true)
       await session.shutdown()
     },

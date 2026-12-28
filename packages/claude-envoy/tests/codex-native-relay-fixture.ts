@@ -32,6 +32,7 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { settled, span, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -2139,14 +2140,18 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       expect(cards()).toHaveLength(1)
       expect(JSON.stringify(cards())).not.toContain("message not shown")
       const records = await readFile(join(state, "codex-host-records", `${threadId}.jsonl`), "utf8")
-      const completions = records.split("\n").flatMap((line) => {
-        if (line === "") return []
+      const completions = completeLines(records).flatMap((line) => {
         const { kind, payload } = JSON.parse(line)
         return kind === "completion" && payload.identity.person?.attempt === attempt
           ? [payload.outcome]
           : []
       })
       expect(completions).toEqual([expect.objectContaining({ kind: "conversation", shown: true })])
+      expect(
+        cards()[0]
+          ?.item.content.map(({ text }) => text)
+          .join("\n"),
+      ).toContain(`\n    attempt: ${attempt}\n`)
     }
     if (lostAccept) {
       if (earlierTurn === undefined) throw new Error("the lost accept needs a held turn")
@@ -2312,6 +2317,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
           JSON.stringify({
             session_id: threadId,
             turn_id: earlierTurn,
+            transcript_path: transcript,
             hook_event_name: "PostToolUse",
             tool_name: "Bash",
           }),

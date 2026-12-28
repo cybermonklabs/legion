@@ -1,5 +1,5 @@
 import { messageFor } from "@legion/envoy-client/errors"
-import { joins } from "@legion/envoy-client/host/identity"
+import { type HandledIdentity, joins } from "@legion/envoy-client/host/identity"
 import {
   type CodexInboxItem,
   fitStatusLine,
@@ -21,8 +21,13 @@ interface ManagedHandoff extends CodexInboxHandoff {
   readonly stage: boolean
 }
 
-/** Whether `card` brings again the message of a kept handoff. Without both identities, only the event tells. */
-export function isKeptHandoffOf(kept: CodexInboxItem, card: CodexInboxItem): boolean {
+export function isKeptHandoffOf(
+  kept: CodexInboxItem,
+  card: {
+    readonly eventId: string | undefined
+    readonly cardIdentity?: HandledIdentity | undefined
+  },
+): boolean {
   return kept.identity !== undefined && card.cardIdentity !== undefined
     ? joins(kept.identity, card.cardIdentity)
     : kept.eventId === card.eventId
@@ -44,7 +49,8 @@ export interface CodexDeliveryOptions {
     | ((
         inbox: string,
         messageId: string,
-        item: CodexInboxItem,
+        eventId: string | undefined,
+        cardIdentity: HandledIdentity | undefined,
       ) => Promise<ManagedHandoff | undefined>)
     | undefined
   readonly keepManagedHandoff?: ((handoff: CodexInboxHandoff) => Promise<boolean>) | undefined
@@ -212,7 +218,12 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       plain && deliveryKey === undefined
         ? await options.prepareManagedHandoff?.(proposed, { ...item, dispatchMessageId })
         : cardMessageId !== undefined && take?.messageId === cardMessageId
-          ? await options.resumeManagedHandoff?.(directory, cardMessageId, item)
+          ? await options.resumeManagedHandoff?.(
+              directory,
+              cardMessageId,
+              item.eventId,
+              item.cardIdentity,
+            )
           : undefined
     if (managed === undefined && (!running || deliveryKey !== undefined)) {
       await options.queue(item, deliveryKey)

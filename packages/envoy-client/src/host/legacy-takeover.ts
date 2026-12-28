@@ -15,23 +15,12 @@ import type {
 } from "./records";
 import { sameBinding } from "./records";
 
-const EXTERNAL_CARD_SOURCES: Readonly<Record<string, true>> = {
-  github: true,
-  slack: true,
-  whatsapp: true,
-  ghostwispr: true,
-  human: true,
-  "dispatch-repair": true,
-  "legion-daemon": true,
-};
-
 export function identityFromCard(binding: Binding, content: string): HandledIdentity | undefined {
   const card = readInboundCard(content);
   if (card?.id === undefined) return undefined;
   if (card.dispatch) return { sessionId: binding.sessionId, source: "dispatch", eventId: card.id };
   if (card.from === undefined) return undefined;
-  const isSessionMail = card.sessionId !== undefined || card.expectsReply === true;
-  if (!isSessionMail && Object.hasOwn(EXTERNAL_CARD_SOURCES, card.from)) {
+  if (card.sessionId === undefined && card.from !== "agent" && card.from !== "envoy") {
     return { sessionId: binding.sessionId, source: card.from, eventId: card.id };
   }
   if (card.said === undefined) return undefined;

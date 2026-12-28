@@ -9,7 +9,6 @@ import {
 } from "@legion/contracts"
 import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
-import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
 import {
   type CodexDeliveries,
@@ -36,7 +35,6 @@ export type CodexTranscriptEvent =
       readonly at: number
       readonly dispatchMessageId?: string
       readonly card?: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
-      readonly take?: TakenMessage
       readonly texts?: readonly string[]
       readonly attachments?: readonly CodexLocalAttachment[]
     }
@@ -52,7 +50,6 @@ export type CodexTranscriptEvent =
       readonly content?: string
       readonly card?: true
       readonly paths?: readonly string[]
-      readonly take?: TakenMessage
       readonly at: number
     }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
@@ -334,8 +331,7 @@ function queuedEvent(
           at,
           cut === undefined ? "" : spilledEnding(cut.bytes, "[local path]"),
         )
-  const take = queued.take === undefined ? {} : { take: queued.take }
-  return row.kind === "user" ? { ...row, ...userInput(content), ...take } : { ...row, ...take }
+  return row.kind === "user" ? { ...row, ...userInput(content) } : row
 }
 
 function hookEvents(

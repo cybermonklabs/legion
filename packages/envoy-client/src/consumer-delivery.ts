@@ -88,7 +88,7 @@ export interface ConsumerGapNotice {
 
 const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
   retention_gap:
-    "The notification stream no longer holds some messages published to this session while it was away: messages older than 72 hours may be missing. More messages can be lost in the same way until this session takes its next one.",
+    "The notification stream no longer holds some messages published to this session while it was away: messages older than 72 hours may be missing. More messages can be lost in the same way until this session takes its next one or starts again after a stop.",
   stream_recreated:
     "Envoy's notification stream was recreated, so messages published to this session before that may be lost.",
 };

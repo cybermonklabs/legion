@@ -37,7 +37,7 @@ import {
   type RecordHost,
 } from "./host-records";
 import { hostRecordsProof } from "./host-records-proof";
-import { ENVOY_MESSAGE } from "./missed-messages";
+import { ENVOY_MESSAGE, hasLastingId } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
 const STORE_RETRY_MS = 250;
@@ -53,14 +53,12 @@ export type CardOptions = Omit<Parameters<ConfirmedSend>[1], "binding">;
 
 export type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
 
-const GAP_EVENT = "gap:";
-
 const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
   JSON.stringify([stream_id, sequence]);
 
-export const gapEvent = (key: KeyedGapNotice["key"]): string => `${GAP_EVENT}${gapIdOf(key)}`;
+export const gapEvent = (key: KeyedGapNotice["key"]): string => `gap:${gapIdOf(key)}`;
 
-const gapIdentity = (sessionId: string, eventId: string, content: string): HandledIdentity => ({
+const noticeIdentity = (sessionId: string, eventId: string, content: string): HandledIdentity => ({
   sessionId,
   source: "envoy",
   sessionMail: true,
@@ -70,10 +68,10 @@ const gapIdentity = (sessionId: string, eventId: string, content: string): Handl
 });
 
 export const noticeDetails = (sessionId: string, eventId: string, content: string) =>
-  eventId.startsWith(GAP_EVENT)
+  hasLastingId(eventId)
     ? {
         ...LOCAL_ENVOY_NOTICE,
-        envoyIdentity: cardDetails(gapIdentity(sessionId, eventId, content), content),
+        envoyIdentity: cardDetails(noticeIdentity(sessionId, eventId, content), content),
       }
     : LOCAL_ENVOY_NOTICE;
 
@@ -387,7 +385,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       if ((await view()).gaps.has(gapId)) return;
       const content = gapNoticeText(notice);
       const eventId = gapEvent(notice.key);
-      const identity = gapIdentity(binding.sessionId, eventId, content);
+      const identity = noticeIdentity(binding.sessionId, eventId, content);
       const outcome = await coordinator.deliver({
         binding,
         identity,

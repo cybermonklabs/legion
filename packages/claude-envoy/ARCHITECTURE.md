@@ -78,7 +78,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - One place holds a person's message at each moment, and a Stop asks each place that can: the plugin's own queues, the mod or the bridge, and never Envoy.
   Its answer passes through the records last, so no place can name a message as withdrawn that the records do not hold as withdrawn.
-  In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy names it, so the bridge never calls a message withdrawn that Claude Code may have.
+  In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy names it.
+  So the bridge knows the copies as one message: a later one takes the place of one that still waits there or that Claude Code has not confirmed yet, and is refused once Claude Code confirmed one.
+  A Stop calls no message withdrawn that Claude Code may have.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
@@ -135,7 +137,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
   If Dispatch answers that request only with "already accepted", the message comes as a card, once.
   Nobody was shown it, and more tries would end in a notice with its summary.
-  A kept handoff serves only the event that it was made for.
+  A kept handoff serves only the attempt that it was made for, under whichever event that attempt comes back.
+  One without an attempt, which an earlier release stored, serves only its own event.
   So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
   A message that comes back as a card finds its kept handoff only by the take that comes with the card.
   A restarted server submits a kept handoff only once its host records are open, because the run that they record is what later says whose words the conversation shows.
@@ -180,6 +183,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
   The listener registers a controller's notice topic only for the holder of its role, so a session without the role keeps that topic in its consumer's filter, or the notices that it is owed are lost.
 
+- In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
+  The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.
+  A second Codex can use Dispatch without taking over message delivery.
+  A shared app server gives the registration to one loaded thread at a time, preferring its previously registered thread on owner takeover.
+  The inbox, transcript and Codex queue still use the recipient thread's Codex id.
+
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
   From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.
   `bin/envoy-channel.ts` installs the signal handlers once, for the Codex modes alone, before the server's or the standby's first read, and they stay until the process exits: a signal once the stop has begun ends the process by that signal as soon as those `ps` have exited.
@@ -211,7 +220,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 Claude Code installs a plugin without `node_modules` or an install script, so the package declares no runtime dependency: each executable is a Bun bundle inlining everything, the workspace packages among it.
 Nothing commits `dist/` or `legion/`: `scripts/verify-build.sh` builds them twice on the pinned Bun and fails when the builds differ, in pull-request CI and in the release, which packs both packages at one version, publishes them to npm and tags `claude-envoy-v<version>` (`.github/workflows/release.yaml`).
-The check that `scripts/build-inputs.txt` names every file the build reads (`tests/build-inputs.test.ts`) runs no build: it reads the record of the build's reads that `scripts/build.ts --out` writes to the file `--reads` names, in CI the record of `//packages/claude-envoy:built`, so how long a build takes plays no part in its result.
 Bazel keys each test that reads the archive of `//packages/claude-envoy:built` by the archive's bytes, so two builds of the same sources must give the same bytes on any machine, or those tests run again.
 Claude Code installs from `.claude-plugin/marketplace.json`, Codex from `.agents/plugins/marketplace.json`, and the worker image carries a build (`README.md`, "The bundle" and "Updates").
 

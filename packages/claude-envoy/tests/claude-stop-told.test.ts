@@ -522,8 +522,38 @@ async function waitingTwice(form: Form, isGiven: boolean) {
   expect(await process.settled(once.again)).toBe("nak")
   process.harness("has not written it")
   const again = process.relay(raw)
-  await until("the bridge to hold the second copy", () => process.link.queued() === 2)
+  await until("the bridge to get the second copy", () => process.link.copies() === 2)
   return { ...once, again }
+}
+
+async function comingAgain(form: Form, step: "prepares it" | "reads its whole body") {
+  const raw = cutMail()
+  const machine = await new Machine().create()
+  storesFor(form, machine, raw)
+  const process = await claudeProcess("the bridge of a pod", machine)
+  process.harness("took it and lost its row")
+  const first = process.relay(raw)
+  await until("the bridge to hold the message", process.holds)
+  await process.link.lose("given")
+  expect(await process.settled(first)).toBe("nak")
+
+  const { dispatch } = machine
+  const told = Promise.withResolvers<void>()
+  const body = Promise.withResolvers<void>()
+  dispatch.reads.length = 0
+  dispatch.readsWaitFor = told.promise
+  const again = process.relay(raw)
+  await until("Dispatch to be asked what the person was told", () => dispatch.reads.length === 1)
+  dispatch.readsWaitFor = body.promise
+  if (step === "reads its whole body") {
+    told.resolve()
+    await until("Dispatch to be asked for the body", () => dispatch.reads.length === 2)
+  }
+  const goOn = (): void => {
+    told.resolve()
+    body.resolve()
+  }
+  return { machine, process, raw, again, goOn }
 }
 
 describe("a Stop names a message by where it is, and only once that is saved", () => {
@@ -571,7 +601,7 @@ describe("a Stop names a message by where it is, and only once that is saved", (
     },
   )
 
-  test.each(FORMS)(
+  test.each([...FORMS])(
     "a message that went to the bridge %s, and comes again after a Stop took its first copy there, is refused to its person when the bridge withdraws it with no Stop of this session",
     async (form) => {
       const { machine, process, raw, again } = await waitingOnce(form)
@@ -617,35 +647,10 @@ describe("a Stop names a message by where it is, and only once that is saved", (
   ] as const)(
     "a message that a broken link gave to the bridge %s, and that comes again, is not called withdrawn by a Stop while the plugin %s and the conversation %s",
     async (form, step, _, outcome) => {
-      const raw = cutMail()
-      const machine = await new Machine().create()
-      storesFor(form, machine, raw)
-      const process = await claudeProcess("the bridge of a pod", machine)
-      process.harness("took it and lost its row")
-      const first = process.relay(raw)
-      await until("the bridge to hold the message", process.holds)
-      await process.link.lose("given")
-      expect(await process.settled(first)).toBe("nak")
-
-      const { dispatch } = machine
-      const told = Promise.withResolvers<void>()
-      const body = Promise.withResolvers<void>()
-      dispatch.reads.length = 0
-      dispatch.readsWaitFor = told.promise
-      const again = process.relay(raw)
-      await until(
-        "Dispatch to be asked what the person was told",
-        () => dispatch.reads.length === 1,
-      )
-      dispatch.readsWaitFor = body.promise
-      if (step === "reads its whole body") {
-        told.resolve()
-        await until("Dispatch to be asked for the body", () => dispatch.reads.length === 2)
-      }
+      const { machine, process, raw, again, goOn } = await comingAgain(form, step)
       if (outcome === "conversation") await process.link.echo()
       const stopping = process.stop()
-      told.resolve()
-      body.resolve()
+      goOn()
       expect(await stopping).toEqual([])
       expect(await process.settled(again)).toBe("done")
       expect(await machine.outcome()).toBe(outcome)
@@ -734,6 +739,130 @@ describe("a Stop names a message by where it is, and only once that is saved", (
       expect(await process.settled(process.relay(running, 21))).toBe("done")
       expect(await machine.shown()).toBe(1)
       expect(process.dispatch.replies).toHaveLength(1)
+    },
+  )
+})
+
+describe("a later copy of a message that still waits at the bridge is the same message", () => {
+  const WAYS = FORMS.flatMap((form) =>
+    (
+      [
+        "its link broke",
+        "the plugin restarted",
+        "the plugin restarted and then its link broke",
+      ] as const
+    ).map((way) => [form, way] as const),
+  )
+  type Way = (typeof WAYS)[number][1]
+
+  async function laterCopy(form: Form, way: Way) {
+    const { machine, process, raw, again: first } = await waitingOnce(form)
+    let back = process
+    let later = first
+    const breakLink = async () => {
+      await back.link.lose("given")
+      expect(await back.settled(later)).toBe("nak")
+    }
+    const comeAgain = async () => {
+      const copies = back.link.copies()
+      later = back.relay(raw)
+      await until("the bridge to get the later copy", () => back.link.copies() === copies + 1)
+    }
+    if (way === "its link broke") await breakLink()
+    else {
+      await process.kill("the plugin")
+      machine.dispatch = new RecordedDispatch(machine.dispatch)
+      back = await claudeProcess("the bridge of a pod", machine, { plugin: process.nextPlugin })
+      back.harness("has not written it")
+    }
+    await comeAgain()
+    if (way === "the plugin restarted and then its link broke") {
+      await breakLink()
+      await comeAgain()
+    }
+    return { machine, process, back, raw, first, later, copies: back.link.copies() }
+  }
+  const outcomes = async (machine: Machine) =>
+    (await machine.completions()).map(({ outcome }) => outcome.kind)
+
+  test.each(WAYS)(
+    "a message that went to the bridge %s, and comes again after %s, reaches Claude Code once",
+    async (form, way) => {
+      const { machine, process, back, raw, first, later, copies } = await laterCopy(form, way)
+      await back.link.send()
+      expect(await back.settled(later)).toBe("done")
+      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await machine.shown()).toBe(1)
+      expect(await outcomes(machine)).toEqual(["conversation"])
+      expect([...process.dispatch.replies, ...back.dispatch.replies]).toEqual([])
+      expect(back.link.copies()).toBe(copies)
+      if (way === "its link broke") expect(process.ends(first)).toEqual(["nak"])
+    },
+  )
+
+  test.each(WAYS)(
+    "a message that went to the bridge %s, and comes again after %s, is withdrawn once by a Stop",
+    async (form, way) => {
+      const { machine, process, back, raw, later } = await laterCopy(form, way)
+      const named = await back.stop()
+      expect(named).toEqual([MESSAGE])
+      machine.dispatch.takesStop(named)
+      expect(await back.settled(later)).toBe("done")
+      back.startTurn()
+      back.harness("writes its row")
+      await back.link.send()
+      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await machine.shown()).toBe(0)
+      expect(await outcomes(machine)).toEqual(["withdrawn"])
+      expect([...process.dispatch.replies, ...back.dispatch.replies]).toEqual([])
+    },
+  )
+
+  test.each(WAYS)(
+    "a message that went to the bridge %s, and comes again after %s, comes once more if Claude Code drops it",
+    async (form, way) => {
+      const { machine, back, raw, later } = await laterCopy(form, way)
+      back.link.drop()
+      expect(await back.settled(later)).toBe("nak")
+      back.harness("writes its row")
+      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await machine.shown()).toBe(1)
+      expect(await outcomes(machine)).toEqual(["conversation"])
+      expect(back.dispatch.replies).toEqual([])
+    },
+  )
+
+  test.each([...FORMS])(
+    "a Retry that waits at the bridge %s is withdrawn by a Stop while its first attempt is with Claude Code",
+    async (form) => {
+      const { machine, process, again: first } = await waitingOnce(form, true)
+      await process.link.lose("given")
+      expect(await process.settled(first)).toBe("nak")
+      process.harness("has not written it")
+      const mail = personMail({ attempt: 2 })
+      storesFor(form, machine, mail)
+      const retry = process.relay(mail, 20)
+      await until("the bridge to get the Retry", () => process.link.copies() === 2)
+      expect(await process.stop()).toEqual([MESSAGE])
+      expect(await process.settled(retry)).toBe("done")
+      expect(await machine.shown()).toBe(0)
+      expect(await outcomes(machine)).toEqual(["withdrawn"])
+      expect(process.dispatch.replies).toEqual([])
+    },
+  )
+
+  test.each([...FORMS])(
+    "a message that went to the bridge %s, and whose line is written while the plugin reads the body for a second copy, shows once",
+    async (form) => {
+      const { machine, process, raw, again, goOn } = await comingAgain(form, "reads its whole body")
+      process.harness("writes its row")
+      await process.link.echo()
+      goOn()
+      expect(await process.settled(again)).toBe("nak")
+      expect(await process.settled(process.relay(raw))).toBe("done")
+      expect(await machine.shown("")).toBe(1)
+      expect(await outcomes(machine)).toEqual(["conversation"])
+      expect(process.dispatch.replies).toEqual([])
     },
   )
 })

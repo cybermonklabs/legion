@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, commandKey } from "@legion/envoy-client/host/identity"
+import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
@@ -13,6 +15,7 @@ import {
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
+import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { ChannelNotificationOutcome } from "../src/envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
@@ -77,13 +80,14 @@ function routerOn(
   f: Awaited<ReturnType<typeof fixture>>,
   runtime: ClaudeRecordRuntime,
   options: {
-    readonly accepts?: () => void
+    readonly accepts?: () => void | Promise<void>
     readonly reply?: UserTurnRouterOptions["reply"]
     readonly inbox?: () => Promise<ChannelNotificationOutcome>
     readonly command?: () => Promise<string>
     readonly deliver?: ModSession["deliver"]
     readonly fork?: ModSession["fork"]
     readonly recordedRow?: ModSession["recordedRow"]
+    readonly shows?: readonly object[]
   } = {},
 ) {
   return createUserTurnRouter({
@@ -112,10 +116,12 @@ function routerOn(
     dispatch: async () =>
       ({
         acceptMessageDelivery: async () => {
-          options.accepts?.()
+          await options.accepts?.()
           return { message_id: messageId, body: f.body, delivery: "steer" }
         },
-        getMessageThread: async () => ({ message: { id: messageId, deliveries: [] } }),
+        getMessageThread: async () => ({
+          message: { id: messageId, body: f.body, deliveries: options.shows ?? [] },
+        }),
       }) as unknown as DispatchClient,
     ...(options.inbox === undefined ? {} : { inbox: options.inbox }),
     reply: options.reply ?? (async () => undefined),
@@ -700,6 +706,438 @@ test.each([
   },
 )
 
+function heldStep() {
+  const reached = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  return {
+    reached: reached.promise,
+    release: release.resolve,
+    async wait(): Promise<void> {
+      reached.resolve()
+      await release.promise
+    },
+  }
+}
+
+function relayedSession(
+  f: Awaited<ReturnType<typeof fixture>>,
+  runtime: ClaudeRecordRuntime,
+  {
+    shown,
+    ...dispatch
+  }: Pick<NonNullable<Parameters<typeof routerOn>[2]>, "accepts" | "fork" | "shows"> & {
+    readonly shown?: () => Promise<void>
+  },
+) {
+  const identity = new SessionIdentity(sessionId, "/tmp")
+  const told: { readonly result: DeliveryReplyArgs; readonly from: string | undefined }[] = []
+  const started: string[] = []
+  const reply = async (
+    _target: unknown,
+    result: DeliveryReplyArgs,
+    from?: string,
+  ): Promise<void> => {
+    told.push({ result, from })
+  }
+  const router = routerOn(f, runtime, {
+    fork: async () => "the answer",
+    ...dispatch,
+    reply,
+    command: async () => {
+      started.push("the command")
+      return "ran"
+    },
+    deliver: async () => {
+      started.push("the turn")
+      return undefined
+    },
+  })
+  const delivery = createClaudeRecordDelivery({
+    identity,
+    runtime: () => runtime,
+    notifier: {
+      async notification({ content }) {
+        started.push(content)
+        await shown?.()
+      },
+    },
+    router: () => router,
+    reply,
+    stderr: () => undefined,
+  })
+  return {
+    told,
+    started,
+    clear: () => identity.set("55555555-5555-4555-8555-555555555555"),
+    resume: () => identity.set(sessionId),
+    stop: () => delivery.markWaitingPersonMessages().finish([]),
+    notice: delivery.notice,
+    send(raw: string, late = false) {
+      const closes = Promise.withResolvers<{ readonly reply: () => Promise<"done" | "nak"> }>()
+      const ended = delivery
+        .enqueue(
+          { subject, raw, late },
+          {
+            isOpen: () => identity.id === sessionId,
+            started: () => undefined,
+            replyOnClose: (reply) => closes.resolve({ reply }),
+          },
+        )
+        .catch(() => undefined)
+      return { ended, answer: async () => await (await closes.promise).reply() }
+    },
+  }
+}
+
+async function clearedDuring(
+  step: ReturnType<typeof heldStep>,
+  f: Awaited<ReturnType<typeof fixture>>,
+  runtime: ClaudeRecordRuntime,
+  accepts: () => void | Promise<void>,
+) {
+  const session = relayedSession(f, runtime, { accepts })
+  const sent = session.send(f.raw)
+  await step.reached
+  session.clear()
+  const closing = sent.answer()
+  step.release()
+  const answer = await closing
+  await sent.ended
+  return {
+    answer,
+    told: session.told,
+    started: session.started,
+    async comesAgain(): Promise<void> {
+      session.resume()
+      await session.send(f.raw).ended
+    },
+  }
+}
+
+test("a /clear while Dispatch accepts a message tells its person once, and the message starts nothing", async () => {
+  const f = await fixture("ship it")
+  const accept = heldStep()
+  const { answer, told, started } = await clearedDuring(accept, f, f.runtime, accept.wait)
+  expect(answer).toBe("nak")
+  expect(told).toEqual([{ result: { body: MOVED_ACCEPTED_SEND_REPLY }, from: sessionId }])
+  expect(started).toEqual([])
+})
+
+test.each(["Dispatch accepts it", "it is saved as queued"] as const)(
+  "a command whose session a /clear ends while %s is refused to its person once, and never runs",
+  async (when) => {
+    const f = await fixture("/compact")
+    const step = heldStep()
+    const runtime = createClaudeRecordRuntime({
+      binding,
+      records: {
+        ...f.records,
+        async append(address, batch) {
+          const isQueued = batch.some(({ kind }) => kind === "command-state")
+          if (when === "it is saved as queued" && isQueued) await step.wait()
+          return await f.records.append(address, batch)
+        },
+      },
+      now: () => 100,
+      storeRetryMs: 1,
+      rowPollMs: 1,
+    })
+    runtimes.add(runtime)
+    const { answer, told, started, comesAgain } = await clearedDuring(step, f, runtime, () =>
+      when === "Dispatch accepts it" ? step.wait() : undefined,
+    )
+    expect(answer).toBe("done")
+    const refused = {
+      result: { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" as const },
+      from: sessionId,
+    }
+    expect(told).toEqual([refused])
+    await comesAgain()
+    expect(told).toEqual([refused])
+    expect(started).toEqual([])
+  },
+)
+
+test.each([
+  ["refuses", "ACCEPT_FAILED"],
+  ["says that a Stop withdrew", "ACCEPT_WITHDRAWN"],
+] as const)(
+  "a message that Dispatch %s as a /clear comes shows nowhere, and nobody is told that it moved",
+  async (_, code) => {
+    const f = await fixture("not for the next session")
+    const accept = heldStep()
+    const { answer, told, started } = await clearedDuring(accept, f, f.runtime, async () => {
+      await accept.wait()
+      throw new DispatchServiceError(code, 409, "the accept is refused")
+    })
+    expect(answer).toBe("nak")
+    expect(told).toEqual([])
+    expect(started).toEqual([])
+  },
+)
+
+const behindIt = (id: string, body: string, mode: "steer" | "btw" = "steer"): string =>
+  personSendFrame({ session: sessionId, eventId: `evt-${id}`, messageId: id, body, mode })
+const SIDE_QUESTION = behindIt("66666666-6666-4666-8666-666666666666", "which file?", "btw")
+
+test("a /clear while Dispatch holds one accept gives back what waits behind it at once, and tells the person of a side question then", async () => {
+  const f = await fixture("ship it")
+  const accept = heldStep()
+  const session = relayedSession(f, f.runtime, { accepts: accept.wait })
+  const first = session.send(f.raw)
+  await accept.reached
+  const behind = [
+    session.send(behindIt("77777777-7777-4777-8777-777777777777", "and then this")),
+    session.send(SIDE_QUESTION),
+  ]
+  session.clear()
+  const answers: string[] = []
+  for (const { answer } of behind) void answer().then((said) => answers.push(said))
+  try {
+    await until("both to be answered while Dispatch holds the accept", () => answers.length === 2)
+  } finally {
+    accept.release()
+  }
+  const moved = { result: { error: MOVED_BTW_REFUSAL }, from: sessionId }
+  expect(answers.toSorted()).toEqual(["done", "nak"])
+  expect(session.told).toEqual([moved])
+  expect(await first.answer()).toBe("nak")
+  expect(session.told).toEqual([
+    moved,
+    { result: { body: MOVED_ACCEPTED_SEND_REPLY }, from: sessionId },
+  ])
+  expect(session.started).toEqual([])
+})
+
+test("a /clear refuses a side question once, also where two copies of it wait", async () => {
+  const f = await fixture("ship it")
+  const accept = heldStep()
+  const session = relayedSession(f, f.runtime, { accepts: accept.wait })
+  void session.send(f.raw)
+  await accept.reached
+  const copies = [session.send(SIDE_QUESTION), session.send(SIDE_QUESTION)]
+  session.clear()
+  const answers = copies.map(({ answer }) => answer())
+  accept.release()
+  await Promise.all(answers)
+  expect(session.told).toEqual([{ result: { error: MOVED_BTW_REFUSAL }, from: sessionId }])
+})
+
+test("a /clear refuses no side question that was answered before its copy came", async () => {
+  const f = await fixture("unused")
+  const read = heldStep()
+  let holding = false
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async read(address) {
+        if (holding) await read.wait()
+        return await f.records.read(address)
+      },
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  runtimes.add(runtime)
+  const session = relayedSession(f, runtime, {})
+  await session.send(SIDE_QUESTION).ended
+  const answered = [{ result: { body: "the answer" }, from: sessionId }]
+  expect(session.told).toEqual(answered)
+  holding = true
+  const copy = session.send(SIDE_QUESTION)
+  await read.reached
+  session.clear()
+  const answer = copy.answer()
+  read.release()
+  await answer
+  expect(session.told).toEqual(answered)
+})
+
+test.each([
+  [
+    "is refused once the store answers",
+    "done",
+    [{ result: { error: MOVED_BTW_REFUSAL }, from: sessionId }],
+  ],
+  ["is given back where the process ends first", "nak", []],
+] as const)(
+  "a side question at a /clear while the store is down %s",
+  async (ends, settlement, told) => {
+    const f = await fixture("which file?", { mode: "btw" })
+    const down = { kind: "unavailable", reason: "the store is down" } as const
+    const asked = heldStep()
+    let isDown = true
+    const runtime = createClaudeRecordRuntime({
+      binding,
+      records: {
+        ...f.records,
+        async read(address) {
+          if (!isDown) return await f.records.read(address)
+          void asked.wait()
+          return down
+        },
+      },
+      storeRetryMs: 1,
+    })
+    runtimes.add(runtime)
+    const session = relayedSession(f, runtime, {})
+    const question = session.send(f.raw)
+    await asked.reached
+    session.clear()
+    const answer = question.answer()
+    if (ends === "is given back where the process ends first") await runtime.close()
+    else isDown = false
+    expect(await answer).toBe(settlement)
+    expect(session.told).toEqual([...told])
+    await question.ended
+  },
+)
+
+test("a /clear refuses no side question whose answer is on its way", async () => {
+  const f = await fixture("unused")
+  const asked = heldStep()
+  const session = relayedSession(f, f.runtime, {
+    fork: async () => {
+      await asked.wait()
+      return "the answer"
+    },
+  })
+  const first = session.send(SIDE_QUESTION)
+  await asked.reached
+  const copy = session.send(SIDE_QUESTION)
+  session.clear()
+  expect(await copy.answer()).toBe("nak")
+  asked.release()
+  await first.ended
+  expect(session.told).toEqual([{ result: { body: "the answer" }, from: sessionId }])
+})
+
+test("a /clear tells nobody that a message moved which a Stop took back behind a held accept", async () => {
+  const f = await fixture("ship it")
+  const accept = heldStep()
+  const session = relayedSession(f, f.runtime, { accepts: accept.wait })
+  void session.send(f.raw)
+  await accept.reached
+  const id = "77777777-7777-4777-8777-777777777777"
+  const behind = session.send(behindIt(id, "/compact"))
+  expect(session.stop()).toContain(id)
+  session.clear()
+  expect(await behind.answer()).toBe("done")
+  accept.release()
+  expect(session.told).toEqual([])
+  expect(session.started).toEqual([])
+})
+
+test("a command that waits behind a card at a /clear is refused to its person once, and never runs", async () => {
+  const f = await fixture("/compact")
+  const card = heldStep()
+  const session = relayedSession(f, f.runtime, { shown: card.wait })
+  const peer = JSON.stringify({
+    source: "agent",
+    source_session: "sender",
+    event_id: "earlier",
+    topic: subject,
+    payload_summary: "the earlier message",
+  })
+  const earlier = session.send(peer)
+  await card.reached
+  const command = session.send(f.raw)
+  await until("the command to be saved as queued", async () => {
+    const { commands } = await f.runtime.read()
+    return commands.size > 0
+  })
+  session.clear()
+  expect(await command.answer()).toBe("done")
+  card.release()
+  await earlier.ended
+  await command.ended
+  session.resume()
+  await session.send(f.raw).ended
+  expect(session.started).toEqual([expect.stringContaining("the earlier message")])
+  expect(session.told).toEqual([
+    {
+      result: { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
+      from: sessionId,
+    },
+  ])
+})
+
+test("a notice for a session that a /clear left is shown to nobody", async () => {
+  const f = await fixture("unused")
+  const session = relayedSession(f, f.runtime, {})
+  session.clear()
+  await expect(
+    session.notice("a message of the old session was not shown", sessionId),
+  ).rejects.toThrow("this process serves")
+  expect(session.started).toEqual([])
+})
+
+async function cutOffAfterTheReply(f: Awaited<ReturnType<typeof fixture>>, raw: string) {
+  const accept = heldStep()
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      append: async (address, batch) =>
+        batch.some(({ kind }) => kind === "completion")
+          ? { kind: "unavailable", reason: "the process is killed" }
+          : await f.records.append(address, batch),
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  const session = relayedSession(f, runtime, { accepts: accept.wait })
+  const accepting = session.send(f.raw)
+  await accept.reached
+  const sent = raw === f.raw ? accepting : session.send(raw)
+  session.clear()
+  const answer = sent.answer().catch(() => undefined)
+  accept.release()
+  await until("the person to be told", () => session.told.length > 0)
+  await runtime.close()
+  await answer
+  return session.told
+}
+
+test("a command refused at a /clear neither runs nor gets a second answer, where a kill came before the record of the first", async () => {
+  const f = await fixture("/compact")
+  const told = await cutOffAfterTheReply(f, f.raw)
+  const later = relayedSession(f, f.runtime, {
+    shows: [
+      {
+        attempt: 1,
+        session_id: sessionId,
+        state: "sent",
+        accepted_at: "2026-12-28T00:00:00Z",
+        reply_id: "88888888-8888-4888-8888-888888888888",
+      },
+    ],
+  })
+  await later.send(f.raw).ended
+  expect(later.started).toEqual([])
+  expect([...told, ...later.told]).toEqual([
+    {
+      result: { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
+      from: sessionId,
+    },
+  ])
+  expect(await firstAttempt(f)).toBe("answered-command")
+  const [recorded] = (await f.runtime.read()).completions
+  expect(recorded?.outcome).not.toHaveProperty("answer.commandOutcome")
+})
+
+test("a side question refused at a /clear is neither asked nor answered again, where a kill came before the record of the refusal", async () => {
+  const f = await fixture("ship it")
+  const told = await cutOffAfterTheReply(f, SIDE_QUESTION)
+  const later = relayedSession(f, f.runtime, {})
+  await later.send(SIDE_QUESTION, true).ended
+  expect(later.told).toEqual([])
+  expect(told.filter(({ result }) => result.error === MOVED_BTW_REFUSAL)).toHaveLength(1)
+})
+
 test("a final command answer and its completion wait for a known-landed Dispatch reply", async () => {
   const f = await fixture("/version")
   const reply = Promise.withResolvers<void>()
@@ -855,39 +1293,71 @@ test("a command sent before the upgrade is answered once as not known and never 
   ])
 })
 
-test("a side question is done only once Dispatch has its answer, and a repeat asks nothing", async () => {
-  const f = await fixture("what blocks it?", { mode: "btw" })
-  const posted = Promise.withResolvers<void>()
-  let asked = 0
-  let posting = false
-  const router = routerOn(f, f.runtime, {
-    fork: async () => {
+test.each(["Claude Code", "Codex"] as const)(
+  "on %s, a side question is done only once Dispatch has its answer, and a repeat asks nothing, also after a restart",
+  async (host) => {
+    const f = await fixture("what blocks it?", { mode: "btw" })
+    const posted = Promise.withResolvers<void>()
+    let asked = 0
+    let answered = 0
+    const ask = async () => {
       asked++
       return "the migration guard"
-    },
-    reply: async () => {
-      posting = true
+    }
+    const reply = async () => {
+      answered++
       await posted.promise
-    },
-  })
-  const delivery = createClaudeRecordDelivery({
-    identity: new SessionIdentity(sessionId, "/tmp"),
-    runtime: () => f.runtime,
-    notifier: {
-      async notification() {
-        throw new Error("a side question must not become a card")
-      },
-    },
-    router: () => router,
-    reply: async () => undefined,
-    stderr: () => undefined,
-  })
-  const pending = delivery.enqueue({ subject, raw: f.raw }, openDelivery)
-  await until("the side question's answer starts posting", () => posting)
-  expect((await f.runtime.read()).completions).toEqual([])
-  posted.resolve()
-  await pending
-  expect((await f.runtime.read()).completions[0]?.outcome.kind).toBe("answered-side-question")
-  await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
-  expect(asked).toBe(1)
-})
+    }
+    const unused = async () => {
+      throw new Error("a side question must only ask")
+    }
+    const deliveryOn = (runtime: ClaudeRecordRuntime) => {
+      const router =
+        host === "Claude Code"
+          ? routerOn(f, runtime, { fork: ask, reply })
+          : createCodexUserTurnRouter({
+              records: runtime,
+              sessionId: () => sessionId,
+              ask,
+              deliver: unused,
+              dispatch: unused,
+              reply,
+              warn: () => undefined,
+            })
+      return createClaudeRecordDelivery({
+        identity: new SessionIdentity(sessionId, "/tmp"),
+        runtime: () => runtime,
+        notifier: {
+          async notification() {
+            throw new Error("a side question must not become a card")
+          },
+        },
+        router: () => router,
+        reply: async () => undefined,
+        stderr: () => undefined,
+      })
+    }
+    const delivery = deliveryOn(f.runtime)
+    const pending = delivery.enqueue({ subject, raw: f.raw }, openDelivery)
+    await until("the side question's answer starts posting", () => answered > 0)
+    expect((await f.runtime.read()).completions).toEqual([])
+    posted.resolve()
+    await pending
+    expect((await f.runtime.read()).completions[0]?.outcome.kind).toBe("answered-side-question")
+    await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
+    expect(asked).toBe(1)
+
+    await f.runtime.close()
+    const restarted = createClaudeRecordRuntime({ binding, records: f.records })
+    runtimes.add(restarted)
+    for (const late of [false, true]) {
+      await deliveryOn(restarted).enqueue({ subject, raw: f.raw, late }, openDelivery)
+    }
+    const { completions } = await restarted.read()
+    expect({ asked, answered, records: completions.length }).toEqual({
+      asked: 1,
+      answered: 1,
+      records: 1,
+    })
+  },
+)

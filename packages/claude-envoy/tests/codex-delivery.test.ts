@@ -36,6 +36,7 @@ import {
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
+import { codexCardNotifier } from "../src/codex/codex-server"
 import { settled } from "./channel-session-harness"
 
 const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy } = codexInbox
@@ -340,17 +341,56 @@ describe("createCodexDelivery", () => {
     "a card finds the handoff kept for a message by its attempt: %s",
     (_, cardIdentity, isKept) => {
       const kept = { content: "Ship it.", eventId: "evt-1", identity: send(1, "evt-1") }
-      expect(isKeptHandoffOf(kept, { content: "card", eventId: "evt-1", cardIdentity })).toBe(
-        isKept,
-      )
+      expect(isKeptHandoffOf(kept, { eventId: "evt-1", cardIdentity })).toBe(isKept)
     },
   )
 
   test("a handoff that an earlier release kept belongs to its own event alone", () => {
     for (const eventId of ["evt-1", undefined]) {
       const kept = { content: "Ship it.", ...(eventId === undefined ? {} : { eventId }) }
-      expect(isKeptHandoffOf(kept, { ...kept, content: "card" })).toBe(true)
-      expect(isKeptHandoffOf(kept, { content: "card", eventId: "evt-2" })).toBe(false)
+      expect(isKeptHandoffOf(kept, { eventId })).toBe(true)
+      expect(isKeptHandoffOf(kept, { eventId: "evt-2" })).toBe(false)
+    }
+  })
+
+  test("a card of the same attempt under another event waits on the kept handoff", async () => {
+    const directory = inbox()
+    const take = { sessionId: "session/1", messageId: "owned" }
+    const kept = { content: "Ship it.", eventId: "evt-1", identity: send(1, "evt-1"), take }
+    const queued: string[] = []
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      resumeManagedHandoff: async (inbox, _messageId, eventId, cardIdentity) =>
+        isKeptHandoffOf(kept, { eventId, cardIdentity })
+          ? { inbox, entry: "original.json", item: kept, stage: false }
+          : undefined,
+      managedHandoffTaken: async () => true,
+      queue: async (item) => {
+        queued.push(item.content)
+      },
+      warn: () => undefined,
+    })
+    const cards = codexCardNotifier((item, key) => delivery.deliver(item, key))
+    try {
+      for (const [attempt, content] of [
+        [1, "the copy"],
+        [2, "the Retry"],
+      ] as const) {
+        await cards.notification(
+          {
+            content,
+            eventId: "evt-2",
+            dispatchMessageId: "owned",
+            take,
+            identity: send(attempt, "evt-2"),
+          },
+          `relay-${attempt}`,
+        )
+      }
+      expect(queued).toEqual(["the Retry"])
+    } finally {
+      await delivery.stop()
     }
   })
 
@@ -368,8 +408,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
-      resumeManagedHandoff: async (inbox, messageId, card) =>
-        messageId === owned.dispatchMessageId && isKeptHandoffOf(owned, card)
+      resumeManagedHandoff: async (inbox, messageId, eventId) =>
+        messageId === owned.dispatchMessageId && eventId === owned.eventId
           ? { inbox, entry: "original.json", item: owned, stage: false }
           : undefined,
       async managedHandoffTaken(handoff) {
@@ -636,6 +676,42 @@ describe("createCodexDelivery", () => {
       await delivery.turnEnded()
       await message
       expect(queued).toEqual([])
+      await delivery.stop()
+    }
+  })
+
+  test("a later message is not written to the inbox before the earlier one that is still being placed", async () => {
+    const directory = inbox()
+    const prepared = Promise.withResolvers<undefined>()
+    const written: string[] = []
+    spyOn(codexInbox, "putInbox").mockImplementation((...args) => {
+      written.push(args[1].content)
+      return realPutInbox(...args)
+    })
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 3_600_000,
+      prepareManagedHandoff: () => prepared.promise,
+      queue: async () => undefined,
+      warn: () => undefined,
+    })
+    try {
+      delivery.turnStarted()
+      const earlier = delivery.deliver({
+        content: "a person's message",
+        dispatchMessageId: "m1",
+        take: { sessionId: "session/1", messageId: "m1" },
+      })
+      const later = delivery.deliver({ content: "a teammate's message" })
+      for (const write of [earlier, later]) write.catch(() => undefined)
+      await settled()
+      expect(written).toEqual([])
+
+      prepared.resolve(undefined)
+      await until("both lines waiting", () => waitingLines(directory) === 2)
+      expect(written).toEqual(["a person's message", "a teammate's message"])
+    } finally {
       await delivery.stop()
     }
   })

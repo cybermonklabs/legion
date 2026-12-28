@@ -45,6 +45,7 @@ import type { TmuxPaneInput } from "../src/session-title"
 import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
+  type ClaudeUserTurnRouter,
   commandPrintedNothing,
   commandStillRunning,
   createUserTurnRouter,
@@ -52,7 +53,6 @@ import {
   modelPicked,
   takeWithdrawn,
   thinkingPicked,
-  type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import {
@@ -161,7 +161,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
+  readonly router: Pick<ClaudeUserTurnRouter, "prepare" | "idle"> & {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
   }
   readonly close: () => Promise<void>
@@ -1388,35 +1388,42 @@ test("a reply still running on Dispatch is named on its line with its key", asyn
   }
 })
 
-test("a reply or a BTW answer Dispatch refused is said not posted, with Dispatch's code", async () => {
-  const refusal = new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled")
-  const mod = fakeMod({
-    "config.set": (args) => ({ value: args.value }),
-    "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
-  })
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("/model anthropic/claude-opus-4-1"),
-    repliesFail: refusal,
-  })
-  try {
-    await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
-    await waitFor(async () => session.warnings.length === 1, "the reply's line")
-    expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
-    expect(session.warnings[0]).toContain("ATTEMPT_SETTLED")
+for (const [what, refusal] of [
+  ["Dispatch refused", new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled")],
+  [
+    "a broker outage stopped",
+    new DispatchServiceError("BROKER_UNAVAILABLE", 503, "no token was checked"),
+  ],
+] as const) {
+  test(`a reply or a BTW answer ${what} is said not posted, with Dispatch's code`, async () => {
+    const mod = fakeMod({
+      "config.set": (args) => ({ value: args.value }),
+      "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/model anthropic/claude-opus-4-1"),
+      repliesFail: refusal,
+    })
+    try {
+      await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
+      await waitFor(async () => session.warnings.length === 1, "the reply's line")
+      expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
+      expect(session.warnings[0]).toContain(messageFor(refusal))
 
-    await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
-    await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
-    expect(session.order.slice(-2)).toEqual([
-      "reply:It is the migration guard.",
-      `reply:${messageFor(refusal)}`,
-    ])
-    expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
-    expect(session.warnings[1]).toContain("ATTEMPT_SETTLED")
-  } finally {
-    await session.close()
-  }
-})
+      await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
+      await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
+      expect(session.order.slice(-2)).toEqual([
+        "reply:It is the migration guard.",
+        `reply:${messageFor(refusal)}`,
+      ])
+      expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
+      expect(session.warnings[1]).toContain(messageFor(refusal))
+    } finally {
+      await session.close()
+    }
+  })
+}
 
 for (const [name, failure] of [
   [

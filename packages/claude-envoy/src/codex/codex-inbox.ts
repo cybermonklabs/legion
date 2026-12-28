@@ -259,7 +259,6 @@ export interface CodexQueuedDelivery {
   readonly eventId?: string
   readonly dispatchMessageId?: string
   readonly cardDispatchMessageId?: string
-  readonly take?: TakenMessage
   readonly cut?: true
 }
 
@@ -323,7 +322,6 @@ export function recordQueued(
       ...(item.cardDispatchMessageId === undefined
         ? {}
         : { cardDispatchMessageId: item.cardDispatchMessageId }),
-      ...(item.take === undefined || clientId !== undefined ? {} : { take: item.take }),
       ...(item.identity?.person === undefined ? {} : { recorded: true as const }),
     },
   ]
@@ -443,13 +441,11 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       const eventId = fields["eventId"]
       const dispatchMessageId = fields["dispatchMessageId"]
       const cardDispatchMessageId = fields["cardDispatchMessageId"]
-      const take = takenMessage(fields["take"])
       return {
         ...(fields["cut"] === true ? { cut: true as const } : {}),
         ...(typeof eventId === "string" ? { eventId } : {}),
         ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),
         ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
-        ...(take === undefined ? {} : { take }),
       }
     },
   }

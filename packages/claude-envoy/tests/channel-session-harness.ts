@@ -1,4 +1,7 @@
+import { test } from "bun:test"
 import { randomBytes } from "node:crypto"
+import { appendFile, mkdir } from "node:fs/promises"
+import { join } from "node:path"
 import type { DeliveryCapability } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { RelayHeader } from "@legion/envoy-client/relay-frame"
@@ -493,11 +496,10 @@ export function testCapabilities(): readonly DeliveryCapability[] {
   return ["aside", "steer"]
 }
 
-export function sessionOptions(
-  identity: SessionIdentity,
-  stateDirectory: string,
-  extra: Partial<ChannelSessionOptions> = {},
-): ChannelSessionOptions {
+type RecordedOptions = Extract<ChannelSessionOptions, { readonly hostRecords: object }>
+type UnrecordedOptions = Exclude<ChannelSessionOptions, RecordedOptions>
+
+function baseOptions(identity: SessionIdentity, stateDirectory: string) {
   return {
     identity,
     connection: new FakeNats(),
@@ -510,8 +512,63 @@ export function sessionOptions(
     clientInstanceID: randomBytes(16).toString("hex"),
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
-    ...extra,
   }
+}
+
+function writesRows(
+  notifier: ChannelNotifier,
+  identity: SessionIdentity,
+  configDir: string,
+): ChannelNotifier {
+  return {
+    async notification(notification, deliveryKey) {
+      const sessionId = identity.id
+      const outcome = (await notifier.notification(notification, deliveryKey)) ?? "taken"
+      if (outcome !== "taken" || notification.status === true) return outcome
+      const project = join(configDir, "projects", "workspace")
+      const row = {
+        type: "user",
+        sessionId,
+        uuid: notification.inputUuid ?? crypto.randomUUID(),
+        message: { role: "user", content: notification.content },
+      }
+      await mkdir(project, { recursive: true })
+      await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
+      return outcome
+    },
+  }
+}
+
+export function sessionOptions(
+  identity: SessionIdentity,
+  stateDirectory: string,
+  extra: Partial<RecordedOptions> = {},
+): RecordedOptions {
+  const options = { ...baseOptions(identity, stateDirectory), ...extra }
+  if (options.hostRecords !== undefined) return { ...options, hostRecords: options.hostRecords }
+  return {
+    ...options,
+    notifier: writesRows(options.notifier, identity, stateDirectory),
+    hostRecords: { configDir: stateDirectory, requiresKeeper: false },
+  }
+}
+
+export function optionsWithoutRecords(
+  identity: SessionIdentity,
+  stateDirectory: string,
+  extra: Partial<UnrecordedOptions> = {},
+): UnrecordedOptions {
+  return { ...baseOptions(identity, stateDirectory), ...extra }
+}
+
+export const PATHS = [
+  ["with records", sessionOptions],
+  ["without records", optionsWithoutRecords],
+] as const
+export type OptionsOn = (typeof PATHS)[number][1]
+
+export function testOnBothPaths(name: string, run: (optionsOn: OptionsOn) => Promise<void>): void {
+  for (const [path, optionsOn] of PATHS) test(`${name} (${path})`, () => run(optionsOn))
 }
 
 export const directSubject = "notifications.agent.ses_claude"
