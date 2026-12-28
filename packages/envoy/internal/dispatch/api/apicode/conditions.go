@@ -677,9 +677,6 @@ var (
 	GoingStreamsFull = Condition{"going streams full"}
 	// RunCredentialNotPersonal is a run start under a credential that cannot act for the person.
 	RunCredentialNotPersonal = Condition{"run credential is not personal"}
-	// RunStartWithoutPersonScope is a run start under a personal credential that does not hold the
-	// person scope, which the run grant's gate (gateRunGrant) refuses in front of the handler.
-	RunStartWithoutPersonScope = Condition{"run start without the person scope"}
 	// GoingRunModeUnknown is an unrecognized mode on a run start.
 	GoingRunModeUnknown = Condition{"going run mode unknown"}
 	// GoingRunMissing names a run that is missing or not the caller's.
