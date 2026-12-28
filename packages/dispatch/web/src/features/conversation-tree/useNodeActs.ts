@@ -283,7 +283,7 @@ export function useNodeActs({
         const copy = keptRowOf(current, id);
         if (address === undefined || copy === undefined) continue;
         addresses.push(address);
-        copies.set(id, copy);
+        copies.set(id, { ...copy, node: { ...copy.node, state: "gone" } });
       }
       setKept((before) => new Map([...before, ...copies]));
       send({

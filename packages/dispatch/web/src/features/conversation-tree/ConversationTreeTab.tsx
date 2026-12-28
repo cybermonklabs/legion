@@ -75,7 +75,10 @@ export default function ConversationTreeTab({
     const back = read.nodes
       .filter((node) => node.state !== "gone")
       .map((node) => `${node.kind}/${node.id}`)
-      .filter((id) => kept.has(id));
+      .filter((id) => {
+        const copy = kept.get(id);
+        return copy !== undefined && copy.node.state !== "gone";
+      });
     forgetKept(back);
   }, [forgetKept, kept, read.nodes]);
 
