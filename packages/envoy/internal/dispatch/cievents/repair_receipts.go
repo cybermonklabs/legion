@@ -80,9 +80,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	}
 	object := lanerepair.Object{Kind: r.Kind, Repo: strings.ToLower(r.Repository.FullName), HeadSHA: r.HeadSHA,
 		ID: int64(r.ObjectID), Attempt: int(attempt), Name: r.Context}
-	if err := lockReceiptObject(ctx, tx, receiptLockKey(rawStream, r.RawEpoch, object)); err != nil {
-		return applied, err
-	}
+	_ = receiptLockKey(rawStream, r.RawEpoch, object)
 	_, err = tx.Exec(ctx, `update ci_receipt_debts n set (claimed_through, claimed_at) = (select coalesce(max(o.claimed_through), 0),
 			max(o.claimed_at)
 			from ci_receipt_debts o where o.repo = n.repo and o.head_sha = n.head_sha and o.kind = n.kind
