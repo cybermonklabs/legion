@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import hashlib
 import json
 import sys
 import tempfile
@@ -126,7 +127,7 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({"passed/pkg/go_test/test.xml": report, "failed/pkg/go_test/test.xml": report},
                                     bep=[shard(1), shard(2)], dirs=("passed", "failed"))
         self.assertEqual(status, 2)
-        self.assertIn("attempt (1, 2, 1) wrote 1 test.xml that the directories hold 0 of", output)
+        self.assertIn("attempt (1, 2, 1) wrote a test.xml that the directories do not hold", output)
 
     def test_with_a_build_event_file_an_absent_directory_is_no_error(self):
         result = {"id": {"testResult": {"label": "//pkg:go_test", "run": 1, "shard": 1, "attempt": 1}},
@@ -209,7 +210,7 @@ class CaseTimes(unittest.TestCase):
                 status, output = self.judge({"logs/README": ""}, bep=[result("//pkg:go_test", **fields),
                                                                       summary("//pkg:go_test", "PASSED")])
                 self.assertEqual(status, expected)
-                self.assertIn("wrote 1 test.xml that the directories hold 0 of", output)
+                self.assertIn("wrote a test.xml that the directories do not hold", output)
 
     def test_a_row_matches_its_own_label_not_one_with_the_same_path(self):
         rows = "//pkg:nested/go_test\tTestSlow\t75\tslow\n"
@@ -319,15 +320,49 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("board.e2e.ts > [chromium] slow took 104.0 s", output)
         self.assertIn("lost two", output)
 
-    def test_each_configuration_of_an_attempt_needs_its_own_report(self):
-        first = result("//pkg:go_test", testAttemptDurationMillis="3000")
-        second = result("//pkg:go_test", testAttemptDurationMillis="104000")
+    def test_each_configuration_of_an_attempt_needs_its_own_report_and_is_judged_by_its_own_time(self):
+        for missing, present, expected in (("104000", "3000", 1), ("31000", "104000", 0)):
+            with self.subTest(missing=missing, present=present):
+                first = result("//pkg:go_test", testAttemptDurationMillis=present)
+                second = result("//pkg:go_test", testAttemptDurationMillis=missing)
+                first["id"]["testResult"]["configuration"], second["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
+                digest = hashlib.sha256(b"a").hexdigest()  # ci names each configuration's report by this
+                files = {f"logs/pkg/go_test/run-1-shard-1-attempt-1/{digest}/test.xml": go_report(3, ("TestFast", 3))}
+                status, output = self.judge(files, bep=[first, second, summary("//pkg:go_test", "PASSED")])
+                self.assertEqual(status, expected)
+                self.assertIn("wrote a test.xml that the directories do not hold", output)
+                self.assertIn(f"{int(missing) / 1000:.1f} s", output)
+
+    def test_a_failed_configuration_is_named_and_a_passing_one_is_judged(self):
+        report = {"logs/pkg/go_test/test.xml": "<testsuites></testsuites>"}
+        failed = result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="104000")
+        status, output = self.judge(report, bep=[failed, summary("//pkg:go_test", "FAILED")])
+        self.assertEqual(status, 0)
+        self.assertIn("holds no case; Bazel failed it", output)
+        first = result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="5000")
+        second = result("//pkg:go_test", testActionOutput=[], testAttemptDurationMillis="104000")
         first["id"]["testResult"]["configuration"], second["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
-        files = {f"logs/pkg/go_test/run-1-shard-1-attempt-1/{'a' * 64}/test.xml": go_report(3, ("TestFast", 3))}
-        status, output = self.judge(files, bep=[first, second, summary("//pkg:go_test", "PASSED")])
+        summaries = [summary("//pkg:go_test", "FAILED"), summary("//pkg:go_test", "PASSED")]
+        summaries[0]["id"]["testSummary"]["configuration"], summaries[1]["id"]["testSummary"]["configuration"] = {"id": "a"}, {"id": "b"}
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(3, ("TestFast", 3))}, bep=[first, second, *summaries])
         self.assertEqual(status, 1)
-        self.assertIn("wrote 2 test.xml that the directories hold 1 of", output)
         self.assertIn("took 104.0 s in one attempt", output)
+
+    def test_a_cut_event_file_exits_2_even_after_a_refused_case(self):
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(104, ("TestSlow", 104))},
+                                    bep=[result("//pkg:go_test")], last=False)
+        self.assertEqual(status, 2)
+        self.assertIn("TestSlow took 104.0 s", output)
+
+    def test_only_bazels_own_report_shape_goes_untimed(self):
+        bazels = ('<testsuites><testsuite name="pkg/e2e_test" tests="1"><testcase name="pkg/e2e_test" status="run" '
+                  'duration="104" time="104"></testcase></testsuite></testsuites>')
+        other = ('<testsuites name="runner"><testsuite name="a.test.ts" tests="2"><testcase name="slow" duration="104" '
+                 'time="104"></testcase><testcase name="fast" time="1"></testcase></testsuite></testsuites>')
+        self.assertEqual(self.judge({"logs/pkg/e2e_test/test.xml": bazels})[0], 0)
+        status, output = self.judge({"logs/pkg/e2e_test/test.xml": other})
+        self.assertEqual(status, 1)
+        self.assertIn("a.test.ts > slow took 104.0 s", output)
 
     def test_a_caseless_shard_without_a_time_is_unreadable(self):
         files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": "<testsuites></testsuites>",
