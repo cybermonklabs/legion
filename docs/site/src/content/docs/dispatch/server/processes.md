@@ -549,7 +549,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Before rolling back Dispatch, disable plan writes that depend on either field and keep the expanded database schema so a forward redeploy can read the recorded reasons and replay answers.
   Do not resume those writes until every serving process supports them again.
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
-  A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
+
+- A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   Two routes refuse every member they do not declare, by name, rather than ignore it, because a person's Rewrite that dropped what the body said would be applied with nothing to say so (`api/ask_rewrite_request.go`):
   `POST /asks/{id}/rewrites` takes no body, and refuses one that holds anything, naming `POST /asks/{id}/instructed-rewrites` where it holds `instructions`;
