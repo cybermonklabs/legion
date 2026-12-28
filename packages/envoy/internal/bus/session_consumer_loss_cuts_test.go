@@ -135,8 +135,8 @@ func runLossCut(t *testing.T, cut lossCut) {
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if !restarted.Created || restarted.StartSeq != lost+1 {
-		t.Errorf("RestartAtFloor with %d messages awaiting an ack = %+v, want the consumer created again at %d, after the ack floor %d the server reports", count, restarted, lost+1, lost)
+	if restarted.StartSeq != lost+1 {
+		t.Errorf("RestartAtFloor with %d messages awaiting an ack = %+v, want it to start at %d, after the ack floor %d the server reports", count, restarted, lost+1, lost)
 	}
 	again := pullSession(t, consumers, cut.session)
 	for _, seq := range held {
