@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -359,6 +360,16 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 	require.Zero(t, service.refusing.Load(), "a dropped request is still counted being refused")
 }
 
+type heldKey struct {
+	nkeys.KeyPair
+	released <-chan struct{}
+}
+
+func (k heldKey) Open([]byte, string) ([]byte, error) {
+	<-k.released
+	return nil, nkeys.ErrCouldNotDecrypt
+}
+
 func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -366,50 +377,31 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 		flood   = 10 * restart
 	)
 	keys := testnats.NewCalloutKeys(t)
-	wire := newAuthWire(t, keys)
-	url := testnats.StartWithCallout(t, keys, wire.static)
-	wire.listen(t, url)
-	go func() { _, _ = nats.Connect(url, nats.NoReconnect()) }()
-	request := testwait.Until(t, "the hub's request for a client holding no credential", func() (wireRequest, bool) {
-		wire.mu.Lock()
-		defer wire.mu.Unlock()
-		if len(wire.requests) == 0 {
-			return wireRequest{}, false
+	service := startService(t, testnats.StartWithCallout(t, keys), keys, Deps{Clock: clocktest.New(time.Now())}, Decide)
+	released := make(chan struct{})
+	service.answer.xkey = heldKey{released: released}
+	for range cap(service.slots) {
+		service.slots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		close(released)
+		for range cap(service.slots) {
+			<-service.slots
 		}
-		return wire.requests[0], true
 	})
-
-	decisions, refusals := make(chan struct{}), make(chan struct{})
-	releaseRefusals := sync.OnceFunc(func() { close(refusals) })
-	service := startTuned(t, url, keys, Deps{Clock: clocktest.New(time.Now())}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		<-decisions
-		return Decide(ctx, deps, services, req)
-	}, replicaRefusalWork(func() { <-refusals }))
-	t.Cleanup(func() { close(decisions) })
-	t.Cleanup(releaseRefusals)
-	deliver := func(from, to int) {
-		for n := from; n < to; n++ {
-			service.deliver(&nats.Msg{
-				Sub: service.sub, Reply: fmt.Sprintf("$SYS._INBOX.%d", n),
-				Header: nats.Header{serverXKeyHeader: {request.serverXKey}}, Data: request.data,
-			})
+	deliver := func(requests int) {
+		for range requests {
+			service.deliver(&nats.Msg{Header: nats.Header{serverXKeyHeader: {"held"}}})
 		}
 	}
 
-	deliver(0, restart)
-	require.Zero(t, service.refusing.Load(), "the replica refused connections of a hub restart that brings %d back at once", restart)
+	deliver(restart)
+	require.EqualValues(t, restart, service.waiting.Load(), "with every decision slot taken, the replica queued only some of the %d connections a hub restart brings back at once", restart)
 
-	deliver(restart, flood)
-	refusing := service.refusing.Load()
-	require.GreaterOrEqual(t, refusing, int64(restart), "past its queue the replica refuses too few at once to answer another restart's %d connections", restart)
-	require.Less(t, int64(len(service.slots))+service.waiting.Load()+refusing, int64(flood), "the replica holds every request of a flood of %d", flood)
-
-	releaseRefusals()
-	testwait.Until(t, "another restart's connections to hear their refusal while every decision is held", func() (int, bool) {
-		wire.mu.Lock()
-		defer wire.mu.Unlock()
-		return len(wire.answers), len(wire.answers) >= restart
-	})
+	deliver(flood - restart)
+	waiting, refusing := service.waiting.Load(), service.refusing.Load()
+	require.GreaterOrEqual(t, refusing, int64(restart), "with %d requests queued, the replica refuses too few at once to answer another restart's %d connections", waiting, restart)
+	require.Less(t, waiting+refusing, int64(flood), "the replica holds every request of a flood of %d", flood)
 }
 
 func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
