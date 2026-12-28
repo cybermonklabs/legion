@@ -328,6 +328,20 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 
 const connectTimeout = 5 * time.Second
 
+func withHandshakeDeadline(dial func(ctx context.Context, network, address string) (net.Conn, error), timeout time.Duration) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+}
+
 const (
 	connectTries     = 10
 	connectRetryWait = time.Second
@@ -356,24 +370,15 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return nil, err
 			}
 		}
-		attemptDialer := dialer
-		if deadline, ok := ctx.Deadline(); ok {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				return nil, context.DeadlineExceeded
-			}
-			if remaining < next.Timeout {
-				next.Timeout = remaining
-			}
-			if dialer != nil {
-				attemptDialer = dialer.bounded(remaining)
-			}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 0 {
+			return nil, context.DeadlineExceeded
 		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
-		if attemptDialer != nil {
-			dial = attemptDialer.DialContext
+		if dialer != nil {
+			dial = dialer.DialContext
 		}
-		next.CustomDialer = newSeverableDialer(dial)
+		attempt := newSeverableDialer(withHandshakeDeadline(dial, next.Timeout))
+		next.CustomDialer = attempt
 		next.SkipHostLookup = true
 		type connectionResult struct {
 			conn *nats.Conn
@@ -391,6 +396,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}
 			lastErr = connected.err
 		case <-ctx.Done():
+			attempt.sever()
 			go func() {
 				connected := <-result
 				if connected.conn != nil {
