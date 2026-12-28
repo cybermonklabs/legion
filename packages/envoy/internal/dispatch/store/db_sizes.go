@@ -190,6 +190,9 @@ func (s *DBSizes) read(ctx context.Context) (bool, error) {
 	var names []*dbSizeName
 	byName := map[[2]string]*dbSizeName{}
 	for _, r := range relations {
+		if r.kind == "table" && r.name == "issues" {
+			continue
+		}
 		n := byName[[2]string{r.kind, r.name}]
 		if n == nil {
 			n = &dbSizeName{kind: r.kind, name: r.name}

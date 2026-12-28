@@ -516,7 +516,6 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	r.forgetGivenUp(r.clock())
 	pending := r.waitingHeads(r.clock(), c.marks)
 	c.held = len(pending.waitRepos)
-	r.readOwed(ctx, UnreadGrace, pending, c)
 	heads, err := r.unreadHeads(ctx, UnreadGrace, r.perPass(), pending, stamped)
 	if err != nil {
 		if !r.cutShort(ctx, c) {
