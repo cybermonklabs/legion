@@ -305,7 +305,11 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	}
 	var unlisted []openRecord
 	if run.continuous {
-		unlisted, run.report.IndexEntries, err = s.openDue(floor, now, opts.DryRun)
+		var whole bool
+		unlisted, run.report.IndexEntries, whole, err = s.openDue(floor, now, opts.DryRun)
+		if !whole {
+			run.report.Complete = false
+		}
 	} else {
 		unlisted, err = s.scanOpenRecords()
 	}

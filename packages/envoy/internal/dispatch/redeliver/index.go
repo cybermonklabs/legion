@@ -90,7 +90,7 @@ func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
 
 const strayMargin = cursorOverlap + time.Minute
 
-func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
+func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) (open []openRecord, entries int, whole bool, err error) {
 	var keys []string
 	prefix := s.pendingPrefix()
 	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(prefix, floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
@@ -98,9 +98,9 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		return nil
 	}, kvwatch.ScanMetaOnly())
 	if err != nil {
-		return nil, 0, fmt.Errorf("list the due redelivery index entries: %w", err)
+		return nil, 0, false, fmt.Errorf("list the due redelivery index entries: %w", err)
 	}
-	var open []openRecord
+	whole = true
 	seen := map[string]bool{}
 	repairable := now.Add(-strayMargin)
 	for _, key := range keys {
@@ -109,8 +109,12 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 			continue
 		}
 		current, revision, err := s.readRecord(guid)
+		if recordUnread(err) {
+			whole = false
+			continue
+		}
 		if err != nil {
-			return nil, scan.Puts, err
+			return nil, scan.Puts, false, err
 		}
 		if revision == 0 || !current.open() || (current.Pending != "" && current.Pending != key) {
 			if !dryRun && at.Before(repairable) {
@@ -124,7 +128,7 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		seen[guid] = true
 		open = append(open, openRecord{guid: guid, record: current, revision: revision})
 	}
-	return open, scan.Puts, nil
+	return open, scan.Puts, whole, nil
 }
 
 const indexKey = "index"

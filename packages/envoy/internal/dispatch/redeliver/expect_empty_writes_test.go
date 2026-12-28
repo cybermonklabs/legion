@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,7 +139,7 @@ func guardedSweeper(t *testing.T, fixture *guardFixture) (*Sweeper, *metrics.Reg
 		t.Fatal(err)
 	}
 	registry := metrics.New()
-	s := &Sweeper{Unreadable: bus.RegisterUnreadableSubjects(registry), guardRequests: fixture, Open: func(ctx context.Context) (bus.KeyValue, error) {
+	s := &Sweeper{Logger: slog.New(slog.DiscardHandler), Unreadable: bus.RegisterUnreadableSubjects(registry), guardRequests: fixture, Open: func(ctx context.Context) (bus.KeyValue, error) {
 		return OpenState(ctx, conn, js, 1)
 	}}
 	if err := s.openState(testwait.Context(t)); err != nil {

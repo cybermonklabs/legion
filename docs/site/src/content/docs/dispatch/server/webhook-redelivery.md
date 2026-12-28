@@ -66,6 +66,11 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   No sweep could read or write such a delivery's record or index entry, so it would otherwise fail every sweep, or leave every sweep incomplete with its cursor held, for as long as GitHub lists it.
   Each sweep that lists it logs `level=WARN msg="webhook redelivery left out a delivery whose GUID the bucket cannot key"` with `guid` and `error` (the bucket's refusal), decides the rest, and stays complete.
 
+- A delivery record that the bucket's leader lists and cannot read is left to a later sweep, with its index entry.
+  The leader cannot read a record when it cannot open the storage block that holds it.
+  The sweep logs `level=WARN msg="webhook redelivery record not read; the delivery is decided again by a later sweep"` with `guid` and `error`, and decides the other deliveries.
+  That sweep stays incomplete and its cursor is held, so a later sweep reads the index entry again.
+
 - A delivery's GUID, event and action are GitHub's text, so every line and error of the sweep shows them, and an index entry's `key`, to a bound (`githubapp.ShownBody`):
   whole up to 512 characters, and past that the first 512 and `… (<n> bytes)`, where `<n>` is the size of the text.
   The GitHub App client (`githubapp`) shows a refusal's body in its errors as `githubapp.ShownBody` shows it, and `<n>` is the size of the body.

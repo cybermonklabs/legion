@@ -203,8 +203,15 @@ func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
 	}
 }
 
+func recordUnread(err error) bool { return errors.Is(err, bus.ErrUnreadableSubject) }
+
 func (s *Sweeper) readRecord(guid string) (record, uint64, error) {
-	return readConfirmed[record](s, s.recordKey(guid), "record of "+githubapp.ShownBody(guid))
+	current, revision, err := readConfirmed[record](s, s.recordKey(guid), "record of "+githubapp.ShownBody(guid))
+	if recordUnread(err) {
+		s.Logger.Warn("webhook redelivery record not read; the delivery is decided again by a later sweep",
+			"guid", githubapp.ShownBody(guid), "error", err)
+	}
+	return current, revision, err
 }
 
 func (s *Sweeper) recordKey(guid string) string { return s.key(recordPrefix + guid) }
