@@ -1,8 +1,10 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -399,6 +401,45 @@ func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 				t.Errorf("after the repeats the post's answers, its takes and their events count %s, want %s", now, held)
 			}
 		})
+	}
+}
+
+// TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone: the comment and the message reply
+// routes keep an answer under the key of the session's person, so another session of that person
+// that sends the same request finds it. S gets its own answer again; T gets 403 REPLY_FORBIDDEN
+// with neither text, for a stored reply and for a stored error report, whether the body names S or
+// no one. Without the check of the stored answer, T is answered S's.
+func TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	for _, route := range []string{"/api/v1/comments/%s/reply", "/api/v2/comments/%s/replies", "/api/v1/messages/%s/reply"} {
+		for _, kind := range []string{"body", "error"} {
+			for _, named := range []string{directSession, ""} {
+				t.Run(strings.Trim(strings.ReplaceAll(route, "/", "."), ".")+" "+kind+" naming "+cmp.Or(named, "no one"), func(t *testing.T) {
+					text, answer, key := directText("A direct post to S"), directText("S's answer"), uuid.NewString()
+					path := fmt.Sprintf(route, rig.post(t, "v1", directSession, text))
+					send := func(session string) *httptest.ResponseRecorder {
+						body := map[string]any{"attempt": 1, kind: answer}
+						if named != "" {
+							body["actor"] = sessionActorOf(named)
+						}
+						return rig.sendUnderKey(t, rig.sessionToken(session, false), http.MethodPost, path, key, body)
+					}
+					first := send(directSession)
+					if first.Code < 200 || first.Code > 299 {
+						t.Fatalf("S's answer: status=%d body=%s, want it stored", first.Code, first.Body.String())
+					}
+					if again := send(directSession); again.Code != first.Code || !replayed(again) {
+						t.Errorf("S's repeat: status=%d replayed=%t body=%s, want its %d again", again.Code, replayed(again), again.Body.String(), first.Code)
+					}
+					other := send(outsideSession)
+					requireDirectRefusal(t, "T's same request", other, http.StatusForbidden, "REPLY_FORBIDDEN", answer)
+					if strings.Contains(other.Body.String(), text) {
+						t.Errorf("T's refusal holds the post's text: %s", other.Body.String())
+					}
+				})
+			}
+		}
 	}
 }
 

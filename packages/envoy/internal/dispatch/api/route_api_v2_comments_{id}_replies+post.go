@@ -41,7 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadCommentReply,
+		Reread: (*server).rereadCommentReply, AuthorizeStoredSuccess: s.admitsStoredDirectAnswer,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,

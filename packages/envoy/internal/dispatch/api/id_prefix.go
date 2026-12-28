@@ -88,9 +88,9 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		who := actor.Recorded()
-		session := requestSession(r)
-		if session == "" && actor.Credential != nil {
-			session = actor.Credential.Session
+		session, ok := directReader(w, r, actor)
+		if !ok {
+			return
 		}
 		viewer := refs.Viewer{Human: human, Session: session, Origins: s.deps.Origins, Projects: seen, Documents: true}
 		if !resolved || access.SeesEveryRow(seen) {

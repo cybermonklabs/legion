@@ -330,7 +330,7 @@ func requireBaseShapedNode(t *testing.T, rig *directPostRig, post string) {
 // successor, and for neither T nor the shared agent token. Where a prefix S's post shares with
 // another post is ambiguous, the answer names the post's first line to S, W and the successor, and
 // not to T, nor to the successor while the listener cannot answer, whose 409 then lists the post
-// with its line left out.
+// with its line left out; T that names S in its session parameter is 403 ACTOR_SESSION_MISMATCH.
 //
 // (b) With a private project, in c-direct-post's fixture: the session pairs are filled, S is tied
 // to alice alone, S acted in the private project, which alice owns, and main's message rule admits
@@ -485,6 +485,10 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 				if !listed {
 					t.Errorf("GET %s as %s lists %+v, want the post %s among them", path, row.reader.name, answer.Candidates, post)
 				}
+			}
+			for _, version := range []string{"v1", "v2"} {
+				path := "/api/" + version + "/comments/" + post[:8] + "?session=" + directSession
+				requireDirectRefusal(t, "GET "+path+" by T's own token", outside.read(t, path), http.StatusForbidden, "ACTOR_SESSION_MISMATCH", text)
 			}
 		})
 		for _, reader := range referenceReaders {

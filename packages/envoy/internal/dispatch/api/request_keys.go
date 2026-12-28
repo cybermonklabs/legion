@@ -109,6 +109,12 @@ var keyedRereads = map[string]keyedReread{
 	http.MethodPost + " /api/v1/messages/{id}/reply":   (*server).rereadMessageReply,
 }
 
+// storedDirectAnswers are the v1 routes that answer a direct post under a key its person owns.
+var storedDirectAnswers = map[string]bool{
+	http.MethodPost + " /api/v1/comments/{id}/reply": true,
+	http.MethodPost + " /api/v1/messages/{id}/reply": true,
+}
+
 func keyedAnswerPost(stored []byte) string {
 	var post struct {
 		ID   string          `json:"id"`
@@ -1185,6 +1191,9 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
 	if route.reread != nil {
 		if id := keyedAnswerPost(held.storedSuccess()); id != "" {
+			if route.authorizeStoredSuccess != nil && !route.authorizeStoredSuccess(w, r, held.response) {
+				return
+			}
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 			recordStoredSuccessorValues(r, held.linkValues)
 			maps.Copy(w.Header(), held.headers)

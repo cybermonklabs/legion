@@ -318,6 +318,9 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	keyed := replays[name]
 	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
 	row.Reread = keyedRereads[name]
+	if storedDirectAnswers[name] {
+		row.AuthorizeStoredSuccess = s.admitsStoredDirectAnswer
+	}
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	if declaration.ResolvesQueryIDPrefix {

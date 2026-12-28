@@ -7,9 +7,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -44,7 +47,8 @@ func newDirectPostRig(t *testing.T) *directPostRig {
 }
 
 // newDirectPostRigOn is newDirectPostRig on a server built with options' other settings: the
-// agent stream a Stop reaches, an agent publisher.
+// agent stream a Stop reaches, an agent publisher. The clock of the broker's answers stands: an
+// answer holds for eight seconds at most, less than a search waits behind others on a busy machine.
 func newDirectPostRigOn(t *testing.T, options testServerOptions) *directPostRig {
 	t.Helper()
 	modes := []string{"btw", "aside", "steer"}
@@ -54,7 +58,8 @@ func newDirectPostRigOn(t *testing.T, options testServerOptions) *directPostRig 
 		successorSession: {title: "gamma", capabilities: modes},
 	}, map[string]string{directRole: directSession})
 	broker := ciphertokentest.NewStubBroker(t)
-	options.brokerTokens = stubBrokerTokens(t, broker)
+	standing := clocktest.New(time.Now())
+	options.brokerTokens = stubBrokerTokens(t, broker, func(verifier *ciphertoken.Options) { verifier.Now = standing.Now })
 	rig := &directPostRig{
 		intentRig: newIntentRig(t, "REL", listener, nil, options),
 		broker:    broker, caller: newBrokerCaller(t), published: &recordingOutboxPublisher{}, tokens: map[string]bool{},
