@@ -34,12 +34,13 @@ func AskFollowers(ctx context.Context) string {
 // AskReaches reads, for each of the asks $1 names, the actor holding the claim on its issue,
 // only while a session holds it (the outbox's claimant route), and its issue's route; a project
 // document's ask joins no issue, so both are null. It reads the whole actor, because an id alone does
-// not tell who may see the session.
+// not tell who may see the session. A caller names asks that it has read, and an ask keeps its issue, so
+// the asks come from their own table at a cut too: their shadow would work out the past of each.
 const AskReaches = `
 		select a.id::text,
 			case when i.claimed_by->>'kind' = 'session' then i.claimed_by end,
 			nullif(i.route, '')
-		from asks a
+		from public.asks a
 		left join issues i on i.key = a.issue_key
 		where a.id = any($1::uuid[])`
 

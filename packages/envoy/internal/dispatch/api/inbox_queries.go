@@ -194,13 +194,11 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 	}
 }
 
-var askReachesQuery = inboxsql.AskReaches + asof.ListAsks(`$1::uuid[]::text[]`)
-
 func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
 	reaches := make(map[string]askReach, len(askIDs))
 	var ids []string
 	var read []*askReach
-	rows, err := q.Query(ctx, askReachesQuery, askIDs)
+	rows, err := q.Query(ctx, inboxsql.AskReaches, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask reach: %w", err)
 	}

@@ -163,10 +163,11 @@ func TestAPastReadCallsTheEventFunctionsAsOftenForManyItemsAsForFew(t *testing.T
 		}
 	}
 	const cut = "as_of=2026-12-20T00:00:00Z"
+	const inbox = "/api/v1/inbox?" + cut
 	const issuesList = "/api/v1/issues?" + cut
 	const beforeTheReplies = "as_of=2026-11-18T00:00:00Z"
 	reads := []struct{ target, item string }{
-		{"/api/v1/inbox?" + cut, "Question %d of own"},
+		{inbox, "Question %d of own"},
 		{"/api/v2/me/inbox?" + cut, "Question %d of own"},
 		{"/api/v1/inbox?" + beforeTheReplies, "Question %d of own"},
 		{"/api/v2/me/inbox?" + beforeTheReplies, "Question %d of own"},
@@ -212,6 +213,9 @@ func TestAPastReadCallsTheEventFunctionsAsOftenForManyItemsAsForFew(t *testing.T
 		calls, listRows, eventsByID := work(read.target, fmt.Sprintf(read.item, many))
 		if asks := 2 * many; read.target == issuesList && eventsByID != asks {
 			t.Errorf("GET %s reads %d events by their id for %d asks of one event each, want each event once", read.target, eventsByID, asks)
+		}
+		if lists := calls["dispatch_ask_state_event_keys"]; read.target == inbox && lists > 6 {
+			t.Errorf("GET %s lists the events of its asks %d times, want at most 6", read.target, lists)
 		}
 		if len(calls) == 0 || !maps.Equal(calls, callsForFew[read.target]) {
 			t.Errorf("GET %s calls the event functions %v times for %d issues with two asks each and %v times for %d, want the same calls",
