@@ -460,10 +460,11 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 		testwait.Eventually(t, "the agent whose mark nobody can read is started", func() bool { return first.begun() == 1 })
 	}
 	require.Equal(t, before, c.found(good, at, true), "nothing is written over the value")
-	require.Zero(t, second.begun(), "no other agent is started")
+	started := second.begun()
 	if !isMark {
-		require.Zero(t, first.begun(), "no agent is started but by its message")
+		started += first.begun()
 	}
+	require.Zero(t, started, "no agent is started but by its message")
 	ends()
 	c.publishes(directPrefix+"a1", "now")
 	c.publishes(directPrefix+"a2", "now")

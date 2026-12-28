@@ -4,7 +4,7 @@
  		return marks.Unknown, err
  	}
  	standing, mark := reading.Judge(bothOwners)
-+	if answer, err := bus.LastValue(ctx, r.api, fanoutStore, mailKey(owner, session).subject(), r.name); err != nil || standing == marks.Ended && answer.Data != nil {
++	if answer, err := bus.LastValue(ctx, r.api, fanoutStore, key{fanoutStore, native.MarkKindMail + "." + owner + "." + session}.subject(), r.name); err != nil || standing == marks.Ended && answer.Data != nil {
 +		standing = marks.Unknown
 +	}
  	r.mu.Lock()
