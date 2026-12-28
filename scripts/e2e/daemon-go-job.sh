@@ -665,7 +665,7 @@ if [ "$dry" = false ]; then
   source_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/legion.pack" --format='value(generation)')
   mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- ':(glob)**/go.work' ':(glob)**/go.work.sum' ':(glob)**/go.mod' ':(glob)**/go.sum')
   jq -r '.[] | if .script then "packages/envoy" else .dir end' <<<"$step_json" > "$work/module-step-dirs"
-  # Each Go step's module was checked above. A script step runs in a tree that holds none, too.
+  # Each Go step's module was checked above. A script step with no module keeps its directory in the cache key.
   while IFS= read -r dir; do
     daemon_go_module_dir "$dir" || printf '%s\n' "$dir"
   done < "$work/module-step-dirs" > "$work/module-owner-dirs"

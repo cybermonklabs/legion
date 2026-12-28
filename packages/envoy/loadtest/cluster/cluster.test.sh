@@ -1283,11 +1283,14 @@ case ${1:-} in
     shift
     [ "${1:-}" != --name-only ] || shift
     if [[ $1 == *:* ]]; then
-      dir=${1#*:}/
-      [ -f "$FAKE_DIR/git-trees/${1%%:*}" ] || exit 1
+      dir=${1#*:}/ found=''
       while IFS= read -r file; do
-        [[ $file != "$dir"* ]] || printf '%s\n' "${file##*/}"
-      done <"$FAKE_DIR/git-trees/${1%%:*}"
+        [[ $file != "$dir"* ]] || { printf '%s\n' "${file##*/}" && found=1; }
+      done < <(cat -- "$FAKE_DIR/git-trees/${1%%:*}" 2>/dev/null)
+      [ -n "$found" ] || {
+        echo "fatal: Not a valid object name $1" >&2
+        exit 128
+      }
       exit
     fi
     sha=$1
@@ -2408,7 +2411,7 @@ part_units() {
   existence_answers=('0|0')
   refuses 'a seed by a build whose migrations cannot be read' "$deployed" seed_run
   existence_answers=()
-  echo packages/envoy/go.mod >"$fake/git-trees/$deployed"
+  printf '%s\n' packages/envoy/go.mod packages/envoy/internal/dispatch/store/migrations/README.md >"$fake/git-trees/$deployed"
   refuses 'a replay-prepare for a build with no migrations' 'migration set' cached_prepare
   refuses 'a replay of a build with no migrations' 'migration set' replay_step no-migrations
   for name in old-unreadable unread no-migrations; do
