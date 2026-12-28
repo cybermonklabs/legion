@@ -7,11 +7,10 @@ body: |-
   no longer holds the role, the letter now names the session that held the role, or the replaced
   session, says that it may have received the message, and says to look there before sending it again.
   The letter keeps its key, so no sender gets a second one. The role lane's letter is unchanged.
-  The relay's INFO line `listener session relay copied a role message to the role's kept lane` now
-  comes where the relay's copy was stored, and where the relay had to send the copy a second time.
-  Where the stream already had a message under the copy's id at the first send, the line starts
-  `listener session relay stored no copy of a role message`. The relay's WARN for a role message that
-  it could not acknowledge says `copied: false` in that case. The dead letter of a kept role message
+  Where the stream answers that the relay's copy is a duplicate, the relay's INFO line now starts
+  `listener session relay stored no copy of a role message`, and its WARN for a role message that it
+  could not acknowledge says `copied: false`. Both still say that the message was copied where an
+  earlier send of the same delivery may have stored that copy. The dead letter of a kept role message
   that is too large says in its summary too that a holder may have an earlier forward.
   The help text of `envoy_origin_copies_too_large_total` says that one message can count more than once,
   at one listener too.
