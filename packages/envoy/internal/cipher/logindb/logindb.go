@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -32,18 +33,61 @@ func Migrations() store.MigrationSet {
 	return store.MigrationSet{Files: migrationFiles, Table: versionTable}
 }
 
-// Migrate makes the login's tables in st, and takes the ones that are there as they are.
-func Migrate(ctx context.Context, st *store.Store) error {
-	if err := st.MigrateSet(ctx, Migrations()); err != nil {
+// Database is the login's tables, which stand in Schema of the database behind Pool. Its methods know
+// the login's list of migrations alone, never the broker's.
+type Database struct {
+	Pool   *pgxpool.Pool
+	Schema string
+
+	store *store.Store
+}
+
+// In is the login's tables in schema of st, a database that is open already. Whoever opened st closes it.
+func In(st *store.Store, schema string) *Database {
+	return &Database{Pool: st.Pool, Schema: schema, store: st}
+}
+
+// MigrationDue says whether Migrate has something to do or to refuse. It waits for no lock of a broker
+// that is migrating.
+func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return false, fmt.Errorf("the migrations of the NATS login: %w", err)
+	}
+	recorded, err := pgmigrate.ReadRecorded(ctx, d.Pool, versionTable)
+	if err != nil {
+		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
+	}
+	check := pgmigrate.CheckRecorded(migrations, recorded)
+	return len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0, nil
+}
+
+// Migrate makes the login's tables, and takes the ones that are there as they are. A Migrate that ctx
+// ends leaves none of its changes, and the next one makes them all.
+func (d *Database) Migrate(ctx context.Context) error {
+	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
 		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
 	}
 	return nil
 }
 
-// CheckVersions is store.Store.CheckVersions for the login's list.
-func CheckVersions(ctx context.Context, st *store.Store) (*pgmigrate.VersionCheck, error) {
-	return st.CheckSetVersions(ctx, Migrations())
+// CheckVersions reads what the login's database records against this release's list, and writes nothing.
+func (d *Database) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {
+	return d.store.CheckSetVersions(ctx, Migrations())
 }
+
+// LabelKey reads the key of the connections' labels. Its error wraps pgx.ErrNoRows where the key's row
+// is missing.
+func (d *Database) LabelKey(ctx context.Context) ([]byte, error) {
+	var key []byte
+	if err := d.Pool.QueryRow(ctx, `select key from `+pgx.Identifier{d.Schema, "connection_label_key"}.Sanitize()).Scan(&key); err != nil {
+		return nil, fmt.Errorf("read the key of the connections' labels: %w", err)
+	}
+	return key, nil
+}
+
+// Close closes the database that Open answered.
+func (d *Database) Close() { d.store.Close() }
 
 const defaultSchema = "public"
 
@@ -51,7 +95,7 @@ const defaultSchema = "public"
 // it is away, and names setting in each error. The schema of its tables is the one search_path of the
 // URL, or else public. No attempt to connect lasts longer than dial, unless the URL sets a
 // connect_timeout.
-func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, opts ...store.Option) (*store.Store, string, error) {
+func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, opts ...store.Option) (*Database, error) {
 	var schema string
 	var fault error
 	st, err := store.New(ctx, setting, databaseURL, append(opts, func(pool *pgxpool.Config) {
@@ -61,13 +105,13 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 		schema, fault = pinSchema(setting, pool.ConnConfig.RuntimeParams)
 	})...)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if fault != nil {
 		st.Close()
-		return nil, "", fault
+		return nil, fault
 	}
-	return st, schema, nil
+	return In(st, schema), nil
 }
 
 func pinSchema(setting string, params map[string]string) (string, error) {
