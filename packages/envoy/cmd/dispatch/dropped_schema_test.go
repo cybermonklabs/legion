@@ -592,7 +592,8 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	})
 	awaitReleaseOnePassRecorded(t, dropped.database, docs.BlockIndexLease, "the head's index tick on the dropped schema")
 	awaitReleaseOnePassRecorded(t, dropped.database, docs.MovedPostsLease, "the head's moved posts' tick on the dropped schema")
-	releaseOneAwaitPasses(t, dropped.database, releaseOneMaintenanceLease, 2, "the head's maintenance sweeps on the dropped schema")
+	releaseOneAwaitPasses(t, dropped.database, "suggestion-outcomes", 2, "the head's maintenance sweeps on the dropped schema")
+	releaseOneAwaitPasses(t, dropped.database, releaseOneDeliverySweepLease, 2, "the head's delivery sweeps on the dropped schema")
 	if lines := releaseOneErrorLines(dropped.process); len(lines) > 0 {
 		t.Errorf("the head on the dropped schema logged errors:\n%s", strings.Join(lines, "\n"))
 	}

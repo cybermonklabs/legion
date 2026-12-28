@@ -280,7 +280,7 @@ func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn(t *testing.T) {
 		for _, post := range []string{pair.deleted.id, pair.own.id} {
 			releaseOneEndBackOff(t, roll.database, post)
 		}
-		releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the deletes "+when)
+		releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the deletes "+when)
 		for _, post := range []string{pair.deleted.id, pair.own.id} {
 			if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
 				t.Errorf("%s: the attempt of the deleted message %s was sent: %+v", when, post, sends)
@@ -366,9 +366,9 @@ func requireReleaseOneLaterAttemptRefused(t *testing.T, roll *releaseOneRoll, wh
 // turn retries one message of the base, each in a mode not used yet; both sides hold the attempts 1,
 // 2 and 3, the base sends its own and leaves release 1's pending, though its claim has lapsed. The
 // one that the base's later attempt overtook can be settled unsent by then: the two builds share the
-// lease of the maintenance sweep, so a sweep of release 1 can come first. Where
-// one build opens an attempt while the other's of the same number is not committed yet, the later
-// caller gets an error and nothing of its attempt is stored, whichever build it is. Release 1, once
+// lease of the delivery sweep, so a sweep of release 1 can come first. Where one build opens an
+// attempt while the other's of the same number is not committed yet, the later caller gets an error
+// and nothing of its attempt is stored, whichever build it is. Release 1, once
 // it holds the publisher, sends its attempt that waited, and settles unsent the one that the base's
 // later, delivered attempt overtook. After a rollback the base's next attempt takes the next number.
 //
@@ -408,7 +408,7 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 	requireReleaseOneNumbers(t, roll.database, waiting, "after release 1's Retry", "1 steer", "2 aside")
 	roll.listener.awaitSends(t, overtaken, 2, releaseOneOnTime, "the base's own attempt 3")
 	ageReleaseOneAttempts(t, roll.database, overtaken, waiting)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over release 1's attempts")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base's sweeps over release 1's attempts")
 	for _, post := range []string{overtaken, waiting} {
 		attempt := releaseOneAttemptOf(t, roll.database, post, target, 2)
 		settled := post == overtaken && attempt.State == model.DeliveryStateFailed
@@ -552,7 +552,7 @@ func testEachWayTheBaseOpensAnAttempt(t *testing.T, rollback bool) {
 	}
 	requireReleaseOneNumbers(t, roll.database, message, "after the base's Retry on its comment", "1 steer", "2 aside", "3 btw")
 	ageReleaseOneAttempts(t, roll.database, message)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over its Retry on the comment of its message")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base's sweeps over its Retry on the comment of its message")
 	if attempt := releaseOneAttemptOf(t, roll.database, message, target, 3); attempt.State != model.DeliveryStatePending {
 		t.Errorf("while the base held the publisher its attempt on the comment of its message became %+v, want it pending", attempt)
 	}
@@ -657,7 +657,7 @@ func TestARollbackSendsNoRetryOfReleaseOneAgain(t *testing.T) {
 	base := roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "the base after the rollback")
 	ageReleaseOneAttempts(t, roll.database, command, stopped, direct, old)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over release 1's attempts")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base's sweeps over release 1's attempts")
 	for _, post := range []string{command, stopped, direct, old} {
 		if sends := roll.listener.sendsOf(post, releaseOneBaseSender); len(sends) > 0 {
 			t.Errorf("the base sent release 1's attempt of %s: %+v", post, sends)
@@ -747,7 +747,7 @@ func TestABaseRetryTakesAWaitingRetryOfReleaseOneOver(t *testing.T) {
 	requireWaiting("after the base's Retry")
 	requireReleaseOneOtherModeGoesOut(t, roll, base, other, elsewhere, "of an attempt release 1 tried")
 	ageReleaseOneAttempts(t, roll.database, post)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over the attempt it took over")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base's sweeps over the attempt it took over")
 	requireWaiting("after the base's sweeps")
 	stop(t, base)
 	roll.markPhase(t, "the base's Retry")
@@ -849,7 +849,7 @@ func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {
 		}
 	}
 	ageReleaseOneAttempts(t, roll.database, waiting...)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over the attempts that wait")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base's sweeps over the attempts that wait")
 	for _, post := range waiting {
 		requireReleaseOneNumbers(t, roll.database, post, "after the base's Retry in the same mode", "1 steer", "2 aside")
 		if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {

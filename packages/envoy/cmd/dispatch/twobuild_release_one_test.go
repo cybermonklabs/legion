@@ -77,7 +77,7 @@ func TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterAR
 	awaitReleaseOnePublisher(t, rolledBack, "the base after the rollback")
 	again := releaseOneDirectMessage(t, rolledBack, s, "The base's direct message after the rollback.", "steer", nil)
 	requireReleaseOneDeliveredOnce(t, roll, again, s, releaseOneOnTime, "the base's direct message after the rollback")
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps after the rollback")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base's sweeps after the rollback")
 	for _, send := range roll.listener.sends()[sentBefore:] {
 		if slices.Contains(posts, send.post()) {
 			t.Errorf("after the rollback the base sent release-1 post %s again: %+v", send.post(), send)
@@ -194,7 +194,7 @@ func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
 		t.Errorf("release 1 reads the message the base edited between the triggers and the copy as %q", body)
 	}
 	delivered := releaseOneBaseWrites(t, roll, base, issue, early, read)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the base's writes")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the base's writes")
 	for _, post := range delivered {
 		requireReleaseOneKeysOnce(t, roll, post, "a base write after the migrations")
 	}
@@ -268,7 +268,7 @@ func TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff(t *testing.T) {
 	awaitReleaseOnePublisher(t, base, "the base")
 	sent := releaseOneDirectMessage(t, base, s, "The base's post behind the release-1 intent.", "steer", nil)
 	requireReleaseOneDeliveredOnce(t, roll, sent, s, releaseOneOnTime, "the base's post behind the release-1 intent")
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps behind the release-1 intent")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base's sweeps behind the release-1 intent")
 	if sends := roll.listener.sendsOf(post, releaseOneBaseSender); len(sends) > 0 {
 		t.Errorf("the base sent release 1's post: %+v", sends)
 	}
@@ -302,7 +302,7 @@ func TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce(t *testing.T) {
 	requireReleaseOneDeliveredOnce(t, roll, reply, claimant, releaseOneRelayWait, "release 1's reply, the base holding the publisher")
 	later := releaseOneMention(t, base, issue, "A later base event for the claimant.", "session:"+claimant)
 	requireReleaseOneDeliveredOnce(t, roll, later, claimant, releaseOneOnTime, "the later base event")
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the moved thread's sends")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the moved thread's sends")
 	requireReleaseOneKeysOnce(t, roll, reply, "release 1's reply in the moved thread")
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
@@ -418,7 +418,7 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 		return state, state == "failed"
 	})
 	t.Logf("the base's intent past its bound settled %s", failed)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the base failed its intent past the bound")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the base failed its intent past the bound")
 	if sends := roll.listener.sendsOf(message, ""); len(sends) > 0 {
 		t.Errorf("the base published its intent past the bound: %+v", sends)
 	}
@@ -1767,7 +1767,7 @@ func TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent(t *testi
 		}
 	}
 	requireReleaseOneDeliveredOnce(t, roll, direct, s, releaseOneRelayWait, "release 1's direct post, whose delete the base refused")
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after release 1 settled the deleted posts' attempts")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after release 1 settled the deleted posts' attempts")
 	for post, count := range sent {
 		if sends := releaseOneSendsSince(roll, post, count); len(sends) > 0 {
 			t.Errorf("S received %d frames of %s after the base deleted it: %+v", len(sends), post, sends)

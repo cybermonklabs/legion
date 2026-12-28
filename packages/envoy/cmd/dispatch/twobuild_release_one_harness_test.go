@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,9 +53,9 @@ func releaseOneBrokerEnv(t *testing.T, broker *ciphertokentest.StubBroker) map[s
 	}
 }
 
-// releaseOneMaintenanceLease is the lease each pass of a process's maintenance sweep runs under
-// (internal/dispatch/api's maintenanceLease), the pass that settles owed deliveries, in both builds.
-const releaseOneMaintenanceLease = "suggestion-outcomes"
+// releaseOneDeliverySweepLease is the lease that each sweep of the owed deliveries runs under, in
+// both builds. A row that waits for its passes fails where no process runs that sweep.
+const releaseOneDeliverySweepLease = api.DeliveryResumeLease
 
 // releaseOneAwaitPasses waits until lease's leased duty, on whichever process serving database ran
 // it, has served a period that began passes-1 of its periods after the call, as duty_passes records
