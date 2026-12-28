@@ -16,8 +16,8 @@ go_test(
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
+        "bus_orbit_imports_test.go",
         "environment_reads_test.go",
-        "orbit_imports_test.go",
     ],
     args = [
         "-test.skip",
