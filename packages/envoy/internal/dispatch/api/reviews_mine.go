@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -49,27 +48,20 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-var myReviewsVisible = access.DocumentClause("ar", inboxViewer)
-
 func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
 	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
 		return response, err
 	}
-	credential, err := s.requestCredentialArgument(r)
-	if err != nil {
-		return response, err
-	}
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset, credential}
-	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)", inboxViewer)
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
+	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
- with `+historyViewer("$4")+`
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
-        review.content_sha256, review.content_sha256_source, `+visibleIssueKeyColumn("review.parent_issue_key", inboxViewer)+`,
+        review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+historyRoot("ar.issue_key", inboxViewer)+`, count(*) over ()
+        `+historyRoot("ar.issue_key")+`, count(*) over ()
  from artifact_reviews review
  join artifacts ar on ar.id = review.artifact_id
  left join issues child on child.key = ar.issue_key
@@ -84,7 +76,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
    (review.ask_id is null and review.kind = 'person'
      and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1)
    or (review.kind = 'parent_owner' and user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1)
- ) and `+myReviewsVisible+` `+where+`
+ ) `+where+`
  order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc
  limit $2 offset $3`, args...)
 	if err != nil {
@@ -116,15 +108,5 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		row.Ref += "@v" + strconv.Itoa(row.Version)
 		response.Rows = append(response.Rows, row)
 	}
-	if err := rows.Err(); err != nil {
-		return response, err
-	}
-	if len(response.Rows) == 0 && offset > 0 {
-		first, err := s.readMyReviews(r, caller, 1, 0)
-		if err != nil {
-			return response, err
-		}
-		response.Total = first.Total
-	}
-	return response, nil
+	return response, rows.Err()
 }

@@ -275,7 +275,7 @@ func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query page
 	}
 	defer tx.Rollback(ctx)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	answers, err := readMyAnswers(ctx, tx, caller, credential, query.Limit, query.Offset, historyFilters{}, reader)
+	answers, err := readMyAnswers(ctx, tx, caller, query.Limit, query.Offset, historyFilters{}, reader, &myAnswersReadAccess{credential: credential})
 	if err != nil {
 		return nil, 0, err
 	}

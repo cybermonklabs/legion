@@ -735,16 +735,17 @@ func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 	return append(normalized, encoded[last:]...)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
-	t.Parallel()
+func recordDoneAnswers(t *testing.T, replace bool) (http.Handler, string, string, string) {
+	t.Helper()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "DONE", "The rows the Done view draws", "A spec")
 	proxy := mintPersonalToken(t, handler, "alice", "owner-proxy", []string{model.ScopePerson, model.ScopeApprove})
 	browserAsk := openAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
 	browserAnswer(t, handler, browserAsk, "alice", "Yes", nil)
-	tokenMarks(t, handler, proxy.Token, "session-owner-proxy", browserAsk, answerEventIDsOf(t, database, browserAsk)[0], true)
-	browserAnswer(t, handler, browserAsk, "alice", "No", &doneRowOf(t, doneAnswers(t, handler, "alice"), browserAsk, "answer").Answer.At)
+	if replace {
+		tokenMarks(t, handler, proxy.Token, "session-owner-proxy", browserAsk, answerEventIDsOf(t, database, browserAsk)[0], true)
+		browserAnswer(t, handler, browserAsk, "alice", "No", &doneRowOf(t, doneAnswers(t, handler, "alice"), browserAsk, "answer").Answer.At)
+	}
 	proxyAsk := openAskAs(t, handler, issue.Key, "session-asking", "Which region?")
 	handAskOn(t, handler, proxyAsk, "bob", "alice")
 	if answered := answerAsToken(t, handler, proxyAsk, proxy.Token, "session-owner-proxy", map[string]any{
@@ -758,30 +759,53 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	}, "alice"); replied.Code != http.StatusCreated {
 		t.Fatalf("alice replies: status=%d body=%s", replied.Code, replied.Body.String())
 	}
+	return handler, browserAsk, proxyAsk, replyAsk
+}
 
+func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
+	t.Parallel()
+	t.Run("v1", func(t *testing.T) {
+		readDoneAnswersFixture(t, false)
+	})
+	t.Run("v2", func(t *testing.T) {
+		readDoneAnswersFixture(t, true)
+	})
+}
+
+func readDoneAnswersFixture(t *testing.T, v2Fixture bool) {
+	t.Helper()
+	handler, browserAsk, proxyAsk, replyAsk := recordDoneAnswers(t, v2Fixture)
+	browserAnswerCount := 1
+	if v2Fixture {
+		browserAnswerCount++
+	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read alice's answers: status=%d body=%s", response.Code, response.Body.String())
 	}
 	page := decodeBody[donePage](t, response)
-	if len(page.Rows) != 4 {
-		t.Fatalf("alice's answers = %+v, want the reply, the owner proxy's answer and her own two", page.Rows)
+	if want := browserAnswerCount + 2; len(page.Rows) != want {
+		t.Fatalf("alice's answers = %+v, want %d rows including her own %d answers", page.Rows, want, browserAnswerCount)
 	}
 	requireThroughToken(t, "the owner proxy's answer", doneRowOf(t, page, proxyAsk, "answer"), "session-owner-proxy", "owner-proxy",
 		[]string{model.ScopePerson, model.ScopeApprove})
 	if row := doneRowOf(t, page, proxyAsk, "answer"); row.EventID == nil || row.WaitingOnPerson == nil || *row.WaitingOnPerson != "bob" {
 		t.Fatalf("the owner proxy's answer = %+v, want its event_id and bob as the person its ask waits on", row)
 	}
-	if rows := doneRowsOf(page, browserAsk, "answer"); len(rows) != 2 || slices.ContainsFunc(rows, func(row doneRow) bool {
+	if rows := doneRowsOf(page, browserAsk, "answer"); len(rows) != browserAnswerCount || slices.ContainsFunc(rows, func(row doneRow) bool {
 		return row.EventID == nil || row.ThroughToken != nil
 	}) {
-		t.Fatalf("alice's own answers = %+v, want her answer and its change, each with its event_id and no through_token", rows)
+		t.Fatalf("alice's own answers = %+v, want %d, each with its event_id and no through_token", rows, browserAnswerCount)
 	}
 	doneRowOf(t, page, replyAsk, "reply")
 	v1 := recordedAnswersRead(t, response)
 	if strings.Count(string(v1), `"through_token"`) != 1 {
 		t.Fatalf("the recorded answers read names through_token %d times, want once, on the owner proxy's answer:\n%s",
 			strings.Count(string(v1), `"through_token"`), v1)
+	}
+	if !v2Fixture {
+		requireRecordedAnswersRead(t, myAnswersHeadFixture, v1)
+		return
 	}
 
 	v2Response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
@@ -802,7 +826,6 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 			strings.Count(string(v2), `"agreement": {`), v2)
 	}
 
-	requireRecordedAnswersRead(t, myAnswersHeadFixture, v1)
 	requireRecordedAnswersRead(t, myAnswersHeadV2Fixture, v2)
 }
 

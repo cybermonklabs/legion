@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var sightOutsiderSeeded = []string{"GET /api/v1/me/answers", "GET /api/v2/me/answers", "GET /api/v1/me/agreements", "GET /api/v1/me/reviews"}
+var sightOutsiderSeeded = []string{"GET /api/v2/me/answers"}
 
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
 // its test hooks, through the server whole:

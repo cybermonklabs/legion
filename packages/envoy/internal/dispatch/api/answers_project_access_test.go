@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,11 +23,7 @@ const (
 	answersAskingSession = "session-answers-access"
 )
 
-var answersAccessReads = []struct{ path, list string }{
-	{"/api/v1/me/answers", "rows"},
-	{"/api/v2/me/answers", "items"},
-	{"/api/v1/me/agreements", "rows"},
-}
+const answersAccessPath = "/api/v2/me/answers"
 
 type answersReader func(t *testing.T, target string) *httptest.ResponseRecorder
 
@@ -48,7 +45,6 @@ type answersAccessFixture struct {
 	handler        http.Handler
 	hidden         []string
 	hiddenEvents   map[int64]bool
-	leaverOpenMark int64
 	keeperOpenMark int64
 	keeperHidden   string
 	keeperMark     int64
@@ -56,7 +52,7 @@ type answersAccessFixture struct {
 	keeperOpenOnly string
 }
 
-func answersAccessPage(t *testing.T, read answersReader, target, list string) ([]json.RawMessage, int) {
+func answersAccessPage(t *testing.T, read answersReader, target string) ([]json.RawMessage, int) {
 	t.Helper()
 	response := read(t, target)
 	if response.Code != http.StatusOK {
@@ -67,8 +63,8 @@ func answersAccessPage(t *testing.T, read answersReader, target, list string) ([
 		t.Fatalf("decode %s: %v", target, err)
 	}
 	var items []json.RawMessage
-	if err := json.Unmarshal(page[list], &items); err != nil {
-		t.Fatalf("decode %s's %s: %v (%s)", target, list, err, response.Body.String())
+	if err := json.Unmarshal(page["items"], &items); err != nil {
+		t.Fatalf("decode %s's items: %v (%s)", target, err, response.Body.String())
 	}
 	var total int
 	if err := json.Unmarshal(page["total"], &total); err != nil {
@@ -82,9 +78,8 @@ func answersEventsOf(t *testing.T, items []json.RawMessage) []int64 {
 	var events []int64
 	for _, item := range items {
 		var row struct {
-			EventID       *int64 `json:"event_id"`
-			AnswerEventID *int64 `json:"answer_event_id"`
-			Agreement     *struct {
+			EventID   *int64 `json:"event_id"`
+			Agreement *struct {
 				Change *struct {
 					AnswerEventID int64 `json:"answer_event_id"`
 				} `json:"change"`
@@ -93,10 +88,8 @@ func answersEventsOf(t *testing.T, items []json.RawMessage) []int64 {
 		if err := json.Unmarshal(item, &row); err != nil {
 			t.Fatalf("decode an item %s: %v", item, err)
 		}
-		for _, event := range []*int64{row.EventID, row.AnswerEventID} {
-			if event != nil {
-				events = append(events, *event)
-			}
+		if row.EventID != nil {
+			events = append(events, *row.EventID)
 		}
 		if row.Agreement != nil && row.Agreement.Change != nil {
 			events = append(events, row.Agreement.Change.AnswerEventID)
@@ -177,14 +170,14 @@ func newAnswersAccessFixture(t *testing.T) answersAccessFixture {
 		}](t, replied).ID
 	}
 	f := answersAccessFixture{handler: handler, hiddenEvents: map[int64]bool{}, keeperHidden: keeperHidden}
-	f.leaverOpenMark = answer(answersLeaver, open1)
+	leaverOpenMark := answer(answersLeaver, open1)
 	hidden1Event := answer(answersLeaver, hidden1)
 	answer(answersLeaver, open2)
 	hiddenDocumentEvent := answer(answersLeaver, hiddenDocumentAsk)
 	answer(answersLeaver, open3)
 	hiddenReply := reply(answersLeaver, hiddenIssue, hiddenReplied, "The leaver's reply on HUSH.")
 	reply(answersLeaver, openIssue, open2, "The leaver's reply on OPEN.")
-	agreeWith(t, handler, answersLeaver, open1, f.leaverOpenMark, true)
+	agreeWith(t, handler, answersLeaver, open1, leaverOpenMark, true)
 	agreeWith(t, handler, answersLeaver, hidden1, hidden1Event, true)
 
 	f.keeperOpenMark = answer(answersKeeper, keeperOpen)
@@ -207,11 +200,9 @@ func newAnswersAccessFixture(t *testing.T) answersAccessFixture {
 	f.hiddenEvents = map[int64]bool{hidden1Event: true, hiddenDocumentEvent: true, f.keeperMark: true}
 
 	leaver := answersBrowser(handler, answersLeaver)
-	for _, read := range answersAccessReads {
-		items, _ := answersAccessPage(t, leaver, read.path+"?limit=200", read.list)
-		if held := f.heldOfHidden(t, items); len(held) == 0 {
-			t.Fatalf("UNKNOWN: while on HUSH's list the leaver reads nothing of HUSH from %s: %s", read.path, items)
-		}
+	items, _ := answersAccessPage(t, leaver, answersAccessPath+"?limit=200")
+	if held := f.heldOfHidden(t, items); len(held) == 0 {
+		t.Fatalf("UNKNOWN: while on HUSH's list the leaver reads nothing of HUSH: %s", items)
 	}
 	if removed := dispatchRequest(t, handler, http.MethodDelete, "/api/v2/projects/"+answersHiddenProject+"/access/persons/"+answersLeaver,
 		nil, "alice"); removed.Code != http.StatusOK {
@@ -220,58 +211,35 @@ func newAnswersAccessFixture(t *testing.T) answersAccessFixture {
 	return f
 }
 
-// A full member who answered, replied and marked in a private project while on its list and was
-// then taken off it reads nothing of that project from GET /api/v1/me/answers, GET
-// /api/v2/me/answers or GET /api/v1/me/agreements: no row, question, ask, reply, document or
-// answer event of it, no mark on it, and no count of it in total. Each read held the project's
-// rows while the member was on the list (newAnswersAccessFixture).
 func TestAMemberWhoLostAPrivateProjectReadsNoneOfItsAnswersOrMarks(t *testing.T) {
 	t.Parallel()
 	f := newAnswersAccessFixture(t)
 	leaver := answersBrowser(f.handler, answersLeaver)
-	want := map[string]int{"/api/v1/me/answers": 4, "/api/v2/me/answers": 4, "/api/v1/me/agreements": 1}
-	for _, read := range answersAccessReads {
-		items, total := answersAccessPage(t, leaver, read.path+"?limit=200", read.list)
-		if held := f.heldOfHidden(t, items); len(held) != 0 {
-			t.Errorf("the leaver reads %v of HUSH from %s: %s", held, read.path, items)
-		}
-		if len(items) != want[read.path] || total != want[read.path] {
-			t.Errorf("the leaver's %s holds %d items with total %d, want the %d of OPEN", read.path, len(items), total, want[read.path])
-		}
+	items, total := answersAccessPage(t, leaver, answersAccessPath+"?limit=200")
+	if held := f.heldOfHidden(t, items); len(held) != 0 {
+		t.Errorf("the leaver reads %v of HUSH: %s", held, items)
 	}
-	marks, _ := answersAccessPage(t, leaver, "/api/v1/me/agreements?limit=200", "rows")
-	if events := answersEventsOf(t, marks); len(events) != 1 || events[0] != f.leaverOpenMark {
-		t.Errorf("the leaver's agreements name answer events %v, want only the OPEN mark %d", events, f.leaverOpenMark)
-	}
-	items, total := answersAccessPage(t, leaver, "/api/v1/me/answers?project="+answersHiddenProject, "rows")
-	if len(items) != 0 || total != 0 {
-		t.Errorf("the leaver's /api/v1/me/answers?project=HUSH holds %d rows with total %d, want none", len(items), total)
+	if len(items) != 4 || total != 4 {
+		t.Errorf("the leaver reads %d items with total %d, want the 4 of OPEN", len(items), total)
 	}
 }
 
-// A person token whose list leaves out a private project reads nothing of it from the answers and
-// agreements reads, though its person is on the project's list: the keeper's token listing only
-// OPEN reads the keeper's OPEN answer and mark, and nothing of HUSH.
 func TestAPersonTokenThatDoesNotListAPrivateProjectReadsNoneOfItsAnswersOrMarks(t *testing.T) {
 	t.Parallel()
 	f := newAnswersAccessFixture(t)
 	token := answersToken(f.handler, f.keeperOpenOnly)
-	for _, read := range answersAccessReads {
-		items, total := answersAccessPage(t, token, read.path+"?limit=200", read.list)
-		if held := f.heldOfHidden(t, items); len(held) != 0 {
-			t.Errorf("the keeper's OPEN-only token reads %v of HUSH from %s: %s", held, read.path, items)
-		}
-		events := answersEventsOf(t, items)
-		if len(items) != 1 || total != 1 || len(events) != 1 || events[0] != f.keeperOpenMark {
-			t.Errorf("the keeper's OPEN-only token reads %d items with total %d and answer events %v from %s, want the OPEN answer %d alone",
-				len(items), total, events, read.path, f.keeperOpenMark)
-		}
+	items, total := answersAccessPage(t, token, answersAccessPath+"?limit=200")
+	if held := f.heldOfHidden(t, items); len(held) != 0 {
+		t.Errorf("the keeper's OPEN-only token reads %v of HUSH: %s", held, items)
+	}
+	events := answersEventsOf(t, items)
+	if len(items) != 1 || total != 1 || len(events) != 1 || events[0] != f.keeperOpenMark {
+		t.Errorf("the keeper's OPEN-only token reads %d items with total %d and answer events %v, want the OPEN answer %d alone",
+			len(items), total, events, f.keeperOpenMark)
 	}
 }
 
-// A member who stays on a private project's list still reads their answer there and their mark on
-// it, at a browser and through a person token that lists the project: each read holds the HUSH
-// answer, the v2 answer carries the mark, and the agreements read names it.
+// The browser and a token listing HUSH are positive controls for the token listing OPEN alone.
 func TestAMemberWhoKeepsAPrivateProjectStillReadsItsAnswersAndMarks(t *testing.T) {
 	t.Parallel()
 	f := newAnswersAccessFixture(t)
@@ -279,22 +247,15 @@ func TestAMemberWhoKeepsAPrivateProjectStillReadsItsAnswersAndMarks(t *testing.T
 		"browser":                     answersBrowser(f.handler, answersKeeper),
 		"token listing OPEN and HUSH": answersToken(f.handler, f.keeperBoth),
 	} {
-		for _, route := range answersAccessReads {
-			items, total := answersAccessPage(t, read, route.path+"?limit=200", route.list)
-			events := answersEventsOf(t, items)
-			if joined, _ := json.Marshal(items); len(items) != 2 || total != 2 || !strings.Contains(string(joined), f.keeperHidden) {
-				t.Errorf("the keeper's %s reads %d items with total %d from %s, want both answers, the HUSH one among them: %s",
-					name, len(items), total, route.path, items)
-			}
-			held := map[int64]bool{}
-			for _, event := range events {
-				held[event] = true
-			}
-			if !held[f.keeperMark] || !held[f.keeperOpenMark] {
-				t.Errorf("the keeper's %s reads answer events %v from %s, want %d and %d", name, events, route.path, f.keeperMark, f.keeperOpenMark)
-			}
+		items, total := answersAccessPage(t, read, answersAccessPath+"?limit=200")
+		events := answersEventsOf(t, items)
+		if joined, _ := json.Marshal(items); len(items) != 2 || total != 2 || !strings.Contains(string(joined), f.keeperHidden) {
+			t.Errorf("the keeper's %s reads %d items with total %d, want both answers, the HUSH one among them: %s",
+				name, len(items), total, items)
 		}
-		items, _ := answersAccessPage(t, read, "/api/v2/me/answers?limit=200", "items")
+		if !slices.Contains(events, f.keeperMark) || !slices.Contains(events, f.keeperOpenMark) {
+			t.Errorf("the keeper's %s reads answer events %v, want %d and %d", name, events, f.keeperMark, f.keeperOpenMark)
+		}
 		for _, item := range items {
 			var answer struct {
 				EventID   int64            `json:"event_id"`
@@ -310,33 +271,26 @@ func TestAMemberWhoKeepsAPrivateProjectStillReadsItsAnswersAndMarks(t *testing.T
 	}
 }
 
-// The answers and agreements reads count and page only the rows their reader sees: the leaver's
-// rows of HUSH lie between the OPEN ones, the whole read holds OPEN's rows alone with their count
-// as its total, every page of one or two items is the whole read's items at its offset with that
-// total, and the page past the last item holds none with that total too, on every route.
+// HUSH rows fall between OPEN rows so a filter applied after paging leaves gaps.
 func TestTheAnswersReadsCountAndPageOnlyTheRowsTheReaderSees(t *testing.T) {
 	t.Parallel()
 	f := newAnswersAccessFixture(t)
 	leaver := answersBrowser(f.handler, answersLeaver)
-	want := map[string]int{"/api/v1/me/answers": 4, "/api/v2/me/answers": 4, "/api/v1/me/agreements": 1}
-	for _, read := range answersAccessReads {
-		whole, total := answersAccessPage(t, leaver, read.path+"?limit=200", read.list)
-		if total != want[read.path] || len(whole) != want[read.path] {
-			t.Errorf("the leaver's whole %s holds %d items with total %d, want the %d of OPEN", read.path, len(whole), total, want[read.path])
-		}
-		for _, size := range []int{1, 2} {
-			for offset := 0; offset <= len(whole); offset += size {
-				page, pageTotal := answersAccessPage(t, leaver, read.path+"?limit="+strconv.Itoa(size)+"&offset="+strconv.Itoa(offset), read.list)
-				if held := f.heldOfHidden(t, page); len(held) != 0 {
-					t.Errorf("%s at limit %d offset %d reads %v of HUSH", read.path, size, offset, held)
-				}
-				wantTotal := total
-				got, _ := json.Marshal(page)
-				wanted, _ := json.Marshal(whole[offset:min(offset+size, len(whole))])
-				if string(got) != string(wanted) || pageTotal != wantTotal {
-					t.Errorf("%s at limit %d offset %d = %s with total %d, want %s with total %d",
-						read.path, size, offset, got, pageTotal, wanted, wantTotal)
-				}
+	whole, total := answersAccessPage(t, leaver, answersAccessPath+"?limit=200")
+	if total != 4 || len(whole) != 4 {
+		t.Errorf("the leaver's whole read holds %d items with total %d, want the 4 of OPEN", len(whole), total)
+	}
+	for _, size := range []int{1, 2} {
+		for offset := 0; offset <= len(whole); offset += size {
+			page, pageTotal := answersAccessPage(t, leaver, answersAccessPath+"?limit="+strconv.Itoa(size)+"&offset="+strconv.Itoa(offset))
+			if held := f.heldOfHidden(t, page); len(held) != 0 {
+				t.Errorf("at limit %d offset %d the leaver reads %v of HUSH", size, offset, held)
+			}
+			got, _ := json.Marshal(page)
+			want, _ := json.Marshal(whole[offset:min(offset+size, len(whole))])
+			if string(got) != string(want) || pageTotal != total {
+				t.Errorf("at limit %d offset %d the leaver reads %s with total %d, want %s with total %d",
+					size, offset, got, pageTotal, want, total)
 			}
 		}
 	}

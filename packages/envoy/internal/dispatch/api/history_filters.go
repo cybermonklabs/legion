@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -55,7 +54,7 @@ func parseHistoryFilters(r *http.Request) (historyFilters, error) {
 	return filters, nil
 }
 
-func (filters historyFilters) where(args *[]any, project, issue, act, at, viewer string) string {
+func (filters historyFilters) where(args *[]any, project, issue, act, at string) string {
 	var predicates []string
 	bind := func(value any) string { *args = append(*args, value); return fmt.Sprintf("$%d", len(*args)) }
 	if len(filters.projects) != 0 {
@@ -63,9 +62,8 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at, viewer
 	}
 	if filters.root != "" {
 		predicates = append(predicates, issue+` in (with recursive subtree as (
-   select seen_root.key from issues seen_root where seen_root.key = `+bind(filters.root)+` and `+access.ProjectClause("seen_root.project_key", viewer)+`
+   select key from issues where key = `+bind(filters.root)+`
    union select child.key from issues child join subtree parent on child.parent_key = parent.key
-    where `+access.ProjectClause("child.project_key", viewer)+`
   ) select key from subtree)`)
 	}
 	switch filters.token {
@@ -93,15 +91,9 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at, viewer
 	return " and " + strings.Join(predicates, " and ")
 }
 
-func historyViewer(parameter string) string {
-	return `ask_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg)`
-}
-
-func historyRoot(issue, viewer string) string {
+func historyRoot(issue string) string {
 	return `(with recursive ancestors as (
-  select seen_issue.key, seen_issue.parent_key from issues seen_issue
-   where seen_issue.key = ` + issue + ` and ` + access.ProjectClause("seen_issue.project_key", viewer) + `
+  select key, parent_key from issues where key = ` + issue + `
   union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
-   where ` + access.ProjectClause("parent.project_key", viewer) + `
- ) select key from ancestors where parent_key is null or parent_key not in (select key from ancestors))`
+ ) select key from ancestors where parent_key is null)`
 }

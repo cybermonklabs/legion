@@ -57,13 +57,8 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	credential, err := s.requestCredentialArgument(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	response, err := readMyAnswers(r.Context(), s.deps.Store.Pool, caller, credential, limit, offset, filters, reader)
+	response, err := readMyAnswers(r.Context(), s.deps.Store.Pool, caller, limit, offset, filters, reader, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -76,13 +71,34 @@ var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
 var (
-	myAnswersVisibility = historyViewer("$5")
+	myAnswersVisibility = `, ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$5") + ` as arg)`
 	myAnswersAskVisible = access.ItemOwnerClause("a.issue_key", "a.artifact_id", inboxViewer)
 )
 
-func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, credential []byte, limit, offset int, filters historyFilters, reader *displayTreeReader) (displaymodel.MyAnswersResponse, error) {
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller), credential}
-	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at", inboxViewer)
+type myAnswersReadAccess struct {
+	credential []byte
+}
+
+func visibleMyAnswerRoot(issue string) string {
+	return `(with recursive ancestors as (
+  select seen_issue.key, seen_issue.parent_key from issues seen_issue
+   where seen_issue.key = ` + issue + ` and ` + access.ProjectClause("seen_issue.project_key", inboxViewer) + `
+  union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
+   where ` + access.ProjectClause("parent.project_key", inboxViewer) + `
+ ) select key from ancestors where parent_key is null or parent_key not in (select key from ancestors))`
+}
+
+func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, offset int, filters historyFilters, reader *displayTreeReader, visibility *myAnswersReadAccess) (displaymodel.MyAnswersResponse, error) {
+	const issue = "coalesce(a.issue_key, ar.issue_key)"
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
+	visibilityCTE, visible := "", "true"
+	rootColumn := historyRoot(issue)
+	if visibility != nil {
+		args = append(args, visibility.credential)
+		visibilityCTE, visible = myAnswersVisibility, myAnswersAskVisible
+		rootColumn = visibleMyAnswerRoot(issue)
+	}
+	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", issue, "m.act", "m.at")
 	rows, err := q.Query(ctx, `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
@@ -96,16 +112,16 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, credentia
 			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by, c.author->'act'
 			from comments c
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
-		), `+myAnswersVisibility+`
+		)`+visibilityCTE+`
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
 		       `+inboxsql.AskItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
-		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)", inboxViewer)+`,
+		       count(*) over () as total, i.project_key, `+rootColumn+`,
 		       `+myAnswerScopeColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
-		where `+myAnswersAskVisible+` `+where+`
+		where `+visible+` `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
 	`, args...)
@@ -214,8 +230,8 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, credentia
 	if err := rows.Err(); err != nil {
 		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
-	if len(response.Rows) == 0 && offset > 0 {
-		first, err := readMyAnswers(ctx, q, caller, credential, 1, 0, filters, nil)
+	if visibility != nil && len(response.Rows) == 0 && offset > 0 {
+		first, err := readMyAnswers(ctx, q, caller, 1, 0, filters, nil, visibility)
 		if err != nil {
 			return displaymodel.MyAnswersResponse{}, err
 		}

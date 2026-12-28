@@ -108,9 +108,9 @@ func requirePageRefused(t *testing.T, contract *tourContract, route apiRoute, re
 // One page of /api/v2's answers holds both kinds of item and holds to the committed document,
 // which refuses that page with its marked answer's agreement taken off or with that agreement on
 // its reply. Each answer carries alice's own mark as her writes made it, member by member: the
-// time and the token her mark's PUT answered, which is the mark's and not the answer's (two
-// answers are marked another way than they were given), and the first answer the ask took after
-// it as the database records that answer (the changed ask takes two); /api/v1's agreements read
+// time and token her mark's PUT answered, and the answer's own token on the two answers marked
+// another way than they were given. Each mark carries the first answer the ask took after
+// it as the database records that answer (the changed ask takes two). /api/v1's agreements read
 // gives each mark alike. bob's mark on one of her answers is not hers. Every page of one item is
 // the item the whole read holds at its offset, and the page past the last item holds none; each
 // carries the whole read's total.
@@ -140,7 +140,7 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 			written[event] = agreeWith(t, handler, "alice", ask, event, true)
 		}
 	}
-	crossed := 0
+	crossedTokens := map[int64]*doneToken{}
 	for _, way := range []struct {
 		question                     string
 		answeredByToken, markByToken bool
@@ -153,12 +153,15 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 		ask, event := answered(way.question, way.answeredByToken)
 		markAnswer(ask, event, way.markByToken)
 		if way.answeredByToken != way.markByToken {
-			crossed++
+			var token *doneToken
+			if way.answeredByToken {
+				token = &doneToken{Session: "session-owner-proxy", TokenName: proxy.Name, Scopes: proxy.Scopes}
+			}
+			crossedTokens[event] = token
 		}
 	}
-	if crossed != 2 {
-		t.Fatalf("UNKNOWN: %d of alice's marks are made another way than their answer was given, want 2: "+
-			"without them a mark's token taken from its answer passes", crossed)
+	if len(crossedTokens) != 2 {
+		t.Fatalf("UNKNOWN: %d of alice's marks are made another way than their answer was given, want 2", len(crossedTokens))
 	}
 	bobMarked, bobEvent := answered("Marked by bob alone?", false)
 	agreeWith(t, handler, "bob", bobMarked, bobEvent, true)
@@ -203,6 +206,11 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 			continue
 		}
 		event := itemMember[int64](t, item, "event_id")
+		if want, crossed := crossedTokens[event]; crossed {
+			if got := itemMember[*doneToken](t, item, "through_token"); !sameDoneToken(got, want) {
+				t.Errorf("answer event %d carries through_token %+v, want the answer's own token %+v", event, got, want)
+			}
+		}
 		agreements[event] = itemMember[*v2Agreement](t, item, "agreement")
 		if agreements[event] != nil {
 			markedAt = index
