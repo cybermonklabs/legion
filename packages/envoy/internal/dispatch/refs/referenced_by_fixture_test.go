@@ -405,12 +405,6 @@ func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issu
 		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, refKey+"#"+blockID, issue, at)
 }
 
-func (s *referencedBySeed) moveDocument(document, issue string) string {
-	s.t.Helper()
-	return scanFixture(s.t, s.tx, "move "+document+" to "+issue, `
-		update artifacts set issue_key = $2 where id = $1::uuid returning ref_key`, document, issue)
-}
-
 func (s *referencedBySeed) mention(fromKind, fromID, issue string, at time.Time) {
 	s.t.Helper()
 	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID, `

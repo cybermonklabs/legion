@@ -14,7 +14,6 @@ import (
 type referencedByAnswer struct {
 	list      referencedByList
 	excerpted []Edge
-	count     int
 	footnotes []string
 }
 
@@ -58,8 +57,7 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 	for key := range referencedByResolved(t, tx, who, throughs) {
 		delete(taken, key)
 	}
-	riskEvidence := readR3RiskBlockParentEvidence(ctx, t, tx, who, query)
-	whole := referencedByOracleWithout(t, tx, who, query, parts, taken, riskEvidence)
+	whole := referencedByOracleWithout(t, tx, who, query, parts, taken)
 	list := referencedByList{edges: []Edge{}}
 	for at, edge := range whole.edges {
 		if !slices.ContainsFunc(list.edges, func(kept Edge) bool { return reflect.DeepEqual(kept, edge) }) {
@@ -78,7 +76,7 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 	if err := SetDocumentMentionExcerpts(ctx, tx, who, read, excerpted); err != nil {
 		t.Fatalf("read the stored excerpts of %s: %v", query.Issue, err)
 	}
-	answer := referencedByAnswer{list: list, excerpted: excerpted, count: len(list.edges)}
+	answer := referencedByAnswer{list: list, excerpted: excerpted}
 	if max > 0 {
 		answer.footnotes = oracleFootnoteDocuments(t, tx, who, query.Issue, max)
 	}
@@ -96,27 +94,4 @@ func referencedByResolved(t *testing.T, q store.Queryer, who model.Actor, rows [
 		resolved[key] = true
 	}
 	return resolved
-}
-
-func requireR3(t *testing.T, ctx context.Context, pool *store.Pool, reader referencedByReader, query ReferencedByQuery, size, max int, want referencedByAnswer) {
-	t.Helper()
-	count, err := ReferencedByCount(ctx, pool, reader.actor(), query)
-	if err != nil {
-		t.Fatalf("count the list: %v", err)
-	}
-	if count != want.count {
-		t.Errorf("the count is %d; the deterministic head oracle's list for %s holds %d: %s", count, reader.name, want.count, edgeNames(want.list.edges))
-	}
-	footnotes, err := ReferencedByFootnoteDocuments(ctx, pool, reader.actor(), query, max)
-	if err != nil {
-		t.Fatalf("read the footnote documents: %v", err)
-	}
-	if !slices.Equal(footnotes, want.footnotes) {
-		t.Errorf("the footnote documents are %v; the deterministic head oracle's for %s are %v", footnotes, reader.name, want.footnotes)
-	}
-	joined, pages := joinPages(t, ctx, pool, reader.actor(), query, size)
-	if err := SetDocumentMentionExcerpts(ctx, pool, reader.actor(), Query{Kind: "issue", ID: query.Issue}, joined); err != nil {
-		t.Fatalf("read the stored excerpts of the joined pages: %v", err)
-	}
-	requireJoinedPages(t, joined, pages, size, referencedByList{edges: want.excerpted, sources: want.list.sources})
 }

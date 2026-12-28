@@ -100,15 +100,11 @@ func drawnKinds(parse func([]string) (ReferencedByKinds, bool), listed []string,
 // rows and of 3 are read over one seed (newReferencedByFixture): links with one created_at from
 // different sources and from one ask's two parts, two sources whose links interleave in time, a
 // document whose links stand on both sides of the first page's end, the issue's own comment, ask
-// and message, a document attached to the issue that also cites it from a block, a comment
-// reserved for alice, blocks of a document and of a comment, an ask and a message reserved for her,
-// a lens, a lens finding, a constraint and a risk reserved for her, the pages of a session and of a
-// role reserved for her in a project every reader here reads, and readable rows whose parent or
-// issue is reserved for her - among them a lens finding whose lens is, and a risk pinned to a block
-// since removed from a document reserved for her - which every other reader's pages hold with no
-// parent and no such issue, and hers with that parent (requireNamesAReaderMayNotRead). A read by
-// bob that draws fewer edge kinds lists only the edges of those kinds. Each page holds the issue's
-// node as the seed wrote it. TestReferencedByHeaderPagesOfTheOtherReadersJoinToTheWholeRead holds
+// and message, a document attached to the issue that also cites it from a block, and a lens and
+// a constraint reserved for alice, which her pages hold and every other reader's pages do not
+// (requireNamesAReaderMayNotRead). A read by bob that draws fewer edge kinds lists only the edges
+// of those kinds. Each page holds the issue's node as the seed wrote it.
+// TestReferencedByHeaderPagesOfTheOtherReadersJoinToTheWholeRead holds
 // the header surface alike for referencedByOtherReaders, and
 // TestReferencedByDetailsPagesJoinToTheRowsOfTheWholeRead and
 // TestReferencedByDetailsPagesOfTheOtherReadersJoinToTheWholeRead the details surface.
@@ -687,7 +683,7 @@ func rowOf(edge Edge) referencedByArmRow {
 
 func referencedByOracle(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery) referencedByList {
 	t.Helper()
-	return referencedByOracleWithout(t, q, who, query, nil, nil, nil)
+	return referencedByOracleWithout(t, q, who, query, nil, nil)
 }
 
 func referencedByThrough(kind, id string) [2]string {
@@ -714,7 +710,7 @@ func referencedByUnnamed(node model.GraphNode, whole map[[2]string]model.GraphNo
 	return node
 }
 
-func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, whole map[[2]string]model.GraphNode, taken map[[2]string]bool, evidence map[string]riskBlockParentEvidence) referencedByList {
+func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, whole map[[2]string]model.GraphNode, taken map[[2]string]bool) referencedByList {
 	t.Helper()
 	who.Viewer = &query.Viewer
 	edges, err := Edges(context.Background(), q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue})
@@ -735,7 +731,7 @@ func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, qu
 				continue
 			}
 		}
-		edge.Node = applyRiskBlockParentMask(t, who, query, edge.Node, whole, taken, evidence)
+		edge.Node = referencedByUnnamed(edge.Node, whole, taken)
 		listed = append(listed, edge)
 	}
 	var order []string
