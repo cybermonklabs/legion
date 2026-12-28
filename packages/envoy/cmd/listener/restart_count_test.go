@@ -130,12 +130,12 @@ func (r *restartRig) raises() int {
 func (r *restartRig) startsWhile(t *testing.T, second bool, does func()) {
 	t.Helper()
 	consumers, did := r.deps.consumers.consumers, false
-	does = sync.OnceFunc(func() { does(); did = true })
+	once := sync.OnceFunc(func() { does(); did = true })
 	if second {
-		consumers.SetRequeueHold(func(context.Context) error { does(); return nil })
+		consumers.SetRequeueHold(func(context.Context) error { once(); return nil })
 		defer consumers.SetRequeueHold(nil)
 	} else {
-		consumers.SetRequeueFault(func() bool { does(); return false })
+		consumers.SetRequeueFault(func() bool { once(); return false })
 		defer consumers.SetRequeueFault(nil)
 	}
 	r.leavesMessage(t)
