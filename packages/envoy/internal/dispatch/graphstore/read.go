@@ -261,9 +261,10 @@ var nodesBeneathStatement = `
 			union
 			select placed.from_kind, placed.from_id
 			from walked
+			cross join lateral (select ` + AddressKindSQL("walked.node_kind", "walked.node_id") + ` as kind offset 0) address
 			cross join lateral (
 				` + CurrentTupleRead(`t.to_kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind in (walked.node_kind, `+AddressKindSQL("walked.node_kind", "walked.node_id")+`)
+	`t.to_kind in (walked.node_kind, address.kind)
 					and t.to_id = walked.node_id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 			) placed
 			where placed.asserted

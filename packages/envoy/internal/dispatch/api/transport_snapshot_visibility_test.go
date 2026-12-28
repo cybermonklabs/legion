@@ -337,7 +337,7 @@ func TestTransportSnapshotsUseCurrentGrants(t *testing.T) {
 				if len(ownerReads) == 0 {
 					t.Fatal("authorized socket reached no content snapshot")
 				}
-				sees := "OPEN,SEALED,VAULT"
+				sees := store.EveryProjectTarget + ",OPEN,SEALED,VAULT"
 				for _, read := range ownerReads {
 					if read.finished && read.protected != 0 {
 						requireTransportSnapshotState(t, read, "alice", sees, "true", []string{visible, hidden})

@@ -50,7 +50,7 @@ func liveRowSecurityKeyFills(existing []keyFill) []keyFill {
 		}
 	}
 	fills := []keyFill{
-		{table: "outbox_role_undelivered_notes", progress: "outbox_role_undelivered_notes_copies", run: fillUndeliveredCopies("outbox_role_undelivered_notes")},
+		{table: "outbox_role_undelivered_notes", progress: "outbox_role_undelivered_notes_copies", run: fillUndeliveredCopies("outbox_role_undelivered_notes"), keepPlans: true},
 		{table: "messages", progress: "messages_undelivered_identities", run: fillUndeliveredIdentities},
 	}
 	for _, name := range order {
@@ -66,7 +66,7 @@ func undeliveredCopyFill(name string) []keyFill {
 	if table.Unkeyed || table.View || table.PartitionOf != "" || table.Surface != "" && !table.Activated || !table.HasTargets() || len(table.CustomKeyColumns) != 0 {
 		return nil
 	}
-	return []keyFill{{table: name, progress: name + "_undelivered_copies", run: fillUndeliveredCopies(name)}}
+	return []keyFill{{table: name, progress: name + "_undelivered_copies", run: fillUndeliveredCopies(name), keepPlans: true}}
 }
 
 const undeliveredIdentitiesOfNotes = `with changed as (

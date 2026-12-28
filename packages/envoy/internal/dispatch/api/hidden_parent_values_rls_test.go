@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,11 +37,12 @@ var relatedCheckPercentiles = []string{
 // hiddenRowsCounted names the numbers that count hidden rows where the server reads as the
 // owner. As the request role each may be lower by no more than hiddenAncestors.
 var hiddenRowsCounted = map[string][]string{
-	"GET /api/v1/priorities":          {".priorities[].work.by_status.triage"},
-	"GET /api/v2/priorities":          {".items[].work.by_status.triage"},
-	"GET /api/v2/projects":            {".total"},
-	"GET /api/v1/related-checks":      relatedCheckCounts,
-	"GET /api/v2/related-check-stats": relatedCheckCounts,
+	"GET /api/v1/priorities":           {".priorities[].work.by_status.triage"},
+	"GET /api/v2/priorities":           {".items[].work.by_status.triage"},
+	"GET /api/v2/priorities/{id}/acts": {".total"},
+	"GET /api/v2/projects":             {".total"},
+	"GET /api/v1/related-checks":       relatedCheckCounts,
+	"GET /api/v2/related-check-stats":  relatedCheckCounts,
 }
 
 var hiddenRowsMeasured = map[string][]string{
@@ -242,6 +244,40 @@ func seedLaunchPad(t *testing.T, database *store.Store, project string, snapshot
 	seedExec(t, database, "the architecture source of "+project, `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values ($1, 1, 'example/launch', 'main', 1, '{"kind":"system","id":"test"}')`, project)
 	seedExec(t, database, "the architecture snapshot of "+project, `insert into architecture_snapshots (id, project_key, commit, files) values ($2, $1, 'c1', '{}')`, project, snapshot)
 	seedExec(t, database, "the component of "+project, `insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values ($1, 'pad', 'The launch pad', '', null, $2, 1)`, project, snapshot)
+}
+
+// TestPriorityActsLeaveOutOnlyTheActOfAHiddenIssue holds the acts and their count exactly, where
+// compareReadsBelowAHiddenParent lets the count be lower by any number up to hiddenAncestors.
+func TestPriorityActsLeaveOutOnlyTheActOfAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	const goal = "open-launch"
+	createTestPriority(t, rig.handler, map[string]any{"id": goal, "title": "The open launch"}, brokerTestPerson)
+	advancing := map[string]any{"advances": []string{goal}}
+	shown := rig.issue(t, brokerTestProject, "Advances the launch in the open", advancing)
+	hidden := rig.issue(t, privateTestProject, "Advances the launch in private", advancing)
+	read := func(login string) page[displaymodel.PriorityAct] {
+		t.Helper()
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/priorities/"+goal+"/acts", nil, login)
+		requireTaken(t, "read the acts as "+login, answer, http.StatusOK)
+		return decodeBody[page[displaymodel.PriorityAct]](t, answer)
+	}
+	public := read(unlistedPerson)
+	rig.makePrivate(t)
+	inside, outside := read(brokerTestPerson), read(unlistedPerson)
+	of := func(issue string) func(displaymodel.PriorityAct) bool {
+		return func(act displaymodel.PriorityAct) bool { return act.Issue == issue }
+	}
+	left := slices.DeleteFunc(slices.Clone(inside.Items), of(hidden))
+	if jsonOf(inside) != jsonOf(public) || inside.Total != len(inside.Items) || len(left) != inside.Total-1 || !slices.ContainsFunc(left, of(shown)) {
+		t.Fatalf("a member of the private project reads %s, want the acts of every issue as while it was public: %s", jsonOf(inside), jsonOf(public))
+	}
+	if jsonOf(outside.Items) != jsonOf(left) || outside.Total != len(left) {
+		t.Errorf("an outsider reads %s, want the %d acts without the one of %s: %s", jsonOf(outside), len(left), hidden, jsonOf(left))
+	}
+	if answer := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+hidden, nil, unlistedPerson); answer.Code != http.StatusNotFound {
+		t.Errorf("the outsider reads the issue of the act left out: status=%d body=%s", answer.Code, answer.Body)
+	}
 }
 
 // TestTheArchitectureTreeNamesNoHiddenParent looks for the hidden parent's key itself, since a comparison of two answers

@@ -254,8 +254,11 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	check("limited recipient loses the public project's ask", ask, "")
 	check("limited recipient loses the public project's document", docAsk, "")
 	check("other listed project remains deliverable", privateAsk, "bob")
+	bobPublicIssue := makeIssue(project, "Bob's public release", "bob")
 	seedExec(t, database, "move the source into the unlisted project",
-		`update asks set issue_key = $2 where id = $1`, privateAsk, issue.Key)
+		`update asks set issue_key = $2 where id = $1`, privateAsk, bobPublicIssue.Key)
+	seedExec(t, database, "move the ask.opened event into the unlisted project",
+		`update events set issue_key = $2 where type = 'ask.opened' and payload->>'id' = $1`, privateAsk, bobPublicIssue.Key)
 	check("source moved to an unlisted project", privateAsk, "")
 	seedExec(t, database, "restore Bob to the public project",
 		`insert into project_access (project_key, principal_kind, principal, added_by)
@@ -267,6 +270,8 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	check("source no longer belongs to the revoked private project", privateAsk, "bob")
 	seedExec(t, database, "move the source back to the hidden private project",
 		`update asks set issue_key = $2 where id = $1`, privateAsk, privateIssue.Key)
+	seedExec(t, database, "move the ask.opened event back to the hidden private project",
+		`update events set issue_key = $2 where type = 'ask.opened' and payload->>'id' = $1`, privateAsk, privateIssue.Key)
 	check("source returns to a hidden project", privateAsk, "")
 }
 
@@ -508,13 +513,6 @@ func TestPushServerRecordsRemainHiddenFromTheRequestRole(t *testing.T) {
 		values ($1, 'alice', $2, now(), now())`, ask, pushTestEndpoint)
 	for _, person := range []string{"alice", "bob"} {
 		ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Open: true, Sees: []string{"PUSH"}})
-		var role string
-		var subscriptions, deliveries int
-		if err := request.Pool.QueryRow(ctx, `
-			select current_user::text, (select count(*) from push_subscriptions), (select count(*) from push_deliveries)
-		`).Scan(&role, &subscriptions, &deliveries); err != nil || role != store.RequestRole || subscriptions != 0 || deliveries != 0 {
-			t.Fatalf("push server records as %s: role=%q subscriptions=%d deliveries=%d err=%v; want dispatch_app and no rows",
-				person, role, subscriptions, deliveries, err)
-		}
+		requireTablesClosedToRequest(t, ctx, request.Pool, "push_subscriptions", "push_deliveries")
 	}
 }

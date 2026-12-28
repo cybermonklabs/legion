@@ -12,14 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
-	database := openTestStore(t)
-	keylesstest.DropConstraints(t, database.Pool)
+	database := openKeyFillBlocks(t)
 	ctx := t.Context()
-	seedContentProjects(t, database)
-	seedContentCatalog(t, database, []string{"events", "request_keys", "request_key_steps", "search_items"})
 	type candidate struct {
 		fill keyFill
 		cost float64
@@ -27,30 +25,11 @@ func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 	required := []string{"outbox_role_undelivered_notes", "pull_request_heads_item_claims", "delivery_pull_requests_item_claims"}
 	var candidates []candidate
 	var callbacks []keyFill
-	seen := map[string]bool{}
-	for _, fill := range rowSecurityKeyFills() {
-		progress := fill.progress
-		if progress == "" {
-			progress = fill.table
-		}
-		if seen[progress] {
-			t.Fatalf("key fill progress %s is repeated", progress)
-		}
-		seen[progress] = true
-		fill.progress = progress
-		if fill.over == "" {
-			fill.over = fill.table
-		}
+	fills := renderedKeyFills(t)
+	for _, fill := range fills {
 		if fill.run != nil {
 			callbacks = append(callbacks, fill)
 			continue
-		}
-		if fill.statement == "" {
-			var err error
-			fill.statement, err = RowSecurityClasses.fillStatement(fill.table)
-			if err != nil {
-				t.Fatal(err)
-			}
 		}
 		var encoded []byte
 		if err := database.Pool.QueryRow(ctx, "explain (format json) "+fill.statement, "(0,0)", "(1,0)").Scan(&encoded); err != nil {
@@ -67,9 +46,7 @@ func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 		candidates = append(candidates, candidate{fill, plans[0].Plan.TotalCost})
 	}
 	for _, progress := range required {
-		if !seen[progress] {
-			t.Fatalf("the key fill schedule lacks %s", progress)
-		}
+		renderedKeyFill(t, fills, progress)
 	}
 	slices.SortFunc(candidates, func(a, b candidate) int {
 		if a.cost > b.cost {
@@ -108,7 +85,143 @@ func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 	t.Logf("KEY FILL MEASUREMENT: slowest among measured heuristic candidates, item-claim fills, every over-relation fill and every callback fill=%s one-block span=%s; this is not proof that unmeasured tables are faster; native route: TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck", slowest, longest)
 }
 
+func openKeyFillBlocks(t *testing.T) *Store {
+	t.Helper()
+	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
+	seedContentProjects(t, database)
+	seedContentCatalog(t, database, []string{"events", "request_keys", "request_key_steps", "search_items"})
+	return database
+}
+
+// renderedKeyFills are the scheduled fills with the names and the statement that fillTable gives them.
+func renderedKeyFills(t *testing.T) []keyFill {
+	t.Helper()
+	fills := rowSecurityKeyFills()
+	seen := map[string]bool{}
+	for index := range fills {
+		fill := &fills[index]
+		if fill.progress == "" {
+			fill.progress = fill.table
+		}
+		if seen[fill.progress] {
+			t.Fatalf("key fill progress %s is repeated", fill.progress)
+		}
+		seen[fill.progress] = true
+		if fill.over == "" {
+			fill.over = fill.table
+		}
+		if fill.run == nil && fill.statement == "" {
+			var err error
+			if fill.statement, err = RowSecurityClasses.fillStatement(fill.table); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return fills
+}
+
+func renderedKeyFill(t *testing.T, fills []keyFill, progress string) keyFill {
+	t.Helper()
+	index := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.progress == progress })
+	if index < 0 {
+		t.Fatalf("the key fill schedule lacks %s", progress)
+	}
+	return fills[index]
+}
+
+func TestAKeyFillBlockThatIsSlowOnceIsMeasuredAgain(t *testing.T) {
+	t.Parallel()
+	database := openKeyFillBlocks(t)
+	fillClock(t, database)
+	fill := renderedKeyFill(t, renderedKeyFills(t), "merge_bot_tree_checks")
+	block := storeKeyFillBlock(t, database, fill)
+	slowFirstRun(t, database, fill.over, "true")
+	if spans, err := block.fill(t, database, fill); err != nil || len(spans) < 2 {
+		t.Fatalf("a block whose first try alone is slow took tries of %s, %v; want a later try to fill the same rows", spans, err)
+	}
+	requireSlowFirstRun(t, database)
+}
+
+func TestAKeyFillBlockThatIsAlwaysSlowIsNamedWithEachTry(t *testing.T) {
+	t.Parallel()
+	database := openKeyFillBlocks(t)
+	fillClock(t, database)
+	fill := renderedKeyFill(t, renderedKeyFills(t), "merge_bot_tree_checks")
+	block := storeKeyFillBlock(t, database, fill)
+	bound := keyFillDeadlockTimeout(t, database) / 2
+	changeRow(t, database, fmt.Sprintf(`create function slow_block() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(%f);
+			return new;
+		end $$;
+		create trigger slow_block before update on %s for each row execute function slow_block()`, bound.Seconds()*1.2, fill.over))
+	spans, err := block.fill(t, database, fill)
+	if !ranOutOfTime(t.Context(), err) || len(spans) != keyFillRowTries {
+		t.Fatalf("a block that is always slower than %s took tries of %s, %v; want the server to end each of %d tries", bound, spans, err, keyFillRowTries)
+	}
+	for _, words := range []string{fill.table, bound.String(), fmt.Sprint(spans)} {
+		if !strings.Contains(err.Error(), words) {
+			t.Errorf("the failure %q does not name %s", err, words)
+		}
+	}
+	changeRow(t, database, `drop trigger slow_block on `+fill.over)
+	if _, err := block.fill(t, database, fill); err != nil {
+		t.Errorf("after the slow tries: %v; want the same rows still without keys, and filled now", err)
+	}
+}
+
+// TestAFillWithManyStatementsForEachRowKeepsTheirPlans reads the setting inside the write of a row, where the row's own
+// triggers read it.
+func TestAFillWithManyStatementsForEachRowKeepsTheirPlans(t *testing.T) {
+	t.Parallel()
+	database := openKeyFillBlocks(t)
+	fillClock(t, database)
+	changeRow(t, database, `create table fill_plans (over text, mode text);
+		create function record_fill_plan() returns trigger language plpgsql as $$
+		begin
+			insert into fill_plans values (tg_table_name, current_setting('plan_cache_mode'));
+			return new;
+		end $$`)
+	fills := renderedKeyFills(t)
+	for _, each := range []struct{ progress, mode string }{
+		{"going_request_posts_undelivered_copies", "auto"},
+		{"pull_request_heads_item_claims", "auto"},
+		{"merge_bot_tree_checks", "force_custom_plan"},
+	} {
+		fill := renderedKeyFill(t, fills, each.progress)
+		storeKeyFillBlock(t, database, fill)
+		changeRow(t, database, `create trigger record_fill_plan before update on `+fill.over+` for each row execute function record_fill_plan()`)
+		if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, []keyFill{fill}); err != nil {
+			t.Fatalf("fill %s: %v", each.progress, err)
+		}
+		var modes []string
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(distinct mode), '{}') from fill_plans where over = $1`, fill.over).Scan(&modes); err != nil || !slices.Equal(modes, []string{each.mode}) {
+			t.Errorf("%s wrote its rows with the plan modes %v (%v), want %s", each.progress, modes, err, each.mode)
+		}
+		changeRow(t, database, `drop trigger record_fill_plan on `+fill.over)
+	}
+}
+
 func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Duration {
+	t.Helper()
+	stored := storeKeyFillBlock(t, database, fill)
+	spans, err := stored.fill(t, database, fill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spans[len(spans)-1]
+}
+
+// keyFillBlock is a block of unfilled rows of a realistic width. filled is what holds of a row that has its keys.
+type keyFillBlock struct {
+	number int64
+	rows   int
+	width  float64
+	filled string
+}
+
+func storeKeyFillBlock(t *testing.T, database *Store, fill keyFill) keyFillBlock {
 	t.Helper()
 	ctx := t.Context()
 	source := fill.over
@@ -194,26 +307,58 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Durat
 	} else if rows < 2 || width < 400 {
 		t.Fatalf("realistic %s block holds %d rows averaging %.0f bytes, want multiple rows at least 400 bytes wide", source, rows, width)
 	}
-	var filled int
-	if stored.filled != "" {
-		filled = countRowSecurityRows(t, database, source, stored.filled)
+	return keyFillBlock{number: block, rows: rows, width: width, filled: stored.filled}
+}
+
+// fill fills the block, and tries again after the walk's pause while the server ends the try for its time. Such a try is
+// rolled back, so the next one finds the same rows without keys. It returns how long each try ran.
+//
+// It tries as often as the walk tries one row. A build machine can be slow for some seconds, which the walk outlives, and
+// a block that never fits its bound still fails.
+func (b keyFillBlock) fill(t *testing.T, database *Store, fill keyFill) ([]time.Duration, error) {
+	t.Helper()
+	ctx := t.Context()
+	bound := keyFillDeadlockTimeout(t, database) / 2
+	held := func() int {
+		if b.filled == "" {
+			return 0
+		}
+		return countRowSecurityRows(t, database, fill.over, b.filled)
 	}
+	before := held()
 	changeRow(t, database, `insert into key_fills(table_name) values($1) on conflict do nothing`, "timing-"+fill.progress)
-	var boundSeconds float64
-	if err := database.Pool.QueryRow(ctx, `select extract(epoch from current_setting('deadlock_timeout')::interval) / 2`).Scan(&boundSeconds); err != nil {
-		t.Fatal(err)
+	var spans []time.Duration
+	for {
+		span, processed, err := b.try(ctx, database, fill)
+		spans = append(spans, span)
+		t.Logf("KEY FILL MEASUREMENT: progress=%s table=%s over=%s block=%d eligible_rows=%d mean_row_bytes=%.0f rows_processed=%d progress-lock-through-commit=%s bound=%s try=%d error=%v", fill.progress, fill.table, fill.over, b.number, b.rows, b.width, processed, span, bound, len(spans), err)
+		switch {
+		case ranOutOfTime(ctx, err) && len(spans) < keyFillRowTries:
+			if err := database.clk().Sleep(ctx, keyFillPause); err != nil {
+				return spans, err
+			}
+			continue
+		case err != nil:
+			return spans, fmt.Errorf("one realistic block of %s, filled as %s, does not fit its bound %s after tries of %s: %w", fill.table, fill.progress, bound, spans, err)
+		case span >= bound:
+			return spans, fmt.Errorf("one block of %s, filled as %s, was committed after %s, past its bound %s", fill.table, fill.progress, span, bound)
+		}
+		if gained := held() - before; b.filled != "" && (processed < int64(b.rows) || gained < b.rows) {
+			return spans, fmt.Errorf("%s processed %d rows and gave %d rows of %s what they lacked, want each of the measured block's %d", fill.progress, processed, gained, fill.over, b.rows)
+		}
+		return spans, nil
 	}
-	bound := time.Duration(boundSeconds * float64(time.Second))
-	var elapsed time.Duration
-	var processed int64
+}
+
+func (b keyFillBlock) try(ctx context.Context, database *Store, fill keyFill) (span time.Duration, processed int64, err error) {
 	began := time.Now()
 	_, err = database.walkBatch(ctx, blockWalk{
-		over: source,
+		over: fill.over,
 		load: func(ctx context.Context, tx pgx.Tx) (blockPlace, error) {
 			began = time.Now()
 			var ignored int64
 			err := tx.QueryRow(ctx, `select next_block from key_fills where table_name = $1 for update`, "timing-"+fill.progress).Scan(&ignored)
-			return blockPlace{next: block}, err
+			return blockPlace{next: b.number}, err
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (written int64, err error) {
 			if fill.run != nil {
@@ -231,22 +376,9 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Durat
 			_, err := tx.Exec(ctx, `update key_fills set next_block = $2 where table_name = $1`, "timing-"+fill.progress, place.next)
 			return err
 		},
-		committed: func(blockPlace) { elapsed = time.Since(began) },
+		settings: fill.settings(),
 	}, &blockStep{blocks: 1})
-	if err != nil {
-		t.Fatalf("one realistic block of %s does not fit: elapsed=%s bound=%s: %v", fill.table, time.Since(began), bound, err)
-	}
-	t.Logf("KEY FILL MEASUREMENT: progress=%s table=%s over=%s block=%d eligible_rows=%d mean_row_bytes=%.0f rows_processed=%d progress-lock-through-commit=%s bound=%s server_deadlock_timeout=%s", fill.progress, fill.table, source, block, rows, width, processed, elapsed, bound, bound*2)
-	if elapsed >= bound {
-		t.Fatalf("one block of %s took %s against bound %s", fill.table, elapsed, bound)
-	}
-	if stored.filled != "" {
-		gained := countRowSecurityRows(t, database, source, stored.filled) - filled
-		if processed < int64(rows) || gained < rows {
-			t.Fatalf("%s processed %d rows and gave %d rows of %s what they lacked, want each of the measured block's %d", fill.progress, processed, gained, source, rows)
-		}
-	}
-	return elapsed
+	return time.Since(began), processed, err
 }
 
 type timingRows struct {

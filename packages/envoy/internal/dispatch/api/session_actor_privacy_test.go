@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -317,10 +318,14 @@ func TestAClaimRefusalNamesItsHolderOnlyToWhoMayKnowIt(t *testing.T) {
 		}
 	}
 	readers := []struct {
-		login  string
-		inside bool
-		holder string
-	}{{brokerTestPerson, true, "session " + hiddenWriterSession}, {outsider, false, "another session"}}
+		login      string
+		inside     bool
+		holder     string
+		unanswered string
+	}{
+		{brokerTestPerson, true, "session " + hiddenWriterSession, envoy.ErrUnavailable.Error()},
+		{outsider, false, "system dispatch", "Envoy did not answer, so Dispatch cannot tell whether system dispatch is still working"},
+	}
 	for _, reader := range readers {
 		t.Run("claimed/"+reader.login, func(t *testing.T) {
 			first := claim(reader.login, "claim-the-held-issue")
@@ -346,7 +351,7 @@ func TestAClaimRefusalNamesItsHolderOnlyToWhoMayKnowIt(t *testing.T) {
 	silent.Store(true)
 	for _, reader := range readers {
 		t.Run("the listener does not answer/"+reader.login, func(t *testing.T) {
-			check(t, claim(reader.login, ""), http.StatusServiceUnavailable, envoy.ErrUnavailable.Error(), reader.inside)
+			check(t, claim(reader.login, ""), http.StatusServiceUnavailable, reader.unanswered, reader.inside)
 		})
 	}
 }
@@ -359,7 +364,17 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		body   = `{"author":` + actor + `,"body":"Readable"}`
 		tagged = `"the-tag-of-the-unredacted-body"`
 	)
-	served := &server{}
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	rig.makePrivate(t)
+	if settled, err := store.RecordSessionUse(t.Context(), rig.database.Pool, store.SessionUse{
+		Session: hiddenWriterSession, Person: brokerTestPerson, Project: privateTestProject, Projects: []string{privateTestProject}, Broker: true,
+	}); err != nil || !settled {
+		t.Fatalf("record the holder's use of the private project: settled=%t error=%v", settled, err)
+	}
+	served := rig.served
+	readBy := func(ctx context.Context, viewer model.Viewer) context.Context {
+		return served.requestContext(withHeldViewer(ctx, viewer))
+	}
 	holder := model.IssueClaim{At: time.Unix(0, 0).UTC(), Actor: model.Actor{
 		Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject), Origin: &model.ActorOrigin{SessionTitle: hiddenWriterTitle},
 	}}
@@ -373,7 +388,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	outsider := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}
 	send := func(viewer model.Viewer, etag string, write http.HandlerFunc) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/comments/readable", nil)
-		request = request.WithContext(withHeldViewer(request.Context(), viewer))
+		request = request.WithContext(readBy(request.Context(), viewer))
 		if etag != "" {
 			request.Header.Set("If-None-Match", etag)
 		}
@@ -410,7 +425,8 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			bare := httptest.NewRecorder()
-			row.write(bare, httptest.NewRequest(http.MethodGet, "/", nil))
+			own := httptest.NewRequest(http.MethodGet, "/", nil)
+			row.write(bare, own.WithContext(readBy(own.Context(), model.Viewer{Open: true})))
 			for _, viewer := range []model.Viewer{{Open: true}, {Open: true, AnyPrivate: true, Sees: []string{brokerTestProject, privateTestProject}}} {
 				if got := send(viewer, "", row.write); got.Code != row.status || got.Body.String() != bare.Body.String() || got.Header().Get("Content-Length") != bare.Header().Get("Content-Length") {
 					t.Errorf("a reader of every actor gets %d %s, want the handler's own %s", got.Code, got.Body, bare.Body)
@@ -425,7 +441,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 			}
 		})
 	}
-	hiddenCtx := withHeldViewer(t.Context(), outsider)
+	hiddenCtx := readBy(t.Context(), outsider)
 	if _, err := served.fetchHolderLiveness(hiddenCtx, holder); err == nil || namesHiddenWriter(err.Error()) != "" {
 		t.Errorf("the refusal without a listener names the hidden holder: %v", err)
 	}

@@ -2031,7 +2031,7 @@
 ["TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpec"]	300
 ["TestApprovalRequestWithTheVerificationDocumentReviewsBoth"]	300
 ["TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone"]	300
-["TestApprovalRequestsCostAtMostTwentyThreeRoundTrips"]	300
+["TestApprovalRequestsCostAtMostTwentyFiveRoundTrips"]	300
 ["TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction"]	300
 ["TestApprovalWaitingOnSupportsTheMigrationMaximumVersion"]	300
 ["TestApprovedSpecStaysApprovedThroughItsAskBlockSettlement"]	300

@@ -180,7 +180,7 @@ func rowSecurityObjects(stamps string) (objects []string, rendered map[string]st
 func repositoryItemKeyFills() []keyFill {
 	fills := make([]keyFill, len(pullRequestClaimRoots))
 	for index, root := range pullRequestClaimRoots {
-		fills[index] = keyFill{table: root, progress: root + "_item_claims", statement: `
+		fills[index] = keyFill{table: root, progress: root + "_item_claims", keepPlans: true, statement: `
 			with items as materialized (
 				select distinct regexp_replace(lower(t.repo), '\.git$', '') as repo, t.number from public.` + root + ` t
 				where t.ctid >= $1::tid and t.ctid < $2::tid and (t.item_claim_issue_keys is null or t.item_claims_unread is null)

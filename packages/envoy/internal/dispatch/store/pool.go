@@ -2099,10 +2099,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 			}
 		}
 		if t.itemCommit != nil {
-			if err := t.itemCommit.capture(ctx, t.Tx); err != nil {
-				_ = t.Tx.Rollback(ctx)
-				return &BeforeCommitError{Err: err}
-			}
+			t.itemCommit.capture(t.Tx.Conn())
 		}
 	}
 	if err := t.Tx.Commit(ctx); err != nil {

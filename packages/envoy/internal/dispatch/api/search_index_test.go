@@ -1449,6 +1449,33 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			from artifacts a cross join generate_series(1, 5) n
 			where a.project_key = $1 and a.slug like 'sheet-%'
 		`},
+		// A request's search tests what it may see of these three by key. The planner reads a table that it knows to be
+		// empty whole, whatever the statement asks.
+		{"the components", `
+			with source as (
+				insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+				values ($1, 1, 'acme/survey', 'main', 1, '{"kind":"user","id":"alice"}')
+				returning project_key, id
+			), snapshot as (
+				insert into architecture_snapshots (project_key, commit, files) values ($1, 'c1', '{}') returning id
+			)
+			insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select source.project_key, 'survey-' || n, 'Routine component ' || n, '', snapshot.id, source.id
+			from source cross join snapshot cross join generate_series(1, 2000) n
+		`},
+		{"the other issues' check results", `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+				check_sha256, role, commit_sha, verdict, actor)
+			select $1 || '-' || (n % 2000 + 2), $1 || '-' || (n % 2000 + 2),
+				(select id from artifacts where project_key = $1 order by id limit 1), 'check-' || n, 1,
+				'', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}'
+			from generate_series(1, 2000) n
+		`},
+		{"their handoffs", `
+			insert into handoffs (issue_key, phase, version, body, author)
+			select $1 || '-' || (n % 2000 + 2), 'plan', 1, 'Routine handoff ' || n, '{"kind":"user","id":"alice"}'
+			from generate_series(1, 2000) n
+		`},
 	} {
 		if _, err := fixture.database.Pool.Exec(ctx, bulk.statement, fixture.project); err != nil {
 			t.Fatalf("seed %s: %v", bulk.what, err)

@@ -114,13 +114,14 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 	return response
 }
 
-// One approval request on a document with no request open costs at most twenty-three round trips,
+// One approval request on a document with no request open costs at most twenty-five round trips,
 // counted as the issue read's are (roundTrips): one for each statement it runs on its own and one
 // for each batch, whatever that batch holds, beside the sight gate's one resolve of the caller's
 // viewer before the handler, which the count requires once and leaves out (withoutViewerResolve),
 // as it leaves out the sign-in lookup. The budget is a ceiling, and the enumeration below
 // is where it goes today: the first eight read the coverage the answer reports, before the
-// request's transaction opens (approvalCoverage); the thirteen after those are
+// request's transaction opens (approvalCoverage); the ninth reads whether a session's credential
+// must be asked for what it may receive; the fourteen after those are
 // the transaction itself, and all but two of those are reads: this route's writes are queued and
 // sent as one batch before the commit, which is what holds its transaction id to its database work
 // (INFRA-636). The last two store the display trees of the texts it wrote, after the commit, as
@@ -141,31 +142,34 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //  7. those updates, in order (eachUpdateThrough);
 //  8. commit, which ends the text read; this spec marks no requirement, so the coverage asks
 //     nothing further - no descendant walk and no count of what serves each requirement;
-//  9. begin, the request's own transaction;
-//  10. the artifact row (loadArtifact);
-//  11. a batch of 3: that artifact's versions, its latest review and its open approval request
+//  9. whether a project is private or a member limited (access.RecipientAccessRequired, through
+//     prepareRecipientRequest), since the session that follows the new ask is then asked for its credential,
+//     which no transaction may wait for;
+//  10. begin, the request's own transaction;
+//  11. the artifact row (loadArtifact);
+//  12. a batch of 3: that artifact's versions, its latest review and its open approval request
 //     (loadArtifactDetails, queueArtifactDetails);
-//  12. a batch of 2: the owning issue's owner lock, and in the statement after it the row that
+//  13. a batch of 2: the owning issue's owner lock, and in the statement after it the row that
 //     lock guards (requireOpenOwner, through store.LockOwnerAndRead). The lock assigns no
 //     transaction id, and the read is a statement of its own because a statement's snapshot is
 //     taken before it waits;
-//  13. the document's settled version number (settledVersionNumber);
-//  14. a batch of 3: the approval before the write - the latest review and the open request
+//  14. the document's settled version number (settledVersionNumber);
+//  15. a batch of 3: the approval before the write - the latest review and the open request
 //     (queueApprovals) - and, in one statement, the transaction's now(), which
 //     dates the new ask's node and is the default its row's created_at takes, with the spec of the
 //     document's issue, the question map its events name (requestApproval);
-//  15. the open approval ask naming this document, which there is none of
+//  16. the open approval ask naming this document, which there is none of
 //     (docs.OpenApprovalAskForDocuments);
-//  16. the person this request reaches, which the answer names (askWaitingOnPerson, the one rule
+//  17. the person this request reaches, which the answer names (askWaitingOnPerson, the one rule
 //     every read of that person shares), read over the owner before the ask's row is queued;
-//  17. the latest approved review the request carries (docs.LatestApprovedReview); the new ask's
-//     id is drawn in the process (openApprovalAsk) and its time was read in 14, so neither costs
+//  18. the latest approved review the request carries (docs.LatestApprovedReview); the new ask's
+//     id is drawn in the process (openApprovalAsk) and its time was read in 15, so neither costs
 //     a round trip;
-//  18. the question's references as they stand, which the replacement is planned against
+//  19. the question's references as they stand, which the replacement is planned against
 //     (queueNewAskReferences, through refs.PlanReplace);
-//  19. the ask's block state, read for its parts' plan (refs.PlanAskParts, through
+//  20. the ask's block state, read for its parts' plan (refs.PlanAskParts, through
 //     refs.ReadItemIndex);
-//  20. a batch of 22: the whole write phase, sent back to back - the ask's node, in its
+//  21. a batch of 22: the whole write phase, sent back to back - the ask's node, in its
 //     document's project, which costs no read of its own since the document was read with its
 //     project, and its author's (graphstore.AskFacts), in the four statements of the store's
 //     node write (graphstore.QueueNodes: the read of the supertags the nodes are typed by, the
@@ -183,10 +187,12 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     and the author's follow, its follower row marked for the ask's node in one statement, and
 //     its followed_by stated under that ask.opened in the statement after it (asks.PlanFollowNewAsk,
 //     which reads nothing for an ask this request creates);
-//  21. commit;
-//  22. the display trees of the texts the ask.opened event carries - its question and both option
+//  22. the read of 9 again, beside the ask as the transaction stored it (refuseStoredRecipients): a
+//     project can become private between the two, and the follow must not outlive that;
+//  23. commit;
+//  24. the display trees of the texts the ask.opened event carries - its question and both option
 //     labels - stored in one statement by the publish path (storeEventDisplayTrees);
-//  23. the display tree of the question the request wrote, stored by the route itself
+//  25. the display tree of the question the request wrote, stored by the route itself
 //     (storeDisplayTrees): the route stores what it wrote whether or not the event it published
 //     carried the same text, and the table keeps a tree it already holds (`on conflict do
 //     nothing`). Each of these two stores is a goroutine of its own, so they reach the pool in
@@ -199,11 +205,11 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // ever ask for that document, and the read is not made. A request whose summary writes a `#`
 // pays it once for the two of them.
 //
-// The transaction takes its transaction id at the first write of 20, the insert of the ask's node,
-// and gives it up at 21; the per-route window test measures that window, and this test bounds what
+// The transaction takes its transaction id at the first write of 21, the insert of the ask's node,
+// and gives it up at 23; the per-route window test measures that window, and this test bounds what
 // the route sends around it. The one-phase route sent thirty-seven, its write statements each a
 // round trip of its own between the reads.
-func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
+func TestApprovalRequestsCostAtMostTwentyFiveRoundTrips(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
@@ -241,7 +247,7 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	firstTrips := measure("first", first.PrimaryArtifactID)
 	secondTrips := measure("second", second.PrimaryArtifactID)
 	thirdTrips := measure("third", third.PrimaryArtifactID)
-	const ceiling, firstUseBound = 23, 7
+	const ceiling, firstUseBound = 25, 7
 	if len(secondTrips) > ceiling {
 		t.Fatalf("the second approval request made %d round trips, want at most %d:\n%s",
 			len(secondTrips), ceiling, strings.Join(roundTripLines(secondTrips), "\n"))

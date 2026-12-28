@@ -510,13 +510,13 @@ func (s *server) agentMarkAnswerVisible(r *http.Request, held heldRequestKey) (h
 	}
 	var admissible bool
 	err = tx.QueryRow(ctx, `with evidence as materialized (
-		select * from jsonb_to_recordset($1::jsonb) as d(id text, parent text, author_kind text, author_id text, target text, issue_key text, created_at timestamptz, protection jsonb)
+		select * from jsonb_to_recordset($1::jsonb) as d(id uuid, parent text, author_kind text, author_id text, target text, issue_key text, created_at timestamptz, protection jsonb)
 	)
 	select not exists (
 		select 1 from evidence e
 		where not exists (
 			select 1 from messages m
-			where m.id::text=e.id and m.in_reply_to::text is not distinct from e.parent
+			where m.id=e.id and m.in_reply_to::text is not distinct from e.parent
 			  and m.author->>'kind'=e.author_kind and m.author->>'id'=e.author_id and m.target is not distinct from e.target
 			  and m.issue_key is not distinct from e.issue_key and m.created_at=e.created_at
 			  and `+agentMarkProtectionSQL("m", columns)+` = e.protection

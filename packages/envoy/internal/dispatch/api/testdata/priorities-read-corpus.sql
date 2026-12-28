@@ -405,35 +405,24 @@ select i.key, i.project, i.number, i.title, i.status,
        case when i.claimed then i.updated_at end as claimed_at
 from corpus_issues i;
 
--- They are written in that one order, the first 1,000 and then the rest, with embeddings analyzed
--- between the two writes. Each issue a write adds enqueues its embedding, and the triggers that
--- runs read embeddings back (search_coverage_issue_refresh, meaning_vectors_queue_owner_if_source)
--- under the plan made while the table held only the caller's 23 rows: a scan of every row, so one
--- write of every issue costs the square of its issues, some 35 s of the corpus's build. Analyzed
--- once it holds rows, the table is read through its key, as writeListCorpus reads it for the same
--- reason. An issue's parent can stand anywhere in the order, so the first write would refuse a
--- parent the second writes: the parent's foreign key is deferred to the end of this file, which
--- checks every row then and makes the key immediate again. The rows, their order and every
--- trigger's writes are those of one write of them all.
-alter table issues alter constraint issues_parent_key_fkey deferrable initially deferred;
+-- The triggers that no read of this corpus needs are off while its rows are written: they queue embeddings, search terms,
+-- search coverage, task progress and issue_sessions, and take minutes. So are those that keep issue_resolved and
+-- priority_members, which the caller's fills write once the rows stand (fillIssueResolved, fillPriorityMembers).
+alter table issues
+  disable trigger issues_embeddings_enqueue, disable trigger meaning_vectors_issue_insert,
+  disable trigger search_coverage_issues_rows, disable trigger issues_search_term_queue,
+  disable trigger issues_search_items_queue, disable trigger task_progress_owe_issues,
+  disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
+  disable trigger issues_priority_members_pair;
+alter table priority_tuples disable trigger priority_tuples_priority_members;
+alter table events disable trigger events_issue_sessions_inserted;
 
 insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
                     closed_at, last_seq, claimed_by, claimed_at)
 select key, project, number, title, status, created_by, rank, parent_key, created_at, updated_at, closed_at, events,
        claimed_by, claimed_at
 from corpus_issue_rows
-order by project, number
-limit 1000;
-
-analyze embeddings;
-
-insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
-                    closed_at, last_seq, claimed_by, claimed_at)
-select key, project, number, title, status, created_by, rank, parent_key, created_at, updated_at, closed_at, events,
-       claimed_by, claimed_at
-from corpus_issue_rows
-order by project, number
-offset 1000;
+order by project, number;
 
 update projects p set next_number = (select max(number) + 1 from issues i where i.project_key = p.key)
 where p.key = any (string_to_array(current_setting('priorities_read_corpus.projects'), ','));
@@ -728,12 +717,16 @@ join corpus_vectors v on v.class = c.vector
 join events e on e.issue_key = c.key and e.seq = c.events
 where i.key = c.key;
 
--- The deferred triggers run here, in the order they would at commit: priority_members' and
--- issue_resolved's recomputes, issue_sessions', and the check of every issue's parent, deferred
--- above. Once none is left to run, the parent's key is made immediate again, as its migration
--- made it.
+-- The deferred triggers that are still on run here, since a table with one left to run cannot be altered.
 set constraints all immediate;
-alter table issues alter constraint issues_parent_key_fkey not deferrable;
+alter table issues
+  enable trigger issues_embeddings_enqueue, enable trigger meaning_vectors_issue_insert,
+  enable trigger search_coverage_issues_rows, enable trigger issues_search_term_queue,
+  enable trigger issues_search_items_queue, enable trigger task_progress_owe_issues,
+  enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+  enable trigger issues_priority_members_pair;
+alter table priority_tuples enable trigger priority_tuples_priority_members;
+alter table events enable trigger events_issue_sessions_inserted;
 
 drop view corpus_issue_rows;
 

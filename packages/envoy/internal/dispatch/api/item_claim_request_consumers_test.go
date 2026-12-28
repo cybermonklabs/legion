@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -209,7 +210,25 @@ func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *t
 		f.checkMergeBot(t, accessFull, itemConsumerNumbers)
 		f.checkGoingWriter(t, accessFull, itemConsumerNumbers)
 	})
+	reader := model.BrowserActor(accessFull)
+	everyProject, err := access.Resolve(t.Context(), f.database.Pool, reader)
+	if err != nil || !everyProject.Open || !everyProject.EveryProject {
+		t.Fatalf("the full member's view before a project is private = %+v, %v; want every project", everyProject, err)
+	}
 	f.makePrivate(t, "ITEMHIDE")
+	t.Run("a viewer read before the project became private", func(t *testing.T) {
+		served := directServer(f.deps)
+		served.deps.Store = storetest.Request(t, f.database)
+		ctx := store.WithOwnerRules(withReadViewer(served.requestContext(t.Context()), &lazyViewer{caller: reader, viewer: everyProject}),
+			"GET /api/v1/issues/{key}", slices.Concat(everyRouteOwnerRules, tableRoute(t, "GET /api/v1/issues/{key}").OwnerRules))
+		read, err := served.readIssueParts(ctx, reader, f.visible, issueReadParts{pullRequest: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read.pullRequest; got == nil || got.Number != 7101 {
+			t.Fatalf("the pull request read after the project became private = %+v; want #7101, the one that names no hidden item", got)
+		}
+	})
 	for _, phase := range []string{"before fill", "after fill"} {
 		if phase == "after fill" {
 			if err := f.database.FillKeys(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {

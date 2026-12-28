@@ -23,6 +23,7 @@ import (
 func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	storetest.CompleteSessionHistory(t, database)
 	seedPeople(t, database, "alice", "bob@example.com", "carol@example.com", "dave")
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := newBrokerCaller(t)

@@ -171,6 +171,10 @@ func listAnswerSight(ctx context.Context) string {
 		digest.Write([]byte{0})
 	}
 	_, _ = fmt.Fprintf(digest, "restricted=%t\nheld_to=%q\nevery_project=%t\n", viewer.Restricted, viewer.HeldTo, viewer.EveryProject)
+	if !viewer.Open {
+		// A limited member also reads what their own sessions wrote or were sent, and nobody else's.
+		_, _ = fmt.Fprintf(digest, "person=%q\nsession=%q\n", viewer.Person, viewer.Session)
+	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
 

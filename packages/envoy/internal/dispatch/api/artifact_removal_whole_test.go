@@ -194,7 +194,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, noCompactionQueue: true})
 	spec := createInteractionIssue(t, handler, "TEST", "A spec of its own", "# Spec\n\nA passage.\n")
 	ctx := context.Background()
-	operationalFalsePolicies(t, database, "doc_compaction_owed")
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run("the document goes whole at /api/"+version+" and the issue keeps its record of it", func(t *testing.T) {
@@ -205,7 +204,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			seedExec(t, database, "owe the untouched document a compaction", `
 				insert into doc_compaction_owed (artifact_id) values ($1::uuid) on conflict do nothing
 			`, document.ID)
-			operationalInvokerSeesNothing(t, served.deps.Store, "doc_compaction_owed")
+			requireTablesClosedToRequest(t, store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}), served.deps.Store.Pool, "doc_compaction_owed")
 
 			if response := removalAt(t, handler, version, document.ID); response.Code != http.StatusNoContent || response.Body.Len() != 0 {
 				t.Fatalf("remove the untouched document at /api/%s: status=%d body=%s, want 204 and no body",

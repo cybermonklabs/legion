@@ -445,7 +445,8 @@ The three share one module, which pins their dependency versions, and one image;
   `EnsureMeaningVectorPartitions` gives each partition of `meaning_vectors` the policies that the table has at that time, and repairs the partitions that stand on every pass, because an earlier release can make one without them while a rollout runs.
   The read login holds no right on a partition of either table, because a partition made before a policy change keeps the old policies until that pass.
   Every login can read the names, bounds and constraints of all tables, so a project that is private, or whose privacy preparation stands, has no partition: its vectors stand in the default partition.
-  `DropMeaningVectorPartition` takes the partition away before a project turns private, and `MeaningVectorNamesHoldKey` says whether a name still holds the key.
+  Each pass of `EnsureMeaningVectorPartitions` first takes away the partition of such a project, also one that a stopped move left detached, and then makes the missing partitions of the others.
+  `DropMeaningVectorPartition` does the same for one project, and `MeaningVectorNamesHoldKey` says whether a name still holds the key.
 
 - Undelivered-role notes and their summary messages retain every source's projects and required parties, so a visible destination issue cannot disclose protected counts or references.
   Retries attach only verified source identities and retain protection already copied, and historical message reads keep an identity that such a repair attached without a dated content event.

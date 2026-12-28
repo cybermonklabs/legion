@@ -169,7 +169,7 @@ func TestOrdinaryDeliverySettingsOwnerBoundary(t *testing.T) {
 		seedExec(t, database, "seed reconcile state", `
 			insert into delivery_reconcile_progress (step, scope, through) values ('operational-control', 'acme/widgets', now());
 			update delivery_settings set last_event_at = now(), last_reconcile_at = now(), last_error = 'previous error' where singleton`)
-		operationalInvokerSeesNothing(t, served.deps.Store, "delivery_settings")
+		requireSettingsClosedToRequest(t, store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}), served.deps.Store.Pool)
 		operationalInvokerSeesNothing(t, served.deps.Store, "delivery_reconcile_progress")
 		before := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 		wantStatus(t, "read stored settings", before, http.StatusOK)

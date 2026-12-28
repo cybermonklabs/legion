@@ -73,7 +73,7 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 							}
 						}
 					}
-					if fields := leakedFields(scanned, f.hiddenMarkers(), scanCall); len(fields) != 0 {
+					if fields := leakedFields(scanned, f.hiddenMarkers(), scanCall); len(fields) != 0 && !relationshipRuleEchoesPath(f, route, call, login, response) {
 						t.Errorf("%s as %s exposes %v: %d %s", call.target, login, fields, response.Code, response.Body.String())
 					}
 					if login == sightRestricted && (strings.Contains(route.Pattern, "/merge-bot/") || strings.Contains(route.Pattern, "/merge-window/")) {
@@ -320,6 +320,19 @@ func relationshipReadCalls(t *testing.T, f *sightFixture, route apiRoute, of pro
 		return []sightCall{{target: drive.target}}
 	}
 	return f.calls(route, of)
+}
+
+// relationshipRuleEchoesPath reports whether response is the refusal of the route's caller rule, which names the project
+// of the path's own key. A key of a project that does not exist then gets the same words with its own project in them.
+func relationshipRuleEchoesPath(f *sightFixture, route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) bool {
+	if !answersEveryBrowserItsRule(route) || !strings.Contains(call.target, "/"+sightHidden+"-") {
+		return false
+	}
+	const absent = "ABSENT"
+	absentCall := call
+	absentCall.target = strings.ReplaceAll(call.target, "/"+sightHidden+"-", "/"+absent+"-")
+	answer := f.serve(route, absentCall, login)
+	return answer.Code == response.Code && answer.Body.String() == strings.ReplaceAll(response.Body.String(), sightHidden, absent)
 }
 
 func relationshipServiceOnly(route apiRoute) bool {

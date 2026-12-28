@@ -4,8 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -68,7 +69,7 @@ func TestTheIndexCheckPassesTheGateReadOfAMountedRouteAndNamesTheOneThatCastsIts
 	}
 }
 
-func TestTheIndexCheckNamesTheMarkReadsOfAMountedRoute(t *testing.T) {
+func TestTheMarkReadsOfAMountedRouteKeepTheIndexOfTheirAnchor(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
 	artifacts := "/api/v1/issues/" + seed.firstIssue + "/artifacts"
@@ -83,14 +84,38 @@ func TestTheIndexCheckNamesTheMarkReadsOfAMountedRoute(t *testing.T) {
 	seed.handler.ServeHTTP(response, newDispatchRequest(t, http.MethodPost, artifacts, replacement, "alice").WithContext(ctx))
 	requireGateStatus(t, response, http.StatusCreated)
 
+	lostAnchor := func(faults []storetest.IndexFault, table string) bool {
+		return slices.ContainsFunc(faults, func(fault storetest.IndexFault) bool {
+			return fault.Refused == nil && fault.Table == table && slices.Contains(fault.Without, "anchor")
+		})
+	}
 	faults := sent.LostIndexes(t)
 
-	for _, table := range []string{"asks", "comments"} {
-		if !slices.ContainsFunc(faults, func(fault storetest.IndexFault) bool {
-			return fault.Refused == nil && fault.Table == table && slices.Contains(fault.Without, "anchor") &&
-				strings.Contains(fault.Place, "docs.(*Service).openAnchoredMarks (anchor_refresh.go:")
-		}) {
-			t.Errorf("the check named no loss of %s.anchor: %v", table, faults)
+	// The control sends the route's search of the marks as a request, for which row security gives no index.
+	request := storetest.Request(t, seed.database)
+	controlled, control := storetest.WithOwnRequestStatements(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}))
+	searches := map[string]string{
+		"asks":     `select id from asks where anchor is not null and anchor->>'artifact_id' = $1 and ` + store.CanonicalUUID(`anchor->>'artifact_id'`) + ` = $1::uuid and state = 'open'`,
+		"comments": `select id from comments where anchor is not null and anchor->>'artifact_id' = $1 and (anchor->>'artifact_id')::uuid = $1::uuid and not resolved`,
+	}
+	for table, search := range searches {
+		rows, err := request.Pool.Query(controlled, search, uuid.NewString())
+		if err != nil {
+			t.Fatalf("send the control of %s: %v", table, err)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the control of %s: %v", table, err)
+		}
+	}
+	controls := control.LostIndexes(t)
+
+	for table := range searches {
+		if lostAnchor(faults, table) {
+			t.Errorf("the route searches %s without the index of its anchor: %v", table, faults)
+		}
+		if !lostAnchor(controls, table) {
+			t.Errorf("the check named no loss of %s.anchor in the control: %v", table, controls)
 		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -222,13 +223,29 @@ func withRecipientAccess(deps outbox.Deps) outbox.Deps {
 	return deps
 }
 
+// receivingRegistrations answers the listener's read of what each session of credentials registered with.
+func receivingRegistrations(credentials map[string]listenerwire.SessionCredential) func(http.ResponseWriter, *http.Request) bool {
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+		credential, registered := credentials[session]
+		if !registered || r.URL.Query().Get("view") != listenerwire.SessionAccessView {
+			return false
+		}
+		WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+			SessionID: session, Registration: "registration-of-" + session, Credential: &credential,
+		})
+		return true
+	}
+}
+
 func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
 	deps := withRecipientAccess(outbox.Deps{
 		Store: served.deps.System, Publisher: publisher,
 		Broker:     served.deps.Events,
 		Listen:     served.deps.System.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
-		Intents: served.background().RelayIntent,
+		Intents:             served.background().RelayIntent,
+		RecipientCredential: served.receivingActor,
 	})
 	ctx, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	stopped := make(chan struct{})

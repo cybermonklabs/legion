@@ -72,6 +72,9 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 		if isAsk {
 			payload = fmt.Sprintf(`{"id":%q,"anchor":null}`, ask.ID)
 		}
+		if eventType == model.RoleUndeliveredEventType {
+			payload = fmt.Sprintf(`{"event_id":"%d",%s`, firstID, nonAskPayload[1:])
+		}
 		var id int64
 		var text string
 		if err := database.Pool.QueryRow(context.Background(), `

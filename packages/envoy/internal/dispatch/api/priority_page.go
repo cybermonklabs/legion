@@ -234,10 +234,14 @@ func priorityPageAllQuery(source issueListingSource, limited bool) string {
 		       end as adv_inherited`
 	)
 	if source == listingResolved {
+		prioritySource := `r.priority_source`
+		if limited {
+			prioritySource = `(select shown.key from issues shown where shown.key = r.priority_source) as priority_source`
+		}
 		return `with recursive priority_page as materialized (
 		select p.key, p.own, p.inherited, p.place,
 		       spec.id as spec_id,
-		       r.priority, (select shown.key from issues shown where shown.key = r.priority_source) as priority_source,
+		       r.priority, ` + prioritySource + `,
 		       r.repo, r.repo_too_deep, r.component_owner
 		from (` + membersBase + `) p
 		left join artifacts spec on spec.is_primary and spec.issue_key = p.key collate "C"
@@ -256,7 +260,7 @@ func priorityPageAllQuery(source issueListingSource, limited bool) string {
 	       n.adv_ids, n.adv_revision, n.adv_inherited,
 	       ` + priorityPageMovedColumns + `,
 	       n.res_priority, n.res_priority_source,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionColumn("i.key") + `, i.created_by, i.created_at,
 	       coalesce(n.spec_id::text, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then n.open_asks_total else 0 end,
@@ -284,6 +288,7 @@ func priorityPageAllQuery(source issueListingSource, limited bool) string {
 	) n
 	join issues_scan i on i.key = n.key collate "C"
 	` + refs.IssueRepoDefaultJoin + `
+	` + store.IssueRankRevisionJoin("i.key", "priority_page") + `
 `
 	}
 	reads := listingReadsOf(source, listingPageSeed, limited)
@@ -303,7 +308,7 @@ func priorityPageAllQuery(source issueListingSource, limited bool) string {
 	       n.adv_ids, n.adv_revision, n.adv_inherited,
 	       ` + priorityPageMovedColumns + `,
 	       ` + reads.values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionColumn("i.key") + `, i.created_by, i.created_at,
 	       coalesce(n.spec_id::text, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then n.open_asks_total else 0 end,
@@ -325,6 +330,7 @@ func priorityPageAllQuery(source issueListingSource, limited bool) string {
 	) n
 	join issues_scan i on i.key = n.key collate "C"
 	` + reads.values.joins + `
+	` + store.IssueRankRevisionJoin("i.key", "priority_page") + `
 `
 }
 

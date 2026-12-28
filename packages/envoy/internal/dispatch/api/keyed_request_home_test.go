@@ -10,8 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// refuseIncompleteKeys puts the checks of the next release on database. That release finds the key fill ended, so the rows
+// that the migrations wrote have their keys first.
 func refuseIncompleteKeys(t *testing.T, database *store.Store) {
 	t.Helper()
+	if err := database.FillKeys(t.Context(), testServerLogger(t)); err != nil {
+		t.Fatalf("fill the stored keys: %v", err)
+	}
 	for _, table := range store.KeyedTablesForTest() {
 		if name, complete, found := store.RowSecurityKeyCheck(store.RowSecurityClasses, table); found {
 			seedExec(t, database, "the key check of "+table, "alter table "+table+" add constraint "+name+" check ("+complete+") not valid")

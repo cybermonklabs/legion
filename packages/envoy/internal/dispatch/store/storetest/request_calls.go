@@ -767,12 +767,31 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			{SQL: `select public.dispatch_read_issue_rank_revision($1)`, Args: []any{"CAT-1"}},
 		},
 	},
+	"dispatch_read_issue_rank_revisions": {
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'catalogue', '{"kind":"user","id":"a"}', 'a') on conflict do nothing`,
+			`update public.projects set visibility = 'public' where visibility <> 'public'`,
+			`update public.project_privacy_preparations set state = 'cancelled' where state <> 'cancelled'`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.dispatch_read_issue_rank_revisions($1)`, Args: []any{[]string{"CAT-1"}}},
+		},
+	},
 	"dispatch_read_project_rank_revision": {
 		Rows: []string{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
 		},
 		Calls: []OwnerFunctionCall{
 			{SQL: `select public.dispatch_read_project_rank_revision($1)`, Args: []any{"CAT"}},
+		},
+	},
+	"dispatch_read_project_rank_revisions": {
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.dispatch_read_project_rank_revisions($1)`, Args: []any{[]string{"CAT"}}},
 		},
 	},
 	"dispatch_search_builtin_candidates": {
@@ -883,10 +902,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"pull_request_item_admission": {
 		Rows:  []string{catalogueProject, catalogueIssues, cataloguePullRequestLink, cataloguePullRequestItem, catalogueItemClaimMark},
 		Calls: ownerCalls(`select admitted from public.pull_request_item_admission('cat/catalogue', 1)`),
-	},
-	"request_pull_request_item_claim_marks": {
-		Rows:  []string{catalogueItemClaimMark},
-		Calls: ownerCalls(`select public.request_pull_request_item_claim_marks()`),
 	},
 	"session_clause_visible": {
 		Rows: []string{

@@ -51,11 +51,17 @@ const (
 	decisionHiddenSession = "decided difference in R6 (d) of dispatch://INFRA-10019/spec#b-r-answers-order: " +
 		"an upload to a session that the caller does not see is answered as one to an id that nobody has"
 	decisionUnknownFollower = "decided difference in R6 (i) of dispatch://INFRA-10019/spec#b-r-answers-order: " +
-		"once a project is private, nobody adds a follower that they see nowhere"
+		"nobody adds a follower that they see nowhere, also while every project is public"
 	decisionSessionProject = "decided difference in R2 of dispatch://INFRA-10019/spec#b-r-session-writers: " +
 		"what a session writes or is sent follows the project that a token of its own gave the session, and has none before"
 	decisionLimitedMember = "decided difference in R1 of dispatch://INFRA-10018/spec#b-r1 and in R6 of dispatch://INFRA-10019/spec#b-r-answers-order: " +
 		"a limited member reads and writes what it sees, and anything else is missing for it"
+	decisionLimitedTransport = "decided difference in R3 and R7 of dispatch://INFRA-10021/spec#b-r3: " +
+		"a socket admits a limited member and sends what it sees, and a session that others used does not answer it"
+	decisionHiddenTranscript = "decided difference in R3 of dispatch://INFRA-10021/spec#b-r3: " +
+		"a session that a credential used for a project that the caller does not see answers as one that is not there"
+	decisionHiddenPerson = "decided difference in R2 of dispatch://INFRA-10020/spec#b-r-answers: " +
+		"a person whom nothing that the caller sees names is answered as one whom nobody knows"
 )
 
 type callerOutcome struct {
@@ -95,6 +101,8 @@ var callerRowSecurityChanges = []struct {
 		answered: []callerOutcome{{status: http.StatusBadRequest, code: apicode.ActorKind},
 			{status: http.StatusNotFound, code: apicode.NotFound}},
 		answers: callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound}},
+	{decision: decisionHiddenPerson, callers: callersOutsideTheProject, mounts: []string{"GET /api/v1/people/{login}/nodes"},
+		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
 	{decision: decisionHiddenItem, callers: callersOutsideTheProject,
 		mounts: []string{"GET /api/v1/agents/{session_id}/artifacts/{slug}",
 			"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}"},
@@ -133,14 +141,16 @@ var callerRowSecurityChanges = []struct {
 		mounts:   callerOnBothVersions(http.MethodPost, "/agents/{session_id}/artifacts"),
 		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.NotFound}},
 		answers:  callerOutcome{status: http.StatusBadRequest, code: apicode.ActorKind, keyed: true}},
-	{decision: decisionUnknownFollower, callers: []string{"cookie", "iap"}, mounts: []string{"PUT /api/v1/asks/{id}/followers/{session_id}"},
+	{decision: decisionUnknownFollower, whilePublic: true, mounts: []string{"PUT /api/v1/asks/{id}/followers/{session_id}"},
+		callers:  []string{"cookie", "iap", "outsider", "personal-person", "personal-person-approve", "personal-person-login"},
 		answered: []callerOutcome{{status: http.StatusNoContent}},
 		answers:  callerOutcome{status: http.StatusBadRequest, code: apicode.FollowerInput}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/issues"},
 		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusOK}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
-		mounts: slices.Concat([]string{"GET /api/v1/issues/resolve", "PUT /api/v1/me/asks/{id}/snooze"},
-			callerOnBothVersions(http.MethodGet, "/references")),
+		mounts: slices.Concat([]string{"GET /api/v1/issues/resolve", "PUT /api/v1/me/asks/{id}/snooze",
+			"GET /api/v1/block-links", "GET /api/v1/people/{login}/nodes"},
+			callerOnBothVersions(http.MethodGet, "/references"), callerOnBothVersions(http.MethodGet, "/lenses")),
 		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"PUT /api/v1/asks/{id}/asked-of"},
 		answered: []callerOutcome{{status: http.StatusBadRequest, code: apicode.AssigneeNotAllowed}},
@@ -157,8 +167,12 @@ var callerRowSecurityChanges = []struct {
 		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
 		mounts: []string{"GET /api/v1/agents/{session_id}/artifacts/{slug}", "GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
-			"GET /api/v1/me/documents/{id}/read", "PUT /api/v1/me/documents/{id}/read", "GET /api/v2/me/marks/{kind}/{id}"},
+			"GET /api/v1/me/documents/{id}/read", "PUT /api/v1/me/documents/{id}/read", "GET /api/v2/me/marks/{kind}/{id}",
+			"GET /api/v2/block-links"},
 		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.ArtifactNotFound}},
+	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
+		mounts:   []string{"GET /api/v1/priorities/{id}/history", "GET /api/v2/priorities/{id}/acts"},
+		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.PriorityNotFound}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: callerOnBothVersions(http.MethodGet, "/broadcasts/{id}"),
 		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.BroadcastNotFound}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: callerOnBothVersions(http.MethodGet, "/handoffs/{id}"),
@@ -172,6 +186,24 @@ var callerRowSecurityChanges = []struct {
 		mounts:   callerOnBothVersions(http.MethodPost, "/search-records/{id}/opened-hits"),
 		answered: []callerOutcome{{status: http.StatusForbidden, code: apicode.SearchRecordNotYours}},
 		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.SearchRecordNotFound}},
+	{decision: decisionHiddenTranscript, callers: []string{"outsider"},
+		mounts:   callerOnBothVersions(http.MethodPost, "/agents/{session_id}/interrupts"),
+		answered: []callerOutcome{{status: http.StatusOK}},
+		answers:  callerOutcome{status: http.StatusConflict, code: apicode.AgentNoAnswer, keyed: true}},
+	{decision: decisionHiddenTranscript, callers: []string{"outsider"},
+		mounts:   callerOnBothVersions(http.MethodGet, "/agents/{session_id}/stream/history"),
+		answered: []callerOutcome{{status: http.StatusOK}},
+		answers:  callerOutcome{status: http.StatusConflict, code: apicode.AgentHistoryNoAnswer}},
+	{decision: decisionLimitedTransport, callers: []string{"restricted"}, whilePublic: true,
+		mounts:   callerOnBothVersions(http.MethodPost, "/agents/{session_id}/interrupts"),
+		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusConflict, code: apicode.AgentNoAnswer, keyed: true}},
+	{decision: decisionLimitedTransport, callers: []string{"restricted"}, whilePublic: true,
+		mounts:   callerOnBothVersions(http.MethodGet, "/agents/{session_id}/stream/history"),
+		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusConflict, code: apicode.AgentHistoryNoAnswer}},
+	{decision: decisionLimitedTransport, callers: []string{"restricted"}, whilePublic: true, mounts: []string{liveSocketRoute},
+		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusSwitchingProtocols}},
+	{decision: decisionLimitedTransport, callers: []string{"restricted"}, whilePublic: true, mounts: []string{documentSocketRoute},
+		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound}},
 }
 
 func callerOnBothVersions(method, pattern string) []string {
@@ -192,8 +224,15 @@ func (mount callerMount) outcomeCode(outcome callerOutcome) string {
 }
 
 func (mount callerMount) changedTo(reply callerReply, outcome callerOutcome) callerReply {
-	return callerReply{status: outcome.status, code: mount.outcomeCode(outcome), connection: reply.connection,
+	changed := callerReply{status: outcome.status, code: mount.outcomeCode(outcome), connection: reply.connection,
 		namesKey: outcome.keyed, namesExpiry: reply.namesExpiry}
+	if outcome.status < http.StatusBadRequest {
+		changed.cacheControl = reply.cacheControl
+	}
+	if outcome.status == http.StatusSwitchingProtocols {
+		changed.connection = "Upgrade"
+	}
+	return changed
 }
 
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type issueListItemV2 struct {
@@ -923,6 +924,7 @@ var issueKeyedSummaryJoins = `left join lateral (
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin + `
 	left join parent_seen on parent_seen.key = i.key
+	` + store.IssueRankRevisionJoin("i.key", "subjects") + `
 	` + issueMovedJoin
 
 var issueProgressLateralV2 = `

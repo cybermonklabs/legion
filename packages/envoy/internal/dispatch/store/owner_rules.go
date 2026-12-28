@@ -176,6 +176,12 @@ func requestTxOf(tx pgx.Tx) *requestTx {
 	}
 }
 
+// RunsAsOwner reports whether tx is inside AsOwner, where no row policy narrows what it reads.
+func RunsAsOwner(tx pgx.Tx) bool {
+	request := requestTxOf(tx)
+	return request != nil && request.role != nil && request.role.asOwner
+}
+
 // TransactionContext returns the context returned by this transaction's viewer source.
 // It unwraps store transaction wrappers and returns nil when no source ran.
 func TransactionContext(tx pgx.Tx) context.Context {

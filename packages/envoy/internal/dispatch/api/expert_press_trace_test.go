@@ -57,18 +57,20 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		snapshotViewerRoundTrips     = 2
 		derivedGraphStatement        = 1
 		owedCompactionStatement      = 1
+		graphSourceLock              = 1 + timeoutBookkeepingStatements
+		recipientAccessReads         = 2
 	)
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9 + snapshotViewerStatements,
-		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + derivedGraphStatement,
-		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements,
-		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + derivedGraphStatement + owedCompactionStatement,
-		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + derivedGraphStatement + owedCompactionStatement,
-		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + derivedGraphStatement + 4*graphSourceLock,
+		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements + 3*graphSourceLock,
+		expertPressSendName:          24 + 2*timeoutBookkeepingStatements + 2*graphSourceLock + recipientAccessReads,
+		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + derivedGraphStatement + owedCompactionStatement + 4*graphSourceLock,
+		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + derivedGraphStatement + owedCompactionStatement + 4*graphSourceLock,
+		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements + 3*graphSourceLock,
 		meInboxCookieList:            9 + snapshotViewerStatements,
 		meInboxCookieListNoTrees:     9 + snapshotViewerStatements,
 		meInboxCookieCounts:          4,
@@ -81,7 +83,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9 + snapshotViewerRoundTrips,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
-		expertPressSendName:          10,
+		expertPressSendName:          10 + recipientAccessReads,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,

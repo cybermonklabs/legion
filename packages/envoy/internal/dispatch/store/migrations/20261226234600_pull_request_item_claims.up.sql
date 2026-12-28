@@ -80,26 +80,12 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 begin
     if exists (select from inserted_marks) then
         perform pg_notify('dispatch_item_claim_marks', '');
-        raise info 'dispatch_item_claim_marks';
+        raise info 'dispatch_item_claim_marks' using detail = pg_current_xact_id()::text;
     end if;
     return null;
 end $$;
 create trigger pull_request_item_claim_marks_notify after insert on public.pull_request_item_claim_marks
     referencing new table as inserted_marks for each statement execute function public.pull_request_item_claim_marks_notify();
-
-create function public.request_pull_request_item_claim_marks() returns text
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    v_xid xid8 := pg_current_xact_id_if_assigned();
-begin
-    if v_xid is null or not exists (select from public.pull_request_item_claim_marks where writer_xid = v_xid) then
-        return null;
-    end if;
-    if public.dispatch_privacy_active() or exists (select from public.people where member_kind = 'restricted') then
-        return v_xid::text;
-    end if;
-    return null;
-end $$;
 
 create function public.settle_pull_request_item_claim_marks(p_repo text, p_number integer, p_writes jsonb default '[]') returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -183,11 +169,9 @@ end $$;
 
 revoke all on function
     public.pull_request_item_claim_marks_notify(),
-    public.request_pull_request_item_claim_marks(),
     public.settle_pull_request_item_claim_marks(text, integer, jsonb),
     public.maintain_pull_request_item_claims(jsonb, boolean)
 from public, dispatch_app, dispatch_row_limited;
-grant execute on function public.request_pull_request_item_claim_marks() to dispatch_app;
 
 
 create or replace function public.pull_request_item_pick(

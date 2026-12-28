@@ -637,7 +637,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + advances + `,
 	       ` + moved + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionColumn("i.key") + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -667,6 +667,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved 
 	`
 	}
 	return joins + values.joins + `
+	` + store.IssueRankRevisionJoin("i.key", "subjects") + `
 	` + moved
 }
 
@@ -1858,13 +1859,12 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	_, atCut := asof.CutFrom(ctx)
 	_, itemViewer := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if parts.pullRequest && !atCut && !itemViewer {
-		first.Queue(issuePullRequestStatement, key, []string(nil), []int(nil), true).QueryRow(func(row pgx.Row) error {
-			pullRequest, err := scanIssuePullRequest(row)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			read.pullRequest = pullRequest
+	viewer, held := viewerFrom(ctx)
+	guardPullRequest := itemViewer && !(held && viewer.Open && viewer.EveryProject)
+	if parts.pullRequest && !atCut && !guardPullRequest {
+		first.Queue(issueUnguardedPullRequestStatement, key, itemViewer).QueryRow(func(row pgx.Row) error {
+			pullRequest, guarded, err := scanUnguardedIssuePullRequest(row)
+			read.pullRequest, guardPullRequest = pullRequest, guarded
 			return err
 		})
 	}
@@ -1900,7 +1900,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if missing {
 		return issueRead{}, pgx.ErrNoRows
 	}
-	if parts.pullRequest && !atCut && itemViewer {
+	if parts.pullRequest && !atCut && guardPullRequest {
 		pullRequest, err := s.readVisibleIssuePullRequest(ctx, key)
 		if err != nil {
 			return issueRead{}, err
@@ -2182,24 +2182,52 @@ func issueBlocksSelect(from string) string {
 
 const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
 
-const issuePullRequestStatement = `
-		select h.repo, h.number, h.state, h.url from pull_request_heads h
-		where h.issue_key = $1 and ($4::boolean or exists (
+var issuePullRequestStatement = issuePullRequestSelect(`($4::boolean or exists (
 			select from unnest($2::text[], $3::int[]) admitted(repo, number)
-			where lower(admitted.repo) = lower(h.repo) and admitted.number = h.number))
+			where lower(admitted.repo) = lower(h.repo) and admitted.number = h.number))`)
+
+// issueUnguardedPullRequestStatement answers no pull request, and guarded, where a project is private and $2 asks. The
+// request's viewer is older than this read, so the statement that reads the pull request also decides that nobody needs
+// the item guard.
+var issueUnguardedPullRequestStatement = `
+		select reader.guarded, pull.repo, pull.number, pull.state, pull.url
+		from (select $2::boolean and public.dispatch_privacy_active() as guarded offset 0) reader
+		left join lateral (` + issuePullRequestSelect(`not reader.guarded`) + `) pull on true
+	`
+
+func issuePullRequestSelect(admitted string) string {
+	return `
+		select h.repo, h.number, h.state, h.url from pull_request_heads h
+		where h.issue_key = $1 and ` + admitted + `
 		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst + `
 		limit 1
 	`
+}
+
+func newIssuePullRequest(repo string, number int, state, url string) *issuePullRequest {
+	if url == "" {
+		url = "https://github.com/" + repo + "/pull/" + strconv.Itoa(number)
+	}
+	return &issuePullRequest{Repo: repo, Number: number, State: state, URL: url}
+}
 
 func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
-	var pullRequest issuePullRequest
-	if err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL); err != nil {
+	var repo, state, url string
+	var number int
+	if err := row.Scan(&repo, &number, &state, &url); err != nil {
 		return nil, err
 	}
-	if pullRequest.URL == "" {
-		pullRequest.URL = "https://github.com/" + pullRequest.Repo + "/pull/" + strconv.Itoa(pullRequest.Number)
+	return newIssuePullRequest(repo, number, state, url), nil
+}
+
+func scanUnguardedIssuePullRequest(row pgx.Row) (*issuePullRequest, bool, error) {
+	var guarded bool
+	var repo, state, url *string
+	var number *int
+	if err := row.Scan(&guarded, &repo, &number, &state, &url); err != nil || repo == nil {
+		return nil, guarded, err
 	}
-	return &pullRequest, nil
+	return newIssuePullRequest(*repo, *number, *state, *url), guarded, nil
 }
 
 func (s *server) readVisibleIssuePullRequest(ctx context.Context, key string) (*issuePullRequest, error) {

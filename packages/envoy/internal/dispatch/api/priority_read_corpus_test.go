@@ -125,6 +125,7 @@ func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *stor
 	owed := newestEventPairsOwed(t, database)
 	fillNewestEventPairs(t, database)
 	fillPriorityMembers(t, database)
+	fillIssueResolved(t, database)
 	settleSpeedCorpus(t, database)
 	readCorpusBuilt = readCorpusCensusOf(t, database)
 	readCorpusBuilt.filled = owed

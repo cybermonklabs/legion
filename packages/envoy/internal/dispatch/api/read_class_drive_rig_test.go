@@ -421,6 +421,11 @@ func (g *driveGitHub) serve(t *testing.T) string {
 		}
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
+	// The merge bot's shadow report lists a day's workflow runs before it reads the database, so a repository whose runs
+	// GitHub refuses never reaches the report's own read.
+	mux.HandleFunc("GET /repos/"+driveWindowRepo+"/installation",
+		callerGitHubJSON(`{"id":77,"app_slug":"dispatch-test","permissions":{"actions":"read"}}`))
+	mux.HandleFunc("GET /repos/"+driveWindowRepo+"/actions/", callerGitHubJSON(`{"total_count":0,"workflow_runs":[]}`))
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))

@@ -70,12 +70,14 @@ func TestDeployListsProtectRunsAndShippedItemsWithoutLosingOtherPrograms(t *test
 	f.makePrivate(t, "ITEMHIDE")
 	for _, version := range deployVersions {
 		read(t, version, accessOwner, "", all, len(all))
-		for _, login := range []string{accessFull, accessRestricted} {
-			read(t, version, login, "", visible, len(visible))
+		read(t, version, accessFull, "", visible, len(visible))
+		refused := f.send(t, http.MethodGet, "/api/"+version+"/deploys?repo=acme%2Fwidgets", nil, accessRestricted)
+		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "RESTRICTED_MEMBER") {
+			t.Errorf("%s deploy list of a limited member: %d %s, want 403 RESTRICTED_MEMBER", version, refused.Code, refused.Body)
 		}
 	}
 	read(t, "v2", accessFull, "&limit=1&offset=1", []string{"d-visible"}, len(visible))
-	read(t, "v2", accessRestricted, "&limit=1&offset=2", []string{"e-route"}, len(visible))
+	read(t, "v2", accessFull, "&limit=1&offset=2", []string{"e-route"}, len(visible))
 	read(t, "v2", accessFull, "&limit=1&offset=3", []string{}, len(visible))
 	for _, version := range deployVersions {
 		response := f.send(t, http.MethodGet, "/api/"+version+"/deploys?repo=not-a-repository", nil, accessFull)

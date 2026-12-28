@@ -16,9 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const projectListQuery = `
+const projectColumns = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, ` + store.ProjectRankRevisionColumn + ` as rank_revision
+			p.created_at, `
+
+const projectListQuery = projectColumns + store.ProjectRankRevisionColumn + `
 		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
 		order by p.key
 	`
@@ -36,7 +38,9 @@ const projectOpenAsksJoin = `
 			group by coalesce(i.project_key, ar.project_key)
 		) open_asks on open_asks.project_key = p.key`
 
-const projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
+var projectRowQuery = projectColumns + store.ProjectRankRevisionOf("p.key") + `
+		from projects p` + projectOpenAsksJoin + `
+		where p.key = $1`
 
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project

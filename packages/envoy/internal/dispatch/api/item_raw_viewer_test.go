@@ -212,6 +212,36 @@ func TestItemRawViewerRollsBackWhenItCannotRestoreTheWriteHold(t *testing.T) {
 	}
 }
 
+func TestItemRawViewerRefusesAHeldTransactionThatRunsAsTheOwner(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	served := newEveryProjectRig(t).served
+	ctx := served.requestContext(withRequestViewer(t.Context(), scopedSnapshotReader(privateTestProject)))
+	ctx = store.WithOwnerRules(ctx, "item owner raw viewer test", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerReadsRepositoryReferences})
+	raw, err := served.requestViewer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdListedProject(ctx, raw, privateTestProject)
+	tx, err := served.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	called := false
+	read := func(context.Context) error {
+		called = true
+		return nil
+	}
+	if err := store.AsOwner(ctx, tx, store.OwnerReadsRepositoryReferences, func(tx pgx.Tx) error {
+		return served.withRawItemViewer(ctx, tx, read)
+	}); err == nil || called {
+		t.Fatalf("a candidate inside the owner's operation ran: %t, error %v; want it refused", called, err)
+	}
+	if err := served.withRawItemViewer(ctx, tx, read); err != nil || !called {
+		t.Fatalf("a candidate after the owner's operation ran: %t, error %v; want it run", called, err)
+	}
+}
+
 func TestItemRawViewerWithoutAHoldSendsOnlyItsCandidateStatement(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	rig := newEveryProjectRig(t)

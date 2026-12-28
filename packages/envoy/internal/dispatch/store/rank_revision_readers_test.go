@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -104,6 +105,42 @@ func TestRankRevisionReadersRequireAnExistingAuthorizedSubject(t *testing.T) {
 	}
 }
 
+// TestRankRevisionListReadersAnswerOneRowForEachReadableSubject asks for hidden, orphan and missing subjects beside the
+// readable ones, and compares the owner, who reads the hidden ones.
+func TestRankRevisionListReadersAnswerOneRowForEachReadableSubject(t *testing.T) {
+	t.Parallel()
+	database, request := rankRevisionReaderFixture(t)
+	const (
+		issues = `select coalesce(string_agg(issue_key || ':' || revision, ' ' order by issue_key collate "C"), '')
+			from public.dispatch_issue_rank_revisions(array['PUB-1', 'PUB-2', 'PRIV-1', 'GONE-1', 'NONE-1'])`
+		projects = `select coalesce(string_agg(project_key || ':' || revision, ' ' order by project_key collate "C"), '')
+			from public.dispatch_project_rank_revisions(array['PUB', 'ZERO', 'PRIV', 'GONE', 'NONE'])`
+	)
+	for _, reader := range []struct {
+		name             string
+		pool             *Pool
+		ctx              context.Context
+		issues, projects string
+	}{
+		{"a member off the private project", request, WithViewer(t.Context(), Viewer{Person: "alice", Sees: []string{"PUB", "ZERO"}, Open: true}), "PUB-1:41 PUB-2:0", "PUB:43 ZERO:0"},
+		{"a limited member of one project", request, WithViewer(t.Context(), Viewer{Person: "bob", Sees: []string{"PUB"}}), "PUB-1:41 PUB-2:0", "PUB:43"},
+		{"a member of the private project", request, WithViewer(t.Context(), Viewer{Person: "carol", Sees: []string{"PRIV", "PUB"}, Open: true}), "PRIV-1:97 PUB-1:41 PUB-2:0", "PRIV:99 PUB:43"},
+		{"a reader of no project", request, WithViewer(t.Context(), Viewer{}), "", ""},
+		{"the owner", database.Pool, t.Context(), "PRIV-1:97 PUB-1:41 PUB-2:0", "PRIV:99 PUB:43 ZERO:0"},
+	} {
+		var gotIssues, gotProjects string
+		if err := reader.pool.QueryRow(reader.ctx, issues).Scan(&gotIssues); err != nil {
+			t.Fatalf("%s: read the issues' revisions: %v", reader.name, err)
+		}
+		if err := reader.pool.QueryRow(reader.ctx, projects).Scan(&gotProjects); err != nil {
+			t.Fatalf("%s: read the projects' revisions: %v", reader.name, err)
+		}
+		if gotIssues != reader.issues || gotProjects != reader.projects {
+			t.Errorf("%s reads %q and %q, want %q and %q", reader.name, gotIssues, gotProjects, reader.issues, reader.projects)
+		}
+	}
+}
+
 func TestRankRevisionReaderKeepsTheStatementsSnapshot(t *testing.T) {
 	t.Parallel()
 	database, request := rankRevisionReaderFixture(t)
@@ -197,9 +234,14 @@ func TestRankRevisionReadersKeepDefinerPrivilegesNarrow(t *testing.T) {
 	t.Parallel()
 	database, request := rankRevisionReaderFixture(t)
 	viewer := WithViewer(t.Context(), Viewer{Sees: []string{"PUB"}})
-	for _, function := range []struct{ signature, invocation, expression string }{
-		{"public.dispatch_read_issue_rank_revision(text)", "public.dispatch_read_issue_rank_revision('PUB-1')", IssueRankRevisionOf("'PUB-1'")},
-		{"public.dispatch_read_project_rank_revision(text)", "public.dispatch_read_project_rank_revision('PUB')", ProjectRankRevisionOf("'PUB'")},
+	for _, function := range []struct {
+		signature, invocation, expression string
+		listed                            bool
+	}{
+		{"public.dispatch_read_issue_rank_revision(text)", "public.dispatch_read_issue_rank_revision('PUB-1')", IssueRankRevisionOf("'PUB-1'"), false},
+		{"public.dispatch_read_project_rank_revision(text)", "public.dispatch_read_project_rank_revision('PUB')", ProjectRankRevisionOf("'PUB'"), false},
+		{"public.dispatch_read_issue_rank_revisions(text[])", "public.dispatch_read_issue_rank_revisions(array['PUB-1'])", "revision from public.dispatch_issue_rank_revisions(array['PUB-1'])", true},
+		{"public.dispatch_read_project_rank_revisions(text[])", "public.dispatch_read_project_rank_revisions(array['PUB'])", "revision from public.dispatch_project_rank_revisions(array['PUB'])", true},
 	} {
 		var public, limited, reader, app, definer, pinned, scalar, stable bool
 		if err := database.Pool.QueryRow(t.Context(), `select
@@ -213,7 +255,7 @@ func TestRankRevisionReadersKeepDefinerPrivilegesNarrow(t *testing.T) {
 			Scan(&public, &limited, &reader, &app, &definer, &pinned, &scalar, &stable); err != nil {
 			t.Fatal(err)
 		}
-		if public || limited || reader || !app || !definer || !pinned || !scalar || !stable {
+		if public || limited || reader || !app || !definer || !pinned || scalar == function.listed || !stable {
 			t.Fatalf("%s PUBLIC=%t limited=%t reader=%t app=%t definer=%t pinned=%t scalar=%t stable=%t", function.signature, public, limited, reader, app, definer, pinned, scalar, stable)
 		}
 		var before, control, restored int64
@@ -306,6 +348,99 @@ func TestRankRevisionScalarsKeepIndependentNonrequestReaders(t *testing.T) {
 	}
 }
 
+// TestRankRevisionDispatchFollowsTheRightToCallItsReader holds the two scalars to the caller's right to call their
+// readers: a request reads the numbers of what it may see, a role that no policy judges reads what the plain statement
+// reads, and a read login without the right reads null and no error. The control asks for the request role instead, and
+// then the role that no policy judges reads no number.
+func TestRankRevisionDispatchFollowsTheRightToCallItsReader(t *testing.T) {
+	t.Parallel()
+	database, _ := rankRevisionReaderFixture(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	suffix := randomDatabaseSuffix(t)
+	unjudged, login := "rank_unjudged_"+suffix, "rank_login_"+suffix
+	contentReaderGrantSQL(t, tx, "create role "+unjudged+" nologin nosuperuser nobypassrls; "+
+		"create role "+login+" nologin nosuperuser nobypassrls; "+
+		"grant usage on schema public to "+unjudged+", "+login+"; "+
+		"grant select on public.delivery_rank_issue_revisions, public.delivery_rank_project_revisions to "+unjudged+"; "+
+		"grant execute on function public.dispatch_read_issue_rank_revision(text), public.dispatch_read_project_rank_revision(text), "+
+		"public.dispatch_read_issue_rank_revisions(text[]), public.dispatch_read_project_rank_revisions(text[]) to "+unjudged+"; "+
+		"grant "+unjudged+", "+login+" to current_user with set true, inherit false")
+	const (
+		dispatched = `select concat_ws(' ', coalesce(public.dispatch_issue_rank_revision('PUB-1')::text, 'null'),
+			coalesce(public.dispatch_issue_rank_revision('PRIV-1')::text, 'null'),
+			coalesce(public.dispatch_project_rank_revision('PUB')::text, 'null'),
+			coalesce(public.dispatch_project_rank_revision('PRIV')::text, 'null'))`
+		listed = `select concat_ws(' ',
+			coalesce((select revision::text from public.dispatch_issue_rank_revisions(array['PUB-1', 'PRIV-1']) where issue_key = 'PUB-1'), 'null'),
+			coalesce((select revision::text from public.dispatch_issue_rank_revisions(array['PUB-1', 'PRIV-1']) where issue_key = 'PRIV-1'), 'null'),
+			coalesce((select revision::text from public.dispatch_project_rank_revisions(array['PUB', 'PRIV']) where project_key = 'PUB'), 'null'),
+			coalesce((select revision::text from public.dispatch_project_rank_revisions(array['PUB', 'PRIV']) where project_key = 'PRIV'), 'null'))`
+		plain = `select concat_ws(' ', (select revision from delivery_rank_issue_revisions where issue_key = 'PUB-1'),
+			(select revision from delivery_rank_issue_revisions where issue_key = 'PRIV-1'),
+			(select revision from delivery_rank_project_revisions where project_key = 'PUB'),
+			(select revision from delivery_rank_project_revisions where project_key = 'PRIV'))`
+		everyNumber, noNumber = "41 97 43 99", "null null null null"
+	)
+	readAs := func(tx pgx.Tx, role, query string) string {
+		t.Helper()
+		child, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer child.Rollback(context.WithoutCancel(ctx))
+		if err := SetViewer(ctx, child, Viewer{Person: "alice", Sees: []string{"PUB"}, Open: true}); err != nil {
+			t.Fatal(err)
+		}
+		contentReaderGrantSQL(t, child, "set local role "+role)
+		var read string
+		if err := child.QueryRow(ctx, query).Scan(&read); err != nil {
+			t.Fatalf("read the revisions as %s: %v", role, err)
+		}
+		return read
+	}
+	for _, caller := range []struct{ name, role, want string }{
+		{"a request", RequestRole, "41 null 43 null"},
+		{"a role that no policy judges", unjudged, everyNumber},
+		{"a read login", login, noNumber},
+	} {
+		if got := readAs(tx, caller.role, dispatched); got != caller.want {
+			t.Errorf("%s reads %q, want %q", caller.name, got, caller.want)
+		}
+		if got := readAs(tx, caller.role, listed); got != caller.want {
+			t.Errorf("%s reads %q from the lists, want %q", caller.name, got, caller.want)
+		}
+	}
+	if got := readAs(tx, unjudged, plain); got != everyNumber {
+		t.Errorf("the plain statement reads %q as a role that no policy judges, want %q", got, everyNumber)
+	}
+	control, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Rollback(context.WithoutCancel(ctx))
+	for _, subject := range []string{"issue", "project"} {
+		contentReaderGrantSQL(t, control, `create or replace function public.dispatch_`+subject+`_rank_revision(subject text) returns bigint
+			language plpgsql stable parallel safe security invoker
+			set search_path = pg_catalog, public, pg_temp
+			as $$
+			begin
+			  if public.dispatch_request_role() then
+			    return public.dispatch_read_`+subject+`_rank_revision(subject);
+			  end if;
+			  return null;
+			end
+			$$`)
+	}
+	if got := readAs(control, unjudged, dispatched); got != noNumber {
+		t.Errorf("asked for the request role, a role that no policy judges reads %q, want %q: the control finds nothing", got, noNumber)
+	}
+}
+
 func TestRankRevisionMigrationHandlesOptionalReaderRole(t *testing.T) {
 	t.Parallel()
 	database := openContentReaderGrantStore(t)
@@ -346,7 +481,10 @@ func TestRankRevisionMigrationHandlesOptionalReaderRole(t *testing.T) {
 			if err := tx.QueryRow(t.Context(), `select to_regrole('dispatch_reader') is not null`).Scan(&exists); err != nil || exists != present {
 				t.Fatalf("reader exists=%t: %v, want %t", exists, err, present)
 			}
-			for _, function := range []string{"public.dispatch_read_issue_rank_revision(text)", "public.dispatch_read_project_rank_revision(text)"} {
+			for _, function := range []string{
+				"public.dispatch_read_issue_rank_revision(text)", "public.dispatch_read_project_rank_revision(text)",
+				"public.dispatch_read_issue_rank_revisions(text[])", "public.dispatch_read_project_rank_revisions(text[])",
+			} {
 				var public, limited, reader, app bool
 				if err := tx.QueryRow(t.Context(), `select
 					exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'),
@@ -366,6 +504,8 @@ func TestRankRevisionMigrationHandlesOptionalReaderRole(t *testing.T) {
 				for _, call := range []string{
 					`select public.dispatch_read_issue_rank_revision('RANK-1')`,
 					`select public.dispatch_read_project_rank_revision('RANK')`,
+					`select public.dispatch_read_issue_rank_revisions(array['RANK-1'])`,
+					`select public.dispatch_read_project_rank_revisions(array['RANK'])`,
 				} {
 					if err := contentReaderGrantRead(t, tx, login, call); !refusedByPolicy(err) {
 						t.Fatalf("effective read login invoking %s: %v, want SQLSTATE 42501", call, err)
@@ -381,6 +521,12 @@ func TestRankRevisionMigrationHandlesOptionalReaderRole(t *testing.T) {
 					Scan(&issueNull, &projectNull); err != nil || issueNull != nil || projectNull != nil {
 					_ = child.Rollback(t.Context())
 					t.Fatalf("effective read login invoker dispatch issue=%v project=%v: %v, want null", issueNull, projectNull, err)
+				}
+				var rows int
+				if err := child.QueryRow(t.Context(), `select (select count(*) from public.dispatch_issue_rank_revisions(array['RANK-1'])) +
+					(select count(*) from public.dispatch_project_rank_revisions(array['RANK']))`).Scan(&rows); err != nil || rows != 0 {
+					_ = child.Rollback(t.Context())
+					t.Fatalf("effective read login lists %d revisions: %v, want none", rows, err)
 				}
 				if err := child.Rollback(t.Context()); err != nil {
 					t.Fatal(err)

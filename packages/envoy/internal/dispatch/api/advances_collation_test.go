@@ -26,7 +26,25 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	}
 	for _, statement := range []string{
 		`create collation punctuation_last (provider = icu, locale = 'en-US-u-ka-shifted')`,
-		`alter table priority_tuples alter column to_id type text collate punctuation_last`,
+		// A trigger that names the column in its definition refuses the change. A deployment of that collation has the same
+		// triggers, so each is made again as it was.
+		`do $$
+		declare
+			made text[];
+			held record;
+			definition text;
+		begin
+			for held in select tgname, pg_get_triggerdef(oid) as definition from pg_trigger
+				where tgrelid = 'public.priority_tuples'::regclass and not tgisinternal order by tgname
+			loop
+				made := made || held.definition;
+				execute format('drop trigger %I on public.priority_tuples', held.tgname);
+			end loop;
+			alter table public.priority_tuples alter column to_id type text collate punctuation_last;
+			foreach definition in array made loop
+				execute definition;
+			end loop;
+		end $$`,
 		`alter table priority_nodes alter column id type text collate punctuation_last`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {

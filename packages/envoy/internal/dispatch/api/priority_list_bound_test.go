@@ -209,36 +209,59 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 		}
 	}
 	tableOf := c.indexTables(t, indexes)
-	viewerProjects, initPlans := map[string]bool{}, map[string]float64{}
+	viewerProjects := map[string]bool{}
 	conditions := func(node analyzedNode) string { return node.Filter + " " + node.IndexCond + " " + node.OneTimeFilter }
 	for _, node := range reading.top.everyNode() {
 		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(conditions(node), -1) {
 			viewerProjects[named[1]] = true
 		}
-		if name := initPlanName.FindString(node.SubplanName); name != "" {
-			initPlans[name] = node.SharedHitBlocks + node.SharedReadBlocks
+	}
+	tableRead := func(node analyzedNode) string {
+		switch {
+		case node.NodeType == "Result" && viewerProjects[node.SubplanName], strings.Contains(node.OneTimeFilter, "dispatch_projects_cover_all("):
+			return "projects"
+		case node.FunctionName == "dispatch_issue_rank_revisions":
+			return "delivery_rank_issue_revisions"
+		case node.RelationName == "" && node.IndexName != "":
+			return tableOf[node.IndexName]
+		}
+		return node.RelationName
+	}
+	type initPlan struct {
+		blocks float64
+		holder string
+	}
+	initPlans := map[string]initPlan{}
+	for _, node := range reading.top.everyNode() {
+		for _, child := range node.Plans {
+			if name := initPlanName.FindString(child.SubplanName); name != "" {
+				initPlans[name] = initPlan{child.SharedHitBlocks + child.SharedReadBlocks, tableRead(node)}
+			}
 		}
 	}
+	book := func(table string, blocks float64) {
+		touched[table] += blocks
+		scanned += blocks
+	}
 	for _, node := range reading.top.everyNode() {
-		table := node.RelationName
-		if node.NodeType == "Result" && viewerProjects[node.SubplanName] || strings.Contains(node.OneTimeFilter, "dispatch_projects_cover_all(") {
-			table = "projects"
-		}
-		if table == "" && node.IndexName != "" {
-			table = tableOf[node.IndexName]
-		}
+		table := tableRead(node)
 		if table == "" {
 			continue
 		}
-		own := ownBuffers(node)
+		book(table, ownBuffers(node))
+		// EXPLAIN counts an init plan's blocks in the node that first asks for its value too, and
+		// ownBuffers takes them off the node that holds it.
 		for _, name := range initPlanName.FindAllString(conditions(node), -1) {
-			if !slices.ContainsFunc(node.Plans, func(child analyzedNode) bool { return child.SubplanName == name }) {
-				own -= initPlans[name]
-				delete(initPlans, name)
+			plan, unread := initPlans[name]
+			if !unread || slices.ContainsFunc(node.Plans, func(child analyzedNode) bool { return child.SubplanName == name }) {
+				continue
 			}
+			book(table, -plan.blocks)
+			if plan.holder != "" {
+				book(plan.holder, plan.blocks)
+			}
+			delete(initPlans, name)
 		}
-		touched[table] += own
-		scanned += own
 	}
 	return touched, scanned, len(viewerProjects)
 }
@@ -308,6 +331,11 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 			"select listed.*, returned.search from (%s) listed join issues returned on returned.key = listed.key", "outside every scan of a table: ", true},
 		{"a page that reads every issue", priorityListRequests[2],
 			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
+		{"a list that asks for the rank revision of one issue at a time", priorityListRequests[0],
+			"select listed.*, public.dispatch_issue_rank_revision(listed.key) as planted from (%s) listed", "outside every scan of a table: ", false},
+		{"a list that calls the rank revisions' reader once for each issue", priorityListRequests[0],
+			"select listed.*, planted.revision as planted from (%s) listed cross join lateral public.dispatch_issue_rank_revisions(array[listed.key]) planted",
+			"delivery_rank_issue_revisions: ", false},
 	} {
 		t.Run(plant.name, func(t *testing.T) {
 			target := plant.request.target(corpus)

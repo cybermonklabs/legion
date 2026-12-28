@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -735,9 +736,17 @@ func (rig *namedRepositoryRig) wantMissing(t *testing.T, what string, got *httpt
 	wantSameForwardMerge(t, what, got, "a repository without the App", missing)
 }
 
+// uploadPackFirst is the end of a fetch of a commit that a file:// origin lacks, with upload-pack's line first.
+var uploadPackFirst = regexp.MustCompile(`(fatal: git upload-pack: not our ref [0-9a-f]{40})\\n(fatal: remote error: upload-pack: not our ref [0-9a-f]{40})`)
+
+// wantSameForwardMerge compares two answers byte for byte, except the order of git's two lines on a missing commit: a
+// file:// origin runs upload-pack as git's child on one standard error, and either process can write first.
 func wantSameForwardMerge(t *testing.T, what string, got *httptest.ResponseRecorder, control string, want *httptest.ResponseRecorder) {
 	t.Helper()
-	if got.Code != want.Code || got.Body.String() != want.Body.String() || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") {
+	body := func(answer *httptest.ResponseRecorder) string {
+		return uploadPackFirst.ReplaceAllString(answer.Body.String(), `$2\n$1`)
+	}
+	if got.Code != want.Code || body(got) != body(want) || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") {
 		t.Errorf("%s answered %d %s, want the answer of %s, %d %s", what, got.Code, got.Body.String(), control, want.Code, want.Body.String())
 	}
 }

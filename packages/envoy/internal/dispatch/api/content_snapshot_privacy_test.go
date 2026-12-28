@@ -87,6 +87,9 @@ func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, 
 	add("/api/v2/me/threads", "/api/v2/me/threads?state=inbox")
 	add("/api/v1/issues/{key}/legion", "/api/v1/issues/"+visible.issue+"/legion")
 	add("/api/v2/issues/{key}", "/api/v2/issues/"+visible.issue+"?include=legion")
+	add("/api/v1/issues/{key}", "/api/v1/issues/"+visible.issue)
+	add("/api/v1/issues/{key}/results", "/api/v1/issues/"+visible.issue+"/results")
+	add("/api/v2/issues/{key}/checks", "/api/v2/issues/"+visible.issue+"/checks")
 	add("/api/v2/comments/{id}/body", "/api/v2/comments/"+visible.comment+"/body")
 	add("/api/v2/comments/{id}", "/api/v2/comments/"+visible.comment+"?include=blocks")
 	add("/api/v2/asks", "/api/v2/asks?project="+visible.key+"&include=thread")
@@ -204,7 +207,7 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 	hook := &contentSnapshotTrace{}
 	rig := newBrokerTokenRigOn(t, testServerOptions{tracer: hook})
 	seedSnapshotReader(t, rig.database)
-	visible := seedProject(t, rig, "SNAPA", "Snapshotmarker authorized")
+	visible := seedCheckResult(t, rig, seedProject(t, rig, "SNAPA", "Snapshotmarker authorized"))
 	revoked := seedProject(t, rig, "SNAPB", "Snapshotmarker revoked")
 	handoff := seedContentSnapshotMetadata(t, rig, visible)
 	seedContentSnapshotMetadata(t, rig, revoked)

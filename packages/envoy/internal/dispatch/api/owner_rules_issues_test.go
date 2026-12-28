@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type ownerIssueRig struct {
@@ -81,6 +82,27 @@ func (rig ownerIssueRig) count(t *testing.T, sql string, args ...any) int {
 		t.Fatal(err)
 	}
 	return count
+}
+
+// requireNoAppendAsTheWriter shows that bob, from whom the issue is hidden, reads no rank revision of it and appends no
+// event to it, so a stored event of the issue with its number was appended as the owner.
+func (rig ownerIssueRig) requireNoAppendAsTheWriter(t *testing.T, key string, payload model.IssueEventPayload) {
+	t.Helper()
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{"PUB"}, Open: true})
+	tx, err := storetest.Request(t, rig.database).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	var revision *int64
+	if err := tx.QueryRow(ctx, `select `+store.IssueRankRevisionOf("$1"), key).Scan(&revision); err != nil || revision != nil {
+		t.Errorf("the writer reads rank revision %s of the hidden %s (%v), want none", jsonOf(revision), key, err)
+	}
+	if event, err := rig.deps.Events.Append(ctx, tx, model.Event{
+		IssueKey: &key, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "bob"}, Payload: payload,
+	}); err == nil {
+		t.Errorf("the writer's own role appended event %+v to the hidden %s, want a refusal", event, key)
+	}
 }
 
 func TestOwnerIssueChecksCountHiddenAncestorsAndChildren(t *testing.T) {
@@ -159,6 +181,8 @@ func TestOwnerIssueEventsReachHiddenParentsAndInheritingChildren(t *testing.T) {
 				rig := newOwnerIssueRig(t, false)
 				rig.issue(t, test.parent, "", "triage", new(1))
 				rig.issue(t, test.child, test.parent, "triage", nil)
+				seedExec(t, rig.database, "give the hidden issue a rank revision", `insert into delivery_rank_issue_revisions (issue_key, revision)
+					values ('PRIV-1', 97) on conflict (issue_key) do update set revision = excluded.revision`)
 				rig.hold(t, hidden)
 				response := rig.send(t, http.MethodPatch, "/api/v1/issues/PUB-1", test.body)
 				requireTaken(t, test.name, response, http.StatusOK)
@@ -175,6 +199,12 @@ func TestOwnerIssueEventsReachHiddenParentsAndInheritingChildren(t *testing.T) {
 					}
 					if payload.ResolvedPriority == nil || *payload.ResolvedPriority != 2 || !slices.Contains(payload.Changed, "resolved_priority") {
 						t.Errorf("inherited event = %+v, want priority 2 and resolved_priority changed", payload)
+					}
+					if payload.RankRevision == nil || *payload.RankRevision != 97 {
+						t.Errorf("inherited event's rank revision = %s, want the issue's own 97", jsonOf(payload.RankRevision))
+					}
+					if hidden {
+						rig.requireNoAppendAsTheWriter(t, "PRIV-1", payload)
 					}
 					if got := rig.count(t, `select count(*) from issue_resolved where issue_key = 'PRIV-1' and priority = 2`); got != 1 {
 						t.Errorf("hidden stored priority not recomputed")

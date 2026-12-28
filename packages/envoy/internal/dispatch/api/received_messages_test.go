@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -55,7 +56,9 @@ func receiverCalls(version string) map[string]receiverCall {
 
 func newReceiverRig(t *testing.T) *privateProjectRig {
 	t.Helper()
-	listener := newRoleRouteListener(t)
+	listener := newRoleRouteListener(t, receivingRegistrations(map[string]listenerwire.SessionCredential{
+		sharedReceiver: {Person: "dave", Broker: true}, copyReceiver: {Person: "dave", Broker: true},
+	}))
 	listener.claim("shared", sharedReceiver, true)
 	listener.claim("copy", copyReceiver, true)
 	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})

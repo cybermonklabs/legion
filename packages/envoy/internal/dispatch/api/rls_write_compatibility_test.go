@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -923,6 +924,10 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 				if restrictedWorlds == nil {
 					restrictedWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
 					for _, world := range restrictedWorlds {
+						// A member can be limited only once the key fill has ended.
+						if err := world.tour.database.FillKeys(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+							t.Fatalf("fill the stored keys: %v", err)
+						}
 						if private {
 							world.makeUnrelatedPrivate(t)
 						}

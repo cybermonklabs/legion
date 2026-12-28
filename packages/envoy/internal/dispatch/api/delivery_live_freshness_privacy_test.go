@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -669,6 +670,13 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 	for i, merged := range []time.Time{leaves.Add(-28 * 24 * time.Hour), clock.Now().Add(-time.Hour)} {
 		pr := hubPR(i+1, merged)
 		pr.Title, pr.IssueKey = title, &public
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+			Repo: pr.Repo, Number: pr.Number, HeadSHA: strings.Repeat(strconv.Itoa(pr.Number), 40), HeadRef: "legion/" + public,
+			BaseRef: "main", State: "merged", IssueKey: &public, AttributionSource: "branch", AttributionComplete: true,
+			Title: title, URL: pr.URL, EventAt: &merged,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		upsertPR(t, database, pr)
 	}
 	clients := map[string]*socketClient{}
