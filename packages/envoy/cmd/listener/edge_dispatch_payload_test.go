@@ -793,15 +793,12 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 	}
 }
 
-func TestEdgeProjectsApprovalFollowersCopiedIntoReplies(t *testing.T) {
+func TestEdgeKeepsOnlyTheReadersSessionOfAReplysFollowers(t *testing.T) {
 	t.Parallel()
 	const follower = "private-copied-follower"
 	payload := map[string]any{
 		"id": "reply", "ask_id": "approval", "body": "Readable reply",
 		"ask_sessions": []string{follower, "visible-follower", payloadSession},
-		"approval_followers": map[string]model.Actor{
-			follower: {Kind: "session", ID: follower, Project: new("PRIV")},
-		},
 	}
 	event := issueEvent("PUB", "comment.created", payload)
 	subject := contracts.LegacyAgentSubject(payloadSession)
