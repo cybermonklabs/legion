@@ -731,7 +731,8 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 	t.Parallel()
 	for _, readback := range []bool{false, true} {
 		t.Run(fmt.Sprintf("readback=%t", readback), func(t *testing.T) {
-			handler, database, documents := closedSettlementHandlerSettlingAfter(t, time.Hour)
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+			documents := deps.Docs.(*docs.Service)
 			issue := createInteractionIssue(t, handler, "ROLL", "A pending close that must roll back", "Context\n")
 			requireTaken(t, "insert the pending block", sessionRequest(t, handler, http.MethodPost,
 				"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -768,6 +769,7 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 					create trigger atomic_state_write_failure before insert on messages
 					for each row execute function atomic_state_write_failure();`)
 			}
+			awaitBackgroundWrites(t, served)
 			before := databaseFingerprint(t, database)
 			body := map[string]any{"state": "done", "reason": "Commit this only with its pending decision."}
 			response := dispatchRequest(t, handler, http.MethodPut, issueStatePath(issue.Key), body, "alice")
@@ -846,6 +848,7 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 		return fmt.Sprintf("%s (%v)", markdown, err)
 	}
 	live := reading()
+	awaitBackgroundWrites(t, rig.served)
 	before := databaseFingerprint(t, rig.database)
 	response := rig.asPerson(t, http.MethodPut, issueStatePath(parent), map[string]any{
 		"state": "done", "include_children": true, "reason": "This must wait for the new check.",

@@ -503,9 +503,10 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 
 func TestInvocationHeadersMustBeCompleteAndValid(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createTestIssue(t, handler, "INVHDR", "Invalid invocation headers")
 	target := "/api/v2/issues/" + issue + "/comments"
+	awaitBackgroundWrites(t, served)
 	before := databaseFingerprint(t, database)
 	for _, row := range []struct {
 		name            string

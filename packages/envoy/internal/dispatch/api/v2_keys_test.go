@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -102,9 +103,10 @@ func TestV2RereadEchoesTheCurrentKeySpelling(t *testing.T) {
 
 func TestV2KeyStringRefusalsRunNothing(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createTestIssue(t, handler, "KEYS", "Refused key strings write nothing")
 	target := "/api/v2/issues/" + issue + "/comments"
+	awaitBackgroundWrites(t, served)
 	before := databaseFingerprint(t, database)
 	for _, row := range []struct {
 		name   string
