@@ -1446,7 +1446,7 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool, charge
 				returning 1
 			)
 			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.login, claim.key, claim.attempt, chargedSession()).Scan(&wrote, &marked); err != nil {
+		`, claim.login, claim.key, claim.attempt, "").Scan(&wrote, &marked); err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		if wrote && !marked {
