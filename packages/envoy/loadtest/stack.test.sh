@@ -621,12 +621,16 @@ case_seed_record() (
   cmd_seed
   expect_trace $'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\nalter database dispatch rename to dispatch_seed'
 
-  printf '%s\n' '{"dispatch_binary_sha256":"0"}' >"$ROOT/another-binary.json"
+  jq '.dispatch_binary_sha256 = "0"' "$record" >"$ROOT/another-binary.json"
   printf 'unreadable\n' >"$ROOT/unreadable.json"
   printf '{}\n' >"$ROOT/empty-object.json"
   printf 'null\n' >"$ROOT/null.json"
-  printf '%s\n' '{"dispatch_binary_sha256":"unrecorded"}' >"$ROOT/unrecorded.json"
+  jq '.dispatch_binary_sha256 = "unrecorded"' "$record" >"$ROOT/unrecorded.json"
   printf '%s\n' '{"migrations":[]}' >"$ROOT/no-migrations.json"
+  # shellcheck disable=SC2034 # stack_build_migration_versions reads DISPATCH_SRC.
+  DISPATCH_SRC=$ROOT/checkout
+  mkdir -p -- "$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations"
+  : >"$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
   for damage in another-binary unreadable absent empty-object null unrecorded no-migrations; do
     rm -f -- "$record"
     [ "$damage" = absent ] || cp -- "$ROOT/$damage.json" "$record"

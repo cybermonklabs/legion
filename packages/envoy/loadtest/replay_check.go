@@ -45,12 +45,14 @@ func (f *dbFlags) connect(ctx context.Context) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	config, err := pgx.ParseConfig(u)
+	return connectWithoutStatementTimeout(ctx, u)
+}
+
+func connectWithoutStatementTimeout(ctx context.Context, url string) (*pgx.Conn, error) {
+	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		return nil, err
 	}
-	// Each caller scans a whole database, which can take longer than the 30 s that Dispatch's
-	// migration gives this role (store.RoleStatementTimeout).
 	config.RuntimeParams["statement_timeout"] = "0"
 	return pgx.ConnectConfig(ctx, config)
 }
