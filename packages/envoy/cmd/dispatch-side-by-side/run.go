@@ -51,6 +51,11 @@ type runner struct {
 // recorder's own process, so one that has not answered by then hangs.
 const requestBound = 2 * time.Minute
 
+// settleRounds bounds the settles after one request: work a settle finishes can start more, such as
+// a document's settlement appending events that other work follows, so the run settles again while
+// a round finds new changes.
+const settleRounds = 8
+
 func newClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 4},
@@ -101,14 +106,19 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, fir
 				return fmt.Errorf("request %d on the %s: %w", at, which, err)
 			}
 			if request.Writes || len(changed) > 0 {
-				if err := s.settle(ctx, r.client, request.World); err != nil {
-					return fmt.Errorf("request %d on the %s: %w", at, which, err)
+				for round := 1; ; round++ {
+					if err := s.settle(ctx, r.client, request.World); err != nil {
+						return fmt.Errorf("request %d on the %s: %w", at, which, err)
+					}
+					later, err := s.changes(ctx, request.World)
+					if err != nil {
+						return fmt.Errorf("request %d on the %s: %w", at, which, err)
+					}
+					changed = append(changed, later...)
+					if len(later) == 0 || round == settleRounds {
+						break
+					}
 				}
-				later, err := s.changes(ctx, request.World)
-				if err != nil {
-					return fmt.Errorf("request %d on the %s: %w", at, which, err)
-				}
-				changed = append(changed, later...)
 			}
 			r.cmp.window(which, at, start, time.Now())
 			changes[which] = changed

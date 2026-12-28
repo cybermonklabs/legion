@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -21,7 +22,7 @@ create table notes (id uuid primary key default gen_random_uuid(), body text not
 	made timestamptz not null default now(), written_by xid8 not null default pg_current_xact_id());
 create table events (id bigserial primary key, issue_key text, artifact_id uuid, project_key text, seq int not null,
 	type text not null, payload jsonb not null default '{}', created_at timestamptz not null default now());
-create table digests (note uuid primary key references notes (id), words int not null);
+create table digests (note uuid primary key references notes (id), words int not null, recounted boolean not null default false);
 create table untouched (key text primary key);
 create table marks (note uuid not null references notes (id), label text primary key);
 create function marks_tag() returns trigger language plpgsql as $$
@@ -40,6 +41,9 @@ type notesServer struct {
 	digest  func(body string) int
 	answers func(id, made string) any
 	found   *atomic.Int32
+	// recount, where it is set, is work a settle starts only once the digests are written: each
+	// settle after them recounts each digest's words.
+	recount func(words int) int
 }
 
 func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServers {
@@ -118,6 +122,30 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 					return
 				}
 			}
+			if len(notes) == 0 && server.recount != nil {
+				rows, err := pool.Query(r.Context(), `select note::text, words from digests where not recounted`)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				counted, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]any, error) {
+					var note string
+					var words int
+					err := row.Scan(&note, &words)
+					return [2]any{note, words}, err
+				})
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				for _, digest := range counted {
+					if _, err := pool.Exec(r.Context(), `update digests set words = $2, recounted = true where note = $1::uuid`,
+						digest[0], server.recount(digest[1].(int))); err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+				}
+			}
 		}
 		_, _ = w.Write([]byte(`{}`))
 	}))
@@ -131,6 +159,26 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 }
 
 func wordsOf(body string) int { return len(body) }
+
+// The recount is work the digest's write starts: it runs in the settle after the one that wrote the
+// digest. The run settles in rounds until a round finds no new change, so the recount is charged
+// to the write that owed it.
+func TestWorkAnEarlierSettleStartsIsChargedToTheWriteThatOwedIt(t *testing.T) {
+	t.Parallel()
+	left, right := alike, alike
+	left.recount = func(words int) int { return words * 10 }
+	right.recount = func(words int) int { return words * 11 }
+	log := runNotes(t, left, right)
+	var charged []int
+	for _, found := range log.Differences {
+		if found.Where == "table digests column words" {
+			charged = append(charged, found.Request)
+		}
+	}
+	if !slices.Equal(charged, []int{0, 2}) {
+		t.Fatalf("the recounts' differences are charged to requests %v, want 0 and 2, the writes whose digests owed them: %+v", charged, log.Differences)
+	}
+}
 
 func answerNote(id, made string) any { return map[string]string{"id": id, "made": made} }
 
