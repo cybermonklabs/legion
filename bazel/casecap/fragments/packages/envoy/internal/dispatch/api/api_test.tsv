@@ -3819,9 +3819,6 @@
 ["TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes"]	300
 ["TestTheBackfillLeavesEveryIndexedKindComplete"]	300
 ["TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree"]	300
-["TestTheBackgroundWaitHoldsForAnOpenLiveSocket"]	300
-["TestTheBackgroundWaitHoldsForTheDeliveryHub"]	300
-["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300
 ["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300
 ["TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot"]	300
 ["TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex"]	300

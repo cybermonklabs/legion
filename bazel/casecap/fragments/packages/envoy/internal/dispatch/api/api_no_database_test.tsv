@@ -158,7 +158,6 @@
 ["TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable"]	300
 ["TestTheApprovePolicyStampsTheRowsTheListNames"]	300
 ["TestTheAskReadShapesRegisterEveryAskText"]	300
-["TestTheBackgroundWaitHoldsForWorkARequestLeftRunning"]	300
 ["TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing"]	300
 ["TestTheCatalogueIsTheDispatchToolsThatWrite"]	300
 ["TestTheClientLiveFixturesAreFramesTheSocketReads"]	300

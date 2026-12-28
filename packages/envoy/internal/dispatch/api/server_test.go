@@ -752,8 +752,8 @@ func waitBackgroundOf(t testing.TB, served *server) {
 	t.Helper()
 	releaseHeld(t)
 	finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
+		served.stopAdmission()
 		served.waitBackground()
-		served.closeAfterDrain()
 		return nil
 	})
 }
