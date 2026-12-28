@@ -226,8 +226,8 @@ func (s *server) commentListReader(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	own := contracts.DispatchWorkflowActor{Kind: "session", ID: viewer.Session}
-	hides, err := hiddenAgents(context.WithValue(ctx, sharedAnswerKey{}, true), s.deps.Store.Pool, viewer, []contracts.DispatchWorkflowActor{own})
-	if err != nil || !hides(own) {
+	judge, err := judgeAgents(context.WithValue(ctx, sharedAnswerKey{}, true), s.deps.Store.Pool, viewer, []contracts.DispatchWorkflowActor{own})
+	if err != nil || !judge.hides(own) && !judge.untitled(own) {
 		return "", err
 	}
 	return viewer.Session, nil

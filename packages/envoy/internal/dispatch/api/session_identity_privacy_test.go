@@ -80,12 +80,12 @@ func TestASessionTitleFollowsTheCredentialThatWroteItLast(t *testing.T) {
 	write("alice", "Alice's title")
 	write("bob", "Bob's replacement")
 	rig.makePrivate(t)
-	for _, read := range []struct{ person, title string }{{"bob", "Bob's replacement"}, {"alice", "Bob's replacement"}} {
+	for _, read := range []struct{ person, title string }{{"bob", ""}, {"alice", "Bob's replacement"}} {
 		response := dispatchRequest(t, rig.handler, http.MethodGet, knownSessionsPath(session), nil, read.person)
 		requireTaken(t, "read the latest stored title", response, http.StatusOK)
 		listed := decodeBody[knownSessions](t, response).Sessions
-		if len(listed) != 1 || listed[0].Title == nil || *listed[0].Title != read.title {
-			t.Fatalf("known session for %s: %s; want the last writer's title", read.person, response.Body.String())
+		if len(listed) != 1 || deref(listed[0].Title) != read.title {
+			t.Fatalf("known session for %s: %s; want the title %q: alice, who sees the hidden project, used the session without a list", read.person, response.Body.String(), read.title)
 		}
 	}
 	seedMember(t, rig.database, rig.deps, "alice", "restricted", "")

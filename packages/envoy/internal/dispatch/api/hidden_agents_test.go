@@ -44,8 +44,14 @@ type agentAuthorRig struct {
 
 func newAgentAuthorRig(t *testing.T) *agentAuthorRig {
 	t.Helper()
+	return newAgentAuthorRigOn(t, testServerOptions{})
+}
+
+func newAgentAuthorRigOn(t *testing.T, serving testServerOptions) *agentAuthorRig {
+	t.Helper()
 	questions := &agentQuestions{}
-	rig := &agentAuthorRig{privateProjectRig: newPrivateProjectRig(t, testServerOptions{tracer: questions}), questions: questions}
+	serving.tracer = questions
+	rig := &agentAuthorRig{privateProjectRig: newPrivateProjectRig(t, serving), questions: questions}
 	for login, kind := range map[string]string{"bob": "full", "carol": "restricted", "dan": "restricted"} {
 		project := brokerTestProject
 		if kind == "full" {
@@ -146,6 +152,8 @@ func TestAnAgentIsHiddenByItsStoredProjectOrTheOneOnTheActor(t *testing.T) {
 		t.Fatalf("%s reads no comment %s", reader, comment)
 		return model.Actor{}
 	}
+	// The answer to the comment of the limited member's agent has asked already.
+	rig.questions.asked.Store(0)
 	for _, reader := range fullMembers {
 		for _, comment := range comments {
 			if author := named(reader, comment.id); author.ID != comment.agent && (author.Act == nil || author.Act.Session != comment.agent) {
@@ -375,5 +383,165 @@ func TestASharedCommentListLeavesTheNameOfItsBuilderOut(t *testing.T) {
 				t.Errorf("their person reads the name of %s in a list that an agent built: %s", agent, person.Body)
 			}
 		}
+	}
+}
+
+type agentShown struct{ title, dir string }
+
+type agentRead func(path string) *httptest.ResponseRecorder
+
+func listedAgents(t *testing.T, path string, response *httptest.ResponseRecorder) map[string]agentShown {
+	t.Helper()
+	requireTaken(t, "GET "+path, response, http.StatusOK)
+	rows := map[string]agentShown{}
+	switch {
+	case strings.HasPrefix(path, "/api/v1/agents/known"):
+		for _, row := range decodeBody[knownSessions](t, response).Sessions {
+			rows[row.SessionID] = agentShown{title: deref(row.Title)}
+		}
+	case strings.HasPrefix(path, "/api/v2/agents/states"):
+		for _, row := range decodeBody[page[agentStateRow]](t, response).Items {
+			rows[row.SessionID] = agentShown{row.Title, row.Dir}
+		}
+	case path == "/api/v2/agents":
+		for _, row := range decodeBody[page[agentResponse]](t, response).Items {
+			rows[row.SessionID] = agentShown{row.Title, row.Dir}
+		}
+	default:
+		for _, row := range decodeBody[[]agentResponse](t, response) {
+			rows[row.SessionID] = agentShown{row.Title, row.Dir}
+		}
+	}
+	return rows
+}
+
+// TestAnAgentOfNoProjectShowsItsTitleWhereItsWorkIsSeen: every reader reads the id and the owner of an agent without a
+// project. Its title and directory go, in an entry as in each list, for a reader from whom a project is hidden that the
+// agent can have worked in, and come back once the person behind that use has left the project.
+func TestAnAgentOfNoProjectShowsItsTitleWhereItsWorkIsSeen(t *testing.T) {
+	t.Parallel()
+	const member, outside = brokerTestPerson, "bob"
+	agents := []struct {
+		what, id    string
+		kept, comes bool
+	}{
+		{"that a token with the hidden project on its list named", "title-1-listed", false, false},
+		{"that a member used without a list", "title-2-member", false, true},
+		{"that a person outside used so, and a member only named", "title-3-both", false, true},
+		{"that the shared token named", "title-4-shared", false, false},
+		{"without a row, whose actor names no owner", "title-5-bare", false, false},
+		{"without a row, whose actor names a person outside", "title-5-owned", false, false},
+		{"that only the message server lists", "title-5-listed-only", false, false},
+		{"that a person outside alone used without a list", "title-6-outside", true, true},
+		{"that a member used with a list that leaves the hidden project out", "title-7-left-out", true, true},
+		{"from before the release that no use has recorded since the key fill", "title-8-old", true, true},
+	}
+	var roster, ids []string
+	for _, agent := range agents {
+		ids = append(ids, agent.id)
+		roster = append(roster, `{"session_id":"`+agent.id+`","title":"Title of `+agent.id+`","dir":"/work/`+agent.id+`","last_seen":100}`)
+	}
+	listener, _ := newBroadcastListener(t, "["+strings.Join(roster, ",")+"]")
+	rig := newAgentAuthorRigOn(t, testServerOptions{envoyURL: listener.URL})
+	comments := "/api/v1/issues/" + rig.issue + "/comments"
+	words := func(id string) map[string]any {
+		return map[string]any{"body": "Written by an agent.", "actor": model.Actor{Kind: "session", ID: id,
+			Origin: &model.ActorOrigin{SessionTitle: "Title of " + id, Cwd: "/work/" + id}}}
+	}
+	proves := func(id, person string) string {
+		return createdID(t, rig.send(t, rig.token(id, person), http.MethodPost, comments, words(id)))
+	}
+	names := func(id string, projects ...string) string {
+		token := mintPersonalToken(t, rig.handler, member, "names-"+id, nil, projects...).Token
+		return createdID(t, agentRequest(t, rig.handler, http.MethodPost, comments, words(id), token))
+	}
+	stored := func(id, owner string) string {
+		return rig.commentBy(t, `{"kind":"session","id":"`+id+`"`+owner+`,"origin":{"session_title":"Title of `+id+`","cwd":"/work/`+id+`"}}`)
+	}
+	entries := map[string]string{
+		"title-1-listed": names("title-1-listed", privateTestProject, brokerTestProject), "title-2-member": proves("title-2-member", member),
+		"title-3-both":   proves("title-3-both", outside),
+		"title-4-shared": createdID(t, agentRequest(t, rig.handler, http.MethodPost, comments, words("title-4-shared"), "agent-token")),
+		"title-5-bare":   stored("title-5-bare", ""), "title-5-owned": stored("title-5-owned", `,"owner":"`+outside+`"`),
+		"title-6-outside": proves("title-6-outside", outside), "title-7-left-out": names("title-7-left-out", brokerTestProject),
+		"title-8-old": stored("title-8-old", `,"owner":"`+member+`"`),
+	}
+	names("title-3-both")
+	seedExec(t, rig.database, "the row that the key fill leaves", `insert into agent_sessions (id, person, used_without_list_by) values ('title-8-old', $1, '{}')`, member)
+	if rows := countRows(t, rig.database, `select count(*) from agent_sessions where id like 'title-5-%'`); rows != 0 {
+		t.Fatalf("%d of the agents without a record have a row, want none", rows)
+	}
+
+	as := func(login string) agentRead {
+		return func(path string) *httptest.ResponseRecorder {
+			return listRead(t, rig.handler, path, listReadOptions{login: login})
+		}
+	}
+	authors := func(read agentRead) map[string]model.Actor {
+		t.Helper()
+		response := read(comments)
+		requireTaken(t, "read the comments", response, http.StatusOK)
+		written := map[string]model.Actor{}
+		for _, comment := range decodeBody[[]model.Comment](t, response) {
+			written[comment.ID] = comment.Author
+		}
+		return written
+	}
+	owners := map[string]string{}
+	for id, author := range authors(as(outside)) {
+		owners[id] = deref(author.Owner)
+	}
+	lists := []string{"/api/v1/agents", "/api/v2/agents", "/api/v2/agents/states?" + url.Values{"id": ids}.Encode(), knownSessionsPath(ids...)}
+	check := func(when string, read agentRead, only string, keeps func(kept, comes bool) bool) {
+		t.Helper()
+		written, listed := authors(read), map[string]map[string]agentShown{}
+		for _, path := range lists {
+			listed[path] = listedAgents(t, path, read(path))
+		}
+		for _, agent := range agents {
+			if only != "" && agent.id != only {
+				continue
+			}
+			var want agentShown
+			if keeps(agent.kept, agent.comes) {
+				want = agentShown{"Title of " + agent.id, "/work/" + agent.id}
+			}
+			if entry, wrote := entries[agent.id]; wrote {
+				author := written[entry]
+				origin := model.ActorOrigin{}
+				if author.Origin != nil {
+					origin = *author.Origin
+				}
+				if author.ID != agent.id || deref(author.Owner) != owners[entry] || (agentShown{origin.SessionTitle, origin.Cwd}) != want {
+					t.Errorf("%s, the entry of the agent %s shows %+v of %q, want the id %s, the owner %q and %+v", when, agent.what, origin, author.ID, agent.id, owners[entry], want)
+				}
+			}
+			for _, path := range lists {
+				want := want
+				if path == lists[3] {
+					want.dir = ""
+				}
+				if row, found := listed[path][agent.id]; !found || row != want {
+					t.Errorf("%s, GET %.22s lists the agent %s: %t, with %+v, want %+v", when, path, agent.what, found, row, want)
+				}
+			}
+		}
+	}
+	always := func(bool, bool) bool { return true }
+	check("while every project is public, for the person outside", as(outside), "", always)
+	rig.makePrivate(t)
+	check("for the person outside the hidden project", as(outside), "", func(kept, _ bool) bool { return kept })
+	check("for a full member who sees every project", as(member), "", always)
+	for _, id := range []string{"title-1-listed", "title-2-member", "title-4-shared"} {
+		token := rig.token(id, outside)
+		check("for the agent itself", func(path string) *httptest.ResponseRecorder {
+			return rig.send(t, token, http.MethodGet, path, nil)
+		}, id, always)
+	}
+	tag := listETagOf(t, as(outside)(comments), "the comments before the member leaves")
+	seedExec(t, rig.database, "the member leaves the hidden project", `update projects set owner = 'gina' where key = $1`, privateTestProject)
+	check("once the member has left the hidden project, for the person outside", as(outside), "", func(_, comes bool) bool { return comes })
+	if again := listRead(t, rig.handler, comments, listReadOptions{login: outside, etag: tag}); again.Code != http.StatusOK {
+		t.Errorf("the comments with the tag from before the member left: %d, want 200", again.Code)
 	}
 }

@@ -61,15 +61,20 @@ func (s *server) namedActor(ctx context.Context, actor model.Actor) (model.Actor
 }
 
 func namedActorOn(ctx context.Context, q queryer, actor model.Actor) (model.Actor, error) {
-	hides, err := hiddenActorsOf(ctx, q, actor)
-	if err != nil {
-		return model.Actor{}, err
-	}
-	if hides(actor) {
-		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, nil
+	if viewerHidesRows(ctx) {
+		viewer := viewerFrom(ctx)
+		judge, err := judgeAgents(ctx, q, viewer, []contracts.DispatchWorkflowActor{workflowActor(actor), agentOfAct(actor)})
+		if err != nil {
+			return model.Actor{}, err
+		}
+		actor, _ = judge.shown(actor)
 	}
 	if actor.Kind == "session" {
-		noteRefusalItem(ctx, refusalItem{Table: "agents", ID: actor.ID, Agent: workflowActor(actor)})
+		table := "agents"
+		if actor.Origin != nil && actor.Origin.SessionTitle != "" {
+			table = "titled_agents"
+		}
+		noteRefusalItem(ctx, refusalItem{Table: table, ID: actor.ID, Agent: workflowActor(actor)})
 	}
 	return actor, nil
 }
@@ -111,13 +116,21 @@ var refusalItemJudges = map[string]func(s *server, ctx context.Context, item ref
 		return !decided || title != "", nil
 	},
 	"agents": func(s *server, ctx context.Context, item refusalItem) (bool, error) {
-		viewer, err := s.requestViewer(ctx)
-		if err != nil {
-			return false, err
-		}
-		hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, []contracts.DispatchWorkflowActor{item.Agent})
-		return err == nil && !hides(item.Agent), err
+		judge, err := s.judgeRefusedAgent(ctx, item.Agent)
+		return err == nil && !judge.hides(item.Agent), err
 	},
+	"titled_agents": func(s *server, ctx context.Context, item refusalItem) (bool, error) {
+		judge, err := s.judgeRefusedAgent(ctx, item.Agent)
+		return err == nil && !judge.hides(item.Agent) && !judge.untitled(item.Agent), err
+	},
+}
+
+func (s *server) judgeRefusedAgent(ctx context.Context, agent contracts.DispatchWorkflowActor) (agentJudge, error) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return agentJudge{}, err
+	}
+	return judgeAgents(ctx, s.deps.Store.Pool, viewer, []contracts.DispatchWorkflowActor{agent})
 }
 
 func (s *server) readsRefusalItems(ctx context.Context, items []refusalItem) (bool, error) {

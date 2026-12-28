@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,10 +19,11 @@ import (
 
 // TestNoWayOutShowsThePreviewOfAHiddenMessage answers a message that only a member of HIDDEN sees, without a quote. The event of
 // the answer holds the first words of the answered message (reply_body). Each way that this server sends the event out leaves
-// them out for a reader who does not see that message, and sends the rest. The control in each case is a reader who sees it.
+// them out for a reader who does not see that message, and sends the rest. So it does with the message's id in the event of a
+// rewrite that read an agent's answer. The control in each case is a reader who sees the message.
 func TestNoWayOutShowsThePreviewOfAHiddenMessage(t *testing.T) {
 	t.Parallel()
-	const preview, answer = "The vault opens at noon", "Understood, thank you"
+	const preview, answer, rewritten = "The vault opens at noon", "Understood, thank you", "Shall the door stay open?"
 	f, project := newProjectEventFixture(t, nil)
 	issue := createdIssue(t, "file the issue", f.send(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": project, "title": "An issue with an answer", "force": true}, accessOwner)).Key
@@ -66,33 +68,56 @@ func TestNoWayOutShowsThePreviewOfAHiddenMessage(t *testing.T) {
 		subscribeEvents(t, live[login], "events", nil)
 	}
 	since := eventHead(t, f.database)
-	payload, err := json.Marshal(map[string]any{"id": uuid.NewString(), "issue_key": issue, "body": answer, "in_reply_to": answered, "reply_body": preview})
-	if err != nil {
-		t.Fatal(err)
+	asker := map[string]any{"kind": "session", "id": "an-agent-of-the-vault", "project": "HIDDEN"}
+	events := []struct {
+		kind, shows, hides string
+		payload            map[string]any
+		id                 int64
+	}{
+		{kind: "message.created", shows: answer, hides: preview, payload: map[string]any{
+			"id": uuid.NewString(), "issue_key": issue, "body": answer, "in_reply_to": answered, "reply_body": preview}},
+		{kind: "ask.edited", shows: rewritten, hides: `"question_message"`, payload: map[string]any{
+			"id": uuid.NewString(), "issue_key": issue, "question": rewritten, "author": asker,
+			"rewrite": map[string]any{"by": model.RewriteByPerson, "reason": "", "agent_answer": true, "question_message": answered}}},
 	}
-	id := f.appendEvents(t, model.Event{IssueKey: &issue, Type: "message.created", Actor: model.Actor{Kind: "user", ID: accessOwner}, Payload: json.RawMessage(payload)})[0]
+	for index, event := range events {
+		payload, err := json.Marshal(event.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events[index].id = f.appendEvents(t, model.Event{IssueKey: &issue, Type: event.kind, Actor: model.Actor{Kind: "user", ID: accessOwner}, Payload: json.RawMessage(payload)})[0]
+	}
 
 	for login, sees := range readers {
-		ways := map[string][]byte{}
+		var replay *socketClient
 		if live[login] != nil {
-			ways["the live socket"] = frame(live[login], id)
-			again := dial(login)
-			if start := subscribeEventsStart(t, again, "events", &since); !start.ReplayComplete {
+			replay = dial(login)
+			if start := subscribeEventsStart(t, replay, "events", &since); !start.ReplayComplete {
 				t.Fatalf("the replay to %s left out events: %+v", login, start)
 			}
-			ways["the replay"] = frame(again, id)
 		}
+		lists := map[string][]byte{}
 		for _, path := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + issue + "/events", "/api/v2/issues/" + issue + "/events"} {
 			response := f.send(t, http.MethodGet, path, nil, login)
 			requireTaken(t, path+" as "+login, response, http.StatusOK)
-			ways[path] = response.Body.Bytes()
+			lists[path] = response.Body.Bytes()
 		}
-		for way, sent := range ways {
-			if !bytes.Contains(sent, []byte(answer)) {
-				t.Errorf("%s does not send %s the answer, so it proves nothing: %s", way, login, sent)
+		for _, event := range events {
+			ways := maps.Clone(lists)
+			if replay != nil {
+				ways["the live socket"] = frame(live[login], event.id)
+				ways["the replay"] = frame(replay, event.id)
 			}
-			if shown := bytes.Contains(sent, []byte(preview)); shown != sees {
-				t.Errorf("%s shows %s the preview of the answered message: %t, want %t: %s", way, login, shown, sees, sent)
+			for way, sent := range ways {
+				if !bytes.Contains(sent, []byte(event.shows)) {
+					t.Errorf("%s does not send %s the %s with %q, so it proves nothing: %s", way, login, event.kind, event.shows, sent)
+				}
+				if shown := bytes.Contains(sent, []byte(event.hides)); shown != sees {
+					t.Errorf("%s shows %s %s in the %s: %t, want %t: %s", way, login, event.hides, event.kind, shown, sees, sent)
+				}
+				if !sees && bytes.Contains(sent, []byte(answered)) {
+					t.Errorf("%s names the hidden message to %s: %s", way, login, sent)
+				}
 			}
 		}
 	}
