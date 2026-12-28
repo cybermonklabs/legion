@@ -572,8 +572,6 @@ func awaitInfoWithin[T any](t testing.TB, what string, read func(context.Context
 	return awaitInfoAllowing(t, what, readWait, read, done, nil, describe)
 }
 
-// act, when given, runs on the waiting goroutine after a turn's read answers without showing done,
-// so the side effects it sends run one at a time and never inside a read's worker.
 func awaitInfoAllowing[T any](t testing.TB, what string, allowance time.Duration, read func(context.Context) (*T, error), done func(*T) bool, act func(*T) error, describe func(*T) string) *T {
 	t.Helper()
 	ctx, end := context.WithCancel(context.Background())

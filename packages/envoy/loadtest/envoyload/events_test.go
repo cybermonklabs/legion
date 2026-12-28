@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
@@ -57,6 +58,9 @@ type eventTestSessions struct {
 	refusals           map[string]int
 	epochs             map[string]int
 	stored             uint64
+	closed             map[string]bool
+	waiting            map[string][]FrameTranscript
+	deliversAfter      time.Duration
 	keepsRegistration  bool
 	repeatsEpoch       bool
 	ignoresPolicy      bool
@@ -150,6 +154,32 @@ func (s *eventTestSessions) receive(f FrameTranscript) {
 	f.ListenerInstance = s.specs[f.SessionID].Listener
 	s.frames = append(s.frames, f)
 }
+func (s *eventTestSessions) storeWaiting(id string) MovedMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stored++
+	stored := StoredMessage{StreamSeq: s.stored, Subject: contracts.LegacyAgentSubject(id), StoredAt: s.now(), Control: true}
+	if !s.specs[id].Policy.Absent && !s.deaf {
+		s.waiting[id] = append(s.waiting[id], FrameTranscript{SessionID: id, Subject: stored.Subject, StreamSeq: stored.StreamSeq, StoredAt: stored.StoredAt, AnswerWord: "received"})
+	}
+	if !s.closed[id] {
+		s.open(id)
+	}
+	return MovedMessage{SessionID: id, Stored: stored}
+}
+func (s *eventTestSessions) open(id string) {
+	spec := s.specs[id]
+	if spec.ID == s.unanswered && spec.Listener == s.unansweredListener {
+		return
+	}
+	delete(s.closed, id)
+	for _, frame := range s.waiting[id] {
+		frame.ListenerInstance, frame.ReplyInbox, frame.ReceivedAt = spec.Listener, "inbox."+spec.Listener, s.now().Add(s.deliversAfter)
+		frame.AnsweredAt = frame.ReceivedAt
+		s.frames = append(s.frames, frame)
+	}
+	delete(s.waiting, id)
+}
 func (s *eventTestSessions) answer(spec SessionSpec, sent time.Time) {
 	if spec.ID == s.unanswered && spec.Listener == s.unansweredListener {
 		return
@@ -183,6 +213,9 @@ func (s *eventTestSessions) DisconnectSession(ctx context.Context, id string) er
 		return err
 	}
 	s.log("disconnect " + id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed[id] = true
 	return nil
 }
 func (s *eventTestSessions) ReconnectSession(ctx context.Context, id string) error {
@@ -222,10 +255,12 @@ func (s *eventTestSessions) MoveSession(ctx context.Context, id, listener string
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.answer(spec, time.Time{})
+			s.open(id)
 		})
 		return &RefusedRegistration{refusal}
 	}
 	s.answer(spec, sent)
+	s.open(id)
 	return nil
 }
 func (s *eventTestSessions) RegisterListener(id, address, previousInstanceID string) error {
@@ -248,10 +283,6 @@ func (s *eventTestSessions) SendDirect(_ context.Context, from, to, text string)
 }
 func (s *eventTestSessions) SendRole(_ context.Context, from, role, text string) error {
 	s.log("role " + from + " " + role)
-	return nil
-}
-func (s *eventTestSessions) PublishTopic(_ context.Context, from, topic, text string) error {
-	s.log("publish " + from + " " + topic)
 	return nil
 }
 func (s *eventTestSessions) SetAnswerPolicy(id string, p AnswerPolicy) error {
@@ -280,6 +311,30 @@ func (s *eventTestSessions) Registrations() []RegistrationTranscript {
 }
 func (s *eventTestSessions) Close() error { s.log("close"); return nil }
 
+type eventTestPaths struct {
+	s    *eventTestSessions
+	id   string
+	sent []PathMessage
+}
+
+func (p *eventTestPaths) Send(_ context.Context, path string) error {
+	p.s.mu.Lock()
+	defer p.s.mu.Unlock()
+	p.s.stored++
+	message := StoredMessage{StreamSeq: p.s.stored, StoredAt: p.s.now(), Control: true}
+	p.sent = append(p.sent, PathMessage{SessionID: p.id, Path: path, Stored: message})
+	if !p.s.deaf && (p.s.servesRevoked || !p.s.logged("revoke "+p.id)) {
+		p.s.frames = append(p.s.frames, FrameTranscript{SessionID: p.id, ListenerInstance: p.s.specs[p.id].Listener, StreamSeq: message.StreamSeq, StoredAt: message.StoredAt, ReceivedAt: message.StoredAt})
+	}
+	return nil
+}
+func (p *eventTestPaths) Stored(context.Context) ([]PathMessage, error) {
+	p.s.mu.Lock()
+	defer p.s.mu.Unlock()
+	return slices.Clone(p.sent), nil
+}
+func (p *eventTestPaths) Close() { p.s.log("close paths " + p.id) }
+
 type eventTestReplicas struct {
 	s       *eventTestSessions
 	running map[string]bool
@@ -287,6 +342,7 @@ type eventTestReplicas struct {
 	starts  int
 
 	endsOtherwise bool
+	samplesFor    time.Duration
 }
 
 func (r *eventTestReplicas) StartReplacement(_ context.Context, old ReplicaProcess, id string) (ReplicaProcess, error) {
@@ -305,10 +361,20 @@ func (r *eventTestReplicas) WaitReady(_ context.Context, p ReplicaProcess) error
 	r.s.log("ready-v1 " + p.InstanceID)
 	return nil
 }
+func (r *eventTestReplicas) SampleProcesses(ctx context.Context) error {
+	return sleepContext(ctx, r.samplesFor)
+}
 func (r *eventTestReplicas) SIGKILL(_ context.Context, p ReplicaProcess) error {
 	r.s.log("SIGKILL " + p.InstanceID)
 	r.running[p.InstanceID] = false
 	r.killed[p.InstanceID] = true
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	for id, spec := range r.s.specs {
+		if spec.Listener == p.InstanceID {
+			r.s.closed[id] = true
+		}
+	}
 	return nil
 }
 func (r *eventTestReplicas) SIGTERM(_ context.Context, p ReplicaProcess) error {
@@ -356,6 +422,27 @@ func (n eventTestNATS) ServerID(_ context.Context, name string) (string, error) 
 		return "", syscall.ECONNREFUSED
 	}
 	return fmt.Sprintf("%s process %d", name, starts), nil
+}
+
+func (n eventTestNATS) StreamLeadership(context.Context) (StreamLeadership, error) {
+	n.s.callMu.Lock()
+	defer n.s.callMu.Unlock()
+	leads := StreamLeadership{Stream: "nats-1", Meta: "nats-1"}
+	for _, call := range n.s.calls {
+		if server, moved := strings.CutPrefix(call, "lead "); moved {
+			leads.Stream = server
+		}
+		if strings.HasPrefix(call, "kill-nats ") {
+			leads.Stream = "nats-1"
+		}
+	}
+	return leads, nil
+}
+
+func (n eventTestNATS) MoveStreamLeader(ctx context.Context, name string) (string, error) {
+	before, err := n.StreamLeadership(ctx)
+	n.s.log("lead " + name)
+	return before.Stream, err
 }
 
 func (n eventTestNATS) KillServer(_ context.Context, name string) error {
@@ -453,7 +540,7 @@ func TestAMoveGoesOnPastARefusedRegistration(t *testing.T) {
 func newEventTestContext(t *testing.T, population int) (*EventContext, *eventTestSessions, *eventTestReplicas) {
 	t.Helper()
 	clock := &eventTestClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-	s := &eventTestSessions{now: clock.Now, specs: map[string]SessionSpec{}}
+	s := &eventTestSessions{now: clock.Now, specs: map[string]SessionSpec{}, closed: map[string]bool{}, waiting: map[string][]FrameTranscript{}}
 	r := &eventTestReplicas{s: s, running: map[string]bool{"r0": true, "r1": true, "r2": true}, killed: map[string]bool{}}
 	e := &EventContext{Sessions: s, ReplicaController: r, ObserverServer: "nats-2", Now: clock.Now, Sleep: clock.Sleep, SettleBound: 40 * time.Millisecond}
 	for i := range 3 {
@@ -498,20 +585,20 @@ func newEventTestContext(t *testing.T, population int) (*EventContext, *eventTes
 		}
 		return []string{"nats-0", "nats-1", "nats-2"}, nil
 	}
-	var paths uint64
-	e.SendOnPaths = func(_ context.Context, id string) (map[string]StoredMessage, error) {
-		s.log("paths " + id)
-		sent := map[string]StoredMessage{}
-		for _, path := range []string{"direct", "role", "topic"} {
-			paths++
-			sent[path] = StoredMessage{StreamSeq: 1000 + paths, StoredAt: s.now()}
-			if s.servesRevoked || !s.logged("revoke "+id) {
-				s.mu.Lock()
-				s.frames = append(s.frames, FrameTranscript{SessionID: id, StreamSeq: 1000 + paths, ReceivedAt: s.now()})
-				s.mu.Unlock()
+	e.StoreForEach = func(ctx context.Context, _, ids []string, then func(context.Context, int) error) ([]MovedMessage, error) {
+		s.log("store for " + strings.Join(ids, " "))
+		stored := make([]MovedMessage, len(ids))
+		return stored, atOnce(ctx, len(ids), func(ctx context.Context, i int) error {
+			stored[i] = s.storeWaiting(ids[i])
+			if then == nil {
+				return nil
 			}
-		}
-		return sent, nil
+			return then(ctx, i)
+		})
+	}
+	e.OpenPaths = func(_ context.Context, id string) (SessionPaths, error) {
+		s.log("open paths " + id)
+		return &eventTestPaths{s: s, id: id}, nil
 	}
 	s.calls = nil
 	return e, s, r
@@ -519,8 +606,16 @@ func newEventTestContext(t *testing.T, population int) (*EventContext, *eventTes
 
 func newLaneTestContext(t *testing.T) (*EventContext, *eventTestSessions, *eventTestReplicas) {
 	t.Helper()
-	e, s, r := newEventTestContext(t, 0)
+	return newRunningTestContext(t, 0)
+}
+
+func newRunningTestContext(t *testing.T, population int) (*EventContext, *eventTestSessions, *eventTestReplicas) {
+	t.Helper()
+	e, s, r := newEventTestContext(t, population)
 	e.Now, e.Sleep, s.now = nil, nil, time.Now
+	for i := range s.registrations {
+		s.registrations[i].SentAt, s.registrations[i].At = time.Now(), time.Now()
+	}
 	return e, s, r
 }
 
@@ -530,7 +625,7 @@ func TestTheMoveEventsMoveEachSessionAsTheirRunFileSays(t *testing.T) {
 		name       string
 		unanswered bool
 		frames     int
-	}{{"kill_delivering_replica", false, 4}, {"reconnect_all", false, 0}, {"rolling_restart", false, 5}, {"rolling_restart", true, 0}} {
+	}{{"kill_delivering_replica", false, 6}, {"reconnect_all", false, 0}, {"rolling_restart", false, 5}, {"rolling_restart", true, 0}} {
 		t.Run(fmt.Sprintf("%s/unanswered=%t", row.name, row.unanswered), func(t *testing.T) {
 			t.Parallel()
 			e, s, replicas := newEventTestContext(t, 6)
@@ -574,16 +669,16 @@ func TestTheMoveEventsMoveEachSessionAsTheirRunFileSays(t *testing.T) {
 				t.Fatal(err)
 			}
 			if row.name == "reconnect_all" {
-				want := []string{"disconnect s0", "disconnect s1", "disconnect s2", "disconnect s3", "disconnect s4", "disconnect s5", "move s0 r1", "move s1 r2", "move s2 r0", "move s3 r1", "move s4 r2", "move s5 r0"}
+				want := []string{"disconnect s0", "disconnect s1", "disconnect s2", "disconnect s3", "disconnect s4", "disconnect s5", "store for s0 s1 s2 s3 s4 s5", "move s0 r1", "move s1 r2", "move s2 r0", "move s3 r1", "move s4 r2", "move s5 r0"}
 				slices.Sort(s.calls[:min(6, len(s.calls))])
-				slices.Sort(s.calls[min(6, len(s.calls)):])
+				slices.Sort(s.calls[min(7, len(s.calls)):])
 				if !slices.Equal(s.calls, want) {
 					t.Fatalf("reconnect calls: %v, want every disconnect before the first move: %v", s.calls, want)
 				}
 				if record.Fields["most_registrations_in_flight"] != 6 {
 					t.Fatalf("the record holds %v registrations in flight at once, want all 6", record.Fields["most_registrations_in_flight"])
 				}
-				if record.Fields["sessions"] != 6 || record.Fields["not_current"] != 0 {
+				if record.Fields["sessions"] != 6 || record.Fields["not_current"] != 0 || record.Fields["messages_waiting"] != 6 {
 					t.Fatalf("reconnect record: %+v", record.Fields)
 				}
 				return
@@ -597,8 +692,8 @@ func TestTheMoveEventsMoveEachSessionAsTheirRunFileSays(t *testing.T) {
 				}
 			}
 			if row.name == "kill_delivering_replica" {
-				want := []string{"pre-kill r0", "SIGKILL r0", "move s0 r1", "move s3 r2", "store via r1 r2", "wait r0"}
-				slices.Sort(s.calls[2:min(4, len(s.calls))])
+				want := []string{"pre-kill r0", "SIGKILL r0", "store for s0 s3", "move s0 r1", "move s3 r2", "store via r1 r2", "wait r0"}
+				slices.Sort(s.calls[3:min(5, len(s.calls))])
 				if !slices.Equal(s.calls, want) || replicas.starts != 0 || !replicas.killed["r0"] || replicas.running["r0"] {
 					t.Fatalf("kill sequence or permanent retirement: %v", s.calls)
 				}
@@ -642,8 +737,8 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 		Messages: []ProfileMessage{
 			{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}},
 			{At: 30 * time.Millisecond, Family: "github"},
+			{At: 40 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientRole, IDs: []int{0}}}},
 		},
-		RoleSends:    []ProfileRoleSend{{At: 40 * time.Millisecond, Role: 0}},
 		Churn:        []ProfileChurn{{At: 50 * time.Millisecond, Session: 1}},
 		Webhooks:     []ProfileWebhook{{At: 60 * time.Millisecond, Route: "github", Event: "push"}},
 		QuestionMaps: []time.Duration{70 * time.Millisecond},
@@ -673,19 +768,23 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 			return nil
 		},
 		QuestionMap: func(context.Context) error { s.log("question-map"); return nil },
+		publish: func(_ context.Context, publication resolvedPublication) error {
+			s.log("publish " + publication.subject)
+			return nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001", "follow load-session-00000000 3",
-		"direct load-session-00000000 load-session-00000001", "publish load-session-00000000 " + physicalFamilySubject("github", "github---"), "role load-session-00000000 load-role-0",
+		"direct load-session-00000000 load-session-00000001", "publish " + physicalFamilySubject("github", "github---"), "role load-session-00000000 load-role-0",
 		"stop load-session-00000001", "start load-session-00000001 r1", "webhook github push", "question-map",
 		"follow load-session-00000001 2",
 		"start load-event-00000001 r0", "stop load-session-00000000", "start load-session-00000000 r0",
 		"disconnect load-session-00000000", "reconnect load-session-00000000", "move load-session-00000000 r0",
 		"policy load-session-00000000 slow=10s absent=false", "store via r0 r1 r2", "policy load-session-00000001 slow=0s absent=true", "store via r0 r1 r2",
-		"kill-nats nats-0", "stream-accepts", "restart-nats nats-0", "serves nats-0", "paths load-event-00000001", "revoke load-event-00000001", "paths load-event-00000001",
+		"lead nats-0", "kill-nats nats-0", "stream-accepts", "restart-nats nats-0", "serves nats-0", "open paths load-event-00000001", "revoke load-event-00000001", "close paths load-event-00000001",
 		"stop load-session-00000000",
 		"SIGTERM r0", "wait r0", "SIGTERM r1", "wait r1", "SIGTERM r2", "wait r2",
 	}
@@ -703,7 +802,11 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	sharedContext, sharedSessions, _ := newLaneTestContext(t)
-	if _, err := RunScheduleOnSessions(t.Context(), shared, sharedSessions, nil, ScheduleRunOptions{Events: sharedContext}); err != nil {
+	if _, err := RunScheduleOnSessions(t.Context(), shared, sharedSessions, nil, ScheduleRunOptions{Events: sharedContext,
+		publish: func(_ context.Context, publication resolvedPublication) error {
+			sharedSessions.log("publish " + publication.subject)
+			return nil
+		}}); err != nil {
 		t.Fatal(err)
 	}
 	publications, directs := 0, 0
@@ -716,7 +819,7 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 		}
 	}
 	if publications != 1 || directs != 0 {
-		t.Errorf("default executor made %d publications and %d direct sends for two followers, want one publication and no direct sends", publications, directs)
+		t.Errorf("the schedule made %d publications and %d direct sends for two followers, want one publication and no direct sends", publications, directs)
 	}
 	if len(records) != len(events) {
 		t.Fatalf("records=%d want %d", len(records), len(events))
@@ -760,6 +863,15 @@ func TestAnEventIsMadeOnlyWhereItsEffectIsSeen(t *testing.T) {
 		return func(e eventEffect) { e.s.unanswered, e.s.unansweredListener = id, listener }
 	}
 	deaf := func(e eventEffect) { e.s.deaf = true }
+	unheard := func(e eventEffect) {
+		e.StoreMessages = func(_ context.Context, _, ids []string, count int) ([]MovedMessage, error) {
+			stored := make([]MovedMessage, count)
+			for i := range stored {
+				stored[i] = MovedMessage{SessionID: ids[i%len(ids)], Stored: StoredMessage{StreamSeq: uint64(900 + i), StoredAt: e.now()}}
+			}
+			return stored, nil
+		}
+	}
 	for _, row := range []struct {
 		event  string
 		params map[string]any
@@ -779,6 +891,7 @@ func TestAnEventIsMadeOnlyWhereItsEffectIsSeen(t *testing.T) {
 		{"reconnect", one, "no listener accepts the registration", unanswered("s0", "r0"), "1 moved sessions unanswered"},
 		{"reconnect_all", nil, "", nil, ""},
 		{"reconnect_all", nil, "one session stays away", unanswered("s4", "r2"), "1 moved sessions unanswered"},
+		{"reconnect_all", nil, "no message reaches the sessions", deaf, "6 sessions have not received the message that waited for them"},
 		{"reconnect_all", nil, "no session runs", func(e eventEffect) { e.setSpecs(nil) }, "no session to reconnect"},
 		{"slow_recipients", third, "", nil, ""},
 		{"slow_recipients", third, "the sessions answer at once", func(e eventEffect) { e.s.ignoresPolicy = true }, "2 of the slow sessions gave a receipt sooner than 10s after their last one"},
@@ -788,7 +901,8 @@ func TestAnEventIsMadeOnlyWhereItsEffectIsSeen(t *testing.T) {
 		{"absent_recipients", third, "the sessions still receive", func(e eventEffect) { e.s.ignoresPolicy = true }, "2 of the 2 absent sessions received the message stored for them"},
 		{"kill_delivering_replica", move, "", nil, ""},
 		{"kill_delivering_replica", move, "the process ends by itself", func(e eventEffect) { e.r.endsOtherwise = true }, "not by the kill"},
-		{"kill_delivering_replica", move, "no message reaches a moved session", deaf, "2 post-move messages have no delivery"},
+		{"kill_delivering_replica", move, "no message reaches a moved session", deaf, "2 sessions have not received the message that waited for them"},
+		{"kill_delivering_replica", move, "the messages after the move reach nobody", unheard, "2 post-move messages have no delivery"},
 		{"kill_delivering_replica", move, "the replica delivers to nobody", func(e eventEffect) {
 			for id, spec := range e.s.specs {
 				if spec.Listener == "r0" {
@@ -815,31 +929,35 @@ func TestAnEventIsMadeOnlyWhereItsEffectIsSeen(t *testing.T) {
 			e.Admits = func(context.Context, string) ([]string, error) { return []string{"nats-1"}, nil }
 		}, "nats-1 still admits s0's credential after its revocation"},
 		{"revoke_credential", one, "the credential is revoked already", func(e eventEffect) { e.s.log("revoke s0") }, "no NATS server admits s0's credential before its revocation"},
+		{"revoke_credential", one, "the session still receives its messages", func(e eventEffect) { e.s.servesRevoked = true }, "so nothing cut it off"},
+		{"revoke_credential", one, "no message reaches the session before its revocation", deaf, "3 paths of s0 delivered no message before its revocation"},
 	} {
 		t.Run(row.event+"/"+cmp.Or(row.what, "seen"), func(t *testing.T) {
 			t.Parallel()
-			e, s, r := newEventTestContext(t, 6)
-			e.NATSController = eventTestNATS{s}
-			e.RevokeCredential = func(_ context.Context, id string) ([]EventEvidence, error) {
-				s.log("revoke " + id)
-				return nil, nil
-			}
-			if row.lose != nil {
-				row.lose(eventEffect{e, s, r})
-			}
-			if err := e.sleep(t.Context(), time.Millisecond); err != nil {
-				t.Fatal(err)
-			}
-			record, err := RunEvent(t.Context(), e, ScheduledEvent{Name: row.event, Params: row.params})
-			if row.want == "" {
-				if err != nil || record.Outcome != "made" {
-					t.Fatalf("the event is %s (%v), want it made", record.Outcome, err)
+			synctest.Test(t, func(t *testing.T) {
+				e, s, r := newRunningTestContext(t, 6)
+				e.NATSController = eventTestNATS{s}
+				e.RevokeCredential = func(_ context.Context, id string) ([]EventEvidence, error) {
+					s.log("revoke " + id)
+					return nil, nil
 				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), row.want) || record.Outcome != "failed" {
-				t.Errorf("the event is %s (%v), want it failed: %s", record.Outcome, err, row.want)
-			}
+				if row.lose != nil {
+					row.lose(eventEffect{e, s, r})
+				}
+				if err := e.sleep(t.Context(), time.Millisecond); err != nil {
+					t.Fatal(err)
+				}
+				record, err := RunEvent(t.Context(), e, ScheduledEvent{Name: row.event, Params: row.params})
+				if row.want == "" {
+					if err != nil || record.Outcome != "made" {
+						t.Fatalf("the event is %s (%v), want it made", record.Outcome, err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), row.want) || record.Outcome != "failed" {
+					t.Errorf("the event is %s (%v), want it failed: %s", record.Outcome, err, row.want)
+				}
+			})
 		})
 	}
 }
@@ -1019,59 +1137,54 @@ func TestRunEndStopKeepsItsPartialListenerEvidence(t *testing.T) {
 
 // A revocation takes sessions that read their messages at once, passing over the ones an earlier
 // event made absent or slow. Each one's last message on each path is the one sent before its
-// revocation, unless its credential still serves it. A replica's restart after it stores its
-// messages to the one moved session that still reads its own: neither the absent one nor the
-// revoked one can show a delivery.
+// revocation. A session that its credential still serves shows a later one and fails the event. A
+// replica's restart after it stores its messages to the one moved session that still reads its own:
+// neither the absent one nor the revoked one can show a delivery.
 func TestARevokedSessionReceivesNothingAndLaterEventsDoNotCountOnIt(t *testing.T) {
 	t.Parallel()
 	for _, served := range []bool{false, true} {
 		t.Run(fmt.Sprintf("served=%t", served), func(t *testing.T) {
 			t.Parallel()
-			e, s, _ := newEventTestContext(t, 9)
-			ctx := t.Context()
-			s.servesRevoked = served
-			e.RevokeCredential = func(_ context.Context, id string) ([]EventEvidence, error) {
-				s.log("revoke " + id)
-				return nil, nil
-			}
-			send := e.SendOnPaths
-			e.SendOnPaths = func(ctx context.Context, id string) (map[string]StoredMessage, error) {
-				if err := e.sleep(ctx, time.Millisecond); err != nil {
-					return nil, err
+			synctest.Test(t, func(t *testing.T) {
+				e, s, _ := newEventTestContext(t, 9)
+				e.Now, e.Sleep, s.now, e.SettleBound = nil, nil, time.Now, time.Minute
+				s.servesRevoked = served
+				e.RevokeCredential = func(_ context.Context, id string) ([]EventEvidence, error) {
+					s.log("revoke " + id)
+					return nil, nil
 				}
-				return send(ctx, id)
-			}
-			run := func(event ScheduledEvent) EventRecord {
-				t.Helper()
-				record, err := RunEvent(ctx, e, event)
-				if err != nil {
-					t.Fatalf("%s: %v", event.Name, err)
+				run := func(event ScheduledEvent) EventRecord {
+					t.Helper()
+					record, err := RunEvent(t.Context(), e, event)
+					if cutsNothing := served && event.Name == "revoke_credential"; (err != nil) != cutsNothing || err != nil && !strings.Contains(err.Error(), "nothing cut it off") {
+						t.Fatalf("%s: %v", event.Name, err)
+					}
+					return record
 				}
-				return record
-			}
-			run(ScheduledEvent{Name: "slow_recipients", Params: map[string]any{"share": 0.2}})
-			run(ScheduledEvent{Name: "absent_recipients", Params: map[string]any{"share": 0.1}})
-			record := run(ScheduledEvent{Name: "revoke_credential", Params: map[string]any{"sessions": 2}})
-			sessions := record.Fields["sessions"].([]R3RevokedSession)
-			if len(sessions) != 2 || sessions[0].SessionID != "s3" || sessions[1].SessionID != "s4" {
-				t.Fatalf("revoked %+v, want s3 and s4, the first that read at once", sessions)
-			}
-			for _, session := range sessions {
-				last := session.LastMessageByPath
-				for path, at := range map[string]*time.Time{"direct": last.Direct, "role": last.Role, "topic": last.Topic} {
-					if at == nil || at.After(session.RevokedAt) != served {
-						t.Errorf("%s: the last %s message came at %v, revoked at %v, want it after: %t", session.SessionID, path, at, session.RevokedAt, served)
+				run(ScheduledEvent{Name: "slow_recipients", Params: map[string]any{"share": 0.2}})
+				run(ScheduledEvent{Name: "absent_recipients", Params: map[string]any{"share": 0.1}})
+				record := run(ScheduledEvent{Name: "revoke_credential", Params: map[string]any{"sessions": 2}})
+				sessions := record.Fields["sessions"].([]R3RevokedSession)
+				if len(sessions) != 2 || sessions[0].SessionID != "s3" || sessions[1].SessionID != "s4" {
+					t.Fatalf("revoked %+v, want s3 and s4, the first that read at once", sessions)
+				}
+				for _, session := range sessions {
+					last := session.LastMessageByPath
+					for path, at := range map[string]*time.Time{"direct": last.Direct, "role": last.Role, "topic": last.Topic} {
+						if at == nil || at.After(session.RevokedAt) != served {
+							t.Errorf("%s: the last %s message came at %v, revoked at %v, want it after: %t", session.SessionID, path, at, session.RevokedAt, served)
+						}
 					}
 				}
-			}
-			s.frames = nil
-			moved := run(ScheduledEvent{Name: "rolling_restart", Params: map[string]any{"machine_id": "m0", "new_instance_id": "r3", "messages_after_move": 4}})
-			if moved.Fields["moved_sessions"] != 3 || moved.Fields["no_delivery"] != 0 {
-				t.Errorf("the restart recorded %+v, want its three sessions moved and each message delivered", moved.Fields)
-			}
-			if i := slices.IndexFunc(s.frames, func(f FrameTranscript) bool { return f.SessionID != "s6" }); i >= 0 || len(s.frames) != 5 {
-				t.Errorf("the restart stored to %+v, want its four messages to s6 and the one after the old process ended", s.frames)
-			}
+				s.frames = nil
+				moved := run(ScheduledEvent{Name: "rolling_restart", Params: map[string]any{"machine_id": "m0", "new_instance_id": "r3", "messages_after_move": 4}})
+				if moved.Fields["moved_sessions"] != 3 || moved.Fields["no_delivery"] != 0 {
+					t.Errorf("the restart recorded %+v, want its three sessions moved and each message delivered", moved.Fields)
+				}
+				if i := slices.IndexFunc(s.frames, func(f FrameTranscript) bool { return f.SessionID != "s6" }); i >= 0 || len(s.frames) != 5 {
+					t.Errorf("the restart stored to %+v, want its four messages to s6 and the one after the old process ended", s.frames)
+				}
+			})
 		})
 	}
 }
@@ -1162,7 +1275,7 @@ func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
 		if err != nil || record.Outcome != "made" || record.Error != nil || record.EndedAt == nil {
 			t.Fatalf("the bracketed kill was %s (%v), want it made", record.Outcome, err)
 		}
-		if want := []string{"outer before", "inner before", "kill-nats nats-0", "stream-accepts", "restart-nats nats-0", "serves nats-0", "inner after", "outer after"}; !slices.Equal(s.calls, want) {
+		if want := []string{"outer before", "inner before", "lead nats-0", "kill-nats nats-0", "stream-accepts", "restart-nats nats-0", "serves nats-0", "inner after", "outer after"}; !slices.Equal(s.calls, want) {
 			t.Fatalf("calls %v, want %v", s.calls, want)
 		}
 		if want := append(slices.Clone(makerKinds), "inner_before", "inner_after", "outer_before", "outer_after"); !slices.Equal(evidenceKinds(record), want) {
@@ -1265,7 +1378,7 @@ func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
 			return record, err
 		}}
 		record, err := RunEvent(context.Background(), e, kill)
-		if want := []string{"kill-nats nats-0", "stream-accepts", "restart-nats nats-0", "serves nats-0"}; !slices.Equal(s.calls, want) {
+		if want := []string{"lead nats-0", "kill-nats nats-0", "stream-accepts", "restart-nats nats-0", "serves nats-0"}; !slices.Equal(s.calls, want) {
 			t.Fatalf("calls %v, want the maker's once: %v", s.calls, want)
 		}
 		if againErr == nil || !again.StartedAt.Equal(record.StartedAt) || !slices.Equal(evidenceKinds(again), makerKinds) {
@@ -1542,7 +1655,7 @@ func timingTestRecoveryEvents(t *testing.T, w *loadWorkload, phase map[string]an
 		var messages []MovedMessage
 		for i := range count {
 			id := ids[i%len(ids)]
-			message := MovedMessage{SessionID: id, Stored: StoredMessage{StreamSeq: uint64(i + 1), StoredAt: e.now()}}
+			message := MovedMessage{SessionID: id, Stored: StoredMessage{StreamSeq: uint64(1000 + i), StoredAt: e.now()}}
 			messages = append(messages, message)
 			if err := e.sleep(ctx, time.Millisecond); err != nil {
 				return messages, err
@@ -1571,6 +1684,9 @@ func timingTestRecoveryEvents(t *testing.T, w *loadWorkload, phase map[string]an
 			t.Fatal(err)
 		}
 		completeKillTimings(&record, s.Transcripts(), phase["ended_at"].(time.Time))
+		if err := completeOwnMessages(&record, s.Transcripts()); err != nil {
+			t.Fatal(err)
+		}
 		if err := w.writeEventRecord(context.Background(), &record, step); err != nil {
 			t.Fatal(err)
 		}
@@ -1616,12 +1732,12 @@ func TestRecoveryTimesRetainEachSessionAndUseTheKillTime(t *testing.T) {
 		}
 		slices.Sort(samples)
 		if len(observed) != 3 || parts.Count != 3 || observed["s0"].MS == nil || observed["s1"].MS == nil ||
-			!slices.Equal(samples, []float64{3, 6}) || observed["s2"].MS != nil || observed["s2"].ObservedAt != nil ||
+			!slices.Equal(samples, []float64{6, 12}) || observed["s2"].MS != nil || observed["s2"].ObservedAt != nil ||
 			!sameLatency(latencySummary(samples), record.Fields["current_again"].(LatencySummary)) || record.Fields["not_current"] != 1 {
 			t.Fatalf("the reconnect lost a session or its own timing: %+v, %+v", observed, record.Fields)
 		}
 	})
-	t.Run("kill to the first frame for every recipient through step end", func(t *testing.T) {
+	t.Run("kill to the message that waited for every recipient through step end", func(t *testing.T) {
 		t.Parallel()
 		e, s, _ := newEventTestContext(t, 9)
 		origin := e.now()
@@ -1633,20 +1749,29 @@ func TestRecoveryTimesRetainEachSessionAndUseTheKillTime(t *testing.T) {
 			if err := e.sleep(context.Background(), 15*time.Millisecond); err != nil {
 				return nil, err
 			}
-			stored := StoredMessage{StreamSeq: 11, StoredAt: e.now()}
+			stored := StoredMessage{StreamSeq: 31, StoredAt: e.now()}
+			s.receive(FrameTranscript{SessionID: "s0", StreamSeq: 31, StoredAt: stored.StoredAt, ReceivedAt: stored.StoredAt.Add(2 * time.Millisecond), ReplySubject: "_INBOX.opaque.receipt"})
+			return []MovedMessage{{SessionID: "s0", Stored: stored}}, nil
+		}
+		e.StoreForEach = func(ctx context.Context, _, ids []string, then func(context.Context, int) error) ([]MovedMessage, error) {
 			for _, frame := range []struct {
 				id         string
 				seq        uint64
 				at, stored time.Duration
-			}{{"s0", 11, 17 * time.Millisecond, 15 * time.Millisecond},
-				{"s0", 19, 4 * time.Millisecond, -2 * time.Millisecond},
-				{"s0", 1, -time.Millisecond, -3 * time.Millisecond},
-				{"s3", 20, 25 * time.Millisecond, 22 * time.Millisecond},
-				{"s6", 21, 35 * time.Millisecond, 32 * time.Millisecond}} {
+			}{{"s0", 1, -time.Millisecond, -3 * time.Millisecond},
+				{"s0", 11, 2 * time.Millisecond, -2 * time.Millisecond},
+				{"s0", 19, 4 * time.Millisecond, time.Millisecond},
+				{"s3", 20, 25 * time.Millisecond, time.Millisecond},
+				{"s6", 21, 35 * time.Millisecond, time.Millisecond}} {
 				s.receive(FrameTranscript{SessionID: frame.id,
 					StreamSeq: frame.seq, ReceivedAt: origin.Add(frame.at), StoredAt: origin.Add(frame.stored), ReplySubject: "_INBOX.opaque.receipt"})
 			}
-			return []MovedMessage{{SessionID: "s0", Stored: stored}}, nil
+			waiting := map[string]uint64{"s0": 19, "s3": 20, "s6": 21}
+			stored := make([]MovedMessage, len(ids))
+			for i, id := range ids {
+				stored[i] = MovedMessage{SessionID: id, Stored: StoredMessage{StreamSeq: waiting[id], StoredAt: origin.Add(time.Millisecond)}}
+			}
+			return stored, atOnce(ctx, len(ids), then)
 		}
 		record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "kill_delivering_replica", Phase: "recovery",
 			Params: map[string]any{"machine_id": "m0", "messages_after_move": 1}})
@@ -1682,7 +1807,7 @@ func TestRecoveryTimesRetainEachSessionAndUseTheKillTime(t *testing.T) {
 			observed["s3"].MS == nil || *observed["s3"].MS != 25 || observed["s6"].MS != nil || observed["s6"].ObservedAt != nil ||
 			observed["s0"].StreamSeq == nil || *observed["s0"].StreamSeq != 19 ||
 			!sameLatency(latencySummary(samples), record.Fields["next_delivery"].(LatencySummary)) || record.Fields["no_delivery"] != 1 {
-			t.Fatalf("kill timings lost identities, measured storage time, or chose a later frame: %+v, %+v", observed, record.Fields)
+			t.Fatalf("kill timings lost identities, measured storage time, or chose another frame than the waiting one: %+v, %+v", observed, record.Fields)
 		}
 		data, err := json.Marshal(record)
 		if err != nil || strings.Contains(string(data), "\"origin_at\"") || strings.Contains(string(data), "\"session_id\"") {

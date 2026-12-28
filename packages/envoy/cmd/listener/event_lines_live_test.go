@@ -300,7 +300,8 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		for _, line := range errorsGot {
 			requireKeys(t, line, "family", "code", "caller")
 		}
-		answers, clients := r.durableInfo.listener()
+		r.apiErrors.settle(t)
+		answers, clients := r.apiErrors.durableInfo(bus.ListenerDurable(linesMachine))
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
 		}
@@ -311,6 +312,26 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if len(got) != answers {
 			t.Errorf("the listener's reads of its missing durable wrote %d lines, want one for each of its %d answers of no such consumer (the answers went to %v): %v",
 				len(got), answers, clients, errorsGot)
+		}
+		for _, line := range errorsGot {
+			if line["family"] == "DIRECT.GET" {
+				t.Errorf("UNKNOWN: the server's audit advisories leave out direct gets, so no recorded answer can stand behind the DIRECT.GET line %v", line)
+			}
+		}
+		match := r.apiErrors.match(t, errorsGot)
+		t.Logf("the largest lag from an error answer's audit to its line: %s; the largest lead of a line over its answer's audit: %s; answers no line claimed, by family and code: %v",
+			match.lag, match.lead, match.unclaimed)
+		for _, missing := range match.left {
+			if missing.line["family"] == "DIRECT.GET" {
+				continue
+			}
+			if len(missing.kvNearby) > 0 {
+				t.Errorf("no error answer of its family and code is left for the line %v. The STREAM.INFO answers on %v in its window, %s, are nats.go's binds of KV buckets, which the comparison leaves out: if the line reports a KV stream's info, the comparison must take them; else it is a line with no answer of its own",
+					missing.line, missing.kvNearby, apiAnswerWindowText())
+				continue
+			}
+			t.Errorf("no error answer of its family and code that the server's audit shows it sent the listener's connections in the line's window, %s, is left for the line %v: a line with no answer of its own",
+				apiAnswerWindowText(), missing.line)
 		}
 	})
 

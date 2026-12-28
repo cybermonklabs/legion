@@ -72,7 +72,7 @@ func runPlantedFault(t *testing.T, e *EventContext, event ScheduledEvent, load f
 
 func faultTestCut(e *EventContext, frames []FrameTranscript, counts StorageToReceiptSummary) faultCut {
 	now := e.now()
-	return faultCut{Frames: frames, Counts: counts, Away: map[string]time.Time{}, MeasuredFrom: now.Add(-3 * time.Second),
+	return faultCut{Frames: frames, Counts: counts, Away: sessionAbsences{}, MeasuredFrom: now.Add(-3 * time.Second),
 		WorkloadStoppedAt: now.Add(-2 * time.Second), SettledAt: now.Add(-time.Second), ComparisonCutAt: now}
 }
 
@@ -332,7 +332,7 @@ func TestTheCountAtSendFaultSumsItsListenersBetweenTheirReads(t *testing.T) {
 				frame("s2", "r2", 8, bus.RelayReplyReceived, late),
 			}
 			c := faultTestCut(x.e, frames, StorageToReceiptSummary{})
-			c.Away = map[string]time.Time{"s0": {}}
+			c.Away = sessionAbsences{"s0": {{}}}
 			c.AfterMetrics, c.AfterMetricsErr = after, afterErr
 			return c
 		})
@@ -977,6 +977,7 @@ func TestALostPublishAnswerIsSeenOnlyWhereTheHopHadItWhole(t *testing.T) {
 	}{
 		{"the whole answer came before the cut", nil, true},
 		{"the answer came after the cut", func(a *HopAnswer) { a.CutAt = a.AnsweredAt.Add(-time.Millisecond) }, false},
+		{"the sender returned before the cut", func(a *HopAnswer) { a.CutAt = a.CutAt.Add(time.Millisecond) }, false},
 		{"the answer never came", func(a *HopAnswer) { a.Status, a.AnsweredAt = 0, nil }, false},
 		{"the answer broke off", func(a *HopAnswer) { a.Error = "unexpected EOF" }, false},
 		{"another route answered", func(a *HopAnswer) { a.Path = "/v1/messages/send" }, false},

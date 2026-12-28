@@ -38,6 +38,7 @@ const (
 	handbackSubject  = "notifications.github.load.handback.job."
 
 	handbackStandingBy = "dispatch delivery: NATS consumer held by another process; standing by"
+	handbackTookHold   = "dispatch delivery: took the intake's hold"
 	handbackSevered    = "dispatch delivery: the intake's hold is lost with a hand-back NATS may not have yet, so its connection is severed"
 
 	handbackAcks    = 36
@@ -58,13 +59,16 @@ var handbackDurables = []string{bus.DispatchJobDurable, bus.DispatchDeliveryDura
 
 type handbackDelivery struct {
 	DriveMessage
-	reply string
+	reply       string
+	incarnation int
 }
 
 type handbackTap struct {
-	mu         sync.Mutex
-	deliveries []handbackDelivery
-	naks       []DriveMessage
+	mu          sync.Mutex
+	deliveries  []handbackDelivery
+	naks        []DriveMessage
+	numbered    uint64
+	incarnation int
 }
 
 type handbackIntakes struct {
@@ -282,6 +286,9 @@ func (i *handbackIntakes) bound(ctx context.Context, receiver string) error {
 		if err := i.watch.QueryRow(ctx, "select exists(select 1 from duty_holds where name = $1 and token = $2)", handbackHoldName, info.Config.DeliverSubject).Scan(&recorded); err != nil || !recorded {
 			return false, err
 		}
+		if took, err := i.logLines(ctx, i.processes[len(i.processes)-1], handbackTookHold); err != nil || len(took) == 0 {
+			return false, err
+		}
 		i.consumers = append(i.consumers, HandbackConsumer{Consumer: info.Config.DeliverSubject, Receiver: receiver, CreatedAt: info.Created})
 		return true, nil
 	})
@@ -488,6 +495,9 @@ func (i *handbackIntakes) reads(ctx context.Context) (HandbackReads, error) {
 	reads := HandbackReads{HandedBack: i.waiting, DurableCreated: i.consumers, SeveredLines: severed}
 	events := map[uint64]string{}
 	for _, delivery := range i.deliveries() {
+		if delivery.Consumer == "" {
+			return HandbackReads{}, fmt.Errorf("message %s was delivered by an incarnation of durable %s that the drive did not read", delivery.EventID, bus.DispatchJobDurable)
+		}
 		reads.Deliveries = append(reads.Deliveries, delivery.DriveMessage)
 		events[delivery.StreamSeq] = delivery.EventID
 	}
@@ -495,7 +505,6 @@ func (i *handbackIntakes) reads(ctx context.Context) (HandbackReads, error) {
 	defer i.tap.mu.Unlock()
 	for _, nak := range i.tap.naks {
 		if nak.EventID = events[nak.StreamSeq]; nak.EventID != "" {
-			nak.Receiver = "holder"
 			reads.NAKs = append(reads.NAKs, nak)
 		}
 	}
@@ -507,10 +516,8 @@ func (i *handbackIntakes) deliveries() []handbackDelivery {
 	defer i.tap.mu.Unlock()
 	deliveries := slices.Clone(i.tap.deliveries)
 	for n := range deliveries {
-		for _, incarnation := range i.consumers {
-			if !deliveries[n].At.Before(incarnation.CreatedAt) {
-				deliveries[n].Consumer, deliveries[n].Receiver = incarnation.Consumer, incarnation.Receiver
-			}
+		if made := deliveries[n].incarnation; made < len(i.consumers) {
+			deliveries[n].Consumer, deliveries[n].Receiver = i.consumers[made].Consumer, i.consumers[made].Receiver
 		}
 	}
 	return deliveries
@@ -562,15 +569,22 @@ func (t *handbackTap) delivered(run string, m *nats.Msg) {
 		return
 	}
 	metadata, err := m.Metadata()
-	var envelope listenerwire.Envelope
-	if err != nil || json.Unmarshal(m.Data, &envelope) != nil || !strings.HasPrefix(envelope.EventID, run+"-") {
+	if err != nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if metadata.Sequence.Consumer <= t.numbered {
+		t.incarnation++
+	}
+	t.numbered = metadata.Sequence.Consumer
+	var envelope listenerwire.Envelope
+	if json.Unmarshal(m.Data, &envelope) != nil || !strings.HasPrefix(envelope.EventID, run+"-") {
+		return
+	}
 	t.deliveries = append(t.deliveries, handbackDelivery{
 		DriveMessage: DriveMessage{EventID: envelope.EventID, StreamSeq: metadata.Sequence.Stream, Count: metadata.NumDelivered, At: time.Now().UTC()},
-		reply:        m.Reply,
+		reply:        m.Reply, incarnation: t.incarnation,
 	})
 }
 

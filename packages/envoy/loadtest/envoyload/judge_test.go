@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
@@ -66,7 +65,7 @@ var judgeTestRuns = map[string]func() jobj{
 	"h-v-job":          once(func() *madeCase { return madeFrom("runs/h-v-job-head.yaml") }),
 	"h-v-production":   once(func() *madeCase { return madeFrom("runs/h-v-production.yaml") }),
 	"h-v-profiles":     once(func() *madeCase { return madeFrom("runs/h-v-profiles-axes.yaml") }),
-	"h-v-memory":       once(func() *madeCase { return madeStepped("runs/h-v-memory.yaml") }),
+	"h-v-memory":       once(func() *madeCase { return madeFrom("runs/h-v-memory.yaml") }),
 	"h-v-event-faults": once(madeEvents),
 	"h-v-api-audit":    once(madeAudit),
 	"h-v-replay":       once(madeReplay),
@@ -114,7 +113,22 @@ func beforeCounters(m jobj) jobj {
 	return m
 }
 
+func repeatDriveReads(m jobj) {
+	drives, _ := m["drives"].(jobj)
+	for _, records := range drives {
+		records, _ := records.([]any)
+		for _, record := range records {
+			record := record.(jobj)
+			reads, _ := record["reads"].([]any)
+			for _, read := range reads {
+				record[read.(jobj)["name"].(string)] = read.(jobj)["value"]
+			}
+		}
+	}
+}
+
 func judgeRecordJSON(m jobj) []byte {
+	repeatDriveReads(m)
 	m = maps.Clone(m)
 	delete(m, judgeTestStoreKey)
 	delete(m, judgeTestRunFilesKey)
@@ -129,7 +143,31 @@ func judgeInputs(m jobj, opts JudgeOptions) (*EndRecord, JudgeOptions, error) {
 		opts.Attempt = store
 	}
 	record, err := ReadEndRecord(judgeRecordJSON(m))
+	if store, own := opts.Attempt.(judgeTestStore); err == nil && own {
+		opts.Attempt = repeatStoredRows(record, store)
+	}
 	return record, opts, err
+}
+
+func repeatStoredRows(record *EndRecord, store judgeTestStore) judgeTestStore {
+	var held ObservationParts
+	if record.LoadSections == nil || json.Unmarshal(record.StoredRows, &held) != nil {
+		return store
+	}
+	at := slices.IndexFunc(record.EventParts, func(ref ObjectRef) bool { return slices.Contains(held.Parts, ref.Object) })
+	rows, err := madeStoredRows(record.LoadSections)
+	if at < 0 || err != nil {
+		return store
+	}
+	var data []byte
+	for _, row := range rows {
+		data = append(append(data, workloadRaw(row)...), '\n')
+	}
+	store = maps.Clone(store)
+	ref := &record.EventParts[at]
+	store[ref.Object], ref.Bytes, ref.SHA256 = data, uint64(len(data)), sha256Hex(data)
+	record.StoredRows = workloadRaw(ObservationParts{Parts: []string{ref.Object}, Count: len(rows)})
+	return store
 }
 
 func judgeRecordOf(t *testing.T, m jobj) *EndRecord {
@@ -255,6 +293,13 @@ func refused() map[string]ClauseStatus {
 	return map[string]ClauseStatus{judgeTestRefused: ClauseFail}
 }
 
+func restate(m, ref jobj, answer []byte) {
+	store := maps.Clone(m[judgeTestStoreKey].(judgeTestStore))
+	store[ref["object"].(string)] = answer
+	m[judgeTestStoreKey] = store
+	ref["bytes"], ref["sha256"] = len(answer), sha256Hex(answer)
+}
+
 func checkJudgeRows(t *testing.T, reg *judgeRegistry, check string, base func() jobj, opts JudgeOptions, rows []judgeRow, selected ...[]string) {
 	t.Helper()
 	manifest, _ := CheckClauseManifest(check)
@@ -345,7 +390,7 @@ func TestTheEventsCheckNamesEachMissingMember(t *testing.T) {
 	}
 	late := judgeRunOf("h-v-event-faults")
 	first := made(time.Parse(time.RFC3339Nano, late["consumer_reads"].(jobj)["first_at"].(string)))
-	streams(late)["KV_envoy_sessions"] = jobj{"reads": 59, "first_at": first.Add(10 * time.Second), "most_consumers": 2}
+	streams(late)["KV_envoy_sessions"] = jobj{"reads": streams(late)["KV_envoy_sessions"].(jobj)["reads"].(float64) - 1, "first_at": first.Add(10 * time.Second), "most_consumers": 2}
 	if v := verdict(late, "events.consumer-reads"); v.Status != ClausePass {
 		t.Errorf("a stream made after the first sample and in each one since reads %s (%s)", v.Status, v.Detail)
 	}
@@ -444,19 +489,21 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		reg := sideAJudges()
 		base := func() jobj { return judgeRunOf("h-v-job") }
 		rules := func(m jobj) []any { return m["evaluator"].(jobj)["rules"].([]any) }
+		ofTheProbe := func(rule any) bool { return rule.(jobj)["program"] == programProbe }
+		probes := func(m jobj) jobj { return rules(m)[slices.IndexFunc(rules(m), ofTheProbe)].(jobj) }
 		streams := func(m jobj) []any { return m["cluster"].(jobj)["streams"].([]any) }
 		chart := func(m jobj) jobj { return m["cluster"].(jobj)["chart_archive"].(jobj) }
 		unread := map[string]ClauseStatus{"job.not-served": ClauseIncomplete}
 		checkJudgeRows(t, reg, "h-v-job", base, JudgeOptions{}, []judgeRow{
-			{"two servers", fails("job.cluster"), func(m jobj) {
+			{"two servers", fails("job.cluster", "job.durable-results"), func(m jobj) {
 				c := m["cluster"].(jobj)
 				c["servers"] = c["servers"].([]any)[:2]
 			}},
-			{"one replica", fails("job.replicas"), func(m jobj) { streams(m)[0].(jobj)["replicas"] = 1 }},
-			{"a stream that one server's /jsz does not list", fails("job.replicas"), func(m jobj) {
+			{"one replica", fails("job.replicas", "job.durable-results"), func(m jobj) { streams(m)[0].(jobj)["replicas"] = 1 }},
+			{"a stream that one server's /jsz does not list", fails("job.replicas", "job.durable-results"), func(m jobj) {
 				m["cluster"].(jobj)["streams"] = streams(m)[1:]
 			}},
-			{"a /jsz read that did not complete", fails("job.replicas"), func(m jobj) {
+			{"a /jsz read that did not complete", fails("job.replicas", "job.durable-results"), func(m jobj) {
 				streams(m)[3].(jobj)["read"].(jobj)["completed_at"] = nil
 			}},
 			{"no Go version", refused(), func(m jobj) { m["harness"].(jobj)["go_version"] = "" }},
@@ -469,15 +516,19 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"a listener rule not_run in a run that starts the listener", unread, func(m jobj) {
 				rules(m)[0].(jobj)["status"], rules(m)[0].(jobj)["program"] = ruleNotRun, programListener
 			}},
-			{"a not_run rule naming another program than its series'", unread, func(m jobj) { rules(m)[2].(jobj)["program"] = programDispatch }},
+			{"a not_run rule naming another program than its series'", unread, func(m jobj) { probes(m)["program"] = programDispatch }},
+			{"a rule that was run and names a program it lacked", unread, func(m jobj) { rules(m)[0].(jobj)["program"] = programListener }},
 			{"a rule that lacks a series it does not read", unread, func(m jobj) {
 				rules(m)[0].(jobj)["status"], rules(m)[0].(jobj)["missing_series"] = ruleNotServed, jlist("envoy_delivered_total")
 			}},
 			{"no rules", unread, func(m jobj) { m["evaluator"].(jobj)["rules"] = []any{} }},
-			{"no rule of the probe's", unread, func(m jobj) { m["evaluator"].(jobj)["rules"] = rules(m)[:2] }},
+			{"no rule of the probe's", unread, func(m jobj) {
+				m["evaluator"].(jobj)["rules"] = slices.DeleteFunc(rules(m), ofTheProbe)
+			}},
 			{"the probe's rule served in a run with no probe", unread, func(m jobj) {
-				rules(m)[2].(jobj)["status"] = ruleServed
-				delete(rules(m)[2].(jobj), "program")
+				rule := probes(m)
+				rule["status"] = ruleServed
+				delete(rule, "program")
 			}},
 			{"a rule with no status", refused(), func(m jobj) { rules(m)[0].(jobj)["status"] = "" }},
 			{"a rule that names no series", unread, func(m jobj) { rules(m)[0].(jobj)["series"] = []any{} }},
@@ -493,15 +544,11 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"no evaluator", unread, func(m jobj) { m["evaluator"] = nil }},
 		})
 
-		notServed := func(m jobj) jobj {
-			rule := rules(m)[0].(jobj)
-			rule["status"], rule["missing_series"] = ruleNotServed, rule["series"]
-			return m
-		}
-		if r := judgeOK(t, reg, "h-v-job", beforeCounters(notServed(base())), JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClausePass {
+		notServed := func() jobj { return madeWithoutSeries("runs/h-v-job-head.yaml").jobj() }
+		if r := judgeOK(t, reg, "h-v-job", beforeCounters(notServed()), JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClausePass {
 			t.Errorf("a before_counters build's not-served rule reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
-		oldDispatch := notServed(base())
+		oldDispatch := notServed()
 		editRunFile(oldDispatch, func(file jobj) { file["builds"].([]any)[1].(jobj)["before_counters"] = true })
 		oldDispatch["builds"].([]any)[1].(jobj)["before_counters"] = true
 		if r := judgeOK(t, reg, "h-v-job", oldDispatch, JudgeOptions{}); r.Passed || statusOf(r, "job.not-served") != ClauseFail {
@@ -626,15 +673,27 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		base := func() jobj { return judgeRunOf("h-v-events") }
 		counts := func(m jobj) jobj { return phaseOf(m, 0)["counts"].(jobj) }
 		record := func(m jobj, event string) jobj { return first(m["events"].(jobj)[event]) }
+		oneFewer := func(m jobj) {
+			p, c := phaseOf(m, 0), counts(m)
+			c["delivered"] = c["delivered"].(float64) - 1
+			p["stream_bytes_per_delivered"] = p["stream_bytes_read"].(float64) / c["delivered"].(float64)
+		}
 		unreceived := func(m jobj, list, count string) {
 			p := phaseOf(m, 0)
 			frames := p["recipient_transcripts"].([]any)
-			frame := frames[0].(jobj)
-			p["recipient_transcripts"] = frames[1:]
+			control := map[any]bool{}
+			for _, message := range p["stored_messages"].([]any) {
+				control[message.(jobj)["StreamSeq"]] = message.(jobj)["Control"] == true
+			}
+			i := slices.IndexFunc(frames, func(frame any) bool { return !control[frame.(jobj)["StreamSeq"]] })
+			frame := frames[i].(jobj)
+			p["recipient_transcripts"] = slices.Delete(frames, i, i+1)
 			p[list] = []any{jobj{"session_id": frame["SessionID"], "stream_seq": frame["StreamSeq"], "subject": frame["Subject"], "stored_at": frame["StoredAt"]}}
 			c := counts(m)
-			c[count], c["delivered"] = 1, c["delivered"].(float64)-1
-			c["storage_to_receipt"].(jobj)["count"] = c["delivered"]
+			c[count] = 1
+			oneFewer(m)
+			timed := c["storage_to_receipt"].(jobj)
+			timed["count"] = timed["count"].(float64) - 1
 		}
 
 		events, _ := CheckClauseManifest("h-v-events")
@@ -674,7 +733,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}},
 			{"a revoked session with a later message than its last one", fails("events.timings"), func(m jobj) {
 				last := first(record(m, "revoke_credential")["sessions"])["last_message_by_path"].(jobj)
-				last["topic"] = last["direct"]
+				last["topic"] = madeJSON[time.Time](last["topic"]).Add(-time.Second)
 			}},
 			{"a stored message the harness could not read", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["unreadable_messages"] = 1 }},
 			{"a named event with no record", fails("events.timings"), func(m jobj) { delete(m["events"].(jobj), "reconnect_all") }},
@@ -685,8 +744,8 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"consumer reads that began after the phase", fails("events.consumer-reads"), func(m jobj) {
 				m["consumer_reads"].(jobj)["first_at"] = phaseOf(m, 0)["ramp_end_at"]
 			}},
-			{"a scheduled event that its phase and its records lost", fails("events.timings"), func(m jobj) { withoutEvidenceOf(m, "kill_nats_server") }},
-			{"an event scheduled twice and made once", fails("events.timings"), func(m jobj) { scheduleEvents(m, "clean_stop") }},
+			{"a scheduled event that its phase and its records lost", fails("events.counts", "events.timings"), func(m jobj) { withoutEvidenceOf(m, "kill_nats_server") }},
+			{"an event scheduled twice and made once", fails("events.counts", "events.timings"), func(m jobj) { scheduleEvents(m, "clean_stop") }},
 			{"an event recorded in another phase than its own", fails("events.timings"), func(m jobj) { record(m, "kill_nats_server")["phase"] = "another" }},
 			{"no stream bytes", fails("events.stream-bytes"), func(m jobj) { phaseOf(m, 0)["stream_bytes_per_delivered"] = nil }},
 			{"stream bytes that are not what the consumers read", fails("events.stream-bytes"), func(m jobj) { phaseOf(m, 0)["stream_bytes_read"] = 12345 }},
@@ -697,10 +756,14 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"the harness unmeasured", fails("events.resources"), func(m jobj) { withoutProcess(m, "harness") }},
 			{"a loss with no fault", fails("events.no-loss"), func(m jobj) { unreceived(m, "lost_deliveries", "lost") }},
 			{"a loss that the record counts and does not name", fails("events.counts", "events.no-loss"), func(m jobj) {
-				counts(m)["lost"], counts(m)["delivered"] = 1, counts(m)["delivered"].(float64)-1
+				counts(m)["lost"] = 1
+				oneFewer(m)
 			}},
-			{"a delivery no outcome holds", fails("events.counts", "events.no-loss"), func(m jobj) { counts(m)["delivered"] = counts(m)["delivered"].(float64) - 1 }},
-			{"an undecided delivery", nil, func(m jobj) { unreceived(m, "undecided_deliveries", "undecided") }},
+			{"a delivery no outcome holds", fails("events.counts", "events.no-loss"), func(m jobj) { oneFewer(m) }},
+			{"a delivery stored while its session's follow changed", nil, func(m jobj) { maps.Copy(m, servingChecks(madeUndecided().jobj(), "h-v-events")) }},
+			{"an undecided delivery that nothing shows undecided", map[string]ClauseStatus{"events.counts": ClauseFail, "events.no-loss": ClauseIncomplete}, func(m jobj) {
+				unreceived(m, "undecided_deliveries", "undecided")
+			}},
 			{"an owed count with no settle", incomplete("events.no-loss"), func(m jobj) {
 				unreceived(m, "lost_deliveries", "lost")
 				phaseOf(m, 0)["settled_at"] = nil
@@ -729,7 +792,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"a planted drop that shows no loss", map[string]ClauseStatus{"events.drop": ClausePass}, func(m jobj) {
 				c := madeDrop(1545, 16)
 				c.phases[0].LostDeliveries = []LostDelivery{}
-				c.phases[0].count(len(c.phases[0].Frames), len(c.phases[0].Frames))
+				c.phases[0].count(len(c.phases[0].Frames))
 				maps.Copy(m, c.jobj())
 				fault(m)["discard_records"] = []any{}
 			}},
@@ -750,11 +813,12 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 					if id == "events.receipts" || id == "events.excess" {
 						status = ClauseFail
 					}
-					out = append(out, ClauseVerdict{ID: id, Status: status, Detail: "test verdict"})
+					out = append(out, ClauseVerdict{ID: id, Status: status, Detail: "test verdict", issues: []string{"test verdict"}})
 				}
 			}
 			return out, nil
 		})
+		failingB.faults = map[string]map[string]controlFault{"runs/h-v-events-count-at-send.yaml": {"events.receipts": shows("^test verdict$"), "events.excess": shows("^test verdict$")}}
 		countAtSend := expectingFailures(servingChecks(madeCountAtSend(2).jobj(), "h-v-events"), "events.receipts", "events.excess")
 		if r := judgeOK(t, failingB, "h-v-events", countAtSend, JudgeOptions{}); !r.Passed || statusOf(r, "events.count-at-send") != ClausePass {
 			t.Errorf("the count-at-send control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
@@ -801,21 +865,29 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 
 	t.Run("h-v-memory", func(t *testing.T) {
 		t.Parallel()
-		base := func() jobj { return judgeRunOf("h-v-memory") }
 		server := func(m jobj, step, i int) jobj {
 			return m["steps"].([]any)[step].(jobj)["servers"].([]any)[i].(jobj)
 		}
 		debug1 := func(m jobj, step, i int) jobj { return server(m, step, i)["heap_debug1"].(jobj) }
-		raw, _ := judgeHeapDebug1()
+		groups := func(m jobj, n int) {
+			read := server(m, 5, 2)["raftz_accounts"].([]any)[0].(jobj)
+			restate(m, read["read"].(jobj)["object"].(jobj), made(madeServer{groups: n}.answer("/raftz?acc="+AccountENVOY)))
+			read["groups"] = n
+		}
+		raw := capturedBytes(t, "nats/heap-debug1.txt")
 		cut, _, _ := bytes.Cut(raw, []byte("# runtime.MemStats"))
 		gcsys := bytes.Replace(raw, []byte("# GCSys = "), []byte("# GCSys = 1"), 1)
-		store := base()[judgeTestStoreKey].(judgeTestStore)
-		store["cut.txt"], store["gcsys.txt"] = cut, gcsys
-		opts := JudgeOptions{Attempt: store}
+		base := func() jobj {
+			m := judgeRunOf("h-v-memory")
+			store := maps.Clone(m[judgeTestStoreKey].(judgeTestStore))
+			store["cut.txt"], store["gcsys.txt"] = cut, gcsys
+			m[judgeTestStoreKey] = store
+			return m
+		}
 		few := base()
 		refuseWebhooks(phaseOf(few, 4), "unexplained", 20)
 		refuseWebhooks(phaseOf(few, 5), "unexplained", 20)
-		if r := judgeOK(t, sideAJudges(), "h-v-memory", few, opts); !r.Passed {
+		if r := judgeOK(t, sideAJudges(), "h-v-memory", few, JudgeOptions{}); !r.Passed {
 			t.Errorf("a stepped run with a few refusals in two steps reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
 		unstored := base()
@@ -823,7 +895,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		if r := judgeOK(t, sideAJudges(), "h-v-memory", unstored, JudgeOptions{}); statusOf(r, "memory.memstats") != ClauseFail {
 			t.Errorf("a record judged with no storage to read its debug=1 files from reads memory.memstats %s\n%s", statusOf(r, "memory.memstats"), verdictText(r))
 		}
-		checkJudgeRows(t, sideAJudges(), "h-v-memory", base, opts, []judgeRow{
+		checkJudgeRows(t, sideAJudges(), "h-v-memory", base, JudgeOptions{}, []judgeRow{
 			{"four load points", fails("memory.points", "memory.complete"), func(m jobj) { m["steps"] = m["steps"].([]any)[:4] }},
 			{"two of six steps sent three quarters of their webhooks", fails("memory.points"), func(m jobj) {
 				sendWebhooks(phaseOf(m, 4), 0.75)
@@ -852,7 +924,10 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				server(m, 2, 1)["raftz"] = madeRead("raftz", stepReadAt(m, 2, 4*time.Second+time.Millisecond))
 			}},
 			{"reads 5 seconds apart", nil, func(m jobj) {
-				server(m, 2, 1)["raftz"] = madeRead("raftz", stepReadAt(m, 2, 4*time.Second))
+				read, at := server(m, 2, 1)["raftz"].(jobj), stepReadAt(m, 2, 5*time.Second)
+				step := m["steps"].([]any)[2].(jobj)
+				spans := step["collection"].(jobj)
+				read["completed_at"], step["ended_at"], spans["latest_completion"], spans["span_s"] = at, at, at, 5
 			}},
 			{"the default heap profile is the debug=1 one", fails("memory.heap-default"), func(m jobj) {
 				sv := server(m, 0, 2)
@@ -863,10 +938,10 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				server(m, 5, 2)["raftz_accounts"].([]any)[0].(jobj)["groups"] = 0
 			}},
 			{"a fortieth of the Raft groups not listed", fails("memory.raft-groups"), func(m jobj) {
-				server(m, 5, 2)["raftz_accounts"].([]any)[0].(jobj)["groups"] = 19500
+				groups(m, 487)
 			}},
 			{"a few Raft groups that came between the two reads", nil, func(m jobj) {
-				server(m, 5, 2)["raftz_accounts"].([]any)[0].(jobj)["groups"] = 20050
+				groups(m, 505)
 			}},
 			{"an account's Raft read six seconds late", fails("memory.window"), func(m jobj) {
 				server(m, 2, 1)["raftz_accounts"].([]any)[0].(jobj)["read"] = madeRead("raftz-ENVOY.json", stepReadAt(m, 2, 6*time.Second))
@@ -923,7 +998,12 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			for j, server := range s["servers"].([]any) {
 				sv := server.(jobj)
 				sv["api_total_delta"] = calls[j]
-				sv["second"].(jobj)["api_total"] = sv["first"].(jobj)["api_total"].(float64) + float64(calls[j])
+				total := sv["first"].(jobj)["api_total"].(float64) + float64(calls[j])
+				sv["second"].(jobj)["api_total"] = total
+				varz := sv["second"].(jobj)["read"].(jobj)["object"].(jobj)
+				answer := madeJSON[VarzSnapshot](json.RawMessage(m[judgeTestStoreKey].(judgeTestStore)[varz["object"].(string)]))
+				answer.JetStream.Stats.API.Total = uint64(total)
+				restate(m, varz, workloadRaw(answer))
 				called += calls[j]
 			}
 			s["api_total_delta"] = called
@@ -1023,9 +1103,13 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		tenth := expectingFailures(base(), "audit.step-total", "audit.whole-total")
 		for i := range 6 {
 			tallies(step(tenth, i), []int{900, 900, 900})
+			step(tenth, i)["failures"] = []any{jobj{"kind": auditFailTotal, "detail": "2700 advisories against 3000 calls of api.total, beyond 5%"}}
 		}
 		audit(tenth)["whole_run"].(jobj)["advisories"] = 16200
-		if r := judgeOK(t, reg, "h-v-api-audit", tenth, JudgeOptions{}); !r.Passed {
+		audit(tenth)["failures"] = []any{AuditWholeRun{Advisories: 16200, APITotalDelta: 18000}.failure()}
+		control := sideAJudges()
+		control.faults = map[string]map[string]controlFault{"runs/h-v-api-audit.yaml": controlFaults["runs/controls/audit-tenth-left-out.yaml"]}
+		if r := judgeOK(t, control, "h-v-api-audit", tenth, JudgeOptions{}); !r.Passed {
 			t.Errorf("the tenth-left-out control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
 	})
@@ -1038,8 +1122,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		answer := func(m jobj, foreign bool, status any, outcome string) {
 			by := replay(m)["answers"].(jobj)["by_status"].(jobj)
 			answered := false
-			rewriteParts(m, func(line jobj) bool {
-				row := line["value"].(jobj)
+			rewriteDeliveries(m, func(row jobj) bool {
 				if row["foreign_secret"] != foreign || answered {
 					return true
 				}
@@ -1065,7 +1148,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				replay(m)["corpus"].(jobj)["name"], replay(m)["corpus"].(jobj)["manifest_sha256"] = "fixtures-other", jsha('3')
 			}},
 			{"a delivery with no row", fails("replay.answers"), func(m jobj) {
-				rewriteParts(m, func(line jobj) bool { return line["value"].(jobj)["index"] != 7.0 })
+				rewriteDeliveries(m, func(row jobj) bool { return row["index"] != 7.0 })
 			}},
 			{"one delivery answered 503", fails("replay.refusals"), func(m jobj) { answer(m, false, 503, "refused") }},
 			{"one delivery with no answer", fails("replay.answers", "replay.refusals"), func(m jobj) { answer(m, false, nil, "transport_error") }},
@@ -1080,15 +1163,14 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}},
 			{"no foreign secret sent", map[string]ClauseStatus{"replay.signature": ClauseIncomplete}, func(m jobj) {
 				answer(m, true, 200, "accepted")
-				rewriteParts(m, func(line jobj) bool {
-					line["value"].(jobj)["foreign_secret"] = false
+				rewriteDeliveries(m, func(row jobj) bool {
+					row["foreign_secret"] = false
 					return true
 				})
 				replay(m)["foreign_secret"] = jobj{"sent": 0, "refused": 0}
 			}},
 			{"offered 20% under", fails("replay.rate"), func(m jobj) {
-				rewriteParts(m, func(line jobj) bool {
-					row := line["value"].(jobj)
+				rewriteDeliveries(m, func(row jobj) bool {
 					sent := made(time.Parse(time.RFC3339Nano, row["started_at"].(string)))
 					from := made(time.Parse(time.RFC3339Nano, phaseOf(m, 0)["ramp_end_at"].(string)))
 					row["started_at"] = from.Add(sent.Sub(from) * 5 / 4)
@@ -1099,7 +1181,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		generated := base()
 		const corpus = "webhook-corpus-e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6"
 		editRunFile(generated, func(file jobj) { file["corpus"] = jobj{"name": corpus, "manifest_sha256": committedCorpora[corpus]} })
-		maps.Copy(replay(generated)["corpus"].(jobj), jobj{"name": corpus, "source": "webhook-corpus", "manifest_sha256": committedCorpora[corpus]})
+		maps.Copy(replay(generated)["corpus"].(jobj), jobj{"name": corpus, "source": "webhook-corpus", "manifest_sha256": committedCorpora[corpus], "manifest_object": "in/made/" + corpus + "/manifest.json"})
 		if r := judgeOK(t, reg, "h-v-replay", generated, JudgeOptions{}); !r.Passed {
 			t.Errorf("a replay of the committed generator corpus reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
@@ -1143,8 +1225,8 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			m := historical()
 			m["drives"].(jobj)["role_holder_kill"] = base()["drives"].(jobj)["role_holder_kill"]
 			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
-			if !r.Passed || statusOf(r, "drives.role-kill") != "" {
-				t.Fatalf("a complete extra record changes the selected clauses\n%s", verdictText(r))
+			if r.Passed || !strings.Contains(r.Error, "the drive role_holder_kill, which its run file does not schedule") || statusOf(r, "drives.role-kill") != "" {
+				t.Fatalf("a complete extra record reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 			}
 		})
 		t.Run("a run file that declares no coverage requires every drive", func(t *testing.T) {
@@ -1204,6 +1286,9 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			m := madeDrives("runs/controls/h-v-drive-events-reading-proxy.yaml").jobj()
 			d := record(m, "takeover_stalled_handback")
 			d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "reading", false
+			for _, socket := range read(m, "takeover_stalled_handback", "client_send_queue")["value"].([]any) {
+				socket.(jobj)["tx_queue"] = 0
+			}
 			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
 			if !r.Passed || !slices.Equal(r.ExpectFail, []string{"drives.handback"}) || statusOf(r, "drives.handback") != ClauseFail {
 				t.Fatalf("the reading proxy control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
@@ -1311,6 +1396,23 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"an owed message that went to the killed holder", fails("drives.role-kill"), func(m jobj) {
 				read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)["received"] = []any{jobj{"event_id": "e1", "receiver": "former"}}
 			}},
+			{"no kept copy of the message to a role that nobody held", fails("drives.role-kill"), func(m jobj) {
+				read(m, "role_holder_kill", "kept_role_message")["value"].(jobj)["stored"] = []any{}
+			}},
+			{"a message to a role that nobody held on a session's own subject", fails("drives.role-kill"), func(m jobj) {
+				kept := read(m, "role_holder_kill", "kept_role_message")["value"].(jobj)
+				kept["stored"] = append(kept["stored"].([]any), jobj{"stream_seq": 41, "subject": "notifications.agent.next", "at": jt(time.Minute)})
+			}},
+			{"a kept message whose forward the next holder never received", fails("drives.role-kill"), func(m jobj) {
+				read(m, "role_holder_kill", "kept_role_message")["value"].(jobj)["received"] = []any{}
+			}},
+			{"a kept message that went to the killed holder", fails("drives.role-kill"), func(m jobj) {
+				first(read(m, "role_holder_kill", "kept_role_message")["value"].(jobj)["received"])["receiver"] = "former"
+			}},
+			{"a kill with no message to a role that nobody held", fails("drives.role-kill"), func(m jobj) {
+				d := record(m, "role_holder_kill")
+				d["reads"] = slices.DeleteFunc(d["reads"].([]any), func(r any) bool { return r.(jobj)["name"] == "kept_role_message" })
+			}},
 			{"the hand-back held by a reading proxy", fails("drives.handback"), func(m jobj) {
 				d := record(m, "takeover_stalled_handback")
 				d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "reading", false
@@ -1339,7 +1441,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				changes := read(m, "role_lane_refused_revoked", "grant_changes")
 				changes["value"] = changes["value"].([]any)[:2]
 			}},
-			{"two answers with no error", fails("drives.failed-requests"), func(m jobj) {
+			{"two answers with no error", refused(), func(m jobj) {
 				read(m, "two_failed_requests", "requests")["value"] = []any{jobj{"subject": "s1", "status": 200}, jobj{"subject": "s2", "status": 200}}
 			}},
 			{"a refused request that names no refusal", fails("drives.failed-requests"), func(m jobj) {
@@ -1436,7 +1538,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				}
 			}},
 			{"a harness of another commit", fails("production.merge-build"), func(m jobj) { m["harness"].(jobj)["commit"] = branch }},
-			{"one replica", fails("production.cluster"), func(m jobj) { m["cluster"].(jobj)["streams"].([]any)[0].(jobj)["replicas"] = 1 }},
+			{"one replica", fails("production.cluster", "production.durable-results"), func(m jobj) { m["cluster"].(jobj)["streams"].([]any)[0].(jobj)["replicas"] = 1 }},
 			{"no Wait result", fails("production.durable-results"), func(m jobj) { m["process_output"].([]any)[0].(jobj)["wait_result"] = nil }},
 			{"no storage-to-receipt time", fails("production.durable-results", "production.counts"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["storage_to_receipt"] = jlatency(0) }},
 			{"an unknown profile version", fails("production.profile"), func(m jobj) { phaseOf(m, 0)["profile"].(jobj)["version"] = "no-such-version" }},
@@ -1491,11 +1593,15 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				if id == "traffic.api-coherent" {
 					status = ClauseFail
 				}
-				out = append(out, ClauseVerdict{ID: id, Status: status, Detail: "test verdict"})
+				out = append(out, ClauseVerdict{ID: id, Status: status, Detail: "test verdict", issues: []string{"test verdict"}})
 			}
 			return out, nil
 		})
 		m := expectingFailures(judgeRunOf("h-v-traffic"), "traffic.api-coherent")
+		if r := judgeOK(t, reg, "h-v-traffic", m, JudgeOptions{}); r.Passed || !strings.Contains(verdictText(r), "the judge knows no fault of that run file") {
+			t.Errorf("a control whose fault the judge does not know reads %s\n%s", r.Status, verdictText(r))
+		}
+		reg.faults = map[string]map[string]controlFault{"runs/h-v-job-head.yaml": {"traffic.api-coherent": shows("^test verdict$")}}
 		r := judgeOK(t, reg, "h-v-traffic", m, JudgeOptions{})
 		want, _ := ExpandExpectedFailures("h-v-traffic", []string{"traffic.api-coherent"})
 		if !r.Passed || !slices.Equal(r.ExpectFail, want) {
@@ -1527,9 +1633,6 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		if _, err := sideAJudges().judge(ctx, "h-v-job", rec, JudgeOptions{CopyKind: "no-such-copy"}); err == nil {
 			t.Error("the judge reads a copy kind no side registered")
 		}
-		if _, ok := LookupCopyKind("no-such-copy"); ok {
-			t.Error("LookupCopyKind finds a copy kind no side registered")
-		}
 		if _, err := JudgeRecord(ctx, "h-v-job", rec, JudgeOptions{CopyKind: "no-such-copy"}); err == nil {
 			t.Error("JudgeRecord reads a copy kind no side registered")
 		}
@@ -1546,10 +1649,14 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				return nil, err
 			}
 			rec.Cluster = data
-			rec.Run.ExpectFail = []string{"job.cluster"}
+			rec.Run.ExpectFail = []string{"job.cluster", "job.durable-results"}
 			return rec, nil
 		})
-		if r, err := reg.judge(ctx, "h-v-job", rec, JudgeOptions{CopyKind: "one-server-less"}); err != nil || !r.Passed || r.CopyKind != "one-server-less" {
+		rec, copied, err := judgeInputs(judgeRunOf("h-v-job"), JudgeOptions{CopyKind: "one-server-less"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err := reg.judge(ctx, "h-v-job", rec, copied); err != nil || !r.Passed || r.CopyKind != "one-server-less" {
 			t.Errorf("the registered copy reads %s (%s, %v)", r.Status, r.Error, err)
 		}
 		if len(rec.Run.ExpectFail) != 0 {
@@ -1730,18 +1837,6 @@ func judgeExternal(code int, artifacts []any, extension jobj) jobj {
 	}
 }
 
-var judgeHeapDebug1 = sync.OnceValues(func() ([]byte, MemStats) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "captured", "nats", "heap-debug1.txt"))
-	if err != nil {
-		panic(err)
-	}
-	stats, err := ParseHeapDebug1MemStats(raw)
-	if err != nil {
-		panic(err)
-	}
-	return raw, stats
-})
-
 func judgeStored(object string, raw []byte) jobj {
 	return jobj{"object": object, "bytes": len(raw), "sha256": sha256Hex(raw), "object_generation": "7"}
 }
@@ -1783,6 +1878,8 @@ func TestTheJudgeCommandRefusesItsInputsBeforeItReadsTheRecord(t *testing.T) {
 		{"a made copy that is a registered copy too", []string{"-check", "h-v-api-audit", "-record", absent, "-copy-of", absent, "-copy", "kind"}, false},
 		{"a made copy with a Job record", []string{"-check", "h-v-api-audit", "-record", absent, "-copy-of", absent, "-job-record", absent}, false},
 		{"a made copy", []string{"-check", "h-v-api-audit", "-record", absent, "-copy-of", absent}, true},
+		{"other run files with nothing kept", []string{"-check", "h-v-job", "-bucket", "results", "-results-folder", "made", "-run", judgeTestRun, "-job-record", absent, "-run-files", "."}, false},
+		{"a kept record that is no run's in storage", []string{"-check", "h-v-job", "-record", absent, "-keep", absent, "-run-files", "."}, false},
 	} {
 		if err := runJudgeCommand(ctx, nil, row.args, io.Discard); err == nil || errors.Is(err, fs.ErrNotExist) != row.reads {
 			t.Errorf("%s ends in %v, want it to reach the record: %t", row.name, err, row.reads)
@@ -2089,7 +2186,7 @@ func TestTimingVerdictsKeepHTTPAndNativeOutcomesDistinct(t *testing.T) {
 		return &end
 	}
 	answers := phase["answers"].(R3Answers)
-	if !maps.Equal(answers.Publish.ByStatus, map[string]int{answerPubAck: 2, answerPublishError: 3, answerFlushed: 1}) ||
+	if !maps.Equal(answers.Publish.ByStatus, map[string]int{answerPubAck: 1, answerPublishError: 2, answerFlushed: 1}) ||
 		!maps.Equal(answers.SendDirect.ByStatus, map[string]int{"200": 1}) || !maps.Equal(answers.SendRole.ByStatus, map[string]int{"200": 1}) {
 		t.Fatalf("the aggregates do not keep each transport's own outcome: %+v", answers)
 	}
@@ -2132,7 +2229,7 @@ func TestTimingVerdictsKeepHTTPAndNativeOutcomesDistinct(t *testing.T) {
 					lines = append(lines, line)
 					if row["phase"] == "native-times" {
 						count++
-						if row["window"] == "steady" {
+						if row["window"] == "steady" && row["control"] != true {
 							kind := row["request_kind"].(string)
 							samples[kind] = append(samples[kind], row["answer_ms"].(float64))
 							statuses[kind][row["status"].(string)]++

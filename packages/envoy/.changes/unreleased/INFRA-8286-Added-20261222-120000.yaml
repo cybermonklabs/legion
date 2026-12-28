@@ -15,6 +15,9 @@ body: |-
   the acknowledgement of a message it will never apply (parked as poison or undecodable, or refused
   for its subject), and `ack` for every other acknowledgement (of a message applied, parked for a
   missing handler, which a later build replays, or refused as a duplicate, and of a held message).
+  The listener writes it on `listener-ci-repairs` by the same rule: `give_up` for a repair answer
+  that does not decode or that a record's bounds refused, `nak` where the record's write failed,
+  and `ack` for every other.
   Each line is one JSON object in Cloud Logging's form and carries the process's stamp: `program`,
   `replica`, `lifetime_id`, `lifetime_start` and `line`, the next number of a sequence every line
   of the process takes. Every 60 seconds each program writes an `envoy.mark` line with the last
@@ -39,7 +42,7 @@ body: |-
   the process's lines. They add no metric series.
   `docs/queries/` holds the measurement's DuckDB query files over these lines and records, and
   `schemas.md` the form of the reads they join. The tests run them with the DuckDB command-line
-  release 2.0.1, which `.github/ci-tools.yaml` pins by sha256 for each CI platform as a Bazel
+  release 2.0.1, which `bazel/tools/pins.yaml` pins by sha256 for each CI platform as a Bazel
   input; a test without it fails.
   The before-merge comparison reads census resources and keys before and after each program's
   graceful stop, so it rejects census state written only at shutdown.

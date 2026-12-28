@@ -2,9 +2,13 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 _QUERY_FILE_PARTS = {
+    "linequery_deliveries_test": ["TestTheQueryFilesOfDeliveries"],
+    "linequery_durable_acks_and_webhooks_test": ["TestTheQueryFilesOfDurableAcksAndWebhooks"],
     "linequery_jetstream_api_errors_test": ["TestTheQueryFilesOfJetStreamAPIErrors"],
     "linequery_lines_test": ["TestTheQueryFilesOfLines"],
+    "linequery_recipients_test": ["TestTheQueryFilesOfRecipients"],
     "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
+    "linequery_session_ends_test": ["TestTheQueryFilesOfSessionEnds"],
     "linequery_sessions_test": ["TestTheQueryFilesOfSessions"],
 }
 

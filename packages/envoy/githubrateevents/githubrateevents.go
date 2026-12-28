@@ -179,10 +179,7 @@ type Config struct {
 	// sends may run until on the wall clock, a program's exit deadline. A zero time, or one later
 	// than ShutdownGrace from then, leaves ShutdownGrace as the bound. The stop's read of the set
 	// (Scopes) takes no context, so its own bound is the caller's.
-	StopBy func() time.Time
-	// FirstAfter, where above zero, is how long after Run or RunEvery begins its first pass comes,
-	// in place of the period's next boundary on Clock; every later pass comes at a boundary. A test
-	// build of a program sets it so that a pass comes within a short run; zero is production's.
+	StopBy     func() time.Time
 	FirstAfter time.Duration
 }
 

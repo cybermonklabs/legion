@@ -580,7 +580,9 @@ func loadTestSections(t *testing.T) LoadSections {
 		}),
 		Programs: json.RawMessage("[]"), ProgramsNotRun: json.RawMessage("[]"), Routes: json.RawMessage("[]"),
 		NotRun: json.RawMessage("[]"), Phases: json.RawMessage("[]"), Steps: json.RawMessage("[]"), Processes: json.RawMessage("[]"),
+		Recipients:    runTestJSON(t, NewRecipientLedger().changes()),
 		ConsumerReads: runTestJSON(t, R3ConsumerReads{IntervalS: 10, MaxGapS: new(float64(0)), Streams: map[string]R3StreamReads{}}),
+		StoredRows:    json.RawMessage("null"),
 		Events:        json.RawMessage("{}"), Faults: json.RawMessage("{}"), Drives: json.RawMessage("{}"),
 	}
 }

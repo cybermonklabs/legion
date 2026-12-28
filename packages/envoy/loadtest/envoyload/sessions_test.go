@@ -873,9 +873,9 @@ func TestTheHarnessCountsAnAnswerGapAndTheNextFrameGapAsOneNotice(t *testing.T) 
 // the same recipient makes it delivered twice and adds no delivery; the deliveries to an
 // intentionally absent recipient count apart, its frames or not; a role-marked forward counts its
 // holder's receipt; a kept copy and a message no one follows add stored and no delivery; and the
-// times from storage to each first receipt give p50, p99 and max by nearest rank. The count hands
-// OnLost exactly the deliveries it counts lost, each with its stored message's sequence, subject
-// and storage time, and no absent recipient's.
+// times from storage to each first receipt give p50, p99 and max by nearest rank. Each takes every
+// delivery with its outcome, and those it takes as lost are exactly the ones the count holds as
+// lost, each with its stored message's sequence, subject and storage time.
 func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	t.Parallel()
 	const squad = "notifications.team.squad"
@@ -915,7 +915,7 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 			lost = append(lost, d)
 		}
 	}
-	accounting.Away = map[string]time.Time{"ses_absent": at(1500 * time.Millisecond)}
+	accounting.Away = sessionAbsences{"ses_absent": {{from: at(1500 * time.Millisecond)}}}
 	accounting.OnTheWay = 200 * time.Millisecond
 	got := accounting.CountStorageToReceipt(stored, ledger, frames)
 
@@ -977,7 +977,7 @@ func TestADeliveryToASessionThatWentAwayIsCountedByItsReceiptAndItsStorage(t *te
 				frames = append(frames, FrameTranscript{SessionID: id, StreamSeq: seq, ReceivedAt: at(row.storedAt)})
 			}
 			named := map[DeliveryOutcome]int{}
-			got := DeliveryAccounting{Away: map[string]time.Time{id: at(away)}, OnTheWay: onTheWay,
+			got := DeliveryAccounting{Away: sessionAbsences{id: {{from: at(away)}}}, OnTheWay: onTheWay,
 				Each: func(outcome DeliveryOutcome, _ LostDelivery) { named[outcome]++ },
 			}.CountStorageToReceipt([]StoredMessage{{StreamSeq: 10, Subject: subject, StoredAt: at(row.storedAt)}}, ledger, frames)
 			got.StorageToReceipt = LatencySummary{}
@@ -1697,9 +1697,9 @@ func TestAPhaseCountsWhatItsRecipientsHadByTheSettle(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
 	ledger := NewRecipientLedger()
-	ledger.PutSession(SessionRecord{SessionID: "ses_a", Topics: []string{squad, left}, State: SessionLive, ValidRow: true})
-	ledger.PutSession(SessionRecord{SessionID: "ses_a", Topics: []string{squad}, State: SessionLive, ValidRow: true, AskedAt: at(3000), Since: at(3001)})
-	ledger.PutSession(SessionRecord{SessionID: "ses_b", State: SessionLive, ValidRow: true})
+	followed(ledger, "ses_a", at(0), squad, left)
+	followed(ledger, "ses_a", at(3000), squad)
+	followed(ledger, "ses_b", at(0))
 	stored := []StoredMessage{
 		{StreamSeq: 1, Subject: squad, StoredAt: at(999)}, {StreamSeq: 2, Subject: left, StoredAt: at(1000)}, {StreamSeq: 3, Subject: left, StoredAt: at(2000)},
 		{StreamSeq: 4, Subject: squad, StoredAt: at(4000)}, {StreamSeq: 5, Subject: squad, StoredAt: at(4500)}, {StreamSeq: 6, Subject: squad, StoredAt: at(5000)},
@@ -1720,7 +1720,7 @@ func TestAPhaseCountsWhatItsRecipientsHadByTheSettle(t *testing.T) {
 		{"a receipt after the settle came too late", at(9000), []LostDelivery{delivery("ses_a", stored[2]), delivery("ses_a", stored[4])}},
 		{"with no settle the receipts count until the transcripts were read", time.Time{}, []LostDelivery{delivery("ses_a", stored[2])}},
 	} {
-		got := countPhase(phaseWindow{rampEnd: at(1000), ended: at(5000), settled: row.settled, cut: at(9500)}, stored, frames, nil, nil, ledger)
+		got := countPhase(phaseWindow{rampEnd: at(1000), ended: at(5000), settled: row.settled, cut: at(9500)}, stored, frames, nil, ledger.changes())
 		if !slices.Equal(got.lost, row.lost) || got.summary.Lost != len(row.lost) || got.summary.Eligible != 4 || got.summary.Delivered != 4-len(row.lost) || got.summary.Stored != 4 {
 			t.Errorf("%s: counted %+v with lost %+v, want 4 owed and lost %+v", row.name, got.summary, got.lost, row.lost)
 		}
@@ -1738,8 +1738,9 @@ func TestAPhasesRecordShowsItsCountsAgain(t *testing.T) {
 	}
 	ledger := NewRecipientLedger()
 	for _, id := range []string{"ses_a", "ses_b", "ses_c", "ses_d"} {
-		ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true, Topics: map[string][]string{"ses_c": {squad}}[id]})
+		followed(ledger, id, at(0), map[string][]string{"ses_c": {squad}}[id]...)
 	}
+	ledger.reads("ses_d", false, at(3050))
 	ledger.PutRole(RoleRecord{Role: "reviewer", HolderSessionID: "ses_a", KeptCopy: true})
 	ledger.PutRole(RoleRecord{Role: "reviewer", HolderSessionID: "ses_b", AskedAt: at(2400), Since: at(2410), KeptCopy: true})
 	ledger.PutRole(RoleRecord{Role: "planner", HolderSessionID: "ses_b", KeptCopy: true})
@@ -1747,7 +1748,7 @@ func TestAPhasesRecordShowsItsCountsAgain(t *testing.T) {
 	role := func(seq uint64, ms int, name, holder, sender string, forwards ...*RoleFrameForward) StoredMessage {
 		m := StoredMessage{StreamSeq: seq, Subject: contracts.LegacyAgentSubject(holder), StoredAt: at(ms), RecipientKind: RecipientRole, Role: name, SenderSession: sender}
 		for _, forward := range forwards {
-			forward.Previous, m.RoleForwards = m.RoleForwards, forward
+			forward.StoredAt, forward.Previous, m.RoleForwards = at(ms+500), m.RoleForwards, forward
 		}
 		return m
 	}
@@ -1768,27 +1769,50 @@ func TestAPhasesRecordShowsItsCountsAgain(t *testing.T) {
 		return FrameTranscript{SessionID: session, StreamSeq: seq, Subject: stored[i].Subject, StoredAt: at(storedAt), ReceivedAt: at(receivedAt), GapHeader: seq == 13}
 	}
 	frames := []FrameTranscript{received("ses_c", 10, 1100, 1105), received("ses_c", 10, 1100, 1110), received("ses_b", 13, 2500, 2520), received("ses_b", 16, 2600, 2640)}
-	window := phaseWindow{rampEnd: at(1000), ended: at(5000), settled: at(6000), cut: at(6100)}
-	counted := countPhase(window, stored, frames, []RegistrationTranscript{}, map[string]time.Time{"ses_d": at(3050)}, ledger)
+	window := phaseWindow{rampEnd: at(1000), ended: at(5000), settled: at(6000), cut: at(6100), onTheWay: time.Second}
+	counted := countPhase(window, stored, frames, []RegistrationTranscript{}, ledger.changes())
 	if c := counted.summary; c.Eligible != 9 || c.Delivered != 4 || c.DeliveredTwice != 1 || c.Lost != 3 || c.Absent != 2 || c.Gaps != 1 || len(counted.unowed) != 0 {
 		t.Fatalf("the phase counts %+v with the unowed receipts %v, want 9 owed: 4 delivered, 1 twice, 3 lost and 2 absent, with 1 gap", c, counted.unowed)
 	}
 	if want := latencySummary([]float64{5, 520, 20, 540}); !sameLatency(counted.summary.StorageToReceipt, want) {
 		t.Fatalf("the phase's storage-to-receipt times are %+v, want %+v", counted.summary.StorageToReceipt, want)
 	}
-	issues := func(forwarded []ForwardedRoleMessage) []string {
-		var p jvPhase
-		if err := json.Unmarshal(workloadRaw(PhaseRecord{PhaseMeasures: PhaseMeasures{Name: "one-times", RampEndAt: window.rampEnd, EndedAt: window.ended, SettledAt: &window.settled, ComparisonCutAt: window.cut,
-			Counts: &counted.summary, LostDeliveries: counted.lost, UndecidedDeliveries: counted.undecided, UnowedReceipts: counted.unowed, RoleForwards: forwarded},
-			Registrations: []RegistrationTranscript{}, Frames: frames}), &p); err != nil {
-			t.Fatal(err)
+	record := func() (PhaseRecord, RecipientChanges) {
+		return PhaseRecord{PhaseMeasures: PhaseMeasures{Name: "one-times", RampEndAt: window.rampEnd, EndedAt: window.ended, SettledAt: &window.settled, ComparisonCutAt: window.cut,
+			Counts: new(counted.summary), LostDeliveries: slices.Clone(counted.lost), UndecidedDeliveries: counted.undecided, UnowedReceipts: counted.unowed, RoleForwards: slices.Clone(counted.forwarded)},
+			Registrations: []RegistrationTranscript{}, Frames: slices.Clone(frames), StoredMessages: slices.Clone(counted.followed), UnfollowedStored: maps.Clone(counted.others)}, ledger.changes()
+	}
+	if p, changes := record(); len(p.StoredMessages) != len(stored) || len(recordIssues(t, window.onTheWay, p, changes)) > 0 {
+		t.Errorf("the phase's stored record shows other counts than its own: %v", recordIssues(t, window.onTheWay, p, changes))
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*PhaseRecord, *RecipientChanges)
+	}{
+		{"a stored message left out", func(p *PhaseRecord, _ *RecipientChanges) { p.StoredMessages = p.StoredMessages[1:] }},
+		{"one more message that nobody follows", func(p *PhaseRecord, _ *RecipientChanges) { p.UnfollowedStored["notifications.team.other"]++ }},
+		{"no stored messages", func(p *PhaseRecord, _ *RecipientChanges) { p.StoredMessages = nil }},
+		{"a receipt left out", func(p *PhaseRecord, _ *RecipientChanges) { p.Frames = p.Frames[:3] }},
+		{"a forward left out", func(p *PhaseRecord, _ *RecipientChanges) { p.RoleForwards = p.RoleForwards[1:] }},
+		{"a loss under another session", func(p *PhaseRecord, _ *RecipientChanges) { p.LostDeliveries[0].SessionID = "ses_b" }},
+		{"a claim left out", func(_ *PhaseRecord, c *RecipientChanges) { c.Claims = c.Claims[1:] }},
+		{"a claim after the message", func(_ *PhaseRecord, c *RecipientChanges) {
+			c.Claims[1].AskedAt, c.Claims[1].AnsweredAt = at(2650), at(2660)
+		}},
+		{"a follow left out", func(_ *PhaseRecord, c *RecipientChanges) {
+			c.Follows = slices.DeleteFunc(c.Follows, func(f FollowChange) bool { return len(f.Topics) > 0 })
+		}},
+		{"an absence left out", func(_ *PhaseRecord, c *RecipientChanges) { c.Absences = []SessionAbsence{} }},
+	} {
+		p, changes := record()
+		row.change(&p, &changes)
+		if len(recordIssues(t, window.onTheWay, p, changes)) == 0 {
+			t.Errorf("%s: the judge finds the phase's counts in the changed record", row.name)
 		}
-		return p.countIssues()
 	}
-	if got := issues(counted.forwarded); len(got) > 0 {
-		t.Errorf("the phase's stored record shows other counts than its own: %v", got)
-	}
-	if got := issues([]ForwardedRoleMessage{}); len(got) == 0 {
-		t.Error("the phase's stored record shows its counts with no forward in it")
-	}
+}
+
+func followed(ledger *RecipientLedger, id string, at time.Time, topics ...string) {
+	ledger.askFollow(id, topics, at)
+	ledger.follow(id, topics, at.Add(time.Millisecond))
 }

@@ -401,7 +401,6 @@ type jobTemplateData struct {
 	Observers           string
 	PodDeadlineSeconds  int64
 	JobDeadlineSeconds  int64
-	ReadyWaitSeconds    int64
 	ReserveSeconds      int64
 	FinalizationSeconds int64
 	Servers             []string
@@ -471,7 +470,6 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		Observers:           override,
 		PodDeadlineSeconds:  pod,
 		JobDeadlineSeconds:  job,
-		ReadyWaitSeconds:    int64(math.Ceil(plan.Duration.Seconds())),
 		ReserveSeconds:      int64(DeadlineReserve.Seconds()),
 		FinalizationSeconds: int64(DefaultFinalizationBound.Seconds()),
 		Servers:             jobServers,

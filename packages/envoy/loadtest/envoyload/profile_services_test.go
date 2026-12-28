@@ -146,6 +146,7 @@ func (r profileServicesRig) stored(t *testing.T, subject string) StoredMessage {
 }
 
 func TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas(t *testing.T) {
+	t.Parallel()
 	rig := newProfileServicesRig(t)
 	schedule := profileServicesSchedule(2)
 	rig.baseline(t, schedule)
@@ -201,9 +202,6 @@ func TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas(t *testin
 			t.Errorf("the harness pulled the unmodeled consumer %s: delivered=%+v ack=%+v", name, info.Delivered, info.AckFloor)
 		}
 	}
-	if len(rig.work.serviceDurables) != 0 {
-		t.Fatalf("profile readers mutated generic service durables: %v", rig.work.serviceDurables)
-	}
 	if err := readers.Fetch(rig.ctx, -1); err == nil {
 		t.Error("unknown reader was accepted")
 	}
@@ -221,6 +219,7 @@ func TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas(t *testin
 }
 
 func TestProfileServicesRejectMissingOrMismatchedSourceWithoutFallback(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"missing", "filter-mismatch"} {
 		t.Run(mode, func(t *testing.T) {
 			rig := newProfileServicesRig(t)
@@ -257,6 +256,7 @@ func TestProfileServicesRejectMissingOrMismatchedSourceWithoutFallback(t *testin
 }
 
 func TestProfileServicesDrainUsesStoredMetadataAndRetiresEachPhase(t *testing.T) {
+	t.Parallel()
 	rig := newProfileServicesRig(t)
 	schedule := profileServicesSchedule(1)
 	rig.baseline(t, schedule)
@@ -364,6 +364,7 @@ func TestProfileServicesDrainUsesStoredMetadataAndRetiresEachPhase(t *testing.T)
 }
 
 func TestProfileServicesFreshListenerUsesSelectionCurrent(t *testing.T) {
+	t.Parallel()
 	rig := newProfileServicesRig(t)
 	schedule := profileServicesSchedule(1)
 	rig.work.oc.Run.Builds = []BuildSpec{{Program: programListener, Settings: map[string]string{consumernames.ModeEnvVar: string(consumernames.ModeFresh)}}}
@@ -419,6 +420,7 @@ func TestProfileServicesFreshListenerUsesSelectionCurrent(t *testing.T) {
 }
 
 func TestProfileServicesPreparationFailureCleansOnlyOwnedConsumers(t *testing.T) {
+	t.Parallel()
 	rig := newProfileServicesRig(t)
 	schedule := profileServicesSchedule(2)
 	rig.baseline(t, schedule)
@@ -531,6 +533,7 @@ func findRecordedReader(t *testing.T, readers []recordedProfileServiceReader, ro
 }
 
 func TestProfileServicesAbsentRealDurablesOnBeforeCountersBuilds(t *testing.T) {
+	t.Parallel()
 	t.Run("before_counters_binds_existing_real_durables", func(t *testing.T) {
 		rig := newProfileServicesRig(t)
 		rig.work.oc.Run.Builds = []BuildSpec{

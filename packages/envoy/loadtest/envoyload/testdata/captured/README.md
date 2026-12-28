@@ -1,8 +1,8 @@
 # Captured real-system fixtures (Side A)
 
-These fixtures were captured by `loadtest/envoyload/spike.sh` in external Kubernetes Jobs on the build farm (`computeClass: build-nosandbox-c4d`, native Linux container runtime with cgroup v2) and scrubbed with `go run ./loadtest envoy-capture scrub` against a private rules file held outside the repository.
+These fixtures were captured by `loadtest/envoyload/spike.sh` in external Kubernetes Jobs on the build farm (native Linux container runtime with cgroup v2) and scrubbed with `go run ./loadtest envoy-capture scrub` against a private rules file held outside the repository.
 The `manager/` records come from the submitter, outside the pod, the `evaluator-*` files from a later run ("Later evaluator captures"), and `reads/`, `run-9c715778-20261227/` and `drive-logs/` from harness runs ("A harness consumer page", "A whole record of the baseline build", "The drives' log lines").
-Private deployment names (bucket, cluster, node prefix, label domain, private registry host and image path, issue key, operator login, submitter account, session and queues) are replaced with numbered placeholders (`bucket-1`, `domain-1`, `host-1.example`, `identity-*`) recorded in `scrub-manifest.json`.
+Private deployment names (bucket, cluster, node prefix, label domain, private registry host and image path, issue key, operator login, submitter account, session, queues, compute class and storage class) are replaced with numbered placeholders (`bucket-1`, `domain-1`, `host-1.example`, `identity-*`) recorded in `scrub-manifest.json`.
 Wire captures (`*.wire`, `*.wire.gz`) and compressed profiles (`*.pb.gz`) are kept byte-exact (`audit/audit-advisories.wire.gz` is a lossless gzip of the 5,784,634-byte `audit-advisories.wire` capture, raw SHA-256 `1996ccf932877e8f7d2ab8091fc9ceea771965ac35521750dc0ea66092fd5315`, so every committed file stays under jj's 1 MiB snapshot limit).
 
 ## Capture runs
@@ -18,7 +18,6 @@ Wire captures (`*.wire`, `*.wire.gz`) and compressed profiles (`*.pb.gz`) are ke
 - Timing (UTC): created `2026-12-09T23:45:11Z`, started `2026-12-09T23:45:15.115675976Z`, ended `2026-12-09T23:59:51.668126347Z`, manager Job condition `Complete=True` (`CompletionsReached`)
 - `kubernetes.io/pod/latencies/pod_first_ready`: `1.510315` s (sampled `2026-12-09T23:45:53.690165Z`)
 - Spike self-checks: `166/166` passed, `0` critical failures, `0` errors (`VERDICT complete critical_failures=0 errors=0`).
-  These are the checks `spike.sh` ran then; it now also runs `shape.raftz.server-<n>` for each server, which this run did not.
 - Storage write and read-back: `capture.tgz` (`740,623` bytes, generation `1796860791211558`, SHA-256 `ab47ab0a55b65fe5133f312d5881862f5222cebbcabfa58130714f07ff2ced26`), `manifest.jsonl`, `checks.jsonl`, and `spike-complete.json` were written once via Cloud Storage JSON API with `ifGenerationMatch=0` and read back by pinned generation from the issue pod with matching SHA-256 digests.
 
 ### Failed-shape run (`mode: fail-shape`)
@@ -109,14 +108,14 @@ It holds 254 consumer infos of a total of 2,140, and two names in `missing` that
 
 `run-9c715778-20261227/` holds the record that `runs/h-v-job-9c715778.yaml` stored against the listener and Dispatch of the baseline image (commit `9c715778818bddbafebc9b15e6ab5b11b8e246d4`), with the harness at commit `5e01a7f5344f3476955a60743bf34a8832c6c18f`.
 It is run `r6-job-9c715778-1227-2220`, attempt `d1d00121-a457-4d23-8f69-000ed104477e`, which the `envoy-judge -check h-v-job` of that harness commit passed.
-`envoy-capture scrub` replaced one private value in it, the issue key: `identity-1` in these files alone, which is another value than the `identity-1` of the captures above, with one replacement in each of `started.json` and `results.json`.
+Two private values in it are replaced, by placeholders of these files alone: `identity-1` is the issue key, once in each of `started.json` and `results.json`, and `identity-2` is the storage class of the NATS servers' volumes, once in `results.json` ("Substitutions after the scrub").
 `results.json.gz` and `events-0.jsonl.gz` are lossless gzips of the scrubbed files.
 
 | File | As stored | Scrubbed | Committed |
 | --- | --- | --- | --- |
 | `started.json` | 2,841 bytes, SHA-256 `1f32e44803e9fac5f700aacfedbf62da1bd49af19d594d77d5d53f93997e90dd` | 2,841 bytes | the scrubbed file |
 | `events-0.jsonl.gz` | 436 bytes, SHA-256 `9d84832532839a7b3ddd28eb5ec811398db0ff488f822725d16f8179883a60ec` | the same bytes | 288 bytes |
-| `results.json.gz` | 11,300,727 bytes, SHA-256 `f4032a2116b3d0cbe0bc422cff1515562eb8b2b39bdea46e8955b9987498a5b4` | 11,300,727 bytes, SHA-256 `901d10060ee8285fb4b4acf01a57fdffcb1ee762c4ce803afe8c6b9062fead8f` | 921,949 bytes |
+| `results.json.gz` | 11,300,727 bytes, SHA-256 `f4032a2116b3d0cbe0bc422cff1515562eb8b2b39bdea46e8955b9987498a5b4` | 11,300,724 bytes, SHA-256 `37365f4cf8143a7cbf02e4a1f2dd1c5485bf6857a606827a08194f6e4f30a072` | 921,945 bytes |
 
 `TestTheRunRecordHoldsEveryCountAndTimeOfR3` reads the record against `results-v1.schema.json`.
 
@@ -137,13 +136,17 @@ The directory is not named `logs`, because the repository's `.gitignore` ignores
 Every loopback and unspecified address, every other address, and every port, state, queue, timer, uid and inode are as captured, and the file keeps its 21,000 bytes.
 `scrub-manifest.json` records the file's SHA-256 after the substitution, and `TestNoCapturedSocketTableNamesAPrivateAddress` reads the table with the harness's own reader and refuses a private address in it.
 
-The three `manager/` records named five values that the private rules file did not declare.
+The three `manager/` records named six values that the private rules file did not declare.
 `identity-9` replaces the submitter's account, the value of the `submitter-account` label of the Job and of its pod template, twice in each file.
 `identity-10` replaces the worker image's repository path below the registry's project, five times in each file.
 `identity-11` replaces the local queue's name, twice in each file, and `identity-12` the cluster queue's name, once in each file.
 `identity-13` replaces the submitting session's id, the value of two `omp-session` labels and of the `SESSION` environment entry, three times in each file.
+`identity-14` replaces the compute class of the node, the value of the pod's `cloud.google.com/compute-class` node selector, once in each file.
 `scrub-manifest.json` counts those replacements and records each file's size and SHA-256 after them.
-`envoy-capture scrub` refuses an account, a session or a queue that is no placeholder, and `TestNoCapturedFileNamesABucketOrAHost` holds every committed fixture to the scrub's refusals.
+
+`run-9c715778-20261227/results.json.gz` named the storage class of the NATS servers' volumes (`cluster.store_volume.storage_class`), which `identity-2` of those files replaces once.
+
+`envoy-capture scrub` refuses an account, a session, a queue or a class that is no placeholder, and `TestNoCapturedFileNamesABucketOrAHost` holds every committed fixture to the scrub's refusals.
 No other fixture is changed after the scrub.
 
 ## Scrubbed command

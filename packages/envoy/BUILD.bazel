@@ -1,3 +1,4 @@
+load("@aspect_bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")  # keep
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")  # keep
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")  # keep
@@ -5,11 +6,13 @@ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
+load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
@@ -17,6 +20,21 @@ load(":image_targets.bzl", "envoy_images")  # keep
 # gazelle:exclude intake_inventory_test.go
 
 all_files()
+
+harness_test(
+    name = "github_probe_authorization_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github_probe_authorization_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github_probe_authorization_test.py",
+        "testdata/merge-verdict/github_probe_live.py",
+    ],
+    tags = ["block-network"],
+)
 
 workspace_sources(name = "tree")
 
@@ -86,7 +104,10 @@ envoy_images()
 built_image_loader(
     name = "smoke_image",
     image = ":smoke_image",
-    visibility = ["//packages/envoy/internal/smoke:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/smoke:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # keep
@@ -150,29 +171,43 @@ filegroup(
     output_group = "tarball",
 )
 
+_INTAKE_INPUTS = {
+    "INTAKE_CONTROL_ARCHIVE": ":intake_receiver_listener_control_tar",
+    "INTAKE_IMAGE_ARCHIVE": ":intake_receiver_test_tar",
+    "INTAKE_LISTENER": "//packages/envoy/cmd/listener",
+}
+
+_INTAKE_INPUTS_ARM64 = {
+    variable: ":" + variable.lower() + "_arm64"
+    for variable in _INTAKE_INPUTS
+}
+
+# keep
+[
+    platform_transition_filegroup(
+        name = variable.lower() + "_arm64",
+        srcs = [label],
+        target_platform = "//bazel/remote:linux_arm64",
+    )
+    for variable, label in _INTAKE_INPUTS.items()
+]
+
 # keep
 [
     go_test(
         name = "intake_receiver_image_" + arch,
         size = "small",
         srcs = ["intake_inventory_test.go"] + (["intake_root_test.go"] if runtime_test else []),
-        data = [
-            ":intake_receiver_listener_control_tar",
-            ":intake_receiver_test_tar",
-            "//packages/envoy/cmd/listener",
-        ],
+        args = ["-intake-image-arch=" + arch],
+        data = inputs.values(),
         env = {
-            "INTAKE_CONTROL_ARCHIVE": "$(rlocationpath :intake_receiver_listener_control_tar)",
-            "INTAKE_IMAGE_ARCHIVE": "$(rlocationpath :intake_receiver_test_tar)",
-            "INTAKE_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
+            variable: "$(rlocationpath %s)" % label
+            for variable, label in inputs.items()
         },
         services = ["nats_jetstream"] if runtime_test else [],
         tagged = "intake_image",
         tags = ["block-network"] + (["x86_64"] if arch == "amd64" else []),
-        target_compatible_with = [
-            cpu,
-            "@platforms//os:linux",
-        ],
+        target_compatible_with = (["@platforms//cpu:x86_64"] if runtime_test else []) + ["@platforms//os:linux"],
         tools = [
             "crane",
             "tar",
@@ -186,9 +221,9 @@ filegroup(
             "@com_github_nats_io_nats_go//:nats_go",
         ] if runtime_test else []),
     )
-    for arch, cpu, runtime_test in [
-        ("amd64", "@platforms//cpu:x86_64", True),
-        ("arm64", "@platforms//cpu:aarch64", False),
+    for arch, inputs, runtime_test in [
+        ("amd64", _INTAKE_INPUTS, True),
+        ("arm64", _INTAKE_INPUTS_ARM64, False),
     ]
 ]
 
@@ -226,8 +261,8 @@ _CIPHER_VET_INPUTS = [
 _VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
 
 _VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,envoyharnessdrop,envoyharnessfault,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,conforacle,e2e,envoy_observation_test,envoyharnessdrop,envoyharnessfault,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,conforacle,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
 ]
 
 # keep
@@ -521,7 +556,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 # keep
@@ -532,6 +567,12 @@ filegroup(
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["deploy/compose/dispatch.compose.yml"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # keep
@@ -570,6 +611,24 @@ go_srcs(
 # keep
 go_srcs(
     name = "pi_legion_parser_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/routes",
+    ],
+)
+
+# keep
+go_module_seed(
+    name = "pi_legion_parser_seed",
+    flags = [
+        "-trimpath",
+        "-vet=off",
+    ],
+    module = "packages/envoy",
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [
         "//packages/envoy/internal/dispatch/api",

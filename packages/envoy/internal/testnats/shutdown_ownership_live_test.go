@@ -98,7 +98,9 @@ func TestACompletedShutdownAllowsRestartOnTheSameStore(t *testing.T) {
 
 			hold, returned := holdInstanceShutdown(t, server, mode, "wait")
 			recorder := &errorRecorder{TB: t}
-			server.stopBy(recorder, time.Now(), true, "at the held completion cutoff")
+			if stopInTurn(recorder, []*Server{server}, time.Now(), true, "at the held completion cutoff", false) {
+				t.Fatal("a stop cut off while the shutdown is held reported the server down")
+			}
 			wantShutdownFailure(t, recorder.recorded(), server)
 			wantStartRefused(t, server)
 			hold.release()

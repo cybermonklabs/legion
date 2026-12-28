@@ -800,6 +800,9 @@ func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time
 // age past the record's Created, so the row is live a millisecond before that deadline, past the
 // first bucket's TTL, and gone a millisecond after it. That the server itself drops the record at
 // that age is the server's own behaviour, which this row never measured.
+//
+// The test asks the server for Created before the move. Asked after the wait for the new bucket, it
+// would give the read time to end, and a watcher that reports the old bucket's Following would pass.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
 	const firstTTL, maxAge = time.Minute, 24 * time.Hour
@@ -817,6 +820,7 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	}
 	recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket, TTL: maxAge})
 	putRaw(t, recreated, "ses_long", SessionEntry{Port: 1, MachineID: "m1", UpdatedAt: time.Now().UnixMilli()})
+	expires := recordCreated(t, recreated, "ses_long").Add(maxAge)
 	if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
@@ -825,7 +829,6 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 		t.Fatalf("TTL after the recreate = %s, want the new bucket's %s", got, maxAge)
 	}
 
-	expires := recordCreated(t, recreated, "ses_long").Add(maxAge)
 	clock.Set(expires.Add(-time.Millisecond))
 	if _, err := r.Get("ses_long"); err != nil {
 		t.Fatalf("Get(ses_long) a millisecond before the new bucket's %s from its write = %v, want it live", maxAge, err)

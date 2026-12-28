@@ -17,6 +17,19 @@ type RouteProbeSpec struct {
 	Path   string `json:"path"`
 }
 
+func probedRoutes(program string) []RouteProbeSpec {
+	if program == programDispatch {
+		return []RouteProbeSpec{{Method: http.MethodGet, Path: "/api/v1/references/questions"}, {Method: http.MethodGet, Path: "/api/v2/references/questions"}}
+	}
+	return []RouteProbeSpec{
+		{Method: http.MethodGet, Path: metricsPath},
+		{Method: http.MethodPost, Path: "/v1/interests/subscribe"},
+		{Method: http.MethodPost, Path: "/v1/messages/send"},
+		{Method: http.MethodPost, Path: "/v1/messages/publish"},
+		{Method: http.MethodPost, Path: "/v1/roles/set"},
+	}
+}
+
 type RouteProbeResult struct {
 	RouteProbeSpec
 	Status    int    `json:"status"`

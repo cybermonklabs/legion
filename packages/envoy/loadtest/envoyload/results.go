@@ -325,8 +325,10 @@ type LoadSections struct {
 	NotRun         json.RawMessage `json:"not_run,omitempty"`
 	Phases         json.RawMessage `json:"phases,omitempty"`
 	Steps          json.RawMessage `json:"steps,omitempty"`
+	Recipients     json.RawMessage `json:"recipient_changes,omitempty"`
 	ConsumerReads  json.RawMessage `json:"consumer_reads,omitempty"`
 	Processes      json.RawMessage `json:"processes,omitempty"`
+	StoredRows     json.RawMessage `json:"stored_rows,omitempty"`
 	Events         json.RawMessage `json:"events,omitempty"`
 	Faults         json.RawMessage `json:"faults,omitempty"`
 	Drives         json.RawMessage `json:"drives,omitempty"`
@@ -966,7 +968,7 @@ func (s *LoadSections) clone() *LoadSections {
 	}
 	c := *s
 	for _, section := range []*json.RawMessage{&c.Cluster, &c.Programs, &c.ProgramsNotRun, &c.Setup, &c.Routes, &c.NotRun, &c.Phases,
-		&c.Steps, &c.ConsumerReads, &c.Processes, &c.Events, &c.Faults, &c.Drives, &c.Replay, &c.Evaluator, &c.Audit} {
+		&c.Steps, &c.Recipients, &c.ConsumerReads, &c.Processes, &c.StoredRows, &c.Events, &c.Faults, &c.Drives, &c.Replay, &c.Evaluator, &c.Audit} {
 		*section = bytes.Clone(*section)
 	}
 	return &c

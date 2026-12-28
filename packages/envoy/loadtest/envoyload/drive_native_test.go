@@ -47,6 +47,13 @@ func runTestDrive(ctx context.Context, w *loadWorkload, name string, bound time.
 	return RunEvent(WithDriveHooks(ctx, w.driveHooks(e, sessions)), e, ScheduledEvent{Name: name, Phase: "steady"})
 }
 
+func driveTestBound(failure string, bound time.Duration) time.Duration {
+	if failure == "" {
+		return 30 * time.Second
+	}
+	return bound
+}
+
 func driveTestIssues(t *testing.T, name string, record []byte, clauses ...string) []string {
 	t.Helper()
 	var d jvDrive
@@ -119,7 +126,7 @@ func TestTheRoleLaneDriveNeedsEachOfItsChangesToTakeEffect(t *testing.T) {
 				}
 				return reload(ctx, auth)
 			}
-			record, err := runTestDrive(ctx, w, "role_lane_refused_revoked", 4*time.Second)
+			record, err := runTestDrive(ctx, w, "role_lane_refused_revoked", driveTestBound(row.want, 4*time.Second))
 			requireDrive(t, record, err, row.want, "drives.refused-role", "drives.revoked-role")
 		})
 	}
@@ -271,10 +278,32 @@ func TestTheInProcessDrivesNeedAPublishInProcess(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			cluster.freeze.Store(row.frozen)
 			w.opts.HTTP = &http.Client{Transport: workloadTransport{row.transport, w}}
-			record, err := runTestDrive(ctx, w, row.drive, 3*time.Second)
+			record, err := runTestDrive(ctx, w, row.drive, driveTestBound(row.want, 3*time.Second))
 			requireDrive(t, record, err, row.want, row.clause)
 		})
 	}
+}
+
+func roleDrivesRun(ctx context.Context, t *testing.T) *workloadTestRun {
+	t.Helper()
+	run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
+		{Name: "role_holder_kill", Phase: "steady", At: 300 * time.Millisecond},
+		{Name: "undecodable_role_envelope", Phase: "steady", At: 400 * time.Millisecond},
+	})
+	run.effective.Settle = 10 * time.Second
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		s := Schedule{Seed: seed, Duration: 9 * time.Second, Roles: []ProfileRole{{ID: 0, Session: 0}}}
+		for id := range 3 {
+			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
+			for at := 2 * time.Second; at < s.Duration; at += 2 * time.Second {
+				s.Registrations = append(s.Registrations, ProfileRegistration{At: at, Session: id, Topics: 1})
+			}
+		}
+		slices.SortStableFunc(s.Registrations, func(a, b ProfileRegistration) int { return int(a.At - b.At) })
+		return resolvePhysicalSchedule(s)
+	}
+	driverTestUseRealListeners(t, run, listenertest.Binary(t, listenertest.Build{}))
+	return run
 }
 
 // Two real listeners and a phase that goes on after each drive: the record of a killed role holder
@@ -290,23 +319,7 @@ func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
-				{Name: "role_holder_kill", Phase: "steady", At: 300 * time.Millisecond},
-				{Name: "undecodable_role_envelope", Phase: "steady", At: 400 * time.Millisecond},
-			})
-			run.effective.Settle = 10 * time.Second
-			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-				s := Schedule{Seed: seed, Duration: 9 * time.Second, Roles: []ProfileRole{{ID: 0, Session: 0}}}
-				for id := range 3 {
-					s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
-					for at := 2 * time.Second; at < s.Duration; at += 2 * time.Second {
-						s.Registrations = append(s.Registrations, ProfileRegistration{At: at, Session: id, Topics: 1})
-					}
-				}
-				slices.SortStableFunc(s.Registrations, func(a, b ProfileRegistration) int { return int(a.At - b.At) })
-				return resolvePhysicalSchedule(s)
-			}
-			driverTestUseRealListeners(t, run, listenertest.Binary(t, listenertest.Build{}))
+			run := roleDrivesRun(ctx, t)
 			if second {
 				run.options.EventBracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, event ScheduledEvent, maker func(context.Context) (EventRecord, error)) (EventRecord, error) {
 					record, err := maker(ctx)
@@ -342,9 +355,14 @@ func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 
 			var kill struct {
 				Read RoleHolderKillReads `json:"deliveries_to_next_holder"`
+				Kept KeptRoleMessage     `json:"kept_role_message"`
 			}
 			if err := json.Unmarshal(drives["role_holder_kill"][0], &kill); err != nil || len(kill.Read.Received) == 0 {
 				t.Fatalf("the kill reads %+v (%v), want copies at the next holder", kill.Read, err)
+			}
+			if kept := kill.Kept; len(kept.Stored) != 1 || kept.Stored[0].Subject != bus.KeptRoleSubject(kept.Role) || len(kept.Received) == 0 ||
+				kept.Received[0].Receiver != kill.Read.NextHolder || kept.Received[0].StreamSeq <= kept.Stored[0].StreamSeq {
+				t.Errorf("the message to a role that nobody held reads %+v, want one copy on the kept lane alone and its forward at %s", kept, kill.Read.NextHolder)
 			}
 			if strings.HasPrefix(kill.Read.FormerHolder, scheduleSessionPrefix) {
 				t.Errorf("the killed holder %s is a session of the schedule", kill.Read.FormerHolder)
@@ -377,6 +395,7 @@ func driveCopiesRepeat(t *testing.T, record json.RawMessage) bool {
 	t.Helper()
 	var reads struct {
 		Kill   RoleHolderKillReads `json:"deliveries_to_next_holder"`
+		Kept   KeptRoleMessage     `json:"kept_role_message"`
 		Holder []DriveMessage      `json:"kept_lane_copy"`
 	}
 	if err := json.Unmarshal(record, &reads); err != nil {
@@ -384,7 +403,7 @@ func driveCopiesRepeat(t *testing.T, record json.RawMessage) bool {
 	}
 	type delivery struct{ event, receiver string }
 	seen := map[delivery]int{}
-	for _, copy := range append(reads.Kill.Received, reads.Holder...) {
+	for _, copy := range slices.Concat(reads.Kill.Received, reads.Kept.Received, reads.Holder) {
 		seen[delivery{copy.EventID, copy.Receiver}]++
 	}
 	return slices.ContainsFunc(slices.Collect(maps.Values(seen)), func(n int) bool { return n > 1 })

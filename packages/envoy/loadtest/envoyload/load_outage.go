@@ -123,8 +123,10 @@ func authReloading(failed LoadError) bool {
 	unavailable := failed.Status == strconv.Itoa(http.StatusServiceUnavailable)
 	return failed.Status == loadNoResponder || strings.Contains(failed.Error, nats.ErrNoResponders.Error()) ||
 		failed.registers() && unavailable && strings.Contains(failed.Error, `"reason":"consumer_error"`) ||
-		failed.Action == actionWebhook && unavailable
+		failed.Action == actionWebhook && unavailable && strings.Contains(failed.Error, webhookBusUnavailable)
 }
+
+const webhookBusUnavailable = "service unavailable"
 
 func roleLaneRevoked(failed LoadError) bool {
 	return failed.refused() && (failed.Action == actionRoleSend || failed.Action == actionMessage)
@@ -138,21 +140,23 @@ func roleLaneRevoked(failed LoadError) bool {
 // SessionID is the session a registration, a churn, a keep claim or a keep-alive acts on. Program is
 // the program that the action called last, a listener, Dispatch or NATS itself, and Listener the
 // generation of the listener, nil for another program. Cause is the refused action this one
-// depended on, so that it was never made and Program and Listener are the cause's; nil for one that
-// was made.
+// depended on, so that it was never made and Program, Listener and Connection are the cause's; nil
+// for one that was made. Connection is the connection of the HTTP call that failed, nil where none
+// was made or the client's own limit ended the call, whose Error alone then holds it.
 type LoadError struct {
-	Event       *string    `json:"event"`
-	HandOver    bool       `json:"hand_over"`
-	Action      string     `json:"action"`
-	SessionID   *string    `json:"session_id"`
-	Program     string     `json:"program"`
-	Listener    *string    `json:"listener"`
-	Status      string     `json:"status"`
-	Error       string     `json:"error"`
-	Cause       *LoadCause `json:"cause"`
-	ScheduledAt time.Time  `json:"scheduled_at"`
-	StartedAt   time.Time  `json:"started_at"`
-	EndedAt     time.Time  `json:"ended_at"`
+	Event       *string         `json:"event"`
+	HandOver    bool            `json:"hand_over"`
+	Action      string          `json:"action"`
+	SessionID   *string         `json:"session_id"`
+	Program     string          `json:"program"`
+	Listener    *string         `json:"listener"`
+	Status      string          `json:"status"`
+	Error       string          `json:"error"`
+	Connection  *CallConnection `json:"connection,omitempty"`
+	Cause       *LoadCause      `json:"cause"`
+	ScheduledAt time.Time       `json:"scheduled_at"`
+	StartedAt   time.Time       `json:"started_at"`
+	EndedAt     time.Time       `json:"ended_at"`
 }
 
 // LoadCause is the refused action that a LoadError's action depended on: its kind, and when its
@@ -275,7 +279,7 @@ func (o *outages) explanation(failed LoadError, err error) (event string, record
 }
 
 func (o *outages) keep(failed LoadError, err error, goesOn bool) (LoadError, bool) {
-	failed.Status, failed.Error = loadErrorStatus(err), err.Error()
+	failed.Status, failed.Error, failed.Connection = loadErrorStatus(err), err.Error(), failedCallConnection(err)
 	judged := failed
 	dependent, depends := errors.AsType[*dependentError](err)
 	if depends {

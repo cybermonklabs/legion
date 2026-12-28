@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -86,11 +87,15 @@ type workloadTestRig struct {
 	sessionHosts               map[string]string
 	relayed                    map[string]int64
 	unheard                    map[string][]*nats.Msg
+	unanswered                 map[string]map[*nats.Msg]bool
 	roleSets                   []workloadTestRoleSet
 	discard                    func(string, *nats.RawStreamMsg) error
 	rolePublishes              []workloadTestRolePublish
 	lostRows                   func(host, session string) bool
 	refuseRows                 bool
+	relay                      func(host, recipient, text string, publish func())
+	answerAfter                func(path, body string) time.Duration
+	kept                       map[string][]func(session string) error
 }
 
 type workloadTestRoleSet struct {
@@ -127,7 +132,7 @@ type workloadTestDelete struct {
 
 func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	server := httptest.NewServer(r.answering(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if session, ok := strings.CutPrefix(req.URL.Path, "/v1/sessions/"); ok && req.Method == http.MethodDelete {
 			r.mu.Lock()
@@ -135,6 +140,18 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.deletes = append(r.deletes, workloadTestDelete{session: session, instance: req.URL.Query().Get("client_instance_id")})
 			r.mu.Unlock()
 			_, _ = w.Write([]byte(`{"deleted":true}`))
+			return
+		}
+		if role, ok := strings.CutPrefix(req.URL.Path, "/v1/roles/"); ok && req.Method == http.MethodGet {
+			r.mu.Lock()
+			holder, instance := r.roles[role], r.roleInstances[role]
+			r.mu.Unlock()
+			if holder == "" {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"no session holds the role","reason":"unclaimed","claim_revision":0}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"holder": holder, "client_instance_id": instance, "claim_revision": 1})
 			return
 		}
 		switch req.URL.Path {
@@ -185,10 +202,14 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			if r.sessionHosts == nil {
 				r.sessionHosts = map[string]string{}
 			}
+			from := r.sessionHosts[body.SessionID]
 			r.sessionHosts[body.SessionID] = req.Host
 			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, instance: body.ClientInstanceID, at: time.Now()})
 			taken, unheard := len(r.subscribes)-1, r.unheard[body.SessionID]
 			delete(r.unheard, body.SessionID)
+			if from != "" && from != req.Host {
+				unheard = slices.AppendSeq(unheard, maps.Keys(r.unanswered[body.SessionID]))
+			}
 			r.mu.Unlock()
 			for _, frame := range unheard {
 				if err := r.conn.PublishMsg(frame); err != nil {
@@ -261,7 +282,15 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				r.roleInstances = map[string]string{}
 			}
 			r.roleInstances[body.Role] = body.ClientInstanceID
+			forwards := r.kept[body.Role]
+			delete(r.kept, body.Role)
 			r.mu.Unlock()
+			for _, forward := range forwards {
+				if err := forward(body.SessionID); err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+			}
 			_, _ = w.Write([]byte(`{}`))
 		case "/v1/messages/send":
 			var body listenerwire.SendRequest
@@ -274,7 +303,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				return
 			}
 			subject := "notifications.agent." + body.TargetSession
-			if err := r.deliver(subject, subject, "", body.SourceSession, body.Message, []string{body.TargetSession}); err != nil {
+			if err := r.deliver(req.Host, subject, subject, "", body.SourceSession, body.Message, []string{body.TargetSession}); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
@@ -293,8 +322,24 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				r.rolePublishes = append(r.rolePublishes, workloadTestRolePublish{host: req.Host, role: role, sourceSession: body.SourceSession,
 					authorization: req.Header.Get("Authorization"), at: time.Now()})
 				holder, held := r.roles[role]
-				if !held {
+				if !held && body.SourceSession == "" {
 					r.mu.Unlock()
+					http.Error(w, `{"error":"no holder for role `+role+`; nothing was kept","reason":"unclaimed"}`, http.StatusNotFound)
+					return
+				}
+				if !held {
+					id := fmt.Sprintf("stub-%d", r.sequence.Add(1))
+					if r.kept == nil {
+						r.kept = map[string][]func(string) error{}
+					}
+					r.kept[role] = append(r.kept[role], func(session string) error {
+						return r.deliverAs(req.Host, id, "notifications.agent."+session, body.Topic, role, body.SourceSession, body.Message, []string{session})
+					})
+					r.mu.Unlock()
+					if err := r.deliverAs(req.Host, id, bus.KeptRoleSubject(role), body.Topic, role, body.SourceSession, body.Message, nil); err != nil {
+						http.Error(w, err.Error(), 500)
+						return
+					}
 					_, _ = w.Write([]byte(`{}`))
 					return
 				}
@@ -313,7 +358,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				}
 			}
 			r.mu.Unlock()
-			if err := r.deliver(subject, body.Topic, role, body.SourceSession, body.Message, recipients); err != nil {
+			if err := r.deliver(req.Host, subject, body.Topic, role, body.SourceSession, body.Message, recipients); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
@@ -348,6 +393,65 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+func (r *workloadTestRig) answering(serve http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if r.answerAfter == nil {
+			serve(w, req)
+			return
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		answer := httptest.NewRecorder()
+		serve(answer, req)
+		if err := workloadSleep(req.Context(), r.answerAfter(req.URL.Path, string(body))); err != nil {
+			return
+		}
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+	})
+}
+
+func (r *workloadTestRig) awaitRegistered(ctx context.Context, session, host string) bool {
+	registered := func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.sessionHosts[session] == host
+	}
+	for !registered() {
+		if workloadSleep(ctx, time.Millisecond) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *workloadTestRig) holdMoves(ctx context.Context, after func(text string) time.Duration) {
+	r.relay = func(host, recipient, text string, publish func()) {
+		wait, moves := after(text), movesSessions(text)
+		if wait == 0 && !moves {
+			publish()
+			return
+		}
+		go func() {
+			if moves && !r.awaitRegistered(ctx, recipient, host) {
+				return
+			}
+			if workloadSleep(ctx, wait) == nil {
+				publish()
+			}
+		}()
+	}
+}
+
+func movesSessions(text string) bool {
+	return strings.Contains(text, "rolling_restart") || strings.Contains(text, "kill_delivering_replica")
 }
 
 func (r *workloadTestRig) webhookSecretFile() string {
@@ -435,6 +539,14 @@ func (r *workloadTestRig) claimsOf(role string) []workloadTestRoleSet {
 	return claims
 }
 
+func scheduleTopics(count int) []string {
+	topics := make([]string, count)
+	for i := range topics {
+		topics[i] = scheduleTopic(i)
+	}
+	return topics
+}
+
 func (r *workloadTestRig) publishedToRoles() []workloadTestRolePublish {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -461,13 +573,16 @@ func signedWithSecretIn(req *http.Request, file string) (bool, error) {
 	return req.Header.Get("X-Slack-Signature") == signature, nil
 }
 
-func (r *workloadTestRig) deliver(subject, original, role, sender, text string, recipients []string) error {
+func (r *workloadTestRig) deliver(host, subject, original, role, sender, text string, recipients []string) error {
 	if r.loadBefore && strings.HasPrefix(text, "load event ") {
-		if err := r.deliver(subject, original, role, "", "Load workload", recipients); err != nil {
+		if err := r.deliver(host, subject, original, role, "", "Load workload", recipients); err != nil {
 			return err
 		}
 	}
-	id := fmt.Sprintf("stub-%d", r.sequence.Add(1))
+	return r.deliverAs(host, fmt.Sprintf("stub-%d", r.sequence.Add(1)), subject, original, role, sender, text, recipients)
+}
+
+func (r *workloadTestRig) deliverAs(host, id, subject, original, role, sender, text string, recipients []string) error {
 	envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
 		Topic: original, Role: role, SourceSession: sender, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Stub delivery", Payload: text}
 	ack, err := r.js.Publish(subject, workloadRaw(envelope))
@@ -481,6 +596,42 @@ func (r *workloadTestRig) deliver(subject, original, role, sender, text string, 
 	if r.withhold {
 		return nil
 	}
+	return r.relayStored(host, stored, original, recipients)
+}
+
+func (r *workloadTestRig) relayTopics(options *WorkloadRuntimeOptions, work func() *loadWorkload) {
+	options.SetupHooks = append(options.SetupHooks, NamedSetupHook{Name: "stub-relay", Hook: func(_ context.Context, setup *SetupContext) error {
+		work().js = workloadTestRelay{JetStream: setup.JetStream, rig: r}
+		return nil
+	}})
+}
+
+type workloadTestRelay struct {
+	jetstream.JetStream
+	rig *workloadTestRig
+}
+
+func (s workloadTestRelay) Publish(ctx context.Context, subject string, data []byte, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	ack, err := s.JetStream.Publish(ctx, subject, data, opts...)
+	if err != nil {
+		return nil, err
+	}
+	var followers []string
+	s.rig.mu.Lock()
+	for id, registration := range s.rig.registrations {
+		if slices.Contains(registration.Topics, subject) {
+			followers = append(followers, id)
+		}
+	}
+	s.rig.mu.Unlock()
+	stored, err := s.rig.js.GetMsg(bus.Stream, ack.Sequence)
+	if err != nil {
+		return nil, err
+	}
+	return ack, s.rig.relayStored("", stored, subject, followers)
+}
+
+func (r *workloadTestRig) relayStored(host string, stored *nats.RawStreamMsg, original string, recipients []string) error {
 	for _, recipient := range recipients {
 		if r.discard != nil {
 			if err := r.discard(recipient, stored); err != nil {
@@ -492,21 +643,38 @@ func (r *workloadTestRig) deliver(subject, original, role, sender, text string, 
 		}
 		message := nats.NewMsg(bus.DeliverSubject(recipient))
 		message.Reply = nats.NewInbox() + "." + recipient + ".answer"
-		message.Data = workloadRaw(envelope)
+		message.Data = stored.Data
 		message.Header.Set(listenerclient.HeaderSubject, original)
-		message.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(ack.Sequence, 10))
+		message.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(stored.Sequence, 10))
 		message.Header.Set(listenerclient.HeaderStreamID, "load-test-stream")
 		message.Header.Set(listenerclient.HeaderStoredAt, stored.Time.Format(time.RFC3339Nano))
 		message.Header.Set(listenerclient.HeaderDelivered, "1")
 		sent := time.Now()
 		if _, err := r.conn.Subscribe(message.Reply, func(answer *nats.Msg) {
+			r.mu.Lock()
+			delete(r.unanswered[recipient], message)
+			r.mu.Unlock()
 			if answer.Header.Get("Status") == "503" {
 				r.keepUnheard(recipient, message, sent)
 			}
 		}); err != nil {
 			return err
 		}
-		if err := r.conn.PublishMsg(message); err != nil {
+		publish := func() error {
+			r.mu.Lock()
+			if r.unanswered == nil {
+				r.unanswered = map[string]map[*nats.Msg]bool{}
+			}
+			if r.unanswered[recipient] == nil {
+				r.unanswered[recipient] = map[*nats.Msg]bool{}
+			}
+			r.unanswered[recipient][message] = true
+			r.mu.Unlock()
+			return r.conn.PublishMsg(message)
+		}
+		if r.relay != nil {
+			r.relay(host, recipient, string(stored.Data), func() { _ = publish() })
+		} else if err := publish(); err != nil {
 			return err
 		}
 		r.frames.Add(1)
@@ -538,6 +706,7 @@ func (r *workloadTestRig) keepUnheard(recipient string, frame *nats.Msg, sent ti
 type workloadTestNodes struct {
 	killed  atomic.Bool
 	started atomic.Bool
+	leader  atomic.Value
 	conn    *nats.Conn
 }
 
@@ -558,6 +727,17 @@ func (n *workloadTestNodes) ServerID(context.Context, string) (string, error) {
 		return "", syscall.ECONNREFUSED
 	}
 	return "second process", nil
+}
+func (n *workloadTestNodes) MoveStreamLeader(_ context.Context, name string) (string, error) {
+	n.leader.Store(name)
+	return "stub-leader", nil
+}
+func (n *workloadTestNodes) StreamLeadership(context.Context) (StreamLeadership, error) {
+	leads := StreamLeadership{Stream: "stub-leader", Meta: "stub-leader"}
+	if name, moved := n.leader.Load().(string); moved && !n.killed.Load() {
+		leads.Stream = name
+	}
+	return leads, nil
 }
 func (n *workloadTestNodes) WaitStreamAccepts(ctx context.Context) (StreamAcceptance, error) {
 	js, err := n.conn.JetStream()
@@ -646,7 +826,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			options := WorkloadRuntimeOptions{
 				Servers: []WorkloadServer{{Name: "nats-0", ClientPort: ports[0], MonitorPort: ports[1], ProfPort: ports[2], ClusterPort: ports[3]}},
 				Fetch:   fetcher, Build: builder, ReadyTimeout: 5 * time.Second, SampleInterval: 100 * time.Millisecond,
-				NATSController: nodes,
+				NATSController: nodes, LeaderSettle: time.Millisecond, RevokedWatch: 500 * time.Millisecond,
 				ReadStep: func(ctx context.Context, node StepServer, path string) ([]byte, error) {
 					if strings.HasPrefix(path, "/subsz?") {
 						return noAudit, nil
@@ -714,6 +894,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 						Roles:    []ProfileRole{{ID: 0, Session: 0}},
 						Messages: []ProfileMessage{
 							{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
+							{At: 30 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}},
 							{At: 40 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
 							{At: 60 * time.Millisecond, Family: "other"},
 						}, Webhooks: []ProfileWebhook{{At: 80 * time.Millisecond, Route: "github", Event: "push"}},
@@ -721,9 +902,16 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 				},
 			}
 			fakeEvaluatorRuntime(t, &options)
+			var work *loadWorkload
+			rig.relayTopics(&options, func() *loadWorkload { return work })
+			rig.holdMoves(ctx, func(string) time.Duration { return 0 })
 			ctx = WithWorkloadRuntimeOptions(ctx, options)
 			attempt := &runAttempt{eff: effective, rec: rec, workDir: workDir, controlsDir: t.TempDir(), bound: 3 * time.Second,
-				fetch: fetcher, build: builder, workload: buildLoadWorkload}
+				fetch: fetcher, build: builder, workload: func(ctx context.Context, oc *ObserverContext) (LoadWorkload, error) {
+					built, err := buildLoadWorkload(ctx, oc)
+					work, _ = built.(*loadWorkload)
+					return built, err
+				}}
 			end, err := attempt.run(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -793,15 +981,19 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
 				t.Fatalf("the record's phases do not read as one: %v (%s)", err, end.LoadSections.Phases)
 			}
-			sends := 0
+			sends, control := 0, 0
 			for _, line := range timingTestLines(t, store, phases[0].RequestAnswers.Parts) {
 				var answer workloadAnswer
 				if json.Unmarshal(line.Value, &answer) == nil && answer.Kind == "send_role" && !answer.StartedAt.Before(phases[0].RampEndAt) && answer.StartedAt.Before(phases[0].EndedAt) {
-					sends++
+					if answer.Control {
+						control++
+					} else {
+						sends++
+					}
 				}
 			}
-			if got := phases[0].Offered.RoleSendsPerS * phases[0].EndedAt.Sub(phases[0].RampEndAt).Seconds(); sends == 0 || math.Abs(got-float64(sends)) > 1e-6 {
-				t.Errorf("the window's rows hold %d role sends, its schedule's and its events', and %g are counted as offered", sends, got)
+			if got := phases[0].Offered.RoleSendsPerS * phases[0].EndedAt.Sub(phases[0].RampEndAt).Seconds(); sends == 0 || control == 0 || math.Abs(got-float64(sends)) > 1e-6 {
+				t.Errorf("the window's rows hold %d role sends of its schedule and %d of its events, and %g are counted as offered", sends, control, got)
 			}
 			if len(end.Finalizers) != 1 || end.Finalizers[0].Verdict != VerdictPass {
 				t.Fatalf("observer finalization: %+v", end.Finalizers)
@@ -1406,6 +1598,7 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 			return testexec.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nexec sleep 60\n"), 0o755)
 		},
 		ReadyTimeout: 5 * time.Second, SampleInterval: 100 * time.Millisecond, NATSController: nodes,
+		LeaderSettle: time.Millisecond, RevokedWatch: 2 * time.Second,
 		ReadStep: func(ctx context.Context, node StepServer, path string) ([]byte, error) {
 			if strings.HasPrefix(path, "/subsz?") {
 				return noAudit, nil
@@ -1568,57 +1761,123 @@ func (l pipeListener) Accept() (net.Conn, error) {
 func (l pipeListener) Close() error   { return nil }
 func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
 
+func workloadWithNoPhase(t *testing.T) *loadWorkload {
+	t.Helper()
+	built, err := buildLoadWorkload(t.Context(), &ObserverContext{Run: &EffectiveRun{}, WorkDir: t.TempDir(),
+		Recorder: testRecorder(newMemoryStore(), "load-connections", "pod-1", time.Now().UTC(), ExecutorLoad)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return built.(*loadWorkload)
+}
+
+func workloadOverPipes(t *testing.T, server *http.Server, beforeDial func()) (work *loadWorkload, end func()) {
+	t.Helper()
+	listener := pipeListener{make(chan net.Conn)}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	work = workloadWithNoPhase(t)
+	transport := work.opts.HTTP.Transport.(workloadTransport).base.(*http.Transport).Clone()
+	transport.DialContext = countedDial(func(context.Context, string, string) (net.Conn, error) {
+		beforeDial()
+		client, conn := net.Pipe()
+		listener.conns <- conn
+		return client, nil
+	})
+	work.opts.HTTP.Transport = workloadTransport{base: transport, work: work}
+	return work, func() {
+		transport.CloseIdleConnections()
+		close(listener.conns)
+		if err := <-served; !errors.Is(err, net.ErrClosed) {
+			t.Errorf("the server ended with %v", err)
+		}
+	}
+}
+
+func postOverPipes(t *testing.T, work *loadWorkload, path string) (pooled bool) {
+	t.Helper()
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { pooled = info.Reused }})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1"+path, strings.NewReader("{}"))
+	if err != nil {
+		t.Error(err)
+		return false
+	}
+	answer, err := work.opts.HTTP.Do(request)
+	if err != nil {
+		t.Error(err)
+		return pooled
+	}
+	if _, err := io.Copy(io.Discard, answer.Body); err != nil {
+		t.Error(err)
+	}
+	_ = answer.Body.Close()
+	return pooled
+}
+
+func workloadWithAnUnusedConnection(t *testing.T, server *http.Server) (work *loadWorkload, end func()) {
+	t.Helper()
+	answer, secondDial := make(chan struct{}), make(chan struct{})
+	handler := server.Handler
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/webhook/held" {
+			<-answer
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+	var dials atomic.Int32
+	work, end = workloadOverPipes(t, server, func() {
+		if dials.Add(1) == 2 {
+			<-secondDial
+		}
+	})
+	var sends sync.WaitGroup
+	sends.Go(func() { postOverPipes(t, work, "/webhook/held") })
+	synctest.Wait()
+	sends.Go(func() { postOverPipes(t, work, "/webhook/github") })
+	synctest.Wait()
+	close(answer)
+	sends.Wait()
+	close(secondDial)
+	synctest.Wait()
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("the two requests dialled %d connections, want one that served both and one that served none", got)
+	}
+	return work, end
+}
+
 // A listener built before the counters closes a connection that is idle for 60 seconds, and Go's
 // client never sends again a POST it lost to that close. So the workload's client drops an idle
 // connection well before then, and uses a busy one again.
 func TestTheWorkloadSendsNoRequestOnAConnectionAListenerMayBeClosing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		listener := pipeListener{make(chan net.Conn)}
-		server := &http.Server{IdleTimeout: 60 * time.Second, Handler: http.NotFoundHandler()}
-		served := make(chan error, 1)
-		go func() { served <- server.Serve(listener) }()
-		built, err := buildLoadWorkload(t.Context(), &ObserverContext{Run: &EffectiveRun{}, WorkDir: t.TempDir(),
-			Recorder: testRecorder(newMemoryStore(), "load-idle-connection", "pod-1", time.Now().UTC(), ExecutorLoad)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		work := built.(*loadWorkload)
-		transport := work.opts.HTTP.Transport.(workloadTransport).base.(*http.Transport).Clone()
-		transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
-			client, conn := net.Pipe()
-			listener.conns <- conn
-			return client, nil
-		}
-		work.opts.HTTP.Transport = workloadTransport{base: transport, work: work}
+		work, end := workloadOverPipes(t, &http.Server{IdleTimeout: 60 * time.Second, Handler: http.NotFoundHandler()}, func() {})
 		for _, send := range []struct {
 			idle   time.Duration
-			reused bool
-		}{{0, false}, {10 * time.Second, true}, {59 * time.Second, false}} {
+			pooled bool
+		}{{0, false}, {4 * time.Second, true}, {59 * time.Second, false}} {
 			time.Sleep(send.idle)
-			var got httptrace.GotConnInfo
-			ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { got = info }})
-			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/webhook/github", strings.NewReader("{}"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			answer, err := work.opts.HTTP.Do(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := io.Copy(io.Discard, answer.Body); err != nil {
-				t.Fatal(err)
-			}
-			_ = answer.Body.Close()
-			if got.Reused != send.reused {
-				t.Errorf("after %s idle the connection was used again: %t, want %t", send.idle, got.Reused, send.reused)
+			if pooled := postOverPipes(t, work, "/webhook/github"); pooled != send.pooled {
+				t.Errorf("after %s idle the connection was used again: %t, want %t", send.idle, pooled, send.pooled)
 			}
 		}
-		transport.CloseIdleConnections()
-		close(listener.conns)
-		if err := <-served; !errors.Is(err, net.ErrClosed) {
-			t.Errorf("the server ended with %v", err)
+		end()
+	})
+}
+
+// A listener closes a connection that has carried no request at its 10-second header limit. The
+// client's pool gets one when a request waits for a dial and another connection serves it first, so
+// the workload's client drops such a connection before the listener does.
+func TestTheWorkloadSendsNoRequestOnAPooledConnectionThatCarriedNone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		work, end := workloadWithAnUnusedConnection(t, &http.Server{ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 650 * time.Second, Handler: http.NotFoundHandler()})
+		time.Sleep(9 * time.Second)
+		if postOverPipes(t, work, "/webhook/github") {
+			t.Error("a request 1 second before the listener's header limit went out on a pooled connection")
 		}
+		end()
 	})
 }
 
@@ -1633,6 +1892,13 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
 	reads, _, connections := driverTestAudit(run)
+	captured, listed := run.options.ReadStep, capturedBytes(t, "audit/subsz-ENVOY-after.json")
+	run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+		if strings.HasPrefix(path, "/subsz?") {
+			return listed, nil
+		}
+		return captured(ctx, server, path)
+	}
 	var jetStream []*natsserver.JSInfo
 	reads.server("nats-0").onVarz = func(*auditFakeServer) {
 		info, err := run.server.Jsz(&natsserver.JSzOptions{})
@@ -2607,7 +2873,10 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	run.options.Schedule = func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
 		s, err := schedule(resolved, seed, duration)
 		s.Duration, s.Webhooks = 2*time.Second, []ProfileWebhook{{At: 100 * time.Millisecond, Route: "github", Event: "push"}}
-		return s, err
+		if err != nil {
+			return Schedule{}, err
+		}
+		return resolvePhysicalSchedule(s)
 	}
 	end := run.run(ctx, t, "load-replay")
 	if end.Status != StatusComplete {
@@ -2616,11 +2885,11 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	if got, want := reads.Load(), int64(len(manifest.Files)+1); got != want {
 		t.Errorf("the workload read %d staged objects, want manifest.json and its %d files", got, len(manifest.Files))
 	}
-	var replay jvReplay
+	var replay workloadReplay
 	if err := json.Unmarshal(end.LoadSections.Replay, &replay); err != nil {
 		t.Fatalf("the record's replay does not read: %v (%s)", err, end.LoadSections.Replay)
 	}
-	if c := replay.Corpus; c.ManifestObject != prefix+"manifest.json" || string(c.ManifestObjectGeneration) != `"7"` || !c.FilesVerified || c.Deliveries != len(manifest.Deliveries) {
+	if c := replay.Corpus; c.ManifestObject != prefix+"manifest.json" || c.ManifestObjectGeneration != "7" || !c.FilesVerified || c.Deliveries != len(manifest.Deliveries) {
 		t.Errorf("the replay's corpus is %+v, want %smanifest.json at generation 7, each file checked", c, prefix)
 	}
 	if replay.Sent != 60 || replay.ForeignSecret.Sent != 1 || replay.ForeignSecret.Refused != 1 || replay.Answers.ByStatus["401"] != 1 || replay.Answers.ByStatus["200"] != 59 {
@@ -2633,6 +2902,9 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	ran := *run.effective
 	ran.Phases = slices.Clone(ran.Phases)
 	ran.Phases[0].Duration = 2 * time.Second
+	stub := ran.Phases[0].Profiles[0]
+	stub.Axes.RegistrationsPerS.Value, stub.Axes.RoleSendsPerS.Value = 0, 0.5
+	ran.Phases[0].Profiles = []ResolvedProfile{stub}
 	verdicts, err := judgeReplay(ctx, &JudgeInput{Record: &published, Run: &ran, Attempt: run.store})
 	if err != nil {
 		t.Fatal(err)
@@ -2645,6 +2917,7 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 }
 
 func TestAReplayReplacesACausalProfilesWebhooksAndTheirStores(t *testing.T) {
+	t.Parallel()
 	rig := newProfileTransitionRig(t)
 	dir, manifest := replayFixtureCorpus(t)
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
@@ -2813,6 +3086,7 @@ func TestARunGoesOnPastARefusalAndEndsOnTheHarnesssOwnFault(t *testing.T) {
 				}
 				return 0
 			}
+			run.rig.relayTopics(&run.options, func() *loadWorkload { return run.work })
 			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
 				schedules.Add(1)
 				return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
@@ -2866,10 +3140,13 @@ func TestASendToASessionTheSystemStoppedRegisteringIsRefusedByTheSystem(t *testi
 			run := newWorkloadTestRun(ctx, t, nil)
 			run.effective.Phases[0].StepDuration = 2 * time.Second
 			var registrations atomic.Int64
-			run.rig.refuseRegistration = func(string) bool { return registrations.Add(1) > 1 && refused }
+			run.rig.refuseRegistration = func(session string) bool {
+				return session == scheduleSessionID(0) && registrations.Add(1) > 1 && refused
+			}
 			run.rig.lapsed = func(string) bool { return registrations.Load() > 1 }
 			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-				return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: 2 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
+				return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: 2 * time.Second,
+					Sessions:      []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}, {ID: 1, Topics: 1, RegistrationInterval: time.Hour}},
 					Roles:         []ProfileRole{{ID: 0, Session: 0}},
 					Registrations: []ProfileRegistration{{At: 10 * time.Millisecond, Session: 0, Topics: 1}},
 					Messages: []ProfileMessage{
@@ -3181,8 +3458,9 @@ func TestADroppedSessionIsNoRecipientOfTheNextStep(t *testing.T) {
 				At: 100 * time.Millisecond, Family: "github",
 				Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: ids}},
 			}},
-			resolved: &resolvedSchedule{messages: []resolvedPublication{{subject: topic}}, sessionTopics: map[int][]string{}},
+			resolved: &resolvedSchedule{messages: []resolvedPublication{{subject: topic, identity: "dropped"}}, sessionTopics: map[int][]string{}},
 		}
+		schedule.resolved.profile = quietProfile(schedule.Messages, nil)
 		for _, id := range ids {
 			schedule.Sessions = append(schedule.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
 			schedule.resolved.sessionTopics[id] = []string{topic}
@@ -3248,10 +3526,11 @@ func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
 			Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0, 1}}},
 		}},
 		resolved: &resolvedSchedule{
-			messages:      []resolvedPublication{{subject: topicA}},
+			messages:      []resolvedPublication{{subject: topicA, identity: "carry-old"}},
 			sessionTopics: map[int][]string{0: {topicA}, 1: {topicA}},
 		},
 	}
+	schedule.resolved.profile = quietProfile(schedule.Messages, nil)
 	if err := w.runStep(ctx, phase, 0, profile, schedule, false); err != nil {
 		t.Fatal(err)
 	}
@@ -3275,8 +3554,9 @@ func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
 		{At: 200 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
 	}
 	schedule.resolved = &resolvedSchedule{
-		messages:      []resolvedPublication{{subject: topicA}, {subject: topicB}},
+		messages:      []resolvedPublication{{subject: topicA, identity: "carry-old"}, {subject: topicB, identity: "carry-new"}},
 		sessionTopics: map[int][]string{0: {topicB}, 1: {topicA}},
+		profile:       quietProfile(schedule.Messages, nil),
 	}
 	if err := w.runStep(ctx, phase, 1, profile, schedule, true); err != nil {
 		t.Fatal(err)
@@ -3344,7 +3624,15 @@ func TestLoadWorkloadStoresEachDeclaredSubjectFamily(t *testing.T) {
 		return resolvePhysicalSchedule(schedule)
 	}
 	run.effective.Phases[0].Ramp = 400 * time.Millisecond
-	run.effective.Run.Phases[0].Axes["stored_per_s_by_family"] = 10
+	asked := &run.effective.Run.Phases[0]
+	asked.Axes["stored_per_s_by_family"] = 10
+	profiles, err := CommittedProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.effective.Phases[0].Profiles[0], err = ResolveProfile(profiles, asked.Profile, asked.Scale, asked.Axes); err != nil {
+		t.Fatal(err)
+	}
 	end := run.run(ctx, t, "load-subject-families")
 	if end.Status != StatusComplete {
 		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
@@ -3403,7 +3691,17 @@ func TestLoadWorkloadStoresEachDeclaredSubjectFamily(t *testing.T) {
 	}
 }
 
-func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
+type unreadableMsg struct{ jetstream.Msg }
+
+func (unreadableMsg) Metadata() (*jetstream.MsgMetadata, error) {
+	return nil, jetstream.ErrNotJSMessage
+}
+
+// Each step reads its service filters with consumers of its own. Each reader begins at its step's
+// first message, though an earlier step read the same filters, and none is left after the run,
+// whether it completes or a failed read ends it. A message the harness cannot read is counted in
+// the step it comes in alone.
+func TestEachStepReadsItsServiceFiltersWithConsumersOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, failRead := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failed_read=%t", failRead), func(t *testing.T) {
@@ -3438,17 +3736,18 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 				for _, id := range ids {
 					filters[id] = []string{subject}
 				}
-				return Schedule{Seed: seed, Duration: time.Second,
+				messages := []ProfileMessage{
+					{At: 50 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: ids}}},
+					{At: 150 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: ids}}},
+					{At: 300 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
+				}
+				holder := scheduleSessionID(0)
+				return Schedule{Seed: seed, Duration: time.Second, Messages: messages,
 					Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
-					Messages: []ProfileMessage{
-						{At: 50 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: ids}}},
-						{At: 150 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: ids}}},
-						{At: 300 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
-					},
 					resolved: &resolvedSchedule{
-						messages: []resolvedPublication{{subject: subject}, {subject: subject},
-							{path: publicationDirect, subject: contracts.LegacyAgentSubject(scheduleSessionID(0)), target: scheduleSessionID(0)}},
-						sessionTopics: map[int][]string{0: scheduleTopics(1)}, serviceFilters: filters,
+						messages: []resolvedPublication{{subject: subject, identity: "first"}, {subject: subject, identity: "second"},
+							{path: publicationDirect, subject: contracts.LegacyAgentSubject(holder), sender: holder, target: holder}},
+						sessionTopics: map[int][]string{0: scheduleTopics(1)}, serviceFilters: filters, profile: quietProfile(messages, filters),
 					},
 				}, nil
 			}
@@ -3458,17 +3757,15 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 			run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
 				if path == "/raftz" {
 					snapshot := map[int]*nats.ConsumerInfo{}
-					for id := range 2 {
-						info, err := run.rig.js.ConsumerInfo(bus.Stream, serviceDurableName(id), nats.Context(ctx))
-						if errors.Is(err, nats.ErrConsumerNotFound) {
-							continue
+					for info := range run.rig.js.Consumers(bus.Stream, nats.Context(ctx)) {
+						if id := standInReader(info.Name); id >= 0 {
+							snapshot[id] = info
 						}
-						if err != nil {
-							return nil, err
-						}
-						snapshot[id] = info
 					}
 					snapshots = append(snapshots, snapshot)
+					if len(snapshots) == 2 {
+						run.work.tracker.recordStreamMsg(unreadableMsg{})
+					}
 					if failRead && len(snapshots) == 4 {
 						stopRun(errors.New(refused))
 						return nil, errors.New(refused)
@@ -3492,33 +3789,24 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 					t.Errorf("step %d has %d real service consumers, want %d", i, len(snapshot), populations[i])
 				}
 				for id, info := range snapshot {
-					wantDelivered, wantStream, wantPending := uint64(2), fences[i]+2, uint64(0)
-					if i == 1 && id == 0 || i == 3 && id == 0 {
-						wantDelivered = 4
+					if info.Delivered.Consumer != 2 || info.Delivered.Stream != fences[i]+2 || info.NumPending != 0 {
+						t.Errorf("step %d consumer %s delivered consumer/stream %d/%d with %d pending, want 2/%d and 0: a step's reader never replays history",
+							i, info.Name, info.Delivered.Consumer, info.Delivered.Stream, info.NumPending, fences[i]+2)
 					}
-					if info.Delivered.Consumer != wantDelivered || info.Delivered.Stream != wantStream || info.NumPending != wantPending {
-						t.Errorf("step %d durable %s delivered consumer/stream %d/%d with %d pending, want %d/%d and %d: keep carried cursors and never replay history on recreation",
-							i, info.Name, info.Delivered.Consumer, info.Delivered.Stream, info.NumPending, wantDelivered, wantStream, wantPending)
-					}
-				}
-				if i > 0 {
-					previous := snapshots[i-1][0]
-					current := snapshot[0]
-					if i == 2 {
-						if !current.Created.After(previous.Created) || slices.Equal(current.Config.FilterSubjects, previous.Config.FilterSubjects) {
-							t.Errorf("changed filters kept the old lifetime: before %+v, after %+v", previous, current)
+					for _, earlier := range snapshots[:i] {
+						if previous := earlier[id]; previous != nil && (previous.Name == info.Name || !info.Created.After(previous.Created)) {
+							t.Errorf("step %d reads service %d with %s, created %s, which an earlier step held as %s, created %s", i, id, info.Name, info.Created, previous.Name, previous.Created)
 						}
-					} else if !current.Created.Equal(previous.Created) {
-						t.Errorf("unchanged service filters recreated consumer: before %s, after %s", previous.Created, current.Created)
 					}
 				}
-				if i == 3 && !snapshot[1].Created.After(snapshots[1][1].Created) {
-					t.Error("retired service 1 reused its earlier lifetime")
+				if i == 2 && slices.Equal(snapshot[0].Config.FilterSubjects, snapshots[1][0].Config.FilterSubjects) {
+					t.Errorf("the step whose filters changed reads %v, as the step before it did", snapshot[0].Config.FilterSubjects)
 				}
 			}
 			var phases []struct {
-				Offered OfferedMeasures         `json:"offered"`
-				Counts  StorageToReceiptSummary `json:"counts"`
+				Offered    OfferedMeasures         `json:"offered"`
+				Counts     StorageToReceiptSummary `json:"counts"`
+				Unreadable int                     `json:"unreadable_messages"`
 			}
 			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 4 {
 				t.Fatalf("the record's phases do not read as four steps: %v (%s)", err, end.LoadSections.Phases)
@@ -3531,16 +3819,25 @@ func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 				if got := phase.Counts; got.Stored != 3 || got.Eligible != 1 || got.Delivered != 1 || got.Lost != 0 || got.DeliveredTwice != 0 {
 					t.Errorf("step %d retained counts %+v, want three stored, one eligible and delivered, none lost or duplicated", i, got)
 				}
+				wantUnreadable := 0
+				if i == 1 {
+					wantUnreadable = 1
+				}
+				if phase.Unreadable != wantUnreadable {
+					t.Errorf("step %d counts %d messages it could not read, want %d", i, phase.Unreadable, wantUnreadable)
+				}
 			}
-			for id := range 2 {
-				if info, err := run.rig.js.ConsumerInfo(bus.Stream, serviceDurableName(id), nats.Context(ctx)); !errors.Is(err, nats.ErrConsumerNotFound) {
-					t.Errorf("after the run durable %s remains %+v (%v), want no server-side consumer", serviceDurableName(id), info, err)
+			for info := range run.rig.js.Consumers(bus.Stream, nats.Context(ctx)) {
+				if standInReader(info.Name) >= 0 {
+					t.Errorf("after the run the consumer %s remains, want no reader of the harness's", info.Name)
 				}
 			}
 		})
 	}
 }
 
+// Each step releases the roles its schedule bound. A role bound outside the schedule, as an event
+// binds one, stays held, and a step that drops it is refused by its name.
 func TestAStepThatDropsAHeldRoleIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -3554,6 +3851,8 @@ func TestAStepThatDropsAHeldRoleIsRefused(t *testing.T) {
 		var roles []ProfileRole
 		if schedules++; schedules == 1 {
 			roles = []ProfileRole{{ID: 0, Session: 0}}
+		} else if err := run.work.bindRole(ctx, run.work.currentSessions(), scheduleRoleID(9), scheduleSessionID(0)); err != nil {
+			return Schedule{}, err
 		}
 		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second, Sessions: sessions, Roles: roles})
 	}
@@ -3561,9 +3860,9 @@ func TestAStepThatDropsAHeldRoleIsRefused(t *testing.T) {
 	if end.Status == StatusComplete {
 		t.Fatal("a run whose second step drops a held role ended complete")
 	}
-	refused := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return strings.Contains(f.Detail, "drops role load-role-0") })
-	if !refused {
-		t.Errorf("the run's failures %+v do not name the dropped role load-role-0", end.Failures)
+	refused := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return strings.Contains(f.Detail, "drops role load-role-9") })
+	if !refused || schedules != 2 {
+		t.Errorf("the run's failures %+v after %d steps do not name the dropped role load-role-9, which the first step's schedule never bound", end.Failures, schedules)
 	}
 }
 
@@ -4041,10 +4340,11 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
 	}
 	var phases []struct {
-		PreparedAt time.Time `json:"prepared_at"`
-		StartedAt  time.Time `json:"started_at"`
-		RampEndAt  time.Time `json:"ramp_end_at"`
-		EndedAt    time.Time `json:"ended_at"`
+		PreparedAt  time.Time        `json:"prepared_at"`
+		StartedAt   time.Time        `json:"started_at"`
+		RampEndAt   time.Time        `json:"ramp_end_at"`
+		EndedAt     time.Time        `json:"ended_at"`
+		TCPCounters PhaseTCPCounters `json:"tcp_counters"`
 	}
 	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
 		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
@@ -4074,6 +4374,17 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	}
 	if window := phase.EndedAt.Sub(phase.StartedAt); window < time.Second || window > 1500*time.Millisecond {
 		t.Errorf("the window lasts %v, want the schedule's 1s", window)
+	}
+	start, ended := phase.TCPCounters.Start, phase.TCPCounters.End
+	if start.ReadAt.Before(lastAnswer) || start.ReadAt.After(phase.StartedAt) || ended.ReadAt.Before(phase.EndedAt) {
+		t.Errorf("the TCP counters were read at %v and %v, want just outside the window from %v to %v", start.ReadAt, ended.ReadAt, phase.StartedAt, phase.EndedAt)
+	}
+	for _, read := range []TCPCounters{start, ended} {
+		_, resets := read.TCP["OutRsts"]
+		_, overflows := read.TCPExt["ListenOverflows"]
+		if read.Error != "" || !resets || !overflows {
+			t.Errorf("a read of the TCP counters is %+v, want the kernel's Tcp and TcpExt lines", read)
+		}
 	}
 }
 
@@ -4193,6 +4504,8 @@ func requireRecordPhases(t *testing.T, end EndRecord) []json.RawMessage {
 // edge setup to a project the real listener configuration accepts, whose generation grant permits
 // only that project's role publishes and whose broker stand-in resolves it to the workload's
 // repository.
+//
+//nolint:paralleltest // testEdgeListenerServesProject gives the process the edge's environment with t.Setenv.
 func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	testEdgeListenerServesProject(t, RunProgram{
 		Program: "listener", MachineID: "machine-edge", Edge: true,
@@ -4202,9 +4515,6 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	})
 }
 
-// A listener that is not the edge's stores one report on bus.LegionWakeTopic in the background once
-// it is ready, so the listeners are returned with those reports stored: a caller counts from there
-// only what it causes.
 func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workloadTestRun, runID string, programs ...RunProgram) (w *loadWorkload, commands []*exec.Cmd) {
 	t.Helper()
 	w = newLoadWorkload(&ObserverContext{
@@ -4314,7 +4624,7 @@ func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: client}, Seed: schedule.Seed,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: client}, Seed: schedule.Seed, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -4968,8 +5278,6 @@ func streamNamesAnswer(streams ...string) sampledReply {
 		"total": len(streams), "offset": 0, "limit": 1024, "streams": streams})}
 }
 
-// sentRequests are the requests made of consumers' streams: every one but STREAM.NAMES, which a
-// server with no script for it answers with the notification stream alone.
 func (s *sampledConsumerServer) sentRequests() []sampledMade {
 	return slices.DeleteFunc(s.sent(), func(made sampledMade) bool { return made.name == "STREAM.NAMES" })
 }
@@ -5691,7 +5999,7 @@ func TestAChildProcessSampleKeepsTheLastResourcesAfterExit(t *testing.T) {
 			if err := w.sampleChildProcess(child, resource, readFile, statFile); err != nil {
 				t.Fatalf("an ended child's sample failed: %q", err)
 			}
-			if *resource != before {
+			if !reflect.DeepEqual(*resource, before) {
 				t.Errorf("the ended child's resources changed: before=%+v after=%+v", before, *resource)
 			}
 			wantStats := 0
@@ -5768,7 +6076,7 @@ func TestAChildProcessSamplePreservesLiveErrors(t *testing.T) {
 			} else if err == nil || !strings.HasPrefix(err.Error(), tc.wantPrefix) {
 				t.Errorf("live parse error=%q, want prefix %q", err, tc.wantPrefix)
 			}
-			if *resource != before || stats != 1 {
+			if !reflect.DeepEqual(*resource, before) || stats != 1 {
 				t.Errorf("a live failure changed resources or skipped its disappearance check: before=%+v after=%+v checks=%d", before, *resource, stats)
 			}
 		})
@@ -5939,6 +6247,28 @@ func TestTheRecordHoldsTheReplicasThatEachServersJszNames(t *testing.T) {
 	want["nats-2/CAPTURE_DIRECT"] = 2
 	if len(cluster.Streams) != len(want) || !maps.Equal(held, want) {
 		t.Errorf("the record's streams hold the replicas %v in %d rows, want %v", held, len(cluster.Streams), want)
+	}
+}
+
+// A step is marked as including the audit advisories where a server listed a subscriber to them, so
+// an audit run whose subscribers are gone does not carry the mark.
+func TestAStepIsMarkedAsAnAuditStepByTheSubscribersItRead(t *testing.T) {
+	t.Parallel()
+	for _, present := range []bool{false, true} {
+		w := readKnobWorkload(t, "runs/h-v-api-audit.yaml")
+		captured, listed := w.opts.ReadStep, capturedBytes(t, "audit/subsz-ENVOY-after.json")
+		w.opts.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+			if present && strings.HasPrefix(path, "/subsz?") {
+				return listed, nil
+			}
+			return captured(ctx, server, path)
+		}
+		if err := w.collectStep(t.Context(), "audit", 0, 1, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if step := w.steps[0]; step.IncludingAuditAdvisories != present || len(step.Failures) != 0 || len(step.Servers[0].AdvisorySubscribers) == 0 {
+			t.Errorf("an audit run whose servers list a subscriber: %t. Its step is marked %t, with the failures %+v and the reads %+v", present, step.IncludingAuditAdvisories, step.Failures, step.Servers[0].AdvisorySubscribers)
+		}
 	}
 }
 
@@ -6154,7 +6484,7 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 			if err := w.observeServerSample("nats-0", next); err == nil {
 				t.Error("a corrupt or missing live sample was accepted")
 			}
-			if *resource != before {
+			if !reflect.DeepEqual(*resource, before) {
 				t.Errorf("a rejected read changed the last real resources: %+v", resource)
 			}
 		})
@@ -6822,7 +7152,10 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 			default:
 				t.Fatalf("a row names no transport: %s", line.Value)
 			}
-			if answer.Window == "steady" && answer.Phase != nil && *answer.Phase == scope.phase {
+			if answer.Control != (answer.Subject != nil && *answer.Subject == "notifications.load.recovery") {
+				t.Fatalf("a row does not say whether the harness sent it for control: %s", line.Value)
+			}
+			if answer.Window == "steady" && !answer.Control && answer.Phase != nil && *answer.Phase == scope.phase {
 				samples[answer.Kind] = append(samples[answer.Kind], answer.MS)
 				if statuses[answer.Kind] == nil {
 					statuses[answer.Kind] = map[string]int{}
@@ -6887,8 +7220,8 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 				t.Errorf("%s aggregate is not computed from its written observations: %+v", entry.kind, entry.summary)
 			}
 		}
-		wantPublish := map[string]int{answerPubAck: answerBatchSize + 3, answerPublishError: 5, answerFlushed: 1, "503": 1}
-		if !maps.Equal(answers.Publish.ByStatus, wantPublish) || answers.Publish.Count != answerBatchSize+10 ||
+		wantPublish := map[string]int{answerPubAck: answerBatchSize + 2, answerPublishError: 3, answerFlushed: 1, "503": 1}
+		if !maps.Equal(answers.Publish.ByStatus, wantPublish) || answers.Publish.Count != answerBatchSize+7 ||
 			answers.Publish.MaxMS == nil || *answers.Publish.MaxMS != 40 || answers.SendDirect.Count != 0 {
 			t.Fatalf("the publish aggregate does not keep each transport's own outcome: %+v", answers.Publish)
 		}
@@ -7236,6 +7569,8 @@ func registerTestSessionIdentitySource(t *testing.T, name string, source Session
 // user and reconnects as the same user under the same id. An exhausted or undeclared prefix gets no
 // id, an id no session took is never registered, and an id no source reserved has no user: the
 // workload refuses its connect and NATS refuses its user.
+//
+//nolint:paralleltest // the source it registers is the process's, and every run prepared beside it would ask that source too.
 func TestSessionIdentitySourcesProvisionBeforeNATSStarts(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -7340,6 +7675,8 @@ func TestSessionIdentitySourcesProvisionBeforeNATSStarts(t *testing.T) {
 // A source's error, a prefix no session id can begin with, a count below 0, a prefix two sources
 // reserve, and a reserved id the schedule, a register event or the probe already names are each
 // refused, naming the source, before the run writes its authorization or starts NATS.
+//
+//nolint:paralleltest // the sources it registers are the process's, and a run prepared beside it would be refused for them.
 func TestSessionIdentitySourcesRefuseConflictsBeforeWritingAuthorization(t *testing.T) {
 	var first, second map[string]int
 	var firstErr error
@@ -7395,6 +7732,8 @@ func TestSessionIdentitySourcesRefuseConflictsBeforeWritingAuthorization(t *test
 
 // A source registration with no name, no function or a name already registered panics and
 // registers nothing.
+//
+//nolint:paralleltest // it registers a source in the process's registry and counts the sources that registry holds.
 func TestASessionIdentitySourceWithNoNameOrATakenNameIsRefused(t *testing.T) {
 	source := func(*EffectiveRun) (map[string]int, error) { return nil, nil }
 	registerTestSessionIdentitySource(t, "test-taken", source)
@@ -7625,7 +7964,7 @@ func TestASettleLetsASessionThatIsOwedAMessageRegisterAsThePluginDoes(t *testing
 				spec := SessionSpec{ID: id, Topics: []string{topic}, RegistrationInterval: 100 * time.Second}
 				sessions := &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{id: spec}}
 				w.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionLive, ValidRow: true, AskedAt: began.Add(-time.Hour), Since: began.Add(-time.Hour)})
-				if !w.tracker.RecordStored(StoredMessage{StreamSeq: 1, Subject: topic, StoredAt: began}) {
+				if !w.tracker.recordStored(StoredMessage{StreamSeq: 1, Subject: topic, StoredAt: began}, nil, "") {
 					t.Fatal("the tracker took no stored message")
 				}
 				ctx, stop := context.WithCancel(t.Context())
@@ -7757,5 +8096,28 @@ func TestARequestWhoseAnswerBreaksOffHasNoAnswer(t *testing.T) {
 	}
 	if want := map[string]int{"200": 1, "transport_error": 1}; !maps.Equal(answers.SendDirect.ByStatus, want) {
 		t.Errorf("the phase's answers are %v, want %v", answers.SendDirect.ByStatus, want)
+	}
+}
+
+// The driver offers the profile that the run's record names, as the run's validation resolved it, and
+// resolves none again.
+func TestTheRunOffersTheProfileThatItsRecordNames(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	recorded := &run.effective.Phases[0].Profiles[0]
+	recorded.Axes.RoleSendsPerS.Value += 12.5
+	var offered []ResolvedProfile
+	schedule := run.options.Schedule
+	run.options.Schedule = func(profile ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
+		offered = append(offered, profile)
+		return schedule(profile, seed, duration)
+	}
+	if end := run.run(ctx, t, "load-recorded-profile"); end.Status != StatusComplete {
+		t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
+	}
+	if len(offered) != 1 || !reflect.DeepEqual(offered[0], *recorded) {
+		t.Errorf("the run offered %s, want the recorded profile once, %s", workloadRaw(offered), workloadRaw(recorded))
 	}
 }

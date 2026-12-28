@@ -1,0 +1,64 @@
+# runs/h-v-drive-5f3d552e.yaml with less load, for the record beside this file (README.md "The short runs").
+checks: [h-v-drive-events]
+drive_coverage: [held_first_delivery_mention]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: listener
+    drive: held_first_delivery_mention
+    commit: 5f3d552e3706edee7885b891890dc17c03e8090e
+    before_counters: true
+  - program: dispatch
+    commit: head
+  - program: dispatch
+    drive: held_first_delivery_mention
+    commit: 5f3d552e3706edee7885b891890dc17c03e8090e
+    before_counters: true
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: held-first-delivery-mention
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {question_map_per_s: 0, live_sessions: 0.1, registrations_per_s: 0.1, roles_held: 0.1, session_starts_and_ends_per_min: 0.1}
+    ramp: 30s
+    duration: 8m
+    events:
+      - event: held_first_delivery_mention
+        at: 1m
+settle:
+  bound: 2m
+expect_fail: []

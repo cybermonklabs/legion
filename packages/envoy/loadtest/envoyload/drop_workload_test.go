@@ -82,7 +82,7 @@ func TestTheHarnessAndTheDropFaultsListenersCountTheSameDeliveries(t *testing.T)
 			controlErr = func() error {
 				w := run.work
 				sessions := w.currentSessions()
-				if _, err := w.sendOnPaths(ctx, sessions, scheduleSessionID(3)); err != nil {
+				if err := sendOnEachPath(ctx, w, sessions, scheduleSessionID(3)); err != nil {
 					return err
 				}
 				for range 2 {
@@ -173,7 +173,7 @@ func TestEveryMessageTheHarnessSendsForControlCarriesTheMarker(t *testing.T) {
 	t.Cleanup(w.abandonSessions)
 	instance := program.Generations[0].InstanceID
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +221,7 @@ func TestEveryMessageTheHarnessSendsForControlCarriesTheMarker(t *testing.T) {
 		stores int
 		send   func() error
 	}{
-		{"an event's three paths", 3, func() error { _, err := w.sendOnPaths(ctx, sessions, scheduleSessionID(1)); return err }},
+		{"an event's three paths", 3, func() error { return sendOnEachPath(ctx, w, sessions, scheduleSessionID(1)) }},
 		{"a recovery probe", 1, func() error { _, err := workloadNodes{w}.WaitStreamAccepts(ctx); return err }},
 		{"lost_publish_answer", 1, fault(w.losePublishAnswer(sessions, e))},
 		{"paused_former_holder", 2 * faultMessages, fault(w.pauseFormerHolder(sessions, e))},
@@ -272,4 +272,19 @@ func TestEveryMessageTheHarnessSendsForControlCarriesTheMarker(t *testing.T) {
 			t.Errorf("the message %s is no control message", data)
 		}
 	}
+}
+
+func sendOnEachPath(ctx context.Context, w *loadWorkload, sessions *workloadSessions, id string) error {
+	paths, err := w.openPaths(ctx, sessions, id)
+	if err != nil {
+		return err
+	}
+	defer paths.Close()
+	for _, path := range sessionPathNames {
+		if err := paths.Send(ctx, path); err != nil {
+			return err
+		}
+	}
+	_, err = paths.Stored(ctx)
+	return err
 }

@@ -1,0 +1,59 @@
+# runs/h-v-drive-22a9041a.yaml with less load, for the record beside this file (README.md "The short runs").
+checks: [h-v-drive-events]
+drive_coverage: [interest_registration]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: 22a9041abac63b2a8da34a9421dc0d9348a1e92b
+    before_counters: true
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: interest-registration
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {question_map_per_s: 0, live_sessions: 0.1, registrations_per_s: 0.1, roles_held: 0.1, session_starts_and_ends_per_min: 0.1}
+    ramp: 30s
+    duration: 8m
+    events:
+      - event: interest_registration
+        at: 2m
+        topics: 302
+        total_bytes: 1182682
+settle:
+  bound: 2m
+expect_fail: []

@@ -68,7 +68,7 @@ func TestGitHubArrivalMinuteScalesAndIsObservedIndependently(t *testing.T) {
 		tracker.RecordWebhookDelivery(start.Add(time.Duration(i)*time.Millisecond), "github", "check_run")
 	}
 	tracker.RecordWebhookDelivery(start.Add(time.Minute), "slack", "event_callback")
-	tracker.RecordStored(StoredMessage{StreamSeq: 1, Subject: "notifications.load.other.zero", StoredAt: start})
+	tracker.recordStored(StoredMessage{StreamSeq: 1, Subject: "notifications.load.other.zero", StoredAt: start}, nil, "")
 	got := tracker.MeasureSteadyWindow(start, start.Add(20*time.Minute))
 	if got.GitHubBusiestMinute != 3461 || got.Burst != 1 {
 		t.Fatalf("observed independent peaks = %+v", got)
@@ -86,7 +86,7 @@ func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *t
 		t.Fatal(err)
 	}
 	families := map[string]int{}
-	if err := schedule.walkPhysical(func(_, _ int, _ time.Duration, p resolvedPublication, _ EligibleResult) error {
+	if err := schedule.walkPhysical(func(_ int, _ time.Duration, p resolvedPublication, _ EligibleResult) error {
 		families[physicalSubjectFamily(p.subject)]++
 		return nil
 	}); err != nil {
@@ -96,9 +96,6 @@ func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *t
 		if got := families[family]; got != want {
 			t.Errorf("%s physical stores=%d,want %d", family, got, want)
 		}
-	}
-	if schedule.resolved.profile == nil {
-		t.Fatal("accepted construction has no causal execution contract")
 	}
 	if got := schedule.resolved.profile.projects; got != 4 {
 		t.Fatalf("modeled project count=%d,want four", got)
@@ -241,6 +238,7 @@ func checkRampUnderItsWindow(schedule Schedule, ramp time.Duration) error {
 }
 
 func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
+	t.Parallel()
 	profiles := committedTestProfiles(t)
 	type window struct {
 		version, scale, axes string
@@ -289,7 +287,11 @@ func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 	if len(runs) == 0 || len(controls) == 0 {
 		t.Fatalf("found %d run files and %d control files", len(runs), len(controls))
 	}
-	for _, file := range slices.Concat(runs, controls) {
+	files := slices.Concat(runs, controls)
+	for _, short := range shortRunFiles(t, ".yaml") {
+		files = append(files, filepath.Join(shortRunsDir, filepath.FromSlash(short)))
+	}
+	for _, file := range files {
 		t.Run(file, func(t *testing.T) {
 			data, err := os.ReadFile(file)
 			if err != nil {
@@ -317,6 +319,7 @@ func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 }
 
 func TestTenTimesAndStressScalesHaveFeasibleSchedules(t *testing.T) {
+	t.Parallel()
 	profiles := committedTestProfiles(t)
 	for _, scale := range []string{"10", "fanout", "topics"} {
 		t.Run(scale, func(t *testing.T) {

@@ -461,14 +461,17 @@ func payloadAfter(line []byte) (int, error) {
 	if !isOperation(operation, "PUB") && !isOperation(operation, "HPUB") {
 		return 0, nil
 	}
-	size, err := messageSize(line)
+	_, _, size, err := MessageLine(line)
 	if err != nil {
 		return 0, err
 	}
 	return size + len("\r\n"), nil
 }
 
-func messageSize(line []byte) (int, error) {
+// MessageLine reads a client's whole PUB or HPUB line as nats-server does: where its subject and its
+// reply stand in the line, the reply empty where the line names none, and the size of its message
+// without the CRLF after it.
+func MessageLine(line []byte) (subject, reply [2]int, size int, err error) {
 	end := len(line)
 	if end > 0 && line[end-1] == '\n' {
 		end--
@@ -497,38 +500,42 @@ func messageSize(line []byte) (int, error) {
 	switch {
 	case hpub:
 		if count != 4 && count != 5 {
-			return 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
 		}
 	case isOperation(operation, "PUB"):
 		if count != 3 && count != 4 {
-			return 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
 		}
 	default:
-		return 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
+		return subject, reply, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
 	}
 	last := fields[count-1]
-	size, ok := sizeField(line[last[0]:last[1]])
+	size, ok := MessageSize(line[last[0]:last[1]])
 	if !ok {
-		return 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
+		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	if hpub {
 		field := fields[count-2]
-		headers, valid := sizeField(line[field[0]:field[1]])
+		headers, valid := MessageSize(line[field[0]:field[1]])
 		if !valid {
-			return 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
+			return subject, reply, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
 		}
 		if headers > size {
-			return 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
+			return subject, reply, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
 		}
 	}
-	return size, nil
+	if hpub && count == 5 || !hpub && count == 4 {
+		reply = fields[2]
+	}
+	return fields[1], reply, size, nil
 }
 
 func isOperation(field []byte, name string) bool {
 	return bytes.EqualFold(field, []byte(name))
 }
 
-func sizeField(field []byte) (int, bool) {
+// MessageSize reads one size of a message line, a count of bytes of at most nine digits.
+func MessageSize(field []byte) (int, bool) {
 	if len(field) > 9 {
 		return 0, false
 	}

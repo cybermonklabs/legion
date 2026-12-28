@@ -175,7 +175,7 @@ func TestARegistrationThatWaitsBehindAnUnansweredConsumerReadIsAccepted(t *testi
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
 	fake := clocktest.New(time.Now())
 	rig := newSessionConsumerRigWithConnections(t, client, url, relay.URL(), nil, []bus.ConnectOption{bus.WithClock(fake)})
-	rig.deps.consumers.clock = fake
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
 	relay.Arm(2)
@@ -307,7 +307,7 @@ func requireFilteredOnStoredRow(t *testing.T, rig *sessionConsumerRig, sessionID
 	if err != nil {
 		t.Fatalf("read the stored interest row of %s: %v", sessionID, err)
 	}
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("the consumer of %s filters on %v, want %v, the topics of the row the bucket holds", sessionID, got, want)
 	}

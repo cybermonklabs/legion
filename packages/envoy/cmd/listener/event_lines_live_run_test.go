@@ -140,15 +140,15 @@ func (l *linesLedger) heldChanged(sent time.Time, change int) {
 }
 
 type linesRun struct {
-	uri         string
-	listener    *listenertest.Listener
-	publisher   *bus.Client
-	broker      *ciphertokentest.StubBroker
-	caller      *ciphertokentest.Caller
-	dispatch    string
-	ledger      *linesLedger
-	started     time.Time
-	durableInfo *durableInfoAnswers
+	uri       string
+	listener  *listenertest.Listener
+	publisher *bus.Client
+	broker    *ciphertokentest.StubBroker
+	caller    *ciphertokentest.Caller
+	dispatch  string
+	ledger    *linesLedger
+	started   time.Time
+	apiErrors *apiErrorAnswers
 
 	readsMu   sync.Mutex
 	reads     []linesRead
@@ -170,7 +170,7 @@ func newLinesRun(t *testing.T) *linesRun {
 	r.started = time.Now().UTC()
 	_, r.uri = testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
 	r.publisher = connectPublisher(t, r.uri)
-	r.durableInfo = watchDurableInfo(t, r.uri, bus.ListenerDurable(linesMachine))
+	r.apiErrors = watchAPIErrors(t, r.uri)
 	r.broker = ciphertokentest.NewStubBroker(t)
 	r.caller = ciphertokentest.NewCaller(t)
 	account := filepath.Join(t.TempDir(), "account-token")
@@ -207,25 +207,54 @@ func newLinesRun(t *testing.T) *linesRun {
 	return r
 }
 
-type durableInfoAnswers struct {
-	mu      sync.Mutex
-	clients []string
+type apiErrorKind struct {
+	family string
+	code   int
 }
 
-func watchDurableInfo(t *testing.T, uri, durable string) *durableInfoAnswers {
+type apiErrorAnswer struct {
+	apiErrorKind
+	subject, client string
+	at              time.Time
+}
+
+type apiErrorAnswers struct {
+	conn    *natsgo.Conn
+	mu      sync.Mutex
+	answers []apiErrorAnswer
+	marks   int
+}
+
+const apiAuditClient = "lines-api-audit"
+
+const apiAnswerWindow = time.Second
+
+const apiAuditAfterLine = 50 * time.Millisecond
+
+func apiAnswerWindowText() string {
+	return fmt.Sprintf("from %s before the line, many times the longest lag measured, to %s after it, since the server stamps an answer's audit only once it has sent the answer and a stall between the two lets the line come first",
+		apiAnswerWindow, apiAuditAfterLine)
+}
+
+func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
-	subject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + durable
-	w := &durableInfoAnswers{}
-	if _, err := conn.Subscribe("$JS.EVENT.ADVISORY.API", func(m *natsgo.Msg) {
+	w := &apiErrorAnswers{conn: testnats.Connect(t, uri, natsgo.Name(apiAuditClient))}
+	if _, err := w.conn.Subscribe("$JS.EVENT.ADVISORY.API", func(m *natsgo.Msg) {
 		var audit struct {
-			Subject  string `json:"subject"`
-			Response string `json:"response"`
+			Time     time.Time `json:"timestamp"`
+			Subject  string    `json:"subject"`
+			Response string    `json:"response"`
 			Client   struct {
 				Name string `json:"name"`
 			} `json:"client"`
 		}
-		if json.Unmarshal(m.Data, &audit) != nil || audit.Subject != subject {
+		if json.Unmarshal(m.Data, &audit) != nil {
+			return
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if audit.Client.Name == apiAuditClient {
+			w.marks++
 			return
 		}
 		var answer struct {
@@ -233,30 +262,160 @@ func watchDurableInfo(t *testing.T, uri, durable string) *durableInfoAnswers {
 				Code int `json:"err_code"`
 			} `json:"error"`
 		}
-		if json.Unmarshal([]byte(audit.Response), &answer) == nil && answer.Error != nil && answer.Error.Code == 10014 {
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			w.clients = append(w.clients, audit.Client.Name)
+		if json.Unmarshal([]byte(audit.Response), &answer) == nil && answer.Error != nil {
+			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: apiErrorKind{family: apiFamily(audit.Subject), code: answer.Error.Code},
+				subject: audit.Subject, client: audit.Client.Name, at: audit.Time})
 		}
 	}); err != nil {
 		t.Fatalf("hear the server's API audit advisories: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := w.conn.Flush(); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	return w
 }
 
-func (w *durableInfoAnswers) listener() (int, []string) {
+var apiFamilies = map[string]string{
+	"INFO":                    "INFO",
+	"STREAM.CREATE":           "STREAM.CREATE",
+	"STREAM.UPDATE":           "STREAM.UPDATE",
+	"STREAM.NAMES":            "STREAM.NAMES",
+	"STREAM.LIST":             "STREAM.LIST",
+	"STREAM.INFO":             "STREAM.INFO",
+	"STREAM.DELETE":           "STREAM.DELETE",
+	"STREAM.PURGE":            "STREAM.PURGE",
+	"STREAM.MSG.GET":          "STREAM.MSG.GET",
+	"STREAM.MSG.DELETE":       "STREAM.MSG.DELETE",
+	"CONSUMER.CREATE":         "CONSUMER.CREATE",
+	"CONSUMER.DURABLE.CREATE": "CONSUMER.CREATE",
+	"CONSUMER.NAMES":          "CONSUMER.NAMES",
+	"CONSUMER.LIST":           "CONSUMER.LIST",
+	"CONSUMER.INFO":           "CONSUMER.INFO",
+	"CONSUMER.DELETE":         "CONSUMER.DELETE",
+}
+
+func apiFamily(subject string) string {
+	tokens := strings.Split(strings.TrimPrefix(subject, "$JS.API."), ".")
+	for n := min(len(tokens), 3); n > 0; n-- {
+		if family, ok := apiFamilies[strings.Join(tokens[:n], ".")]; ok {
+			return family
+		}
+	}
+	return subject
+}
+
+func (w *apiErrorAnswers) settle(t *testing.T) {
+	t.Helper()
+	w.mu.Lock()
+	want := w.marks + 1
+	w.mu.Unlock()
+	if _, err := w.conn.RequestWithContext(testwait.Context(t), "$JS.API.INFO", nil); err != nil {
+		t.Fatalf("UNKNOWN: ask the server for the account's info to settle its audit advisories: %v", err)
+	}
+	testwait.Until(t, "the audit advisory of the watcher's own request", func() (int, bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.marks, w.marks >= want
+	})
+}
+
+func isListenerClient(client string) bool {
+	return strings.HasPrefix(client, "envoy-listener ") ||
+		slices.Contains([]string{"envoy-session-consumers", "envoy-role-lane", "envoy-relay-sockets"}, client)
+}
+
+func (w *apiErrorAnswers) durableInfo(durable string) (int, []string) {
+	subject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + durable
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	n := 0
-	for _, client := range w.clients {
-		if strings.HasPrefix(client, "envoy-listener") {
+	var clients []string
+	for _, answer := range w.answers {
+		if answer.subject != subject || answer.code != 10014 {
+			continue
+		}
+		clients = append(clients, answer.client)
+		if isListenerClient(answer.client) {
 			n++
 		}
 	}
-	return n, slices.Clone(w.clients)
+	return n, clients
+}
+
+type unansweredLine struct {
+	line     map[string]any
+	kvNearby []string
+}
+
+type apiErrorMatch struct {
+	left      []unansweredLine
+	lag, lead time.Duration
+	unclaimed map[apiErrorKind]int
+}
+
+func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMatch {
+	t.Helper()
+	type kvAnswer struct {
+		at     time.Time
+		stream string
+	}
+	m := apiErrorMatch{unclaimed: map[apiErrorKind]int{}}
+	w.mu.Lock()
+	answered := map[apiErrorKind][]time.Time{}
+	kvOut := map[apiErrorKind][]kvAnswer{}
+	for _, answer := range w.answers {
+		if !isListenerClient(answer.client) {
+			continue
+		}
+		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") {
+			kvOut[answer.apiErrorKind] = append(kvOut[answer.apiErrorKind], kvAnswer{at: answer.at, stream: stream})
+			continue
+		}
+		answered[answer.apiErrorKind] = append(answered[answer.apiErrorKind], answer.at)
+		m.unclaimed[answer.apiErrorKind]++
+	}
+	w.mu.Unlock()
+	type written struct {
+		at   time.Time
+		line map[string]any
+	}
+	byKind := map[apiErrorKind][]written{}
+	for _, line := range lines {
+		family, _ := line["family"].(string)
+		stamp, _ := line["time"].(string)
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			t.Fatalf("the API-error line %v has no time: %v", line, err)
+		}
+		kind := apiErrorKind{family: family, code: int(number(line, "code"))}
+		byKind[kind] = append(byKind[kind], written{at: at, line: line})
+	}
+	for kind, ws := range byKind {
+		answers := answered[kind]
+		slices.SortFunc(answers, time.Time.Compare)
+		slices.SortFunc(ws, func(a, b written) int { return a.at.Compare(b.at) })
+		next := 0
+		for _, w := range ws {
+			for next < len(answers) && w.at.Sub(answers[next]) > apiAnswerWindow {
+				next++
+			}
+			if next == len(answers) || answers[next].After(w.at.Add(apiAuditAfterLine)) {
+				missing := unansweredLine{line: w.line}
+				for _, out := range kvOut[kind] {
+					if !out.at.After(w.at.Add(apiAuditAfterLine)) && w.at.Sub(out.at) <= apiAnswerWindow {
+						missing.kvNearby = append(missing.kvNearby, out.stream)
+					}
+				}
+				m.left = append(m.left, missing)
+				continue
+			}
+			m.lag = max(m.lag, w.at.Sub(answers[next]))
+			m.lead = max(m.lead, answers[next].Sub(w.at))
+			m.unclaimed[kind]--
+			next++
+		}
+	}
+	return m
 }
 
 func (r *linesRun) readConsumers(t *testing.T) {
@@ -322,8 +481,6 @@ func (r *linesRun) readConsumerList(t *testing.T) (linesRead, error) {
 	return read, nil
 }
 
-// selectRead makes one complete read its minute's read for the queries, as the measurement reads
-// the consumer list once a minute: a later read in that minute does not take its place.
 func (r *linesRun) selectRead(t *testing.T) linesRead {
 	t.Helper()
 	read, err := r.readConsumerList(t)
@@ -340,8 +497,6 @@ func (r *linesRun) selectRead(t *testing.T) linesRead {
 	return read
 }
 
-// minuteReads is the queries' consumer list: for each UTC minute, its selected read, else its
-// latest complete read.
 func (r *linesRun) minuteReads() []linequery.Consumer {
 	r.readsMu.Lock()
 	defer r.readsMu.Unlock()

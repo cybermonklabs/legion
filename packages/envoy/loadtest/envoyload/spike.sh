@@ -22,7 +22,8 @@
 #   the Job reads that exact generation and checks its hash before running anything.
 #   bash loadtest/envoyload/spike.sh render -image <ref>@sha256:<index digest> -bucket <bucket> \
 #     -label-domain <domain> -results-folder <folder> -run <run> -session <id> -title '<title>' \
-#     -owner <owner> -project <project> -input-object in/<folder>/envoy-harness/<run>/spike-inputs.tgz \
+#     -owner <owner> -project <project> -compute-class <class> \
+#     -input-object in/<folder>/envoy-harness/<run>/spike-inputs.tgz \
 #     -input-generation <generation> -input-sha256 <sha256> -out "$TMPDIR/<run>.yaml"
 #
 # What the Job writes, under results/<folder>/envoy-harness/<run>/<pod uid>/ of the bucket, each
@@ -253,17 +254,17 @@ stage() {
 	echo "A missing descriptor entry is recorded as a failed system-capture prerequisite."
 }
 
-RENDER_INPUTS=(IMAGE BUCKET LABEL_DOMAIN RESULTS_FOLDER RUN SESSION TITLE OWNER PROJECT INPUT_OBJECT INPUT_GENERATION INPUT_SHA256 MODE)
+RENDER_INPUTS=(IMAGE BUCKET LABEL_DOMAIN RESULTS_FOLDER RUN SESSION TITLE OWNER PROJECT COMPUTE_CLASS INPUT_OBJECT INPUT_GENERATION INPUT_SHA256 MODE)
 
 render_usage() {
 	cat <<'USAGE'
 usage: spike.sh render -image <ref>@sha256:<digest> -bucket <bucket> -label-domain <domain>
   -results-folder <folder> -run <run> -session <id> -title <title> -owner <owner>
-  -project <project> -input-object <object> -input-generation <n> -input-sha256 <hex>
-  [-mode capture|fail-shape] -out <file>
+  -project <project> -compute-class <class> -input-object <object> -input-generation <n>
+  -input-sha256 <hex> [-mode capture|fail-shape] -out <file>
 
 Every input but -mode is required, and none has a default: this public script names no bucket,
-label domain, registry, project or account.
+label domain, registry, project, account or compute class.
   -image             every container's image, by its index digest (the worker image)
   -bucket            the build farm's bucket for build Job inputs and results
   -label-domain      the domain of the build farm's label and annotation keys
@@ -271,6 +272,7 @@ label domain, registry, project or account.
   -run               this run's id: lower-case letters, digits and '-'
   -session, -title   the submitting session's id (a label) and its title (an annotation)
   -owner, -project   the owner and project labels
+  -compute-class     the class of the node the pod runs on
   -input-object      the staged archive (spike.sh stage), under in/<folder>/envoy-harness/
   -input-generation  its generation, which the Job reads and checks
   -input-sha256      its SHA-256, which the Job checks before it unpacks it
@@ -280,7 +282,7 @@ USAGE
 }
 
 render() {
-	local out="" name
+	local out="" name flag
 	declare -A inputs=([MODE]=capture)
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -295,6 +297,7 @@ render() {
 		-title) name=TITLE ;;
 		-owner) name=OWNER ;;
 		-project) name=PROJECT ;;
+		-compute-class) name=COMPUTE_CLASS ;;
 		-input-object) name=INPUT_OBJECT ;;
 		-input-generation) name=INPUT_GENERATION ;;
 		-input-sha256) name=INPUT_SHA256 ;;
@@ -317,8 +320,9 @@ render() {
 	[[ ${inputs[LABEL_DOMAIN]} =~ ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "render: -label-domain is no domain"
 	[[ ${inputs[RESULTS_FOLDER]} =~ ^[A-Za-z0-9][-A-Za-z0-9_.]{0,127}$ ]] || die "render: -results-folder must be one path segment of letters, digits, '-', '_' and '.'"
 	[[ ${inputs[RUN]} =~ ^[a-z0-9]([-a-z0-9]{0,40}[a-z0-9])?$ ]] || die "render: -run must be lower-case letters, digits and '-', at most 42"
-	for name in SESSION OWNER PROJECT; do
-		[[ ${inputs[$name]} =~ $label ]] || die "render: -${name,,} must be a label value"
+	for name in SESSION OWNER PROJECT COMPUTE_CLASS; do
+		flag=${name,,}
+		[[ ${inputs[$name]} =~ $label ]] || die "render: -${flag//_/-} must be a label value"
 	done
 	[[ ${inputs[TITLE]} =~ $title ]] || die "render: -title must be one line of at most 200 characters, with no '\"' and no '\\'"
 	[[ ${inputs[INPUT_OBJECT]} == "in/${inputs[RESULTS_FOLDER]}/envoy-harness/"* ]] || die "render: -input-object must be under in/<results folder>/envoy-harness/"
