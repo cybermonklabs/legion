@@ -158,8 +158,9 @@ func TestWorkspaceInitHoldsTheGitCacheAddressToTheCharacterRule(t *testing.T) {
 		base string
 		ok   bool
 	}{
-		{"https://git-cache-serving.git-cache.svc.cluster.local", true},
+		{"https://git-cache.example.test", true},
 		{"https://host:8443/mirror", true},
+		{"https://git-cache.example:65535", true},
 		{"https://GIT-CACHE.example/Mirror_1.2~x", true},
 		{"HTTPS://git-cache.example/mirror", false},
 		{"HtTpS://git-cache.example/mirror", false},
@@ -175,6 +176,8 @@ func TestWorkspaceInitHoldsTheGitCacheAddressToTheCharacterRule(t *testing.T) {
 		{"https://user@git-cache.example/mirror", false},
 		{"https://git-cache.example//mirror", false},
 		{"https://git-cache.example:/mirror", false},
+		{"https://git-cache.example:0/mirror", false},
+		{"https://git-cache.example:65536/mirror", false},
 		{"https://git-cache_example/mirror", false},
 		{"http://git-cache.example", false},
 		{"https://git-cache.example?x=1", false},
@@ -186,7 +189,7 @@ func TestWorkspaceInitHoldsTheGitCacheAddressToTheCharacterRule(t *testing.T) {
 		switch {
 		case tc.ok && (err != nil || inputs.gitCache.URL != address):
 			t.Errorf("the address %s of base %s: %v (kept %q), want it taken as written", address, tc.base, err, inputs.gitCache.URL)
-		case !tc.ok && (err == nil || !strings.Contains(err.Error(), "is not the address of "+winitRepo+" on a git cache")):
+		case !tc.ok && (err == nil || !strings.HasPrefix(err.Error(), workspace.GitCacheURLVariable+" ")):
 			t.Errorf("the address %s of base %s: %v, want it refused as no git cache address", address, tc.base, err)
 		}
 	}

@@ -651,9 +651,6 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
-	// SearchCoverageCountsUnfilled is a search coverage asked before the server's first fill of
-	// the counts it reads has ended.
-	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
@@ -664,10 +661,6 @@ var (
 	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
-	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
-	// reads, is not ready to read: its fill has not finished, or the fill's record is missing. A
-	// search index still being built is no refusal: the search reads around it.
-	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
@@ -923,12 +916,15 @@ var (
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects. The handler decides it from the caller it resolves, by
-	// the api package's provesServiceAlone, before it reads anything.
+	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
+	// in front of every layer that reads the request.
 	CallerProvesNoService = Condition{"caller proves no service"}
+	// ServiceAccountOffRoute is a verified projected account presented to a route without a grant for it.
+	ServiceAccountOffRoute = Condition{"the route does not admit this service account"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
-	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// checks the resolved caller with listsServiceAccount before reading anything.
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The
+	// route's caller rule (callerProjectRepositoryReader) decides it in front of every layer that
+	// reads the request.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
 	// that is not a listed session watch.

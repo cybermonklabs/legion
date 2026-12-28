@@ -540,6 +540,11 @@ if [[ $part =~ ^(all|publication)$ ]]; then
   FAIL_ANCESTRY=true guard legion-v --tag legion-v5.0.1
   refused
   [ "$rc" -eq 71 ]
+  main_at "$other"
+  guard legion-v --tag legion-v5.0.1
+  refused
+  said 'is not an ancestor of main'
+  main_at "$unrelated"
 
   git -C "$checkout" remote set-url origin "$work/absent.git"
   guard legion-v --tag legion-v5.0.1
@@ -556,6 +561,6 @@ if [[ $part =~ ^(all|publication)$ ]]; then
   [ "$out" = current=true ]
   calls 0
   effects ''
-  echo 'PASS: the read-only guard requires an exact main-push tag and refuses unreadable ancestry or newer public releases'
+  echo 'PASS: the read-only guard requires an exact main-push tag on main and refuses unreadable ancestry or newer public releases'
 fi
 

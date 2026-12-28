@@ -3,14 +3,21 @@ package main
 import (
 	"bytes"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -233,6 +240,32 @@ func TestTheAdoptStepCarriesARouteAcrossTheMoveAndTwoAddedRoutesMerge(t *testing
 	}
 	if output, err := repo.run("git", "merge-tree", "--write-tree", "--name-only", adopted["a"], adopted["b"]); err != nil {
 		t.Fatalf("the two adopted branches conflict: %v\n%s", err, output)
+	}
+}
+
+func TestTheAdoptStepCarriesAnUnrelatedOldLayoutChange(t *testing.T) {
+	t.Parallel()
+	repo := newScratchRepo(t)
+	base := strings.TrimSpace(repo.git("rev-parse", "HEAD"))
+	files := repo.moveMain()
+	repo.git("checkout", "-q", "-b", "branch-unrelated", base)
+	const unrelated = "package api\n\nconst unrelatedBranchValue = 1\n"
+	repo.write("unrelated.go", unrelated)
+	repo.commit("an unrelated old-layout branch change")
+
+	report, _ := repo.adoptBranch("branch-unrelated")
+	if len(report.written) != 0 || report.left() {
+		var out bytes.Buffer
+		report.print(&out)
+		t.Fatalf("adopting an unrelated change wrote routes or left work for the person:\n%s", out.String())
+	}
+	if got := repo.read("unrelated.go"); got != unrelated {
+		t.Fatalf("the adopted branch lost its unrelated change: %q", got)
+	}
+	for name, content := range files {
+		if got := repo.read(name); got != string(content) {
+			t.Errorf("the unrelated branch changed main's route %s:\n%s", name, got)
+		}
 	}
 }
 
@@ -926,7 +959,6 @@ func TestReadClassesTheMergeBaseLacksIsCarriedFromNothing(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheSplitterIsDeterministic(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -990,7 +1022,79 @@ func TestTheSplitOfACommitTheCheckoutDoesNotHoldSaysTheCommitIsMissing(t *testin
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+func TestTheCommandsRefuseBearerRoutesBeforeWriting(t *testing.T) {
+	repo := newScratchRepo(t)
+	base := strings.TrimSpace(repo.git("rev-parse", "HEAD"))
+	repo.moveMain()
+	repo.git("checkout", "-q", "-b", "branch-bearer", base)
+	table := repo.read(tableFile)
+	const pattern = "/api/v1/adopt-test-unknownbearer"
+	row, shape := addedRoute("unknownbearer")
+	row = strings.Replace(row, "http.MethodGet", "http.MethodPost", 1)
+	row = strings.Replace(row, "authAny", "authBearer", 1)
+	shape = strings.Replace(shape, `"GET `, `"POST `, 1)
+	const beside = "{http.MethodGet, \"/api/v1/limits\""
+	at := strings.Index(table, beside)
+	if at < 0 {
+		t.Fatal("the fixture holds no GET /api/v1/limits row")
+	}
+	at += strings.Index(table[at:], "\n") + 1
+	repo.write(tableFile, table[:at]+row+table[at:])
+	shapes := repo.read(shapesFile)
+	const shapeBeside = "\t\"GET /api/v1/limits\":"
+	at = strings.Index(shapes, shapeBeside)
+	if at < 0 {
+		t.Fatal("the fixture holds no GET /api/v1/limits shape")
+	}
+	at += strings.Index(shapes[at:], "\n") + 1
+	repo.write(shapesFile, shapes[:at]+shape+shapes[at:])
+	head := repo.commit("the branch adds an ambiguous bearer route")
+	found, err := findRepo(repo.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"split", "adopt"} {
+		t.Run(command, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "routes")
+			var stdout, stderr bytes.Buffer
+			var code int
+			if command == "split" {
+				code = runSplit(found, []string{"-rev", head, "-out", out}, &stdout, &stderr)
+			} else {
+				t.Chdir(repo.root)
+				code = run([]string{"-C", repo.root, "main"}, &stdout, &stderr)
+			}
+			if code != 1 || stdout.Len() != 0 {
+				t.Fatalf("%s exited %d with stdout %q and stderr %q, want refusal without output", command, code, stdout.String(), stderr.String())
+			}
+			for _, want := range []string{
+				"POST " + pattern,
+				"authBearer",
+				"route-specific Refusal for callerBearer",
+				"Convert this route manually",
+			} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("%s refusal %q does not say %q", command, stderr.String(), want)
+				}
+			}
+			if command == "split" {
+				if _, err := os.Stat(out); !os.IsNotExist(err) {
+					t.Fatalf("the refused split created its output directory: %v", err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(repo.root, ".git", "MERGE_HEAD")); !os.IsNotExist(err) {
+				t.Fatal("the refused command started a merge")
+			}
+			if now := strings.TrimSpace(repo.git("rev-parse", "HEAD")); now != head {
+				t.Fatalf("the refused command moved HEAD from %s to %s", head, now)
+			}
+			if dirty := repo.git("status", "--porcelain"); strings.TrimSpace(dirty) != "" {
+				t.Fatalf("the refused command changed the tree:\n%s", dirty)
+			}
+		})
+	}
+}
+
 func TestTheSplitterReadsTheReadFromEitherLayout(t *testing.T) {
 	t.Parallel()
 	before := oneFileTree{
@@ -1037,7 +1141,6 @@ func TestTheSplitterReadsTheReadFromEitherLayout(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheSplitterReadsTheApproveList(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1084,6 +1187,211 @@ func TestTheSplitterReadsTheApproveList(t *testing.T) {
 		if strings.Contains(string(content), "ApproveOnly") {
 			t.Errorf("%s states ApproveOnly though the table holds no approve list:\n%s", name, content)
 		}
+	}
+}
+
+func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
+	t.Parallel()
+	frozen := func(table string) oneFileTree {
+		return oneFileTree{tableFile: table, shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile}
+	}
+	table := fixture(t, oldTableFixture)
+	const rows = "rows := []routeRow{\n"
+	planted := strings.Replace(table, rows, rows+"\t\t{http.MethodPost, \"/api/v1/me/heartbeat\", authAny, \"Record a heartbeat.\", s.postHeartbeat},\n", 1)
+	if planted == table {
+		t.Fatal("the frozen table holds no route rows to plant the heartbeat in")
+	}
+	const writes = "var writeClasses = map[string]writeScope{\n"
+	withSession := strings.Replace(planted, writes, writes+"\t\"POST /api/v1/me/heartbeat\": scopeSession,\n", 1)
+	if withSession == planted {
+		t.Fatal("the frozen table holds no writeClasses map")
+	}
+	files, err := splitOldLayout(frozen(withSession))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := map[string]apicode.Code{
+		"HandoffForbidden": apicode.HandoffForbidden,
+		"AcceptForbidden":  apicode.AcceptForbidden,
+		"ReplyForbidden":   apicode.ReplyForbidden,
+	}
+	kinds := map[string]string{}
+	refusals := map[string]apicode.Code{}
+	counts := map[string]int{}
+	for name, content := range files {
+		file, err := parser.ParseFile(token.NewFileSet(), name, content, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		imports := map[string]string{}
+		for _, spec := range file.Imports {
+			importPath, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imported := path.Base(importPath)
+			if spec.Name != nil {
+				imported = spec.Name.Name
+			}
+			imports[imported] = importPath
+		}
+		used := map[string]bool{}
+		var caller ast.Expr
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.SelectorExpr:
+				if ident, ok := n.X.(*ast.Ident); ok {
+					used[ident.Name] = true
+				}
+			case *ast.CompositeLit:
+				if ident, ok := n.Type.(*ast.Ident); !ok || ident.Name != "routeDecl" {
+					return true
+				}
+				for _, element := range n.Elts {
+					pair, ok := element.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					switch key := text(pair.Key); key {
+					case "Auth", "OAuthScopes":
+						t.Errorf("%s states %s, which routeDecl does not hold:\n%s", name, key, content)
+					case "Caller":
+						caller = pair.Value
+					}
+				}
+			}
+			return true
+		})
+		literal, ok := caller.(*ast.CompositeLit)
+		if !ok {
+			t.Errorf("%s states no caller rule literal:\n%s", name, content)
+			continue
+		}
+		if ident, ok := literal.Type.(*ast.Ident); !ok || ident.Name != "callerRule" {
+			t.Errorf("%s states a Caller of type %s, want callerRule", name, text(literal.Type))
+			continue
+		}
+		for _, element := range literal.Elts {
+			pair, ok := element.(*ast.KeyValueExpr)
+			if !ok {
+				t.Errorf("%s states a caller rule field without its name: %s", name, text(element))
+				continue
+			}
+			switch key := text(pair.Key); key {
+			case "Kind":
+				kind, ok := pair.Value.(*ast.Ident)
+				if !ok {
+					t.Errorf("%s states a caller kind that is no identifier: %s", name, text(pair.Value))
+					continue
+				}
+				kinds[name] = kind.Name
+				counts[kind.Name]++
+			case "Refusal":
+				selector, ok := pair.Value.(*ast.SelectorExpr)
+				if !ok {
+					t.Errorf("%s states a refusal that is no error code: %s", name, text(pair.Value))
+					continue
+				}
+				qualifier, ok := selector.X.(*ast.Ident)
+				if !ok || imports[qualifier.Name] != "github.com/sjawhar/envoy/internal/dispatch/api/apicode" {
+					t.Errorf("%s states a refusal outside apicode: %s", name, text(pair.Value))
+					continue
+				}
+				code, known := codes[selector.Sel.Name]
+				if !known {
+					t.Errorf("%s states an unknown bearer refusal: %s", name, text(pair.Value))
+					continue
+				}
+				refusals[name] = code
+			default:
+				t.Errorf("%s states an unexpected caller rule field %s", name, key)
+			}
+		}
+		for imported, importPath := range imports {
+			if !used[imported] {
+				t.Errorf("%s imports %s and names nothing of it, so it does not compile:\n%s", name, importPath, content)
+			}
+		}
+		if kinds[name] == "callerBearer" {
+			code := refusals[name]
+			if code.IsZero() || !code.InV1() || code.V1Status() != http.StatusForbidden {
+				t.Errorf("%s states a bearer refusal %v, want a nonzero v1 403 code", name, code)
+			}
+		} else if code := refusals[name]; !code.IsZero() {
+			t.Errorf("%s states %s with its own refusal %v, which only callerBearer may name", name, kinds[name], code)
+		}
+	}
+	want := map[string]int{"callerNone": 2, "callerSignedIn": 159, "callerOwnSession": 1, "callerBearer": 4, "callerPerson": 45, "callerPersonApprove": 12}
+	for kind, count := range want {
+		if counts[kind] != count {
+			t.Errorf("%d routes state %s, want %d (all counts: %v)", counts[kind], kind, count, counts)
+		}
+	}
+	for _, route := range []struct{ method, pattern, kind, refusal string }{
+		{"GET", "/api/v1", "callerNone", ""},
+		{"POST", "/api/v1/issues/{key}/handoffs/{phase}", "callerBearer", "HANDOFF_FORBIDDEN"},
+		{"POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept", "callerBearer", "ACCEPT_FORBIDDEN"},
+		{"POST", "/api/v1/messages/{id}/reply", "callerBearer", "REPLY_FORBIDDEN"},
+		{"POST", "/api/v1/comments/{id}/reply", "callerBearer", "REPLY_FORBIDDEN"},
+		{"GET", "/api/v1/limits", "callerSignedIn", ""},
+		{"POST", "/api/v1/me/heartbeat", "callerSignedIn", ""},
+		{"POST", "/api/v1/agents/{session_id}/artifacts", "callerOwnSession", ""},
+		{"GET", "/api/v1/users", "callerPerson", ""},
+		{"POST", "/api/v1/artifacts/{id}/reviews", "callerPersonApprove", ""},
+	} {
+		name, err := routeFileName(route.method, route.pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kinds[name] != route.kind {
+			t.Errorf("%s %s states %q, want %s", route.method, route.pattern, kinds[name], route.kind)
+		}
+		if code := refusals[name]; code.V1Name() != route.refusal {
+			t.Errorf("%s %s refuses with %v, want %q", route.method, route.pattern, code, route.refusal)
+		}
+	}
+	reviews, err := routeFileName("POST", "/api/v1/artifacts/{id}/reviews")
+	if err != nil {
+		t.Fatal(err)
+	}
+	above := regexp.MustCompile(`(?m)^\t// a personal token's own scopes, which a credential may not widen past its own\.\n\tCaller: +callerRule\{Kind: callerPersonApprove\},$`)
+	if !above.Match(files[reviews]) {
+		t.Errorf("the comment routeScopes wrote above POST /api/v1/artifacts/{id}/reviews does not stand above its Caller:\n%s", files[reviews])
+	}
+
+	const scopes = "var routeScopes = map[string]routeScopeSet{\n"
+	for _, row := range []struct{ why, auth, scopes, want string }{
+		{"a bearer row without a refusal", "authBearer", "",
+			"GET /api/v1/limits: authBearer does not identify the route-specific Refusal for callerBearer"},
+		{"a bearer row with scopes", "authBearer", "{model.ScopePerson}",
+			"GET /api/v1/limits: its auth is authBearer and routeScopes names the scopes {model.ScopePerson} for it, and no caller rule states both"},
+		{"a public row with scopes", "authPublic", "{model.ScopePerson}",
+			"GET /api/v1/limits: its auth is authPublic and routeScopes names the scopes {model.ScopePerson} for it, and no caller rule states both"},
+		{"approve without person", "authAny", "{model.ScopeApprove}",
+			"GET /api/v1/limits: routeScopes names the scopes {model.ScopeApprove}"},
+		{"a scope no caller rule states", "authAny", "{model.ScopePerson, model.ScopeP0}",
+			"GET /api/v1/limits: routeScopes names model.ScopeP0"},
+		{"an auth this reader does not know", `routeAuth("any")`, "",
+			`GET /api/v1/limits: its auth is routeAuth("any")`},
+	} {
+		t.Run(row.why, func(t *testing.T) {
+			const route = `"/api/v1/limits", authAny,`
+			if !strings.Contains(table, route) {
+				t.Fatalf("the frozen table holds no %q to plant the row in", route)
+			}
+			planted := strings.Replace(table, route, `"/api/v1/limits", `+row.auth+",", 1)
+			if row.scopes != "" {
+				withScopes := strings.Replace(planted, scopes, scopes+"\t\"GET /api/v1/limits\": "+row.scopes+",\n", 1)
+				if withScopes == planted {
+					t.Fatal("the frozen table holds no routeScopes map")
+				}
+				planted = withScopes
+			}
+			_, err := splitOldLayout(frozen(planted))
+			if err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("the split answered %v, want a refusal saying %q", err, row.want)
+			}
+		})
 	}
 }
 
