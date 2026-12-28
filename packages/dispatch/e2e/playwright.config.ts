@@ -399,6 +399,9 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
+  ...(process.env.DISPATCH_E2E_LEG_NAME === "full-shard-2077"
+    ? { grep: /a cached Collaborators address followed back through real in-app links/, repeatEach: 1000, retries: 0 }
+    : {}),
   build: process.env[supervisedStackVariable]
     ? { external: ["**/packages/contracts/dist/**"] }
     : undefined,
