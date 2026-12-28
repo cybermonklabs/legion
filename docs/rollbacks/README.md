@@ -9,6 +9,7 @@ Several migration pages can link to one procedure.
 
 Before pinning an earlier image for a release that names a `blocked_by` cycle, follow the [rollback procedure for queued cycle notices](sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md).
 Before pinning an earlier image for a release that lists overdue merges, follow the [rollback procedure for queued overdue-merge notices](sections/rolling-back-the-release-that-lists-overdue-merges.md).
+Before rolling Dispatch or the daemon across the queued-notice receiver release, follow the [rollback procedure for the notice receiver](sections/rolling-back-the-notice-receiver.md).
 
 ## What a new migration adds
 
