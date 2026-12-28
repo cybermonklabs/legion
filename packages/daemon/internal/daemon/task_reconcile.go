@@ -917,7 +917,8 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 	}
-	if !snapshot.Open || !stop && !resume && !asked {
+	sessionTodo := snapshot.Parent != nil && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
+	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
