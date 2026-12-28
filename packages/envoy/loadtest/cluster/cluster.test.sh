@@ -4169,7 +4169,8 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
     DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1
-    READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200)
+    READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200
+    RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS=)
   local deadlines=() dcmd
   for dcmd in prepare derive shape tenfold replay-mix; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
   deadlines+=("$(CMD=shape JOB_DEADLINE_SECONDS="" job_pod_deadline "$RUNNER_DEADLINE_SECONDS")")
@@ -5031,6 +5032,9 @@ grep -qE '^ +activeDeadlineSeconds: 43200$' "$fake/created.yaml" || fail "the ru
 ! grep -qE '^ +ttlSecondsAfterFinished:' "$fake/created.yaml" || fail "the runner Job sets ttlSecondsAfterFinished, so its pod would go before down deletes it"
 ! grep -qE '^ +serviceAccountName:' "$fake/created.yaml" || fail "the runner Job names a serviceAccountName"
 grep -qE '^ +automountServiceAccountToken: false$' "$fake/created.yaml" || fail "the runner Job's pod does not keep automountServiceAccountToken false"
+{ [ "$(grep -cxE ' +cpu: "8"' "$fake/created.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 16Gi' "$fake/created.yaml")" = 2 ]; } ||
+  fail "the runner's requests and limits are not 8 CPU and 16Gi: $(grep -nE ' (cpu|memory):' "$fake/created.yaml")"
+! grep -q 'cloud.google.com/compute-class' "$fake/created.yaml" || fail "the runner of an up that names no ComputeClass selects one"
 
 grep -qF -- "wait --for=condition=Ready pod -l job-name=runner" "$fake/kubectl.log" ||
   fail "up did not wait for the runner Job's pod by its label"
@@ -5057,6 +5061,23 @@ run_cluster down --namespace "$ns"
 grep -qE -- "delete jobs -l dispatch-loadtest/run=$run .*--cascade=foreground" "$fake/kubectl.log" ||
   fail "down did not delete the runner Job with --cascade=foreground: $(grep -- 'delete jobs' "$fake/kubectl.log" || echo none)"
 [ ! -f "$fake/lock.json" ] || fail "down left the lock"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-size
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-cpu 16 --runner-memory 32Gi --runner-compute-class dispatch-scratch-db
+((RC == 0)) || fail "up with a sized runner exited $RC: $(cat "$tmp/out")"
+{ [ "$(grep -cxE ' +cpu: "16"' "$fake/created.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 32Gi' "$fake/created.yaml")" = 2 ] &&
+  grep -qxE ' +cloud.google.com/compute-class: "dispatch-scratch-db"' "$fake/created.yaml"; } ||
+  fail "the sized runner is not 16 CPU and 32Gi on dispatch-scratch-db: $(grep -nE ' (cpu|memory):|compute-class' "$fake/created.yaml")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the sized runner's run exited $RC: $(cat "$tmp/out")"
+for arg in "--runner-cpu 0|--runner-cpu '0' is not a whole number of CPUs" "--runner-memory 32|--runner-memory '32' is not a whole number of Gi" \
+  "--runner-compute-class a/b|--runner-compute-class 'a/b' is not a ComputeClass name"; do
+  reset_fake
+  # shellcheck disable=SC2086 # the flag and its value
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" ${arg%%|*}
+  { ((RC == 1)) && grep -qF -- "${arg#*|}" "$tmp/out" && [ ! -f "$fake/lock.json" ]; } || fail "up took ${arg%%|*}, or took the lock first: $(cat "$tmp/out")"
+done
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-two

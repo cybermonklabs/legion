@@ -18,6 +18,11 @@ import (
 const (
 	neighbourFitRuns      = 4
 	neighbourFitTolerance = 0.1
+	// neighbourFitMinutesLeast is the fewest minutes that a run alone keeps where it leaves one out.
+	neighbourFitMinutesLeast = 3
+	// neighbourSlowTimes is how many times its own median of a window's other minutes the median
+	// statement takes the server in a minute in which all of the server was slow.
+	neighbourSlowTimes = 2
 	// neighbourCommonShareMost is the most that every read may rise by to bring the CPU to its target.
 	neighbourCommonShareMost = 1.3
 )
@@ -41,8 +46,62 @@ type neighbourIdleMinute struct {
 	CPU         float64   `json:"cpu_s_per_s"`
 }
 
-// neighbourAloneRun is a run of one database alone: the whole instance's CPU, the database's work and
-// the calls the run sent of it, a second, over the minutes its blocks were in memory.
+// neighbourSlowMinute is a minute in which all of the server was slow: OfOthers, the median over the
+// statements of each one's mean time beside its own median in the window's other minutes, is over
+// neighbourSlowTimes. It compares no statement with another, so a minute of heavier statements is none.
+type neighbourSlowMinute struct {
+	Minute     int     `json:"minute"`
+	CPU        float64 `json:"cpu_s_per_s"`
+	OfOthers   float64 `json:"of_other_minutes_median"`
+	Statements int     `json:"statements"`
+}
+
+func (m neighbourSlowMinute) String() string {
+	return fmt.Sprintf("the median of %d statements took %.1f times its own time of the other minutes in minute %d, at %.3f CPU s/s", m.Statements, m.OfOthers, m.Minute, m.CPU)
+}
+
+func neighbourSlowMinutes(run neighbourFile, cpu neighbourMinutes) []neighbourSlowMinute {
+	first, n := run.StartMinute, neighbourWindowMinutes(run.StartMinute, run.Minutes)
+	var times [60][]float64
+	for _, d := range run.Databases {
+		for _, s := range d.Statements {
+			if s.ServerCalls == nil || s.ServerMeanMs == nil {
+				continue
+			}
+			for m := first; m < first+n; m++ {
+				var others []float64
+				for o := first; o < first+n; o++ {
+					if o != m && s.ServerCalls[o] > 0 {
+						others = append(others, s.ServerMeanMs[o])
+					}
+				}
+				slices.Sort(others)
+				if s.ServerCalls[m] > 0 && len(others) > 0 && nearestRank(others, 0.5) > 0 {
+					times[m] = append(times[m], s.ServerMeanMs[m]/nearestRank(others, 0.5))
+				}
+			}
+		}
+	}
+	var out []neighbourSlowMinute
+	for m, of := range times {
+		slices.Sort(of)
+		if len(of) > 0 && nearestRank(of, 0.5) > neighbourSlowTimes {
+			out = append(out, neighbourSlowMinute{Minute: m, CPU: cpu[m], OfOthers: nearestRank(of, 0.5), Statements: len(of)})
+		}
+	}
+	return out
+}
+
+// neighbourAloneMeans is the whole instance's CPU, the database's work and the calls the run sent of
+// it, a second.
+type neighbourAloneMeans struct {
+	CPU   float64 `json:"cpu_s_per_s"`
+	Work  float64 `json:"work_s_per_s"`
+	Calls float64 `json:"calls_per_s"`
+}
+
+// neighbourAloneRun is a run of one database alone, its means over the minutes its blocks were in
+// memory. Whole is those means with the slow minute that the run leaves out.
 type neighbourAloneRun struct {
 	Database       string    `json:"database"`
 	File           string    `json:"file"`
@@ -52,11 +111,11 @@ type neighbourAloneRun struct {
 	DiskShares     []float64 `json:"disk_shares"`
 	FitStartMinute int       `json:"fit_start_minute"`
 	FitMinutes     int       `json:"fit_minutes"`
-	CPU            float64   `json:"cpu_s_per_s"`
-	Work           float64   `json:"work_s_per_s"`
-	Calls          float64   `json:"calls_per_s"`
-	Fitted         float64   `json:"fitted_cpu_s_per_s"`
-	Miss           float64   `json:"off_fitted"`
+	neighbourAloneMeans
+	Fitted      float64               `json:"fitted_cpu_s_per_s"`
+	Miss        float64               `json:"off_fitted"`
+	SlowMinutes []neighbourSlowMinute `json:"slow_minutes,omitempty"`
+	Whole       *neighbourAloneMeans  `json:"with_slow_minute,omitempty"`
 }
 
 // neighbourCostFit is what a second of work and a call cost. Neither holds the instance's own CPU,
@@ -65,6 +124,8 @@ type neighbourCostFit struct {
 	WorkCPU float64 `json:"cpu_s_per_work_s"`
 	CallCPU float64 `json:"cpu_s_per_call"`
 	NoFit   string  `json:"no_fit,omitempty"`
+	// Whole is the fit with the slow minute that a run leaves out.
+	Whole *neighbourCostFit `json:"with_slow_minute,omitempty"`
 }
 
 // neighbourProductionCost is what a group's own work and calls in production, at the multiple, would
@@ -103,7 +164,22 @@ type neighbourMissingWork struct {
 	MissingShare float64 `json:"missing_work_share"`
 }
 
-func (t *neighbourTrial) readRunsAlone(idle string, alone []string) error {
+func (t *neighbourTrial) readRunsAlone(idle string, alone []string, slowRuling string) error {
+	means := func(f neighbourCPUFile, r neighbourAloneRun, leftOut int) neighbourAloneMeans {
+		var out neighbourAloneMeans
+		n := 0.0
+		for m := r.FitStartMinute; m < r.FitStartMinute+r.FitMinutes; m++ {
+			if m != leftOut {
+				out.CPU, out.Work, out.Calls, n = out.CPU+f.CPUSecondsPerSecond[m], out.Work+f.Databases[0].WorkUs[m]/60e6, out.Calls+f.Databases[0].CallsSent[m], n+1
+			}
+		}
+		if n == 0 {
+			return out
+		}
+		return neighbourAloneMeans{CPU: out.CPU / n, Work: out.Work / n, Calls: out.Calls / n}
+	}
+	var files []neighbourCPUFile
+	slow := 0
 	read := func(flag, path string) (neighbourCPUFile, string, error) {
 		var f neighbourCPUFile
 		b, err := os.ReadFile(path)
@@ -156,12 +232,23 @@ func (t *neighbourTrial) readRunsAlone(idle string, alone []string) error {
 		}
 		r := neighbourAloneRun{Database: d.Name, File: path, SHA256: sum, StartMinute: f.StartMinute, Minutes: len(shares), DiskShares: shares}
 		r.FitStartMinute, r.FitMinutes = neighbourInMemory(f.StartMinute, shares)
-		for m := r.FitStartMinute; m < r.FitStartMinute+r.FitMinutes; m++ {
-			r.CPU += f.CPUSecondsPerSecond[m] / float64(r.FitMinutes)
-			r.Work += d.WorkUs[m] / 60e6 / float64(r.FitMinutes)
-			r.Calls += d.CallsSent[m] / float64(r.FitMinutes)
+		r.neighbourAloneMeans = means(f, r, -1)
+		for _, m := range f.SlowMinutes {
+			if m.Minute >= r.FitStartMinute && m.Minute < r.FitStartMinute+r.FitMinutes {
+				r.SlowMinutes = append(r.SlowMinutes, m)
+			}
 		}
-		t.Alone = append(t.Alone, r)
+		slow += len(r.SlowMinutes)
+		t.Alone, files = append(t.Alone, r), append(files, f)
+	}
+	if slowRuling == "" || slow != 1 {
+		return nil
+	}
+	i := slices.IndexFunc(t.Alone, func(r neighbourAloneRun) bool { return len(r.SlowMinutes) > 0 })
+	if r := &t.Alone[i]; r.FitMinutes > neighbourFitMinutesLeast {
+		whole := r.neighbourAloneMeans
+		r.Whole, r.neighbourAloneMeans = &whole, means(files[i], *r, r.SlowMinutes[0].Minute)
+		t.SlowMinuteRuling = slowRuling
 	}
 	return nil
 }
@@ -191,27 +278,23 @@ func (t *neighbourTrial) missingRuns(p neighbourProfile) string {
 	return strings.Join(missing, ", ")
 }
 
-// fit sets the two costs by the least squares of each run's relative error, so that a small database's
-// run counts as much as a large one's.
-func (t *neighbourTrial) fit(p neighbourProfile) {
-	t.Fit, t.ProductionCost = nil, nil
-	if t.missingRuns(p) != "" {
-		return
-	}
-	f := &neighbourCostFit{}
-	t.Fit = f
+// neighbourCostFitOf sets the two costs by the least squares of each run's relative error, so that a
+// small database's run counts as much as a large one's, and each run's distance from its fitted cost.
+// It gives false where the runs set no two costs.
+func neighbourCostFitOf(runs []neighbourAloneRun, idle float64) (neighbourCostFit, bool) {
+	var f neighbourCostFit
 	var ww, wc, cc, w1, c1 float64
-	for i := range t.Alone {
-		r := &t.Alone[i]
+	for i := range runs {
+		r := &runs[i]
 		r.Fitted, r.Miss = 0, 0
-		cost := r.CPU - t.Idle.CPU
+		cost := r.CPU - idle
 		switch {
 		case r.FitMinutes == 0:
 			f.NoFit = fmt.Sprintf("%s alone had no minute with its blocks in memory", r.Database)
-			return
+			return f, false
 		case cost <= 0:
-			f.NoFit = fmt.Sprintf("%s alone cost %.3f CPU s/s, no more than the idle minute's %.3f", r.Database, r.CPU, t.Idle.CPU)
-			return
+			f.NoFit = fmt.Sprintf("%s alone cost %.3f CPU s/s, no more than the idle minute's %.3f", r.Database, r.CPU, idle)
+			return f, false
 		}
 		w, c := r.Work/cost, r.Calls/cost
 		ww, wc, cc, w1, c1 = ww+w*w, wc+w*c, cc+c*c, w1+w, c1+c
@@ -219,24 +302,54 @@ func (t *neighbourTrial) fit(p neighbourProfile) {
 	det := ww*cc - wc*wc
 	if det <= 1e-9*ww*cc {
 		f.NoFit = "the databases all do the same work a call, so their runs do not tell the two costs apart"
-		return
+		return f, false
 	}
 	f.WorkCPU, f.CallCPU = (w1*cc-c1*wc)/det, (c1*ww-w1*wc)/det
 	var why []string
 	if f.WorkCPU < 0 || f.CallCPU < 0 {
 		why = append(why, fmt.Sprintf("a cost is negative (%.3f CPU seconds a second of work, %.1f µs a call)", f.WorkCPU, 1e6*f.CallCPU))
 	}
-	for i := range t.Alone {
-		r := &t.Alone[i]
+	for i := range runs {
+		r := &runs[i]
 		r.Fitted = f.WorkCPU*r.Work + f.CallCPU*r.Calls
 		if r.Fitted > 0 {
-			r.Miss = (r.CPU-t.Idle.CPU)/r.Fitted - 1
+			r.Miss = (r.CPU-idle)/r.Fitted - 1
 		}
 		if math.Abs(r.Miss) > neighbourFitTolerance+neighbourLimitSlack {
 			why = append(why, fmt.Sprintf("%s alone cost %+.1f%% from its fitted %.3f CPU s/s, over %.0f%%", r.Database, 100*r.Miss, r.Fitted, 100*neighbourFitTolerance))
 		}
 	}
+	for _, r := range runs {
+		for _, m := range r.SlowMinutes {
+			if len(why) > 0 && r.Whole == nil {
+				why = append(why, fmt.Sprintf("all of the server was slow in %s's run alone: %s", r.Database, m))
+			}
+		}
+	}
 	f.NoFit = strings.Join(why, "; ")
+	return f, true
+}
+
+// fit sets what a second of work and a call cost, and by them what production's own work and calls
+// would, from the runs alone.
+func (t *neighbourTrial) fit(p neighbourProfile) {
+	t.Fit, t.ProductionCost = nil, nil
+	if t.missingRuns(p) != "" {
+		return
+	}
+	f, priced := neighbourCostFitOf(t.Alone, t.Idle.CPU)
+	t.Fit = &f
+	whole := slices.Clone(t.Alone)
+	for i, r := range whole {
+		if r.Whole != nil {
+			whole[i].neighbourAloneMeans = *r.Whole
+			with, _ := neighbourCostFitOf(whole, t.Idle.CPU)
+			f.Whole = &with
+		}
+	}
+	if !priced {
+		return
+	}
 	t.forecast(p)
 	for _, g := range neighbourGroupCosts(p, func(d neighbourDatabase) neighbourMinutes {
 		cost := d.workTarget().scaled(f.WorkCPU)
@@ -473,6 +586,9 @@ func (t *neighbourTrial) fitFigures() map[string]float64 {
 	if t.Fit != nil {
 		out["the CPU of a second of work"], out["the CPU of a call, in µs,"] = t.Fit.WorkCPU, 1e6*t.Fit.CallCPU
 	}
+	if t.Fit != nil && t.Fit.Whole != nil {
+		out["the CPU of a second of work with the slow minute"], out["the CPU of a call with it, in µs,"] = t.Fit.Whole.WorkCPU, 1e6*t.Fit.Whole.CallCPU
+	}
 	for _, r := range t.Alone {
 		out[r.Database+"'s run alone, its fitted CPU,"], out[r.Database+"'s run alone, its distance from that,"] = r.Fitted, r.Miss
 	}
@@ -533,9 +649,27 @@ func renderNeighbourFit(md *markdown, run neighbourFile) {
 	if t.Fit.NoFit != "" {
 		md.line("That is no fit: %s.\n", mdCell(t.Fit.NoFit))
 	}
-	md.header("Database alone", "Minutes in memory", "The instance's CPU, s/s", "Work, s/s", "Calls a second", "Fitted CPU above the idle minute's, s/s", "The run's from that")
+	md.header("Database alone", "Minutes", "The instance's CPU, s/s", "Work, s/s", "Calls a second", "Fitted CPU above the idle minute's, s/s", "The run's from that")
 	for _, r := range t.Alone {
-		md.row(r.Database, fmt.Sprint(r.FitMinutes), fmt.Sprintf("%.3f", r.CPU), fmt.Sprintf("%.3f", r.Work), fmt.Sprintf("%.1f", r.Calls), fmt.Sprintf("%.3f", r.Fitted), fmt.Sprintf("%+.1f%%", 100*r.Miss))
+		minutes := r.FitMinutes
+		if r.Whole != nil {
+			minutes--
+		}
+		md.row(r.Database, fmt.Sprint(minutes), fmt.Sprintf("%.3f", r.CPU), fmt.Sprintf("%.3f", r.Work), fmt.Sprintf("%.1f", r.Calls), fmt.Sprintf("%.3f", r.Fitted), fmt.Sprintf("%+.1f%%", 100*r.Miss))
+	}
+	for _, r := range t.Alone {
+		for _, m := range r.SlowMinutes {
+			if r.Whole == nil {
+				md.line("\nAll of the server was slow for a minute of %s's run alone, and the fit keeps that minute: %s.", r.Database, m)
+				continue
+			}
+			with := "and that would be a fit too"
+			if t.Fit.Whole.NoFit != "" {
+				with = "and that would be no fit: " + mdCell(t.Fit.Whole.NoFit)
+			}
+			md.line("\nAll of the server was slow for a minute of %s's run alone, and the fit leaves that minute out by a ruling (%s): %s. With it, a second of work would cost %.3f CPU seconds and a call %.1f µs, %s.",
+				r.Database, mdCell(t.SlowMinuteRuling), m, t.Fit.Whole.WorkCPU, 1e6*t.Fit.Whole.CallCPU, with)
+		}
 	}
 	if len(t.ProductionCost) > 0 {
 		md.line("\nAt those two costs, %g times production's own work and calls would cost this beside each group's CPU target. "+

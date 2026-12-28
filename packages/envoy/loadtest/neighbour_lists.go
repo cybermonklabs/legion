@@ -108,8 +108,9 @@ type listProbe struct {
 // fitListLength probes lengths of a list from start on, up to most, and answers the probe nearest to
 // production's blocks, beside the error that ended them. A row returned costs time and few blocks, so
 // where the rows grow with the list, a probe of up to 1.2 times production's rows goes before each that
-// returns more. Each length comes from the line through the last two probes, since a part of a call's
-// blocks can be the same at any length.
+// returns more, and of probes that touch the same blocks the one nearest production's rows stands.
+// Each length comes from the line through the last two probes, since a part of a call's blocks can be
+// the same at any length.
 func fitListLength(start, most int, blocks, rows float64, probe func(list int) (listProbe, error)) (listProbe, error) {
 	var probes []listProbe
 	var grow bool
@@ -146,7 +147,7 @@ func nearestProbe(probes []listProbe, none listProbe, blocks, rows float64, grow
 		return max(0, p.rows/rows-1.2)
 	}
 	return slices.MinFunc(probes, func(a, b listProbe) int {
-		return cmp.Or(cmp.Compare(over(a), over(b)), cmp.Compare(math.Abs(a.blocks-blocks), math.Abs(b.blocks-blocks)))
+		return cmp.Or(cmp.Compare(over(a), over(b)), cmp.Compare(math.Abs(a.blocks-blocks), math.Abs(b.blocks-blocks)), cmp.Compare(math.Abs(a.rows-rows), math.Abs(b.rows-rows)))
 	})
 }
 

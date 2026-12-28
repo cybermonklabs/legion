@@ -92,7 +92,7 @@ What the unnamed calls read, and how they are grouped, is an assumption, and a r
 A table takes its rows without the checks and foreign keys that no row the fill makes meets, each named in `neighbour-seed.json` (`dropped_constraints`, `gaps`): a constraint adds next to nothing to a statement's work, and an empty table would take all of it away.
 Each row of a daemon's database is of one project, as production's are, so a read by project reads the whole table.
 Query Insights holds the first 4,500 bytes of a statement, which no server runs: `neighbour-profile -statement-texts` takes the whole texts by query hash, each refused unless it starts with the one held.
-It tells no list's length either: `neighbour-drive` probes each statement that takes a list before the warm-up, and gives the list as many values, 2,000 at most, as make a call touch production's mean blocks (`list_values`, `production_mean_blocks` and `probed_mean_blocks` in `neighbour.json`).
+It tells no list's length either: `neighbour-drive` probes each statement that takes a list from a known column and whose blocks production's records give before the warm-up, and gives the list as many values, 2,000 at most, as make a call touch production's mean blocks (`list_values`, `production_mean_blocks` and `probed_mean_blocks` in `neighbour.json`).
 Where the rows that a call returns grow with its list and production's calls return one or more, a length that returns up to 1.2 times production's rows goes before each that returns more (`production_mean_rows`, `probed_mean_rows`), since a row costs time and few blocks.
 The hour and every shape's run keep the lengths of the trial, since its factors hold for calls of those lengths.
 A database's work is its execution time without I/O and lock waits, and Google measures CPU for the whole instance alone, so a minute in which production's work cost more CPU than the hour's mean is to cost more here too.
@@ -118,13 +118,16 @@ A group's total of blocks is posted beside production's and not judged, since a 
 For a database with a tenth or more of the neighbours' work, a factor from 0.65 to 1.6 stands by itself.
 One above 1.6 and up to 2.5 stands where the forecast is within every CPU limit and the runs alone give a fit, each read by `neighbour-cpu` and given to `neighbour-profile` as `-idle` and `-alone`.
 The fit is the CPU of a second of work and of a call: the least squares of the relative error of each run's CPU less the idle minute's, and no fit where a cost is negative or a run is over 10% from its fitted cost.
+`neighbour-cpu` names each minute in which all of the server was slow (`slow_minutes`): the median statement took it over twice that statement's own median time of the window's other minutes.
+With `-slow-minute-ruling REFERENCE`, the fit leaves out the one such minute of the four runs, where its run keeps at least three others; the profile records the ruling and the fit with that minute (`with_slow_minute`).
+With two such minutes in the four runs, no ruling applies; the trial and the hour keep every minute.
 By it the profile records what ten times production's own work and calls would cost each group beside its CPU target (`production_cost`): all of them, those of statements that the load does not drive too, since the target is their share of the whole instance's CPU.
 Where the forecast is above a limit and that cost over the hour is from the group's target to 10% above it, only the added calls are too much: every factor above 1.6 is lowered by the largest one share that brings the forecast within the limits, and the profile records the share and the work then missing (`lowered`).
 Any other case stops the calibration before its hour with its numbers, unless `-factor-ruling DATABASE=REFERENCE` names INFRA-7170's architect's ruling on each factor outside 0.65 to 1.6, which the profile records.
 The trial's `outcome` in the profile names which of these it was.
 A table left under 95% of its size ends the seed naming it, unless `neighbour-schema -accept-short SCHEMA.TABLE` put it in the schema file.
 A table whose keys take fewer rows than production's keeps those it takes, and the seed's record names it among the database's `gaps` with both counts.
-Stored and live metric intervals are split over the clock minutes they cover, by the seconds in each, with slot 0 at the replayed hour's start.
+A stored series' intervals are split over the clock minutes they cover, by the seconds in each, with slot 0 at the replayed hour's start; Cloud Monitoring aligns a run's own series to the minute.
 Cumulative counters contribute differences between adjacent sample ends; a reset contributes its new count over its new interval.
 Google gives CPU at the full minute and the statement counters some seconds past it, so a 60-second Query Insights increment ending 32 seconds past the minute gives 32/60 of itself to that minute and 28/60 to the one before.
 `neighbour-cpu` therefore reads a window only once a sample of the CPU and one of Query Insights end after it and both hold each of its minutes, and waits for them for at most 10 minutes past the window's end.

@@ -159,7 +159,7 @@ mean. A database the series name and that snapshot does not hold is excluded, as
 catalog snapshot. With -seed-sizes and no -catalog-snapshots, a dry run's, the databases are those
 the series and the seed sizes name. A database's work is its Query Insights execution - I/O - lock
 time.
-Stored and live series split each increment over the clock minutes that its interval covers, by the
+A stored series' increments are split over the clock minutes that their intervals cover, by the
 seconds in each: a Query Insights increment of the 60 seconds to :38 gives 38 parts of 60 to that
 minute and 22 to the one before.
 A database is idle in the hour when its tuples_processed_count of INSERT, UPDATE and DELETE sums
@@ -298,6 +298,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	rulings := neighbourRulings{}
 	fs.Var(rulings, "factor-ruling", "with -trial, the reference to INFRA-7170's architect's ruling on a database's factor outside "+
 		fmt.Sprintf("%g to %g", neighbourFactorLeast, neighbourFactorMost)+", as DATABASE=REFERENCE (repeated, one a database)")
+	slowRuling := fs.String("slow-minute-ruling", "", "with -trial, the reference to INFRA-7170's architect's ruling that the fit may leave out one minute of the runs alone in which all of the server was slow")
 	dists := neighbourDistributions{}
 	fs.Var(dists, "distribution", "a database's value distribution, DATABASE=RATIO:SKEW (* for every database), repeated: the distinct values of a column that is no key as a share of its rows, and the Zipf exponent of the parameters' draws (default "+
 		fmt.Sprintf("%g:%g", neighbourDefaultDistribution.DistinctRatio, neighbourDefaultDistribution.DrawSkew)+"); the only setting a calibration tunes")
@@ -327,6 +328,8 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		return errors.New("-trial is refused with -check, which recomputes each factor from the trial the profile records")
 	case *trialPath == "" && len(rulings) > 0:
 		return errors.New("-factor-ruling goes with -trial, whose factors it rules on")
+	case *trialPath == "" && *slowRuling != "":
+		return errors.New("-slow-minute-ruling goes with -trial, whose runs alone it rules on")
 	case *trialPath == "" && (*idlePath != "" || *alonePaths != ""):
 		return errors.New("-idle and -alone go with -trial, after which they ran")
 	case *check == "" && *tierPath != "":
@@ -411,7 +414,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		return err
 	}
 	if *trialPath != "" {
-		if err := takeNeighbourTrial(*trialPath, *idlePath, splitList(*alonePaths), *out, &p, rulings, logger); err != nil {
+		if err := takeNeighbourTrial(*trialPath, *idlePath, splitList(*alonePaths), *out, &p, rulings, *slowRuling, logger); err != nil {
 			return err
 		}
 	}

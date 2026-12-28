@@ -102,6 +102,7 @@ func TestAListsLengthIsFitted(t *testing.T) {
 			}
 			return 6 * float64(n), 1.7 * float64(n)
 		}, 580, 715},
+		{"the same blocks at any length", 1000, 600, func(_, n int) (float64, float64) { return 500, float64(n) }, 540, 660},
 		{"an error after good probes", 1000, 0, func(call, n int) (float64, float64) {
 			if call == 3 {
 				return -1, 0
@@ -118,7 +119,7 @@ func TestAListsLengthIsFitted(t *testing.T) {
 			}
 			return listProbe{list: n, blocks: blocks, rows: rows}, nil
 		})
-		if err != nil && !errors.Is(err, errNeighbourTestProbe) || got.list < c.least || got.list > c.most {
+		if errors.Is(err, errNeighbourTestProbe) != (c.what == "an error after good probes") || got.list < c.least || got.list > c.most {
 			t.Errorf("%s: production's calls touch %g blocks and return %g rows, and the list takes %+v (%v) after %d probes, want %d to %d values", c.what, c.blocks, c.rows, got, err, call, c.least, c.most)
 		}
 	}

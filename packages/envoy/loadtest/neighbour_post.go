@@ -133,6 +133,13 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	if len(f.Misses) > 0 {
 		md.line("")
 	}
+	if len(f.SlowMinutes) > 0 {
+		var slow []string
+		for _, m := range f.SlowMinutes {
+			slow = append(slow, m.String())
+		}
+		md.line("All of the server was slow in %d of the minutes, each kept: %s.\n", len(slow), strings.Join(slow, "; "))
+	}
 	held := func(of float64, within bool) string {
 		switch {
 		case f.isTrial() || len(f.Only) > 0:

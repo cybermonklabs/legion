@@ -294,6 +294,43 @@ func TestNeighbourCPUJudgesAWindowRunInItsOwnMinutes(t *testing.T) {
 	}
 }
 
+// TestNeighbourCPUNamesAMinuteInWhichTheServerWasSlow: a minute in which the median statement took over
+// twice its own time of the other minutes is named with its CPU, in the file and in the comparison. A
+// minute whose calls cost more because a heavy statement was called more is not, nor is one in which
+// one statement of three was slow or in which they all took 1.9 times as long.
+func TestNeighbourCPUNamesAMinuteInWhichTheServerWasSlow(t *testing.T) {
+	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
+	t.Cleanup(srv.Close)
+	path := neighbourCPUTestRun(t, func(run *neighbourFile) {
+		for i, ms := range []float64{1, 5, 400} {
+			calls, mean := everyNeighbourMinute(60), everyNeighbourMinute(ms)
+			mean[7], mean[20] = 2.2*ms, 1.9*ms
+			if i == 1 {
+				mean[30] = 9 * ms
+			}
+			if i == 2 {
+				calls[40] = 6000
+			}
+			s := &run.Databases[min(i, 1)].Statements[max(0, i-1)]
+			s.ServerCalls, s.ServerMeanMs = &calls, &mean
+		}
+	})
+	if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
+		t.Fatalf("neighbour-cpu: %v", err)
+	}
+	f, _, err := readStepFile[neighbourCPUFile](filepath.Join(filepath.Dir(path), neighbourCPUFileName), "run", "a "+neighbourCPUFileName, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.SlowMinutes) != 1 || f.SlowMinutes[0].Minute != 7 || !nearRel(f.SlowMinutes[0].OfOthers, 2.2) || f.SlowMinutes[0].Statements != 3 || !nearRel(f.SlowMinutes[0].CPU, f.CPUSecondsPerSecond[7]) {
+		t.Errorf("the slow minutes are %+v, want minute 7 alone, at 2.2 times over 3 statements and its CPU of %g", f.SlowMinutes, f.CPUSecondsPerSecond[7])
+	}
+	md, err := os.ReadFile(filepath.Join(filepath.Dir(path), "neighbour-cpu.md"))
+	if err != nil || !strings.Contains(string(md), "2.2 times its own time of the other minutes in minute 7") {
+		t.Errorf("the comparison does not name the slow minute (%v):\n%s", err, md)
+	}
+}
+
 // TestNeighbourCPUCalibrationReachesItsTargetAndAtMostATenthAbove: a group's CPU holds where it
 // reaches at least its target and at most 10% above it over the hour, in the minute its target is
 // at its p95 and in the minute its target is highest, each beside the target in that minute, both

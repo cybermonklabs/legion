@@ -141,6 +141,7 @@ type neighbourTrial struct {
 	Idle              *neighbourIdleMinute     `json:"idle,omitempty"`
 	Alone             []neighbourAloneRun      `json:"alone,omitempty"`
 	Fit               *neighbourCostFit        `json:"fit,omitempty"`
+	SlowMinuteRuling  string                   `json:"slow_minute_ruling,omitempty"`
 	// ProductionCost is in the order of Forecast.
 	ProductionCost []neighbourProductionCost `json:"production_cost,omitempty"`
 	Outcome        string                    `json:"outcome"`
@@ -163,7 +164,7 @@ type neighbourTrialDatabase struct {
 	Calls      float64             `json:"calls_per_s"`
 	CPU        float64             `json:"cpu_s_per_s"`
 	Blocks     neighbourCallBlocks `json:"call_blocks"`
-	// UnansweredShare is the calls that were dropped or failed, of those scheduled.
+	// UnansweredShare is the calls that were not sent or failed, of those scheduled.
 	UnansweredShare float64        `json:"unanswered_share"`
 	ListValues      map[string]int `json:"list_values,omitempty"`
 	Ruling          string         `json:"ruling,omitempty"`
@@ -342,12 +343,12 @@ func (d neighbourDatabase) schedulesReads() bool {
 	return calls > 0
 }
 
-func takeNeighbourTrial(path, idle string, alone []string, out string, p *neighbourProfile, rulings neighbourRulings, logger *log.Logger) error {
+func takeNeighbourTrial(path, idle string, alone []string, out string, p *neighbourProfile, rulings neighbourRulings, slowRuling string, logger *log.Logger) error {
 	trial, err := readNeighbourTrial(path, *p)
 	if err != nil {
 		return err
 	}
-	if err := trial.readRunsAlone(idle, alone); err != nil {
+	if err := trial.readRunsAlone(idle, alone, slowRuling); err != nil {
 		return err
 	}
 	trial.fit(*p)

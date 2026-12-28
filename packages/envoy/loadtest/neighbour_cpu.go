@@ -53,6 +53,7 @@ type neighbourCPUFile struct {
 	Sources             []neighbourSourceShare `json:"sources"`
 	Meets               bool                   `json:"meets"`
 	Misses              []string               `json:"misses,omitempty"`
+	SlowMinutes         []neighbourSlowMinute  `json:"slow_minutes,omitempty"`
 	Tier                *neighbourTier         `json:"tier,omitempty"`
 	OwnWorkTier         *neighbourTier         `json:"own_work_tier,omitempty"`
 }
@@ -515,6 +516,7 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		f.Misses = append(f.Misses, judgeNeighbourCPUGroup(&g, ws, run.Hour, first, n)...)
 		f.Groups = append(f.Groups, g)
 	}
+	f.SlowMinutes = neighbourSlowMinutes(run, f.CPUSecondsPerSecond)
 	least := first
 	for _, row := range run.ScheduleMinutes {
 		if row.Minute >= first && row.Minute < first+n {

@@ -74,8 +74,8 @@ func (t neighbourTrial) ranAlone(work, call float64) neighbourTrial {
 	}
 	t.Idle = &neighbourIdleMinute{CPU: 0.5}
 	t.Alone = nil
-	for _, r := range []neighbourAloneRun{{Database: "broker", Work: 0.5, Calls: 2000}, {Database: "legion_infra", Work: 4, Calls: 900},
-		{Database: "legion_vlx", Work: 3, Calls: 1500}, {Database: "legion_linux_k8s", Work: 1, Calls: 2200}} {
+	for _, r := range []neighbourAloneRun{{Database: "broker", neighbourAloneMeans: neighbourAloneMeans{Work: 0.5, Calls: 2000}}, {Database: "legion_infra", neighbourAloneMeans: neighbourAloneMeans{Work: 4, Calls: 900}},
+		{Database: "legion_vlx", neighbourAloneMeans: neighbourAloneMeans{Work: 3, Calls: 1500}}, {Database: "legion_linux_k8s", neighbourAloneMeans: neighbourAloneMeans{Work: 1, Calls: 2200}}} {
 		r.FitMinutes, r.CPU = 5, 0.5+work*r.Work+call*r.Calls
 		t.Alone = append(t.Alone, r)
 	}
@@ -590,6 +590,90 @@ func TestATrialTakesItsIdleMinuteAndRunsAlone(t *testing.T) {
 	}
 	if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, fitTestRuns(t, given, nil)...); err == nil || !strings.Contains(err.Error(), "go with -trial") {
 		t.Errorf("the runs with no trial answered %v, want them refused", err)
+	}
+}
+
+// TestARunAloneLeavesOutOneMinuteInWhichTheServerWasSlow: a minute in which all of the server was slow,
+// and whose CPU no statement explains, leaves the fit as the other minutes give it, where a ruling
+// allows it, and the post names it with the fit it would give. It stays in and gives no fit with no
+// ruling, where the server was not slow, where its run would keep fewer than three minutes, and where a
+// second minute is slow, in that run or another. A slow minute before the blocks are in memory, which
+// no fit takes, counts for neither.
+func TestARunAloneLeavesOutOneMinuteInWhichTheServerWasSlow(t *testing.T) {
+	dir := fitTestSeries(t)
+	given, _, err := runNeighbourTestProfile(t, dir, storedTestHour)
+	if err != nil {
+		t.Fatalf("neighbour-profile: %v", err)
+	}
+	trial := neighbourTestTrial(t, given, fitTestWork(t, given, neighbourTestCPUPerWork, map[string]float64{"legion_infra": 16}))
+	burst := func(minutes ...int) func(f *neighbourCPUFile) {
+		return func(f *neighbourCPUFile) {
+			for _, m := range minutes {
+				f.CPUSecondsPerSecond[m] += 30
+				f.SlowMinutes = append(f.SlowMinutes, neighbourSlowMinute{Minute: m, CPU: f.CPUSecondsPerSecond[m], OfOthers: 2.1, Statements: 45})
+			}
+		}
+	}
+	const ruling = "dispatch://INFRA-7170/comment/slow"
+	snapshots, _, _ := neighbourTestSnapshots(t, nil)
+	for _, c := range []struct {
+		what   string
+		ruling string
+		edit   func(f *neighbourCPUFile)
+		other  func(f *neighbourCPUFile)
+		left   int
+	}{
+		{"one slow minute", ruling, burst(7), burst(), 7},
+		{"one slow minute and one before the fit's", ruling, burst(7), burst(5), 7},
+		{"one slow minute with no ruling", "", burst(7), burst(), 0},
+		{"CPU that nothing explains at the statements' usual times", ruling, func(f *neighbourCPUFile) { f.CPUSecondsPerSecond[7] += 30 }, burst(), 0},
+		{"two slow minutes of one run", ruling, burst(7, 8), burst(), 0},
+		{"a slow minute in each of two runs", ruling, burst(7), burst(8), 0},
+		{"a slow minute of three", ruling, func(f *neighbourCPUFile) {
+			f.Databases[0].Disk[6] = 500
+			burst(8)(f)
+		}, burst(), 0},
+	} {
+		runs := fitTestRuns(t, given, func(_ *neighbourCPUFile, alone map[string]*neighbourCPUFile) {
+			c.edit(alone["broker"])
+			c.other(alone["legion_bet_v2"])
+		})
+		p, out, err := runNeighbourTestProfile(t, dir, storedTestHour, append([]string{"-trial", trial, "-slow-minute-ruling", c.ruling}, runs...)...)
+		if c.left == 0 {
+			if err == nil || !strings.Contains(err.Error(), "no fit") {
+				t.Errorf("%s answered %v, want no fit", c.what, err)
+			}
+			held, _, err := readStepFile[neighbourTrialHeld](out, "stop", "a stop", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := held.Trial.alone("broker"); r.Whole != nil || held.Trial.SlowMinuteRuling != "" {
+				t.Errorf("%s left a minute out: %+v by %q", c.what, r, held.Trial.SlowMinuteRuling)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", c.what, err)
+		}
+		r := p.Trial.alone("broker")
+		if r.Whole == nil || len(r.SlowMinutes) != 1 || p.Trial.SlowMinuteRuling != ruling {
+			t.Fatalf("%s: the run records %+v by %q, want its one slow minute left out by the ruling", c.what, r, p.Trial.SlowMinuteRuling)
+		}
+		if m := r.SlowMinutes[0]; m.Minute != c.left || !nearRel(m.CPU, 2+50*0.1+0.14*40+30) || !nearRel(m.OfOthers, 2.1) || !nearRel(r.CPU, 2+50*0.1+0.14*40) || !nearRel(r.Whole.CPU, r.CPU+30.0/4) ||
+			!nearRel(p.Trial.Fit.WorkCPU, 50) || !nearRel(p.Trial.Fit.CallCPU, 0.14) || p.Trial.Fit.Whole == nil || p.Trial.Fit.Whole.NoFit == "" {
+			t.Fatalf("%s: the run %+v and the fit %+v, want minute %d out, 50 and 0.14, and no fit with it", c.what, r, p.Trial.Fit, c.left)
+		}
+		if err := runNeighbourProfile([]string{"-series", dir, "-hour", storedTestHour.Format(time.RFC3339), "-check", out,
+			"-seed-sizes", neighbourTestFile(t, "seed.csv", neighbourTestSeedSizesCSV), "-catalog-snapshots", snapshots}); err != nil {
+			t.Errorf("the profile that leaves the minute out does not recompute: %v", err)
+		}
+		md := &markdown{}
+		renderNeighbourFit(md, neighbourFile{Trial: p.Trial, Groups: p.Groups, Hour: p.Hour, Multiple: p.Multiple})
+		for _, want := range []string{"minute 7", "42.600 CPU", "45 statements", "2.1 times", ruling, "that would be no fit"} {
+			if !strings.Contains(md.String(), want) {
+				t.Errorf("the post of the fit does not name %q:\n%s", want, md)
+			}
+		}
 	}
 }
 
