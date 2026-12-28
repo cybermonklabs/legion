@@ -11,7 +11,7 @@ import type { BarLook } from "./bar-look";
 import { holdHandOff } from "./focus-place";
 import { ControlRow } from "./list/ControlRow";
 import { MultiSelect } from "./MultiSelect";
-import { PanelTrigger } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerProps } from "./PanelTrigger";
 
 function Host({
   count,
@@ -329,13 +329,13 @@ test("in the bar's look the trigger is quiet at rest, on a tint with its count w
     expect(tinted).not.toHaveClass("bg-transparent");
     for (const name of tableFilterActive.split(" ")) expect(tinted).toHaveClass(name);
 
-    view.rerender(<BarTrigger count={2} look={{ icon: <svg aria-hidden="true" /> }} />);
+    view.rerender(<BarTrigger count={2} look={{ icon: "funnel" }} />);
     const glyph = screen.getByRole("button", { name: "Filter · 2" });
     expect(glyph.querySelector("svg")).not.toBeNull();
     expect(glyph.textContent).toBe("2");
     view.rerender(
       <PanelTrigger
-        appearance={{ kind: "bar", look: { icon: <svg aria-hidden="true" /> } }}
+        appearance={{ kind: "bar", look: { icon: "funnel" } }}
         count={2}
         label="Filter"
         onOpenChange={() => undefined}
@@ -348,6 +348,16 @@ test("in the bar's look the trigger is quiet at rest, on a tint with its count w
   } finally {
     view.unmount();
   }
+});
+
+test("a trigger in the bar's look takes words alone for its label", () => {
+  const rest = { children: () => null, onOpenChange: () => undefined, open: false };
+  const inBar = { appearance: { kind: "bar", look: {} }, label: "Filter" } as const;
+  const own: PanelTriggerProps = { ...rest, label: <b>Filter</b> };
+  const words: PanelTriggerProps = { ...rest, ...inBar };
+  // @ts-expect-error the bar's look draws words, so an element has no place in it
+  const element: PanelTriggerProps = { ...rest, ...inBar, label: <b>Filter</b> };
+  expect([own, words, element]).toHaveLength(3);
 });
 
 // If this test fails because it is brittle, delete it.

@@ -808,6 +808,31 @@ test("the switch's count is the needs-you count, and no number while it is not k
   }
 });
 
+test("in a window of 1024 to 1279 px, Blocked on you shows You and its count, and More ticks Done while it is open", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = setInboxViewport({ width: 1100 });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const { unmount } = renderInbox();
+  try {
+    const blocked = await screen.findByRole("button", {
+      name: /^Blocked on you: 1 item, oldest /,
+    });
+    expect(blocked.textContent).toBe("You 1");
+
+    const bar = blocked.closest<HTMLElement>("[data-control='control-row']");
+    if (bar === null) throw new Error("Blocked on you stands in no bar");
+    await user.click(within(bar).getByRole("button", { name: "More" }));
+    const done = await screen.findByRole("menuitemcheckbox", { name: "Done" });
+    expect(done).toHaveAttribute("aria-checked", "false");
+    await user.click(done);
+    await waitFor(() => expect(done).toHaveAttribute("aria-checked", "true"));
+  } finally {
+    unmount();
+    restoreWidth();
+    getInbox.mockRestore();
+  }
+});
+
 test("Blocked on you draws no number after the credential list's first read failed", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
   mocks.getCredentialPending.mockRejectedValue(

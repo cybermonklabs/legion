@@ -1,3 +1,4 @@
+import { ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -17,7 +18,6 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent, card } from "../../theme/shell-classes";
 import { AnchoredPanel } from "../AnchoredPanel";
 import { BarAction, type BarActionProps } from "../BarAction";
-import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "../bar-look";
 import { Chip } from "../Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "../ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
@@ -29,11 +29,11 @@ import { useNarrowBar } from "../narrow-bar";
 import { PANEL_FRAME, PanelTrigger } from "../PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
-import { ViewPanel, type ViewPanelProps } from "../ViewPanel";
+import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 
 const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
 
-export type FilterTriggerProps = Omit<ViewPanelProps, "label">;
+export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
 
 const FILTER_WORD = "Filter";
 
@@ -75,8 +75,9 @@ function chipRoom(box: HTMLElement, row: HTMLElement): number {
   for (const item of items) {
     if (item === box) continue;
     if (item.hasAttribute("data-row-search")) {
-      const widths = Array.from(item.querySelectorAll("[data-row-search-floor]"), (floor) =>
-        floor.getBoundingClientRect().width
+      const widths = Array.from(
+        item.querySelectorAll("[data-row-search-floor]"),
+        (floor) => floor.getBoundingClientRect().width
       );
       room -= Math.ceil(Math.max(0, ...widths)) + 2;
     } else {
@@ -281,7 +282,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly clear?: () => void;
   readonly columns?: ColumnsMenuProps<TData>;
   readonly display?: DisplayMenuProps;
-  readonly hint?: ViewPanelProps;
+  readonly hint?: ViewPanelOptions & { readonly label: string };
   readonly main?: BarActionProps;
   readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
@@ -353,7 +354,7 @@ export function ControlRow<TData = unknown>({
   const clearInMore = narrowClearInMore && (narrowBar || inPhone);
   const moreActions =
     clearInMore && clear !== undefined && trigger !== undefined
-      ? [...inMore, { icon: null, label: "Clear filters", onPress: clear }]
+      ? [...inMore, { label: "Clear filters", onPress: clear }]
       : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
   const displayInMore = narrowControls && narrowDisplayInMore && display !== undefined;
@@ -562,7 +563,7 @@ export function ControlRow<TData = unknown>({
           {...trigger}
           appearance={{
             kind: "bar",
-            look: { icon: narrowControls ? FUNNEL_GLYPH : undefined, joined: clearShown },
+            look: { icon: narrowControls ? "funnel" : undefined, joined: clearShown },
           }}
           label={FILTER_WORD}
           size={size}
@@ -577,20 +578,19 @@ export function ControlRow<TData = unknown>({
           )}
         </PanelTrigger>
         {clearShown ? (
-          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
-          <button
-            aria-label="Clear filters"
-            className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-lg")}
+          <ToolbarButton
+            glyph={{ text: "×" }}
+            glyphOnly
+            joined="right"
+            label="Clear filters"
             onClick={(event) => {
               const from = event.currentTarget;
               handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
               clear();
             }}
-            title="Clear filters"
-            type="button"
-          >
-            <span aria-hidden="true">×</span>
-          </button>
+            size={size}
+            tone={tinted ? "tint" : "quiet"}
+          />
         ) : null}
       </div>
     );
@@ -610,7 +610,7 @@ export function ControlRow<TData = unknown>({
     end.push(
       <ViewPanel
         {...hint}
-        appearance={{ kind: "bar", look: { icon: INFO_GLYPH } }}
+        appearance={{ kind: "bar", look: { icon: "info" } }}
         key="hint"
         size={size}
       />
@@ -633,7 +633,7 @@ export function ControlRow<TData = unknown>({
       >
         <DisplayMenu
           {...display}
-          appearance={{ kind: "bar", look: { icon: narrowControls ? SLIDERS_GLYPH : undefined } }}
+          appearance={{ kind: "bar", look: { icon: narrowControls ? "sliders" : undefined } }}
           size={size}
         />
       </span>
