@@ -108,6 +108,11 @@ export type CodexSubagentItem =
       readonly path: string | undefined
       readonly activity: string | undefined
     }
+  | {
+      readonly type: "result"
+      readonly path: string
+      readonly status: CodexAgentStatus
+    }
 
 export interface CodexLocalAttachment {
   readonly media: "image" | "audio"
@@ -658,6 +663,25 @@ function subagentItem(item: Json): CodexSubagentItem | undefined {
   }
 }
 
+const AGENT_RESULTS: readonly (readonly [string, "prefix" | "whole", CodexAgentStatus])[] = [
+  ["Agent errored: ", "prefix", "errored"],
+  ["Agent interrupted by Guardian: ", "prefix", "errored"],
+  ["Agent shut down.", "whole", "shutdown"],
+]
+
+function agentResult(payload: Json, words: string): CodexSubagentItem | undefined {
+  const path = text(payload["author"])
+  const recipient = text(payload["recipient"])
+  if (path === undefined || recipient === undefined) return undefined
+  const head = `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${path}\nPayload:\n`
+  if (!words.startsWith(head)) return undefined
+  const said = words.slice(head.length)
+  const found = AGENT_RESULTS.find(([opening, match]) =>
+    match === "prefix" ? said.startsWith(opening) : said === opening,
+  )
+  return found === undefined ? undefined : { path, status: found[2], type: "result" }
+}
+
 function millis(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
@@ -761,7 +785,14 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         return [{ at, id: id(), kind: "assistant", text: words }]
       }
       if (kind === "agent_message") {
-        return event(agentOrigin(payload["author"]), contentText(payload["content"]))
+        const words = contentText(payload["content"])
+        const shown = event(agentOrigin(payload["author"]), words)
+        const result = agentResult(payload, words)
+        if (result === undefined) return shown
+        return [
+          ...shown,
+          { at, endedAt: undefined, item: result, kind: "subagent", startedAt: undefined },
+        ]
       }
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
         return event("Codex compaction")

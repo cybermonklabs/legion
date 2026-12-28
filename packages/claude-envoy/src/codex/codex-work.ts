@@ -164,6 +164,11 @@ export class CodexWork {
       this.#activity(item, started, ended)
       return
     }
+    if (item.type === "result") {
+      const id = this.#paths.get(item.path)
+      if (id !== undefined && !this.#subagents.ended(id)) this.#report(id, item.status, ended)
+      return
+    }
     if (item.tool === "spawn_agent" && !item.failed) {
       for (const agent of item.receivers) {
         const title = text(agent.nickname) ?? firstLine(item.prompt) ?? agent.id
