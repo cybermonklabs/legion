@@ -1,4 +1,4 @@
--- 20261226121259_open_check_claims_over.up.sql — a queued checker keeps its claim while its check is open.
+-- 20261228174929_open_check_claims_over.up.sql — a queued checker keeps its claim while its check is open.
 --
 -- A queued claim of an issue that has left the workflow stays live while its role holds an open
 -- production check. The row trigger, the issue-status trigger and the backfill share that rule.
@@ -55,7 +55,7 @@
 --     message_mark_at = case when claims_over(state, issue) then null else message_mark_at end
 --   where over is distinct from claims_over(state, issue);
 -- analyze claims;
--- delete from schema_version where version = 20261226121259;
+-- delete from schema_version where version = 20261228174929;
 -- commit;
 create function claims_over_in(claim_state text, issue_status text, claim_issue text, claim_role text)
   returns boolean language sql stable as $$

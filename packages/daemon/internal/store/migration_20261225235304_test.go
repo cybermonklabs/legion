@@ -8,7 +8,7 @@ import (
 )
 
 const claimsOverVersion = 20261225235304
-const openCheckClaimsOverVersion = 20261226121259
+const openCheckClaimsOverVersion = 20261228174929
 
 func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testing.T) {
 	t.Parallel()
