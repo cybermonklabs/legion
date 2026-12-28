@@ -37,9 +37,9 @@ type SessionConsumerStep struct {
 }
 
 // SentCreate is one create of a session's consumer, however often it is sent. Whoever sends it
-// records here how it ended, so whoever holds it knows that from then on.
+// records here how it ended, so whoever holds it knows that from then on. Plan names the consumer
+// and holds the stream and its last sequence as read before the create.
 type SentCreate struct {
-	// Plan names the consumer and holds the stream and its last sequence as read before the create.
 	Plan SessionConsumerStart
 
 	mu         sync.Mutex

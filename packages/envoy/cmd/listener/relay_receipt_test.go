@@ -416,7 +416,7 @@ func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 // marks the relay reads (relaySocket.withhold): Envoy-Relay-Answer, withheld, with the verdict's
 // reason, for which the relay counts one refusal under that reason and no receipt or completion
 // (relayAnswerOf), and, on a done, Envoy-Relay-Withheld, for which it acknowledges the message and
-// sends its sender no receipt (owesReceipt), since the session never received it.
+// sends its sender no receipt, since the session never received it.
 func TestAWithheldRoleMessageCountsItsRefusalAndSendsNoReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_withheld_receipt", "withheld-receipt", "legion-outbox:32"

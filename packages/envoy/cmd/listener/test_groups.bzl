@@ -91,8 +91,6 @@ ORDER_TESTS = [
     "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
 ]
 
-# The walks of docs/restart-walks.md, and the checks that their states lose no order. Each plays its
-# orders on every CPU, and one goroutine plays one order, so they have no race route.
 RESTART_WALKS = [
     "TestTheRestartCountInEveryShortOrderWithFixedNames",
     "TestTheRestartCountInEveryShortOrderWithFreshNames",

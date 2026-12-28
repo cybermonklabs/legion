@@ -998,8 +998,8 @@ Each cycle reads the stream's identity, first sequence, `num_deleted` and retent
 1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read, unless the relay acknowledged it, which removed it, and then it counts nothing and stays in the record.
 
 2. With `num_deleted` at 0, every owed message at or above the first sequence is present, and the cycle reads nothing more.
-   Under limits retention the stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` makes a hole.
-   Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) a CI copy also leaves from inside the stream, once every consumer that covers it has acknowledged it or with the last deleted consumer that wanted it, so holes are normal and `num_deleted` is above 0 nearly always.
+   Under limits retention the stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` or a purge of a subject makes a hole.
+   Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) the retention durable (`keep-to-max-age-g<stream generation>`) covers every subject that the stream carries, so an acknowledgement removes no message, and the same two alone make a hole.
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
 3. Under interest retention the cycle reads no single message, whatever `num_deleted` says.
@@ -1010,6 +1010,8 @@ Each cycle reads the stream's identity, first sequence, `num_deleted` and retent
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 
 4. A not-found answer proves the removal: one `stream_removed`, and the message leaves both owed gauges and is marked ended, so a late copy counts no second expiry; a message the relay acknowledged counts none and stays.
+   A later `done` of a message that left so counts nothing and sends no role receipt.
+   That holds too where a cycle found the removal while the frame's first publish still ran, and then the removal counts no `stream_removed`.
    A timeout, a refusal, a reconnect or a malformed answer proves nothing: the message stays queued, and one WARN names the failure.
 
 5. A new stream identity retires every message of the old stream, with no expiry: none of them counts in an owed gauge any more, and a completed one claims the role receipt it owes and leaves the record.
@@ -1151,6 +1153,7 @@ It forgets what it last found:
 
 Each relay keeps its own creates and the `consumer_recreated` records that it owes (`relayLooks`).
 It writes those records at its next start or its end, also where the session's next relay has begun by then, so a record has the boundary of the relay that owed it.
+A start whose read of the stream names no identity writes none of them: it pulls, and they wait for the relay's next start that reads an identity, or its end.
 A relay that ends before it started writes them with the ids and the boundary of the run that started last before it, also where that run started only after the relay began.
 A count made while no relay runs is owed by the next relay that begins, and where none does, whatever makes the listener forget the session writes its record, the listener's stop included ("Relay log records", below).
 

@@ -19,7 +19,7 @@ import (
 // reason alone. Each answer is the message's refusal and no delivery (relayAnswerOf): one refusal,
 // under other for the bare mark, which names no reason, and otherwise under the answer's reason,
 // or other for a reason outside the list; no receipt, completion or nak; and no role receipt to the
-// message's sender (owesReceipt). A nak with Envoy-Relay-Withheld: true alone stays a nak: one nak
+// message's sender. A nak with Envoy-Relay-Withheld: true alone stays a nak: one nak
 // and no refusal, since only a done carries that mark alone. A done settles the message: the
 // consumer acknowledges it, and no receipt is open, but the message stays awaited while the relay
 // holds its token, since an edge answer makes no token seen. After a nak the server delivers the

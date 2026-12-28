@@ -1131,7 +1131,7 @@ func TestARunAfterItsRelayEndedStartsANewRelay(t *testing.T) {
 
 // A receipt for a frame whose token a forget dropped counts once through the relay's record, and
 // answers the server nothing. A pause keeps the oldest unanswered frame as its probe and forgets
-// the run's other frames, keeping their tokens (rememberProbe, forgottenLocked), and writes its
+// the run's other frames, keeping their tokens (rememberProbe, keepForgottenLocked), and writes its
 // forget record with cause pause naming the frames it forgot: a received and a done on the later
 // frame's token count its receipt and its completion once, and the consumer still holds both
 // messages for an ack.

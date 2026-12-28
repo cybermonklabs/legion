@@ -223,6 +223,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 		refused       = "the stream's read is refused"
 		anotherStream = "the stream is made again before the create"
 		nameless      = "the stream names no identity"
+		namelessStart = "the stream names no identity at the relay's first start either"
 		anotherCreate = "the next start creates another consumer"
 		ended         = "the relay ends before its next start"
 		belowFirst    = "the consumer starts below the stream's first message"
@@ -231,7 +232,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 		recovered     = "an earlier restart's create is recovered, and its consumer cannot be given its filter"
 	)
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		rows := []string{unreadable, refused, anotherStream, nameless, anotherCreate, ended, belowFirst, filterHeld}
+		rows := []string{unreadable, refused, anotherStream, nameless, namelessStart, anotherCreate, ended, belowFirst, filterHeld}
 		if mode == consumernames.ModeFresh {
 			rows = append(rows, uncorrected, recovered)
 		}
@@ -255,8 +256,8 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				case unreadable:
 					r.deps.consumers.afterStoredRowRead = addTopic
 					failed = r.restartUnread(t, []byte("{"))
-				case anotherStream, nameless:
-					if row == nameless {
+				case anotherStream, nameless, namelessStart:
+					if row != anotherStream {
 						r.nameStream(t, "")
 					}
 					consumers.SetCreateFault(func(string) error {
@@ -340,6 +341,17 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				case nameless:
 					readings[0] = last
 					r.nameStream(t, planned)
+				case namelessStart:
+					if unnamed := r.restart(t); unnamed.pull == nil || unnamed.start.StreamID != "" {
+						t.Fatalf("the restart that reads no identity = %+v, want a pull on a stream that it cannot name", unnamed)
+					}
+					r.requireRestarts(t, "after a start that reads no identity", map[string]float64{consumerRestartRedeliver: 1}, 0)
+					r.nameStream(t, planned)
+					if named := r.restart(t); named.pull == nil || named.start.StreamID != planned || !named.start.Created {
+						t.Fatalf("the restart that reads the identity = %+v, want a pull on the stream %s by a consumer it created", named, planned)
+					}
+					r.requireRestarts(t, "after the start that reads the identity", map[string]float64{consumerRestartRedeliver: 2}, 2)
+					return
 				case filterHeld:
 					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
 				case anotherCreate:

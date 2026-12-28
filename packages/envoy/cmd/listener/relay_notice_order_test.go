@@ -171,7 +171,7 @@ func TestAWholeCopyThatReachedTheSessionBeforeItsProbesNoticeDecidesAtItsDone(t 
 //   - Received before the notice's done, so the notice's done decides: one receipt, left open, no
 //     completion, no role receipt, though the whole copy's frame is live when its done comes.
 //     Controls: a role receipt owed whatever settled the message sends one; a whole copy's receipt
-//     deciding the notice's done, the rule before the ruling, counts a completion and no refusal.
+//     deciding the notice's done counts a completion and no refusal.
 //   - Received after it: one receipt, one completion, the owed role receipt. Controls: a copy's
 //     first answer after the settlement counts nothing (no reopening of the message's record); a
 //     reopened message's role receipt dropped, with its counts kept, sends none.

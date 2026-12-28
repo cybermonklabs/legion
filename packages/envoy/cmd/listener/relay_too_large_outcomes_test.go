@@ -224,7 +224,7 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 }
 
 // A done to a notice a pause forgot settles the message through the notice's token kept beside the
-// frame's (forgottenLocked), and counts the message's one refusal under too_large there: none
+// frame's (keepForgottenLocked), and counts the message's one refusal under too_large there: none
 // before it, while the notice was out and answered received alone. It counts no receipt or
 // completion, and the message no longer awaits a receipt.
 //
