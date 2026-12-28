@@ -7,7 +7,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/census?sslmode=disable \
-         BASELINE_SHA=<commit> [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] \
+         BASELINE_SHA=<commit> [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] \
          node-visibility-census.sh
        (DATABASE_URL names an empty database on this machine, which the run created and drops;
        BASELINE_SHA is the commit of the release this branch lands after and has no default, and
@@ -329,14 +329,14 @@ pass H2 "the requirement block $requirement holds a constrained_by tuple to $con
 run_cli H2 "add a lens kind" lens-kind-add --id "$added_kind" --words "the census check" \
   --source "Gary Klein, Performing a Project Premortem, Harvard Business Review, 2007" \
   --reference "Harvard Business Review 85(9), September 2007, pp. 18-19"
-[[ "$cli_code" == 0 ]] || fail H2 "envoy-dispatch lens-kind-add adds $added_kind" "exited $cli_code: $(<"$work/cli.out")"
+[[ "$cli_code" == 0 ]] || fail H2 "lens-kind-add adds $added_kind" "exited $cli_code: $(<"$work/cli.out")"
 added_source="$(sed -n "s#^lens-kind-add: added dispatch://lens_kind/$added_kind, held to its source dispatch://constraint/\([^ ,]*\).*#\1#p" "$work/cli.out")"
-[[ -n "$added_source" ]] || fail H2 "envoy-dispatch lens-kind-add adds $added_kind" "it printed: $(<"$work/cli.out")"
+[[ -n "$added_source" ]] || fail H2 "lens-kind-add adds $added_kind" "it printed: $(<"$work/cli.out")"
 readonly added_source
 written lens_kind "$added_kind"
 written constraint "$added_source"
 written constrained_by "lens_kind:$added_kind constrained_by constraint:$added_source"
-pass H2 "envoy-dispatch lens-kind-add added dispatch://lens_kind/$added_kind, held to dispatch://constraint/$added_source"
+pass H2 "lens-kind-add added dispatch://lens_kind/$added_kind, held to dispatch://constraint/$added_source"
 
 ask H2 "$alice" "Edit the requirement r2 of $key for me."
 readonly run_edit="$asked"

@@ -114,7 +114,7 @@ func DispatchStatusCommentProjects(body string) []string {
 	return projects
 }
 
-func projectDispatchCommentEvent(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
+func projectDispatchCommentEvent(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
 	var author struct{ Kind, ID string }
 	changed := false
 	if json.Unmarshal(payload["author"], &author) == nil && IsDispatchStatusCommentActor(author.Kind, author.ID) {
@@ -127,7 +127,7 @@ func projectDispatchCommentEvent(payload map[string]json.RawMessage, sees func(p
 	if !changed && !replyChanged {
 		return nil, nil
 	}
-	return json.Marshal(payload)
+	return EncodeInStoredOrder(stored, payload)
 }
 
 func redactDispatchStatusCommentPayload(payload map[string]json.RawMessage, sees func(project string) bool) bool {
@@ -172,7 +172,7 @@ func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(stri
 	block["text"] = json.RawMessage(`""`)
 	delete(block, "quote")
 	delete(block, "occurrence")
-	projected, err := json.Marshal(block)
+	projected, err := EncodeInStoredOrder(raw, block)
 	if err != nil {
 		return false, err
 	}
