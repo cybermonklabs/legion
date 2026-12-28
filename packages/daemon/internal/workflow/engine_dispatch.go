@@ -240,8 +240,10 @@ func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.keepStatus(ctx, tx, issue, fact)
 }
 
+// controllerStatusWrite reports a status the controller wrote. Dispatch marks the controller's
+// own write status_role controller, and intake reads it as the controller's request.
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
-	return fact.DaemonActor && fact.Requester == claim.RoleController
+	return fact.Requester == claim.RoleController
 }
 
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {

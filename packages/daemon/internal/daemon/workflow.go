@@ -535,6 +535,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					if change.Actor.Kind == "session" && !change.DaemonActor {
 						fact.ActorSession = change.Actor.ID
 					}
+					if change.Requester != "" {
+						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+					}
 				}
 			}
 		case labelledTriageRoot:

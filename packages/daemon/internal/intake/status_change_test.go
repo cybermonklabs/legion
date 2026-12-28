@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -110,6 +111,49 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 			t.Fatalf("the event reads %+v, want %+v: it changed no status", got, want)
 		}
 	})
+}
+
+func TestControllerStatusAuthorSurvivesLiveAndHistoryReads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, actor, changed, role string
+		want                       claim.Role
+	}{
+		{"controller status", "session-controller", "status", "controller", claim.RoleController},
+		{"unmarked status", "session-controller", "status", "", ""},
+		{"non-status edit", "session-controller", "title", "controller", ""},
+		{"the daemon's own session", dispatch.DaemonSession("LEGION-208"), "status", "controller", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := json.RawMessage(fmt.Sprintf(`{"type":"issue.updated","issue_key":"LEGION-208","seq":2,
+				"actor":{"kind":"session","id":%q},
+				"payload":{"key":"LEGION-208","status":"backlog","changed":[%q],"status_role":%q}}`, tc.actor, tc.changed, tc.role))
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			var unread []string
+			live, err := decodeDispatchEvent(event, &unread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			history, err := StatusChangeOf(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantMove int64
+			if tc.want != "" {
+				wantMove = 2
+			}
+			if got := live.(DispatchIssue); got.Requester != tc.want || got.StatusMoveSeq != wantMove {
+				t.Errorf("live requester = %q at move %d, want %q at move %d", got.Requester, got.StatusMoveSeq, tc.want, wantMove)
+			}
+			if history.Requester != tc.want {
+				t.Errorf("history requester = %q, want %q", history.Requester, tc.want)
+			}
+		})
+	}
 }
 
 func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
