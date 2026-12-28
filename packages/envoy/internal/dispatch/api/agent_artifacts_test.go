@@ -208,22 +208,26 @@ func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 		return plans[0].Plan
 	}
 
-	for _, lookup := range []struct{ statement, query, second string }{
-		{"agent_artifact_by_name_or_slug", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(""), "shot.png"},
-		{"agent_artifact_by_name_or_slug_seen", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(" and "+fileOfListSQL("artifacts.id", true)), "shot.png"},
-		{"agent_artifact_by_name_or_slug_unseen", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(" and "+fileOfListSQL("artifacts.id", false)), "shot.png"},
-		{"agent_artifact_slug_taken", agentArtifactSlugTakenSQL, "shot-png"},
+	for _, lookup := range []struct {
+		statement, query, second string
+		args                     []any
+	}{
+		{"agent_artifact_by_name_or_slug", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(""), "shot.png", []any{agentSession, "shot.png"}},
+		{"agent_artifact_by_name_or_slug_seen", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(" and "+exceptFilesSQL("artifacts.id", 3)), "shot.png", []any{agentSession, "shot.png", []string{}}},
+		{"agent_artifact_by_name_or_slug_unseen", `select ` + docs.ArtifactColumns + agentArtifactByNameOrSlugFrom(" and "+sentUnseenSQL("artifacts.id")), "shot.png", []any{agentSession, "shot.png"}},
+		{"agent_artifact_slug_taken", agentArtifactSlugTakenSQL, "shot-png", []any{agentSession, "shot-png"}},
+		{"agent_artifacts_of_outsiders", outsidersFilesSQL, "", []any{agentSession}},
 	} {
-		if custom := explain(lookup.query, agentSession, lookup.second); !planReadsIndex(t, custom, "artifacts_session_id") {
+		if custom := explain(lookup.query, lookup.args...); !planReadsIndex(t, custom, "artifacts_session_id") {
 			t.Errorf("%s's custom plan reads no artifacts_session_id:\n%s", lookup.statement, custom)
 		}
-		if _, err := tx.Exec(ctx, "prepare "+lookup.statement+" (text, text) as "+lookup.query); err != nil {
+		if _, err := tx.Exec(ctx, "prepare "+lookup.statement+" (text, text, uuid[]) as "+lookup.query); err != nil {
 			t.Fatalf("prepare %s: %v", lookup.statement, err)
 		}
 		if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 			t.Fatalf("force generic plans: %v", err)
 		}
-		generic := explain("execute " + lookup.statement + "('" + agentSession + "', '" + lookup.second + "')")
+		generic := explain("execute " + lookup.statement + "('" + agentSession + "', '" + lookup.second + "', '{}')")
 		if !planReadsIndex(t, generic, "artifacts_session_id") {
 			t.Errorf("%s's generic plan reads no artifacts_session_id:\n%s", lookup.statement, generic)
 		}

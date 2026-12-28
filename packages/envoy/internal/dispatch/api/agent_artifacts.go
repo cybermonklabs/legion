@@ -116,12 +116,12 @@ func (s *server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	shown, err := conversationFilesSQL(r.Context(), s.deps.Store.Pool, session, "artifacts.id")
+	shown, args, err := conversationFilesSQL(r.Context(), s.deps.Store.Pool, session, "artifacts.id", session, agentArtifactsListMax)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeArtifactList(w, r, agentArtifactsSQL(shown), session, agentArtifactsListMax)
+	s.writeArtifactList(w, r, agentArtifactsSQL(shown), args...)
 }
 
 func (s *server) artifactVersionAddress(ctx context.Context, q queryer, r *http.Request, number int) (model.Artifact, error) {
@@ -129,8 +129,8 @@ func (s *server) artifactVersionAddress(ctx context.Context, q queryer, r *http.
 	if err == nil || !isArtifactNotFound(err) || r.PathValue("key") != "" || number == 0 {
 		return artifact, err
 	}
-	id, shown := r.PathValue("id"), ""
-	if session := r.PathValue("session_id"); session != "" {
+	id, session := r.PathValue("id"), r.PathValue("session_id")
+	if session != "" {
 		if _, err := requestSessionID(r); err != nil {
 			return model.Artifact{}, err
 		}
@@ -143,17 +143,19 @@ func (s *server) artifactVersionAddress(ctx context.Context, q queryer, r *http.
 			}
 			return model.Artifact{}, err
 		}
-		if shown, err = conversationFilesSQL(ctx, q, session, "artifact_versions.artifact_id"); err != nil {
-			return model.Artifact{}, err
-		}
 	}
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return model.Artifact{}, err
 	}
+	shown, args := "", []any{parsed, number}
+	if session != "" {
+		if shown, args, err = conversationFilesSQL(ctx, q, session, "artifact_versions.artifact_id", args...); err != nil {
+			return model.Artifact{}, err
+		}
+	}
 	var visible string
-	versionErr := q.QueryRow(ctx, `select artifact_id::text from artifact_versions where artifact_id = $1 and number = $2`+shown,
-		parsed, number).Scan(&visible)
+	versionErr := q.QueryRow(ctx, `select artifact_id::text from artifact_versions where artifact_id = $1 and number = $2`+shown, args...).Scan(&visible)
 	if versionErr != nil && !errors.Is(versionErr, pgx.ErrNoRows) {
 		return model.Artifact{}, versionErr
 	}

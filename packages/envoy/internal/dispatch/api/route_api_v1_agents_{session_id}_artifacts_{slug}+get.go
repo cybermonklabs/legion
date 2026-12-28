@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
@@ -9,6 +11,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/agents/{session_id}/artifacts/{slug}",
 	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightFiltered,
+	OwnerRules:  []store.OwnerRule{store.OwnerFindsOutsidersFiles},
 	Description: "Read an agent's conversation's file or image and its versions by slug.",
 	Handler:     (*server).getArtifact,
 	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/artifacts?slug={slug}"),
