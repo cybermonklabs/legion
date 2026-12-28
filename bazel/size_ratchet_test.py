@@ -84,6 +84,7 @@ def rule(
     srcs=(),
     args=(),
     platforms=(),
+    kind="sh_test",
 ):
     attrs = [
         {"name": name, "stringValue": value}
@@ -104,7 +105,7 @@ def rule(
     return json.dumps(
         {
             "type": "RULE",
-            "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs},
+            "rule": {"name": label, "ruleClass": kind, "attribute": attrs},
         }
     )
 
@@ -372,6 +373,20 @@ class SizeRatchetTest(unittest.TestCase):
             base=[old_rule], errors=("native refill budget requires", "shard_count rose"),
         )
 
+    def test_native_refill_rejects_agreeing_wrong_declarations(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        entries = row() + row(SHORT, deadline=30) + row(native, size="small", timeout="eternal", deadline=3600)
+        for change in (
+            {"platforms": ("@@platforms//os:linux",)},
+            {"srcs": ("//pkg:other.sh",)},
+            {"tags": ("manual", "no-sandbox")},
+            {"kind": "py_test"},
+            {"shards": 1},
+        ):
+            changed = native_refill_rule(**change)
+            with self.subTest(change=change), patch("bazel_patterns.query_lines", return_value=[changed]):
+                self.check([*BASE_RULES, changed], entries, errors=(f"{native}: native refill budget requires",))
+
     def test_native_refill_rejects_substitutions_in_both_query_results(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
         for first, last, replacement in (
@@ -428,6 +443,21 @@ class SizeRatchetTest(unittest.TestCase):
             base=[original], errors=("native refill budget cannot be transferred",),
         )
 
+    def test_native_refill_refuses_a_moved_from_column(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        budget = dict(size="small", timeout="eternal", deadline=3600)
+        self.base_list.write_text(row(MOVED, **budget))
+        self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
+        approved = native_refill_rule()
+        with patch("bazel_patterns.query_lines", return_value=[approved]):
+            result = self.check(
+                [approved], row(native, moved_from=MOVED, **budget),
+                base=[rule(MOVED, **budget)], errors=(f"{native}: native refill budget requires",),
+            )
+        for requirement in ('exactly the tags "manual" and "deadline:3600"', "omit the from column"):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, result.errors[0])
+
     def test_native_refill_requires_independent_literal_attributes_and_keeps_flat_data(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
         owned = "//pkg:refill.test.sh"
@@ -442,6 +472,7 @@ class SizeRatchetTest(unittest.TestCase):
         for shape, use_saved in (
             ("conditional", True), ("conditional", False), ("duplicate", False),
             ("literal", True), ("literal", False), ("empty", True), ("changed args", True),
+            ("changed kind", True),
         ):
             with self.subTest(shape=shape, use_saved=use_saved):
                 raw = json.loads(native_refill_rule())
@@ -464,6 +495,8 @@ class SizeRatchetTest(unittest.TestCase):
                     attrs["target_compatible_with"]["stringListValue"].append("@platforms//os:linux")
                 elif shape == "changed args":
                     attrs["args"]["stringListValue"].append("extra")
+                elif shape == "changed kind":
+                    raw["rule"]["ruleClass"] = "py_test"
 
                 def query(pattern, output, flags, **kwargs):
                     if pattern == "//...":
@@ -504,6 +537,9 @@ class SizeRatchetTest(unittest.TestCase):
             record["rule"]["attribute"] = [*attrs[:-2], *environment]
             return json.dumps(record)
 
+        duplicate_env = with_environment(env | {"stringDictValue": [wrong_runfile]}, env, inherit)
+        duplicate_inherit = with_environment(env, inherit | {"stringListValue": ["BASH_ENV"]}, inherit)
+
         with patch("bazel_patterns.query_lines", return_value=[baseline]):
             self.check([*BASE_RULES, baseline], entries)
         for name, flattened, exact in (
@@ -517,6 +553,10 @@ class SizeRatchetTest(unittest.TestCase):
             ("malformed dictionary", with_environment(env | {"stringDictValue": {"key": "value"}}, inherit), None),
             ("duplicate env attribute", with_environment(conditional, env, inherit), None),
             ("duplicate dictionary key", with_environment(env | {"stringDictValue": env["stringDictValue"] * 2}, inherit), None),
+            ("duplicate literal env in flattened query", duplicate_env, baseline),
+            ("duplicate literal env in exact query", baseline, duplicate_env),
+            ("duplicate literal env_inherit in flattened query", duplicate_inherit, baseline),
+            ("duplicate literal env_inherit in exact query", baseline, duplicate_inherit),
         ):
             with self.subTest(name=name), patch("bazel_patterns.query_lines", return_value=[exact or flattened]):
                 self.check([*BASE_RULES, flattened], entries, errors=(f"{native}: native refill budget requires",))

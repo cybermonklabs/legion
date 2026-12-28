@@ -578,7 +578,8 @@ def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
                     problems.append(
                         f"{label}: native refill budget requires the unsharded manual Linux Arm64 "
                         "e2e-refill.sh invocation under deadline.sh 3600 with --original-fixtures --scenario all, "
-                        "the NATS 2.14.10 runfile environment, and no declared inherited environment names"
+                        "the NATS 2.14.10 runfile environment, and no declared inherited environment names. "
+                        'Use exactly the tags "manual" and "deadline:3600" and omit the from column.'
                     )
             except (QueryFailed, KeyError, TypeError, ValueError) as error:
                 problems.append(f"{label}: could not verify the literal native refill attributes: {error}")
