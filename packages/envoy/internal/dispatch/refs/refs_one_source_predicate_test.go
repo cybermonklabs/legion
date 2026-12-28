@@ -17,6 +17,10 @@ import (
 // tab, `~~~` or four spaces in a row, anywhere in the text, with no bare candidate asked for.
 const oldOneSourceCodeMarker = "'[`\\t]|~~~| {4}'"
 
+// oldOneSourceJSONCodeMarker is the JSON code marker before OneSourceJSONCodeMarker read an escape
+// in a footnote label: the negative control of the predicates over an ask's options and answer.
+const oldOneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
+
 // everyCandidateResolver resolves every bare candidate a text writes: each key names an issue,
 // each `#id` a question block of the text's document. So a text's scan holds every reference
 // any resolver could make of it, which is the most the code rule can move.
@@ -149,7 +153,7 @@ func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T)
 		t.Fatalf("the code rule moves the edges of %d of %d texts, too few to show the predicates hold them", movedCount, len(corpus))
 	}
 	previousAskOwed := "block_id is not null or ((question ~ " + OneSourceCodeMarker + " or " +
-		oneSourceAskJSON + " ~ " + previousOneSourceJSONCodeMarker + ") and (question || " + oneSourceAskJSON +
+		oneSourceAskJSON + " ~ " + oldOneSourceJSONCodeMarker + ") and (question || " + oneSourceAskJSON +
 		") ~ " + OneSourceJSONBareToken + ")"
 	optionAsk := `(select ` + OneSourceAskOwed + ` from (
 		select null::text as block_id, 'Which way?'::text as question,

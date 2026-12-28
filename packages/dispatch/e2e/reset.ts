@@ -387,9 +387,6 @@ const kept: Readonly<Record<string, string>> = {
   // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor:
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
-  // kept for one release: one-source-ref-repair
-  refs_one_source_ask_catchup_cursor:
-    "the forms duty owns this cursor. Resetting it would restart the ask catch-up repair.",
 };
 
 const slowStatementMs = 1000;

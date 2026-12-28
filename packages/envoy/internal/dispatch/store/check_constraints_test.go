@@ -72,8 +72,6 @@ type checkClass struct {
 }
 
 var checkKinds = map[string]checkClass{
-	"refs_one_source_ask_catchup_cursor.refs_one_source_ask_catchup_cursor_singleton_check": singleton,
-
 	"agent_read_tokens.agent_read_tokens_scopes_check": {
 		kind: enumeration, reason: "model.ReadTokenScopes names the words tokenScopes allows on the read-only token path",
 		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
@@ -408,7 +406,7 @@ var checkKinds = map[string]checkClass{
 	"refs_decisions_forms_seed_owed.refs_decisions_forms_seed_owed_kind_check":        onlySQL("the seed migration supplies the kinds. Go drains the queue"),
 	"refs_forms_owed.refs_forms_owed_kind_check":                                      sourceQueueKinds,
 	"refs_grammar_owed.refs_grammar_owed_kind_check":                                  sourceQueueKinds,
-	"refs_one_source_owed.refs_one_source_owed_kind_check":                            onlySQL("the forms relay's trigger and the ask catch-up (refs.CatchUpOneSourceAsksBatch) supply the kinds. Go drains the queue"),
+	"refs_one_source_owed.refs_one_source_owed_kind_check":                            sourceQueueKinds,
 	"refs_one_source_seed_cursor.refs_one_source_seed_cursor_kind_check":              onlySQL("its migration writes the four rows. Go reads and moves them (refs.SeedOneSourceBatch)"),
 	"refs_one_source_seed_owed.refs_one_source_seed_owed_kind_check":                  onlySQL("the forms duty's seed (refs.SeedOneSourceBatch) supplies the kinds. Go drains the queue"),
 	"refs_result_forms_owed.refs_result_forms_owed_kind_check":                        sourceQueueKinds,

@@ -123,8 +123,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		}
 		var cursors, queues, tree bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
-			not exists(select from refs_one_source_seed_cursor where done_at is null)
-			and not exists(select from refs_one_source_ask_catchup_cursor where done_at is null),
+			not exists(select from refs_one_source_seed_cursor where done_at is null),
 			not exists(select from refs_forms_owed) and not exists(select from refs_decisions_forms_owed)
 			and not exists(select from refs_decisions_forms_seed_owed) and not exists(select from refs_store_forms_owed)
 			and not exists(select from refs_result_forms_owed)
