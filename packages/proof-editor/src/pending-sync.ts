@@ -855,7 +855,17 @@ export function startPendingSync({
             send(row.update);
           }
         }
-        let scratch = scratchOf(doc);
+        let deletesALink = false;
+        const watchedScratch = (): Y.Doc => {
+          const copy = scratchOf(doc);
+          copy.on("afterTransaction", (transaction: Y.Transaction) => {
+            Y.iterateDeletedStructs(transaction, transaction.deleteSet, (item) => {
+              deletesALink ||= item instanceof Y.Item && item.parentSub === "link";
+            });
+          });
+          return copy;
+        };
+        let scratch = watchedScratch();
         let ordinary = 0;
         let applied = 0;
         for (const row of restored) {
@@ -865,13 +875,16 @@ export function startPendingSync({
           if (pause !== undefined && ordinary > 0) {
             await pause(applied);
             if (destroyed || readOnly) break;
-            scratch = scratchOf(doc);
+            scratch = watchedScratch();
           }
           ordinary += 1;
-          const pictures = countPictures(scratch);
-          if (addsParking(scratch, row.update) || tookALink(pictures, countPictures(scratch))) {
+          deletesALink = false;
+          if (
+            addsParking(scratch, row.update) ||
+            (deletesALink && tookALink(countPictures(doc), countPictures(scratch)))
+          ) {
             parked.push(row.key);
-            scratch = scratchOf(doc);
+            scratch = watchedScratch();
             continue;
           }
           nextOrdinal += 1;
