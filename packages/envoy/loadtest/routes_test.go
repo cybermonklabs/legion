@@ -285,6 +285,8 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 		{"qmap_message", question + "message&id={qmap_message}", question + "message&id=message-1", true},
 		{"answers_session_empty", answers + "{answers_session_empty}/answers?max_chars=8000", answers + "ses-lg-0001/answers?max_chars=8000", false},
 		{"answers_session_full", answers + "{answers_session_full}/answers?max_chars=8000", answers + "ses-lg-0000/answers?max_chars=8000", false},
+		{"answers_session_empty", answers + "{answers_session_empty}/answers", answers + "ses-lg-0001/answers", false},
+		{"answers_session_full", answers + "{answers_session_full}/answers", answers + "ses-lg-0000/answers", false},
 	} {
 		t.Run(tc.hole, func(t *testing.T) {
 			caller := "host agent"
