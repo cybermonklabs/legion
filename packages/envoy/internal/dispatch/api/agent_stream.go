@@ -121,11 +121,20 @@ type publishFrameResponderInput struct {
 	Responding bool `json:"responding"`
 }
 
+type agentStreamHook interface {
+	Publish(sessionID string, frame agentstream.Frame)
+	SetReplay(sessionID string, frame agentstream.Frame)
+	SetResponder(sessionID string, responding bool)
+	Drop(sessionID string)
+	SetHistory(sessionID, before string, frame agentstream.Frame)
+	ResetAnswers()
+}
+
 func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	if _, ok := s.deps.AgentStream.(*agentstream.Memory); !ok {
+	if _, ok := hookAgentStream(s.deps.AgentStream); !ok {
 		writeError(w, r, apicode.StreamUnavailable,
 			"this deployment's relay takes frames from sessions, not from a test hook")
 		return
