@@ -931,6 +931,13 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     expect(agentQuote, "the seed holds no agent's decision to quote").not.toBe("");
 
     const traffic = watchApiRequests(page);
+    const names = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route("**/api/v1/reference-targets*", async (route) => {
+      held += 1;
+      await names.promise;
+      await route.continue();
+    });
     await openPreset(page, seeded.key, "spec");
     const body = issuePage(page).locator("[data-spec-body]");
     await expect
@@ -1019,6 +1026,10 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     expect(rowOf(rows, seeded.key), "the Spec view draws the issue as a row").toBeUndefined();
 
     const every = await body.evaluate((element) => element.textContent ?? "");
+    await test.info().attach("held", { body: await page.screenshot(), contentType: "image/png" });
+    console.log(`HELD ${held} reads; the cell reads: ${every.match(/Shapes [^.]*\./u)?.[0]}`);
+    names.resolve();
+    expect(held, "no read of the names was held").toBeGreaterThan(0);
     expect(/dispatch:\/\/|:::/.test(every), "the Spec view draws a raw reference").toBe(false);
 
     await expectQueriesSettled(page, traffic, () => expect(body).toBeVisible());
