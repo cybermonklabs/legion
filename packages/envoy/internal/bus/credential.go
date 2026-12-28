@@ -43,15 +43,20 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 
 // WithCredential has a client connect as option, a credential the caller holds, such as the one
 // natscred.Session returns for a broker session, in place of the one the environment names, with
-// keeper running beside each connection the client makes until it closes (keepAlongside) and told of
-// each one that it could not make; a nil keeper runs none, and a nil option presents no credential.
-// With it the client reads none of the credential variables, set or not (NATS_NKEY_SEED_FILE,
-// NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE and NATS_SERVICE_GOOGLE_AUDIENCE; credential), so a process
-// connects as the one identity it was handed and never falls back to another. Every other setting the
-// environment names still applies as it does without it: the refusal of a server that is not this
-// machine's (refuseRemoteNATS) and the SOCKS5 proxy (socks5Proxy).
+// keeper running beside each connection the client makes until it closes (keepAlongside); a nil
+// keeper runs none, and a nil option presents no credential. With it the client reads none of the
+// credential variables, set or not (NATS_NKEY_SEED_FILE, NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE
+// and NATS_SERVICE_GOOGLE_AUDIENCE; credential), so a process connects as the one identity it was
+// handed and never falls back to another. Every other setting the environment names still applies
+// as it does without it: the refusal of a server that is not this machine's (refuseRemoteNATS)
+// and the SOCKS5 proxy (socks5Proxy).
+//
+// A first connection with a keeper dials one server at a time and tells the keeper of each that did
+// not take it, since nats.go answers for a whole list with its last server's error alone. The
+// connection then knows every server for its reconnects.
 func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
-	credential, notConnected := allOf(option), func(error) {}
+	credential := allOf(option)
+	var notConnected func(error)
 	if keeper != nil {
 		credential, notConnected = allOf(option, keepAlongside(keeper)), keeper.Failed
 	}

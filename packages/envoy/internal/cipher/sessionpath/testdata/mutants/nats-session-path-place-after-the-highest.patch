@@ -1,0 +1,14 @@
+# nats-session-path-place-after-the-highest: a move after a restore at the highest place stores the next number, which the move tool's record refuses.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/at-the-highest-place
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -136,7 +136,7 @@
+ 		next.Place = newest.Place + 1
+ 	}
+ 	if r.From != FromAny {
+-		if next.Place > native.JSONSequenceMax {
++		if next.Place > native.JSONSequenceMax+1 {
+ 			return verdict{refused: invalid(fmt.Sprintf("the session's newest change has the highest place that a record holds, %d", native.JSONSequenceMax))}, nil
+ 		}
+ 		if code := refusedByState(rules, r, path, row, newest, transfer); code != "" {

@@ -129,7 +129,8 @@ type recordedPathChange struct {
 type pathState struct {
 	// The session's stored path: legacy, native, or none without one.
 	Path string `json:"path"`
-	// The paths that the session's program said it can run; null where it has not said so.
+	// The paths that the session's program said it can run, and both for an actor, whose program counts
+	// as able; null where a program has not said so.
 	ProgramPaths []string `json:"program_paths"`
 	// Whether the stack offers native to this session. Where it does not, a move there is refused.
 	Offered bool `json:"offered"`
@@ -166,7 +167,6 @@ func answeredChange(c sessionpath.Change) pathChange {
 	return pathChange{Place: c.Place, Link: c.Link, At: pathTime(c.At), Transfer: c.Transfer, From: string(c.From), To: string(c.To)}
 }
 
-// pathChangeOf is state's change with its two times, and nothing where state holds none.
 func pathChangeOf(state sessionpath.Changed) (change *pathChange, ends string, ended *bool) {
 	if state.Change == nil {
 		return nil, "", nil
@@ -195,7 +195,7 @@ func refusePathUnread(w http.ResponseWriter, op string, err error, attrs ...any)
 	refusePathForNow(w, "the broker could not read or store the paths of the sessions")
 }
 
-const pathsRestoring = "a restore of the broker's database is not finished"
+const pathsRestoring = "a restore of the sessions' paths is not finished"
 
 // holdsReader refuses a read of the move tool while a restore is not finished: it would judge its
 // moves by paths that the restore still changes. The operator's command reads them to end it.
@@ -222,7 +222,7 @@ type sessionPathBody struct {
 	// is there where the change is recorded as that move's.
 	Transfer *string `json:"transfer,omitempty"`
 	// The path that the caller expects: legacy or native; none, for the operator's step that stores a
-	// path where there is none; or any, after a restore of the broker's database.
+	// path where there is none; or any, after a restore of the sessions' paths.
 	From string `json:"from"`
 	// The path that the caller wants: legacy or native; legacy alone with from none.
 	To string `json:"to"`
@@ -234,10 +234,10 @@ type sessionPathBody struct {
 func (b sessionPathBody) request(session string, who pathCaller) sessionpath.ChangeRequest {
 	asked := sessionpath.ChangeRequest{Session: session, From: b.From, To: b.To, By: who.account, Operator: who.operator}
 	if b.Transfer != nil {
-		asked.Transfer = *b.Transfer
+		asked.Transfer, asked.Empty = *b.Transfer, *b.Transfer == ""
 	}
 	if b.Place != nil {
-		asked.Place = *b.Place
+		asked.Place, asked.Empty = *b.Place, asked.Empty || *b.Place == 0
 	}
 	return asked
 }
@@ -263,10 +263,6 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 	}
 	var body sessionPathBody
 	if !readPathBody(w, r, &body) {
-		return
-	}
-	if body.Transfer != nil && *body.Transfer == "" || body.Place != nil && *body.Place == 0 {
-		refusePathRequest(w, `"transfer" and "place" are left out where they have no value`)
 		return
 	}
 	paths := s.deps.SessionPaths

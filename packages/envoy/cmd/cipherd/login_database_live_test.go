@@ -42,11 +42,11 @@ func connectTo(t *testing.T, databaseURL string) *pgx.Conn {
 	return conn
 }
 
-func countRows(t *testing.T, conn *pgx.Conn, query string) int {
+func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
 	var rows int
-	if err := conn.QueryRow(t.Context(), query).Scan(&rows); err != nil {
-		t.Fatal(err)
+	if err := conn.QueryRow(t.Context(), query, args...).Scan(&rows); err != nil {
+		t.Fatalf("%s: %v", query, err)
 	}
 	return rows
 }

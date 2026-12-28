@@ -407,13 +407,19 @@ func TestAKeptRefusalSaysThatANewTryIsANewMove(t *testing.T) {
 func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
 	t.Parallel()
 	rig := newPathRig(t, nil, func(d *api.Deps) { d.SessionPaths.Store = sessionpath.Store{} })
-	answeredExactly(t, "the move tool's request", rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathRestore),
-		http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
+	for name, body := range map[string]string{
+		"request":                  pathRestore,
+		"request at the place 0":   `{"transfer":"` + pathTransfer + `","from":"any","to":"native","place":0}`,
+		"request with no transfer": `{"transfer":"","from":"any","to":"native"}`,
+	} {
+		answeredExactly(t, "the move tool's "+name, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), body),
+			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
+	}
 }
 
 func TestDuringARestoreTheMoveToolTriesAgain(t *testing.T) {
 	t.Parallel()
-	const tryAgain = `{"error":"try_again","message":"a restore of the broker's database is not finished: send the same request again after Retry-After"}`
+	const tryAgain = `{"error":"try_again","message":"a restore of the sessions' paths is not finished: send the same request again after Retry-After"}`
 	store := servingPaths()
 	store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
 		return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: "try_again"}, nil

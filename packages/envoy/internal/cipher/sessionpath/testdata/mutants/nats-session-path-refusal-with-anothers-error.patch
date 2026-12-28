@@ -4,7 +4,7 @@
 # must fail: TestAnotherMoveWaitsForTheEndOfThePathBefore
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -184,7 +184,7 @@
+@@ -278,7 +278,7 @@
  	case path != Path(r.From):
  		return RefusedOtherPath
  	case newest != nil && newest.Transfer != r.Transfer && !newest.FromPathEnded:
@@ -12,4 +12,4 @@
 +		return RefusedOtherPath
  	case transfer.elsewhere:
  		return RefusedTransferUsed
- 	case !row.actor && !slices.Contains(row.programs, Path(r.To)):
+ 	case !slices.Contains(canRun(row.actor, row.programs), Path(r.To)):

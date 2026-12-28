@@ -124,6 +124,23 @@ func (l Login) programs() []Path {
 	return []Path{Legacy}
 }
 
+func canRun(actor bool, programs []Path) []Path {
+	if actor {
+		return []Path{Legacy, Native}
+	}
+	return programs
+}
+
+func (r Rules) problem(session string, path Path, actor bool, programs []Path) Problem {
+	switch {
+	case path == Native && !slices.Contains(canRun(actor, programs), Native):
+		return ProgramTooOld
+	case path == Legacy && actor && r.Offers(session):
+		return NotMoved
+	}
+	return ""
+}
+
 type judgement struct {
 	refused string
 	problem Problem
@@ -131,22 +148,21 @@ type judgement struct {
 
 func (r Rules) judge(l Login, stored Path) judgement {
 	told, offers := l.Told.Path, r.Offers(l.Session)
-	able := l.Actor || slices.Contains(l.programs(), Native)
+	programs := l.programs()
+	problem := r.problem(l.Session, stored, l.Actor, programs)
 	switch {
 	case told == "" && l.Told.Problem != "":
 		return judgement{refused: RefusedGetNewToken, problem: l.Told.Problem}
-	case l.Actor && offers && stored == Legacy && told == Native:
-		return judgement{refused: RefusedNotMoved, problem: NotMoved}
+	case problem == NotMoved && told == Native:
+		return judgement{refused: RefusedNotMoved, problem: problem}
 	case told != "" && !told.Known(),
 		l.Actor && told == "" && (offers || stored == Native),
 		l.Actor && offers && told == Legacy && stored != Native,
 		told != "" && stored != "" && told != stored,
-		told == Native && stored == "" && !able:
+		told == Native && stored == "" && !slices.Contains(canRun(l.Actor, programs), Native):
 		return judgement{refused: RefusedGetNewToken}
-	case stored == Native && !able:
-		return judgement{problem: ProgramTooOld}
 	}
-	return judgement{}
+	return judgement{problem: problem}
 }
 
 // Admission is an admitted login's stored path and the id of that path, 64 lower-case hex
@@ -173,11 +189,13 @@ const (
 	FromAny  = "any"
 )
 
-// ChangeRequest is one request to change a session's path. Place counts only with FromAny. By is the
-// caller's account, and Operator is false for the move tool's own kind.
+// ChangeRequest is one request to change a session's path. Place counts only with FromAny. Empty is a
+// request that names its transfer or its place and gives it no value, which no ChangeRequest without
+// it can say. By is the caller's account, and Operator is false for the move tool's own kind.
 type ChangeRequest struct {
 	Session, Transfer, From, To string
 	Place                       int64
+	Empty                       bool
 	By                          string
 	Operator                    bool
 }
@@ -203,8 +221,8 @@ func spanAfterAChange(build string) time.Duration {
 }
 
 // Change is one recorded change of a session's path. Place counts the session's changes, and Link is
-// the id of the path that it stored. FromPathEnds is LoginLasts and a reserve after At: no login that
-// was judged by From still lives then.
+// the id of the path that it stored. No login that was judged by From lives at FromPathEnds: it is
+// LoginLasts and a reserve after At, and At itself for FromAny, since a restore leaves no login.
 type Change struct {
 	Place          int64
 	Link, Transfer string
@@ -233,7 +251,8 @@ type ChangeRefused struct {
 }
 
 // The codes of ChangeRefused, in the order in which they are judged. While a restore is not finished,
-// RefusedTryAgain comes before each one after RefusedInvalid.
+// RefusedTryAgain comes before each one after RefusedInvalid, and it also answers the move tool's
+// FromAny, which is RefusedNotOperator at every other time.
 const (
 	RefusedNotOperator   = "not_operator"
 	RefusedInvalid       = "invalid"
@@ -245,8 +264,8 @@ const (
 	RefusedNotOffered    = "not_offered"
 )
 
-// State is a session's stored path, "none" without one, what its program can run, nil where unknown,
-// and each of its changes in the order of their places.
+// State is a session's stored path, "none" without one, what its program can run, nil where unknown
+// and every path for an actor, and each of its changes in the order of their places.
 type State struct {
 	Path     string
 	Programs []Path

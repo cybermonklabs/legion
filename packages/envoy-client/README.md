@@ -406,8 +406,9 @@ pass deadline less those 10 s where that is shorter, or by half a pass shorter t
 is longer than the loop's longest first wait, 15 s, so a first trade that fails at once is traded
 again inside it. `ready({ life })`, a Claude Code channel server's start, waits for ready until a
 token lands, a refusal no trade cures ends the loop, or `life` ends. `authenticator(nonce)` signs
-one snapshot of it per CONNECT; where the token in hand has lapsed it first takes the session's
-token client's live token, a renewal another caller landed, and it presents nothing, starting a
+one snapshot of it per CONNECT; where the token in hand has lapsed, or its answer named the problem
+`try_again`, it first takes the session's token client's live token, one that the client or another
+caller renewed, and it presents nothing, starting a
 trade, where neither holds a live token. `renew()` takes the token again, the next session's
 after a switch, failing fast unless asked to wait for ready, as a switch's follow
 (`followNatsCredential`) does. A server that

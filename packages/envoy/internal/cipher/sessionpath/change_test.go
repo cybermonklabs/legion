@@ -398,9 +398,44 @@ func TestAfterARestoreEachRequestSetsThePathThatItNames(t *testing.T) {
 			if row.want == Native {
 				other = Legacy
 			}
-			if next := move(t, s, offered, change(session, 9, row.want, other)); next.Change.Place != row.place+1 {
+			request := change(session, 9, row.want, other)
+			if row.place == native.JSONSequenceMax {
+				rows := everyRow(t, s)
+				if changed, refused, err := s.Change(t.Context(), offered, request); err != nil || refused == nil || refused.Code != RefusedInvalid || everyRow(t, s) != rows {
+					t.Fatalf("a move after the highest place = %+v, refused %+v, %v; want invalid and nothing changed", changed, refused, err)
+				}
+				return
+			}
+			if next := move(t, s, offered, request); next.Change.Place != row.place+1 {
 				t.Fatalf("the next change has the place %d, want %d", next.Change.Place, row.place+1)
 			}
+		})
+	}
+}
+
+func TestASessionReadsAsAbleToRunWhatItsMoveIsJudgedBy(t *testing.T) {
+	for name, row := range map[string]struct {
+		says  []Path
+		actor bool
+		reads []Path
+	}{
+		"an-actor-that-names-none":    {nil, true, both},
+		"an-actor-that-names-legacy":  {[]Path{Legacy}, true, both},
+		"a-program-that-names-legacy": {[]Path{Legacy}, false, []Path{Legacy}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			told := tell(t, s, Rules{}, TokenRequest{Session: "example-session", Holder: owner, Programs: row.says, Actor: row.actor})
+			admit(t, s, Rules{}, Login{Session: "example-session", Holder: owner, Told: told, Programs: row.says, Actor: row.actor})
+			if got := read(t, s, "example-session"); got.Path != "legacy" || !reflect.DeepEqual(got.Programs, row.reads) {
+				t.Fatalf("Read = %+v, want legacy and the programs %v", got, row.reads)
+			}
+			request := change("example-session", 1, Legacy, Native)
+			if !row.actor {
+				refuseChange(t, s, offered, request, RefusedProgramTooOld)
+				return
+			}
+			move(t, s, offered, request)
 		})
 	}
 }

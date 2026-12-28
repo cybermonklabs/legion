@@ -7,14 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -43,14 +42,14 @@ func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[s
 	}
 }
 
-func (s *pathStand) requireNoFailedRead(t *testing.T) {
+func (s *pathStand) requireNoFailedRead(t *testing.T, when string) {
 	t.Helper()
 	failed := []string{"token no_answer", "token bad_row", "stop_record no_answer", "stop_record no_row", "stop_record bad_row",
 		"path no_answer", "path bad_row", "label_key no_answer", "label_key no_row", "label_key bad_row"}
 	counts := s.reads(t)
 	for _, pair := range failed {
 		if count, stands := counts[pair]; !stands || count != 0 {
-			t.Errorf("before the outage the count of %s is %v (it stands: %t), want 0", pair, count, stands)
+			t.Errorf("%s the count of %s is %v (it stands: %t), want 0", when, pair, count, stands)
 		}
 	}
 }
@@ -96,7 +95,7 @@ func TestAnOutageOfTheLoginsDatabaseShowsInTheCountOfItsReads(t *testing.T) {
 			p := s.session(t, "ses_on_native")
 			token, _, _ := p.token(t, s.brokers[0])
 			p.admitted(t, token, "native").Close()
-			s.requireNoFailedRead(t)
+			s.requireNoFailedRead(t, "before the outage")
 
 			through.takeAway(row.stalls)
 			if row.readsStops {
@@ -141,7 +140,7 @@ func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 			p := s.session(t, "ses_on_native")
 			token, _, _ := p.token(t, s.brokers[0])
 			p.admitted(t, token, "native").Close()
-			s.requireNoFailedRead(t)
+			s.requireNoFailedRead(t, "before the outage")
 
 			through.takeAway(stalls)
 			counted := s.reads(t)
@@ -173,33 +172,48 @@ func TestTheCountOfReadsTellsAMissingStopRowFromOneThatDoesNotVerify(t *testing.
 	s.requireCounted(t, "the sign-in over a row that does not verify", counted, map[string]float64{"token ok": 1, "stop_record bad_row": 1})
 }
 
+func TestAStoredPathThatThisReleaseDoesNotKnowCountsAsABadRow(t *testing.T) {
+	t.Parallel()
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	s.start(t, []string{offersNative, startsOnNative})
+	p := s.session(t, "ses_on_native")
+	token, _, _ := p.token(t, s.brokers[0])
+	p.admitted(t, token, "native").Close()
+	if _, err := connectTo(t, s.databaseURL).Exec(t.Context(), `update session_paths set path = 'example-later'`); err != nil {
+		t.Fatal(err)
+	}
+	counted := s.reads(t)
+	p.refused(t, token, "while its stored path is unknown")
+	s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token ok": 1, "path bad_row": 1})
+	counted = s.reads(t)
+	if _, told, problem := p.token(t, s.brokers[0]); told != "" || problem != "try_again" {
+		t.Errorf("a token over an unknown path names the path %q and the problem %q, want none and try_again", told, problem)
+	}
+	s.requireCounted(t, "the token request", counted, map[string]float64{"path bad_row": 1})
+}
+
 func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	t.Parallel()
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-	var asked atomic.Int64
-	dispatch := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		<-r.Context().Done()
-	}))
-	t.Cleanup(dispatch.Close)
-	accessToken := filepath.Join(t.TempDir(), "dispatch-access-token")
-	if err := os.WriteFile(accessToken, []byte("example-access-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s.start(t, []string{offersNative, startsOnNative, "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE=" + accessToken})
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, map[string]string{person: projectaccess.MemberFull})
+	settings := []string{offersNative, startsOnNative, "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
+		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n"))}
+	s.start(t, settings)
 	p := s.session(t, "ses_on_native")
 	token, _, _ := p.token(t, s.brokers[0])
-	before, counted := asked.Load(), s.reads(t)
+	s.start(t, settings)
+	dispatch.SetStall(time.Minute)
+	asked, counted := dispatch.Calls(), s.reads(t)
 	if conn, err := p.signIn(token); err == nil {
 		conn.Close()
 	}
-	if asked.Load() == before {
+	if dispatch.Calls() == asked {
 		t.Fatal("the sign-in asked Dispatch nothing, so it proves nothing")
 	}
-	counts := s.reads(t)
-	if ok, failed := counts["token ok"]-counted["token ok"], counts["token no_answer"]; ok != 1 || failed != 0 {
-		t.Errorf("a sign-in that waits on Dispatch raised token's ok by %v and its no_answer by %v, want 1 and 0", ok, failed)
+	if ok := s.reads(t)["token ok"] - counted["token ok"]; ok != 1 {
+		t.Errorf("a sign-in that waits on Dispatch raised token's ok by %v, want 1", ok)
 	}
+	s.requireNoFailedRead(t, "after a sign-in that waited on Dispatch")
 }
 
 func TestOneSlowReadCountsBesideThoseThatAreAnswered(t *testing.T) {

@@ -113,7 +113,7 @@ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReques
 		return verdict{}, err
 	}
 	row, found, err := s.storedPath(ctx, tx, r.Session, "")
-	if err != nil && !(r.From == FromAny && errors.Is(err, errUnknownPath)) {
+	if err != nil && !(r.From == FromAny && errors.Is(err, ErrUnknownPath)) {
 		return verdict{}, err
 	}
 	newest, err := s.newestChange(ctx, tx, r.Session)
@@ -136,6 +136,9 @@ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReques
 		next.Place = newest.Place + 1
 	}
 	if r.From != FromAny {
+		if next.Place > native.JSONSequenceMax {
+			return verdict{refused: invalid(fmt.Sprintf("the session's newest change has the highest place that a record holds, %d", native.JSONSequenceMax))}, nil
+		}
 		if code := refusedByState(rules, r, path, row, newest, transfer); code != "" {
 			return verdict{refused: &ChangeRefused{Code: code, Changed: stands}, ends: endsTheMove(code, transfer.here)}, nil
 		}
@@ -214,6 +217,8 @@ func (r ChangeRequest) fault() string {
 		return "the request names no session"
 	case !Path(r.To).Known():
 		return `"to" is legacy or native`
+	case r.Empty:
+		return `"transfer" and "place" are left out where they have no value`
 	case move && !native.ValidTransferID(r.Transfer):
 		return `"transfer" is 32 lower-case hex characters`
 	}
@@ -276,7 +281,7 @@ func refusedByState(rules Rules, r ChangeRequest, path Path, row storedPath, new
 		return RefusedChangeOpen
 	case transfer.elsewhere:
 		return RefusedTransferUsed
-	case !row.actor && !slices.Contains(row.programs, Path(r.To)):
+	case !slices.Contains(canRun(row.actor, row.programs), Path(r.To)):
 		return RefusedProgramTooOld
 	case Path(r.To) == Native && !rules.Offers(r.Session) && !transfer.back:
 		return RefusedNotOffered
@@ -344,10 +349,8 @@ func (s Store) record(ctx context.Context, tx pgx.Tx, r ChangeRequest, c Change)
 func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (Changed, bool, error) {
 	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
 		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
-		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'
-		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at,
-			holder = excluded.holder, programs = excluded.programs, actor = excluded.actor
-		where not `+counts, session, newLink())
+		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
+		overARowThatCountsAsNone, session, newLink())
 	if err != nil {
 		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)
 	}
@@ -375,7 +378,7 @@ func (s Store) Read(ctx context.Context, session string) (State, error) {
 		if !found && len(changes) > 0 {
 			path, _ = withoutARow(&changes[len(changes)-1])
 		}
-		state = State{Path: word(path), Programs: row.programs, Changes: changes}
+		state = State{Path: word(path), Programs: canRun(row.actor, row.programs), Changes: changes}
 		return true, nil
 	})
 	if err != nil {
@@ -438,7 +441,7 @@ func scanSessionChange(row pgx.CollectableRow) (SessionChange, error) {
 	if path == "" {
 		path, _ = withoutARow(&newest)
 	} else if !path.Known() {
-		return SessionChange{}, errUnknownPath
+		return SessionChange{}, ErrUnknownPath
 	}
 	return SessionChange{Session: session, Changed: answer(path, &newest)}, nil
 }
