@@ -217,10 +217,11 @@ func causeGitHub(t *testing.T, answer http.HandlerFunc) string {
 }
 
 // Each limit GitHub answers is held for the cause GitHub's answer names, in the row of
-// github_rate_limits and in the hold the process reports: no request remaining is GitHub's primary
-// limit, and GitHub's secondary-limit wording, or a Retry-After or 429 with requests remaining, is
-// its secondary limit (githubrate.ClassifyLimit), for a REST read (restAnswer.primary) and for a GraphQL
-// query alike (recordGraphQLLimit). A REST read's primary limit holds the installation's REST calls
+// github_rate_limits and in the hold the process reports: a hold that ends at the reset of an
+// answer with no request remaining is GitHub's primary limit, and GitHub's secondary-limit
+// wording, or a Retry-After or 429 with requests remaining, is its secondary limit (the shared
+// hold rule, githubrate.HoldOf), for a REST read (restAnswer.primary) and for a GraphQL query
+// alike (recordGraphQLLimit). A REST read's primary limit holds the installation's REST calls
 // alone, not its queries, which read past it (Limits.SharedWait): its hold stops each REST rate
 // resource the REST transport refuses a call of under it, core, search and code_search, each a hold
 // of its own. A query's primary limit, its RATE_LIMITED entry, holds the GraphQL

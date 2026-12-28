@@ -205,19 +205,26 @@ func AsRateLimit(err error) (*RateLimitError, bool) {
 	return limited, ok
 }
 
-// RateLimit reads a GitHub REST rate limit and its wait against the wall clock.
-// A Client uses its own clock instead.
+// RateLimit reads a GitHub REST rate limit and its wait against the wall clock, by the shared
+// hold rule (githubrate.HoldOf): every refusal the rule holds, at any 4xx, is a limit, for the
+// wait the rule holds it. A Client uses its own clock instead.
 func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 	return rateLimitAt(status, header, body, time.Now())
 }
 
+// rateLimitAt reads body as the whole body GitHub answered: every caller holds a body it read to
+// its end, since a read cut short is the caller's error before it asks.
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
-	limited, _ := classifyLimitAt(status, header, body, now)
+	limited, _ := classifyLimitAt(status, header, body, true, now)
 	return limited
 }
 
-func classifyLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, githubrate.LimitKind) {
-	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
+// classifyLimitAt is the hold of an answer by the shared hold rule (githubrate.HoldOf), the rule
+// the rate counter holds by: a limit, or nil for none, and its kind, which says whether the hold
+// ends at the answer's reset (a primary limit). whole is whether body is the whole body GitHub
+// answered.
+func classifyLimitAt(status int, header http.Header, body []byte, whole bool, now time.Time) (*RateLimitError, githubrate.LimitKind) {
+	kind, wait := githubrate.HoldOf(status, header, body, whole, now)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
@@ -236,19 +243,20 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 // whose top-level `message` carries it, which GitHub answers a query with as readily as it
 // answers a REST call with one.
 //
-// Every one of them is read here, at either status, and the wait is Retry-After's when GitHub
-// gives one, else the time until x-ratelimit-reset when no requests remain, else the minute GitHub
-// asks for when it gives neither (githubrate.LimitWait).
+// Every one of them is read here, at either status. A refusal the shared hold rule holds waits the
+// hold it gives (githubrate.HoldOf: the latest of its Retry-After, its reset where no requests
+// remain, and the rule's floors). Any other limit waits Retry-After's when GitHub gives one, else
+// the time until x-ratelimit-reset when no requests remain, else the minute GitHub asks for when
+// it gives neither (githubrate.LimitWait).
 //
-// githubrate.ClassifyLimit reads the answer first: it covers the two statuses GitHub answers a
-// REST-style limit with, 403 and 429, and reads no limit at every other status, 200 among them.
-// What it cannot see is a limit GitHub spells in the envelope alone -- the RATE_LIMITED
-// entry, or the secondary wording with no header beside it -- so the error is built here for an
-// answer it read as no limit that the query's own signals say is one. A header alone counts only at
-// 200, the status GitHub answers the query itself with: at any other status GitHub is refusing
-// the request rather than answering it, and the headers on that refusal say nothing about the
-// budget. A limit read in a 200 has an empty Body and a text that carries GitHub's wording of
-// the limit and nothing of the query's data.
+// githubrate.HoldOf reads the answer first, as the rate counter does: it reads a refusal, any 4xx,
+// and holds nothing at 200. What it cannot see is a limit GitHub spells in the envelope alone --
+// the RATE_LIMITED entry, or the secondary wording with no header beside it -- so the error is
+// built here, for githubrate.LimitWait, for an answer the rule holds nothing of that the query's
+// own signals say is a limit. A header alone counts only at 200, the status GitHub answers the
+// query itself with: at any other status GitHub is refusing the request rather than answering it,
+// and the rule has read its headers already. A limit read in a 200 has an empty Body and a text
+// that carries GitHub's wording of the limit and nothing of the query's data.
 //
 // Nothing here is read from a repository's own data. The answer to a query is the data GitHub
 // holds, and that data is the names people give their check runs and their pull requests: a body
@@ -262,11 +270,11 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 // (Client.GraphQL): GitHub budgets each installation's GraphQL points apart from its REST calls,
 // while the secondary limits are shared between the two. GitHub's own wording in the envelope makes
 // the limit secondary wherever the answer carries it, since GitHub writes that sentence for nothing
-// else. Otherwise, for an answer githubrate.ClassifyLimit reads as a limit, its kind decides, as it
-// does for the rate counter (githubrate.Counter), unless a RATE_LIMITED entry says the GraphQL
-// budget is spent, which the classifier cannot read. For an answer it does not read, the two
-// statements that the primary budget is spent, the RATE_LIMITED entry and no requests remaining,
-// make it primary, and a `retry-after` at 200 makes it secondary.
+// else. Otherwise, for an answer githubrate.HoldOf holds, its kind decides, as it does for the rate
+// counter (githubrate.Counter), unless a RATE_LIMITED entry says the GraphQL budget is spent. For
+// an answer the rule holds nothing of, the two statements that the primary budget is spent, the
+// RATE_LIMITED entry and no requests remaining, make it primary, and a `retry-after` at 200 makes
+// it secondary.
 func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *RateLimitError, secondary bool) {
 	return graphQLRateLimitAt(status, header, body, time.Now())
 }
@@ -277,7 +285,7 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 
 func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
 	spent, worded := e.kind == githubrate.PrimaryLimit, e.kind == githubrate.SecondaryLimit
-	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
+	if kind, wait := githubrate.HoldOf(status, header, body, true, now); kind != githubrate.NoLimit {
 		return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, worded || (kind == githubrate.SecondaryLimit && !spent)
 	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"

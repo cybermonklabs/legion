@@ -272,11 +272,12 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		return
 	}
 	call.answer = answer
-	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		var kind githubrate.LimitKind
-		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
-		answer.primary = kind == githubrate.PrimaryLimit
-	}
+	// Every answer read here is held as the shared hold rule holds it (githubrate.HoldOf), with no
+	// list of statuses of its own: the rule holds nothing of a 2xx, a 3xx or a 5xx, and decides
+	// each 4xx. The body is whole here, since a read cut short returned above.
+	var kind githubrate.LimitKind
+	answer.limited, kind = classifyLimitAt(status, response.Header, data, answer.complete, c.limitNow())
+	answer.primary = kind == githubrate.PrimaryLimit
 }
 
 type restBody struct {

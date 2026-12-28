@@ -46,27 +46,6 @@ func classifyGraphQLError(errorType string, secondaryWording bool) LimitKind {
 	}
 }
 
-func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (LimitKind, time.Duration) {
-	kind := limitWithRefusalWording(status, limitFromHeaders(status, header), body)
-	if kind == NoLimit {
-		return NoLimit, 0
-	}
-	return kind, LimitWait(header, now)
-}
-
-func limitFromHeaders(status int, header http.Header) LimitKind {
-	switch {
-	case status != http.StatusForbidden && status != http.StatusTooManyRequests:
-		return NoLimit
-	case header.Get("X-RateLimit-Remaining") == "0":
-		return PrimaryLimit
-	case status == http.StatusTooManyRequests || header.Get("Retry-After") != "":
-		return SecondaryLimit
-	default:
-		return NoLimit
-	}
-}
-
 func quotaLimitFromHeaders(status int, header http.Header) LimitKind {
 	if remaining := header.Values("X-RateLimit-Remaining"); len(remaining) == 1 && remaining[0] == "0" {
 		return PrimaryLimit
@@ -86,13 +65,6 @@ func quotaLimitFromHeaders(status int, header http.Header) LimitKind {
 		}
 	}
 	return NoLimit
-}
-
-func limitWithRefusalWording(status int, kind LimitKind, body []byte) LimitKind {
-	if (status == http.StatusForbidden || status == http.StatusTooManyRequests) && (NamesSecondaryLimit(body) || kind == NoLimit && containsFold(body, rateLimitPhrase)) {
-		return SecondaryLimit
-	}
-	return kind
 }
 
 // RefusalClass is the class a refusal of this kind is counted and logged under: primary,

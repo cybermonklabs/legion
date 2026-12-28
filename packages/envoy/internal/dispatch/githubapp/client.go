@@ -1165,10 +1165,10 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // holds it as that installation's GraphQL budget, and GraphQLScope as the App's, which holds a
 // limit no installation names and a secondary limit any installation's query met, for GitHub's own
 // wait: a query sent while any of them is in force is not sent at all and answers a held
-// *RateLimitError, and an answer GraphQLRateLimit reads as a GraphQL limit -- which the REST
-// classifier cannot see, since GitHub answers one with HTTP 200 as readily as with 403 -- is
-// recorded and returned as that error rather than as an answer. The caller therefore never has to
-// tell a rate-limited 200 from a good one.
+// *RateLimitError, and an answer GraphQLRateLimit reads as a GraphQL limit -- which the shared
+// hold rule (githubrate.HoldOf) does not read at 200, the status GitHub answers one with as
+// readily as 403 -- is recorded and returned as that error rather than as an answer. The caller
+// therefore never has to tell a rate-limited 200 from a good one.
 //
 // Which scope that limit is recorded under is which of GitHub's two limits it is, and whose token
 // met it (recordGraphQLLimit). The REST transport records a limit under the scope that sent the
@@ -1184,8 +1184,9 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // the cause to whoever reaches it, with no credential, so neither the note nor the error the
 // caller is given carries it, however a loop wraps and notes that error. The caller is given the
 // answer's body as the first result beside the error, and reads the data there if at all.
-// Without Limits, the client still notes REST-shaped rate limits and records confirmed quota
-// refusals if quota observation is enabled, without recording a shared hold.
+// Without Limits, the client still notes the limits the shared hold rule reads in a refusal
+// (RateLimit) and records confirmed quota refusals if quota observation is enabled, without
+// recording a shared hold.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
 	body, status, header, _, err := c.GraphQLTimed(ctx, token, query, variables, GraphQLTargeted)
 	return body, status, header, err
