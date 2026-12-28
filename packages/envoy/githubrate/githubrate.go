@@ -525,7 +525,6 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	if counts != nil && !counts.reset.IsZero() {
 		if now.Before(counts.reset) {
 			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
-				counts.conflicted = max(counts.conflicted, bucket.Used)
 				return counts, false
 			}
 		} else {
