@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,6 +24,11 @@ const artifactMultipartEligibilityChild = "DISPATCH_MULTIPART_ELIGIBILITY_CHILD"
 const artifactMultipartEligibilityActor = `{"kind":"session","id":"` + agentSession + `"}`
 
 const artifactMultipartEligibilityWrongActor = `{"kind":"session","id":"01a1058e-f14f-7684-87eb-3dc885955552"}`
+
+const (
+	artifactMultipartRaisedCounts  = "multipartmaxparts=2000,multipartmaxheaders=20000"
+	artifactMultipartLoweredCounts = "multipartmaxparts=5,multipartmaxheaders=8"
+)
 
 type artifactMultipartEligibilityPart struct {
 	headers string
@@ -41,6 +48,19 @@ func artifactMultipartEligibilityFile(value string) artifactMultipartEligibility
 		body:    value,
 	}
 }
+
+func artifactMultipartEligibilityQuotedPrintable(part artifactMultipartEligibilityPart) artifactMultipartEligibilityPart {
+	part.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
+	return part
+}
+
+var (
+	artifactMultipartEligibilityBadHeader   = artifactMultipartEligibilityPart{headers: "not a MIME header\r\n"}
+	artifactMultipartEligibilityBadDecoded  = artifactMultipartEligibilityQuotedPrintable(artifactMultipartEligibilityText("metadata", "\x01"))
+	artifactMultipartEligibilityHeaderCount = artifactMultipartEligibilityPart{
+		headers: artifactMultipartEligibilityText("metadata", "").headers + strings.Repeat("X-Count:\r\n", 8),
+	}
+)
 
 func artifactMultipartEligibilityQuoted(size int) string {
 	const width = 64
@@ -171,6 +191,7 @@ func runArtifactMultipartEligibilityRows(t *testing.T, setting string, rows func
 		runArtifactMultipartEligibilityProcess(t, "rows", &setting)
 		return
 	}
+	debug.SetGCPercent(50)
 	for _, row := range rows() {
 		t.Run(row.name, func(t *testing.T) {
 			body, contentType := artifactMultipartEligibilityBody(row.parts...)
@@ -184,7 +205,7 @@ func runArtifactMultipartEligibilityRows(t *testing.T, setting string, rows func
 
 func TestArtifactMultipartEligibilityMatchesOrdinaryTextBudget(t *testing.T) {
 	t.Parallel()
-	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+	runArtifactMultipartEligibilityRows(t, artifactMultipartRaisedCounts, func() []artifactMultipartEligibilityRow {
 		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
 		wrongActor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityWrongActor)
 		text10 := strings.Repeat("t", 10<<20)
@@ -203,7 +224,7 @@ func TestArtifactMultipartEligibilityMatchesOrdinaryTextBudget(t *testing.T) {
 
 func TestArtifactMultipartEligibilityMatchesOrdinaryHeaderMemory(t *testing.T) {
 	t.Parallel()
-	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+	runArtifactMultipartEligibilityRows(t, artifactMultipartRaisedCounts, func() []artifactMultipartEligibilityRow {
 		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
 		text10 := strings.Repeat("t", 10<<20)
 		header6 := "X-Metadata: " + strings.Repeat("h", 6<<20) + "\r\n"
@@ -212,52 +233,40 @@ func TestArtifactMultipartEligibilityMatchesOrdinaryHeaderMemory(t *testing.T) {
 		fileHeader := artifactMultipartEligibilityFile("")
 		fileHeader.headers += header6
 		unnamedHeader := artifactMultipartEligibilityPart{headers: header6}
+		removedTransfer := artifactMultipartEligibilityFile("payload")
+		removedTransfer.headers += "Content-Transfer-Encoding: quoted-printable\r\nContent-Transfer-Encoding: " + strings.Repeat("h", 6<<20) + "\r\n"
 		return []artifactMultipartEligibilityRow{
 			{name: "text-header-memory-is-not-cumulative", parts: []artifactMultipartEligibilityPart{actor, textHeader, textHeader}, established: true, status: 400, code: "INVALID_ARTIFACT"},
 			{name: "file-header-memory-is-cumulative", parts: []artifactMultipartEligibilityPart{actor, fileHeader, fileHeader}, status: 413, code: "CAP_EXCEEDED"},
 			{name: "later-unnamed-header-uses-remaining-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10[:6<<20]), unnamedHeader}, status: 413, code: "CAP_EXCEEDED"},
 			{name: "earlier-unnamed-header-does-not-charge-text-memory", parts: []artifactMultipartEligibilityPart{actor, unnamedHeader, artifactMultipartEligibilityText("metadata", text10[:6<<20])}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "quoted-printable-removes-all-transfer-header-value-charges", parts: []artifactMultipartEligibilityPart{actor, removedTransfer, artifactMultipartEligibilityText("metadata", text10)}, established: true},
 		}
 	})
 }
 
 func TestArtifactMultipartEligibilityMatchesOrdinaryDecodedFileBudget(t *testing.T) {
 	t.Parallel()
-	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+	runArtifactMultipartEligibilityRows(t, artifactMultipartRaisedCounts, func() []artifactMultipartEligibilityRow {
 		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
 		text10 := strings.Repeat("t", 10<<20)
 		quotedFile := func(size int) artifactMultipartEligibilityPart {
-			part := artifactMultipartEligibilityFile(artifactMultipartEligibilityQuoted(size))
-			part.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
-			return part
+			return artifactMultipartEligibilityQuotedPrintable(artifactMultipartEligibilityFile(artifactMultipartEligibilityQuoted(size)))
 		}
 		return []artifactMultipartEligibilityRow{
 			{name: "decoded-file-fitting-exactly-charges-text-budget", parts: []artifactMultipartEligibilityPart{actor, quotedFile(1 << 20), artifactMultipartEligibilityText("metadata", text10)}, status: 413, code: "CAP_EXCEEDED"},
 			{name: "decoded-file-spilling-one-byte-over-preserves-text-budget", parts: []artifactMultipartEligibilityPart{actor, quotedFile((1 << 20) + 1), artifactMultipartEligibilityText("metadata", text10)}, established: true},
 			{name: "later-decoded-file-fitting-remaining-file-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityFile(strings.Repeat("a", 512<<10)), quotedFile(512 << 10), artifactMultipartEligibilityText("metadata", text10)}, status: 413, code: "CAP_EXCEEDED"},
 			{name: "later-decoded-file-spilling-preserves-text-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityFile(strings.Repeat("a", 512<<10)), quotedFile((512 << 10) + 1), artifactMultipartEligibilityText("metadata", text10)}, established: true},
-		}
-	})
-}
-
-func TestArtifactMultipartEligibilityMatchesOrdinaryAggregateMemory(t *testing.T) {
-	t.Parallel()
-	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
-		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
-		text10 := strings.Repeat("t", 10<<20)
-		removedTransfer := artifactMultipartEligibilityFile("payload")
-		removedTransfer.headers += "Content-Transfer-Encoding: quoted-printable\r\nContent-Transfer-Encoding: " + strings.Repeat("h", 6<<20) + "\r\n"
-		return []artifactMultipartEligibilityRow{
 			{name: "fitting-final-file-may-exhaust-aggregate-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10), artifactMultipartEligibilityFile(strings.Repeat("a", 1<<20))}, established: true},
 			{name: "header-after-fitting-file-sees-exhausted-aggregate-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10), artifactMultipartEligibilityFile(strings.Repeat("a", 1<<20)), {headers: "X-After:\r\n"}}, status: 413, code: "CAP_EXCEEDED"},
-			{name: "quoted-printable-removes-all-transfer-header-value-charges", parts: []artifactMultipartEligibilityPart{actor, removedTransfer, artifactMultipartEligibilityText("metadata", text10)}, established: true},
 		}
 	})
 }
 
 func TestArtifactMultipartEligibilityMatchesOrdinaryFields(t *testing.T) {
 	t.Parallel()
-	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+	runArtifactMultipartEligibilityRows(t, artifactMultipartRaisedCounts, func() []artifactMultipartEligibilityRow {
 		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
 		wrongActor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityWrongActor)
 		return []artifactMultipartEligibilityRow{
@@ -273,16 +282,11 @@ func TestArtifactMultipartEligibilityMatchesOrdinaryFields(t *testing.T) {
 
 func TestArtifactMultipartEligibilityErrorOrder(t *testing.T) {
 	t.Parallel()
-	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=5,multipartmaxheaders=8", func() []artifactMultipartEligibilityRow {
+	runArtifactMultipartEligibilityRows(t, artifactMultipartLoweredCounts, func() []artifactMultipartEligibilityRow {
 		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
 		text := artifactMultipartEligibilityText("metadata", "")
-		badHeader := artifactMultipartEligibilityPart{headers: "not a MIME header\r\n"}
-		badDecoded := artifactMultipartEligibilityText("metadata", "\x01")
-		badDecoded.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
-		badFile := artifactMultipartEligibilityFile("\x01")
-		badFile.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
-		headerCount := text
-		headerCount.headers += strings.Repeat("X-Count:\r\n", 8)
+		badHeader, badDecoded, headerCount := artifactMultipartEligibilityBadHeader, artifactMultipartEligibilityBadDecoded, artifactMultipartEligibilityHeaderCount
+		badFile := artifactMultipartEligibilityQuotedPrintable(artifactMultipartEligibilityFile("\x01"))
 		invalidOverflow := text
 		invalidOverflow.headers += strings.Repeat("X-Count:\r\n", 7) + "X-Bad: invalid\x00value\r\n"
 		partsAtLimit := []artifactMultipartEligibilityPart{actor, text, text, text, text}
@@ -311,12 +315,10 @@ func TestArtifactMultipartEligibilityErrorOrder(t *testing.T) {
 
 func TestArtifactMultipartEligibilityErrorOrderAtByteBudget(t *testing.T) {
 	t.Parallel()
-	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=5,multipartmaxheaders=8", func() []artifactMultipartEligibilityRow {
+	runArtifactMultipartEligibilityRows(t, artifactMultipartLoweredCounts, func() []artifactMultipartEligibilityRow {
 		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
 		overBytes := artifactMultipartEligibilityText("metadata", strings.Repeat("t", 12<<20))
-		badHeader := artifactMultipartEligibilityPart{headers: "not a MIME header\r\n"}
-		badDecoded := artifactMultipartEligibilityText("metadata", "\x01")
-		badDecoded.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
+		badHeader, badDecoded := artifactMultipartEligibilityBadHeader, artifactMultipartEligibilityBadDecoded
 		return []artifactMultipartEligibilityRow{
 			{name: "byte-budget-before-later-header-syntax", parts: []artifactMultipartEligibilityPart{actor, overBytes, badHeader}, status: 413, code: "CAP_EXCEEDED"},
 			{name: "header-syntax-before-later-byte-budget", parts: []artifactMultipartEligibilityPart{actor, badHeader, overBytes}, status: 400, code: "ARTIFACT_INPUT"},
@@ -329,17 +331,13 @@ func TestArtifactMultipartEligibilityErrorOrderAtByteBudget(t *testing.T) {
 
 func TestArtifactMultipartEligibilityErrorOrderAtReadCap(t *testing.T) {
 	t.Parallel()
-	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=5,multipartmaxheaders=8", func() []artifactMultipartEligibilityRow {
+	runArtifactMultipartEligibilityRows(t, artifactMultipartLoweredCounts, func() []artifactMultipartEligibilityRow {
 		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
-		text := artifactMultipartEligibilityText("metadata", "")
-		badHeader := artifactMultipartEligibilityPart{headers: "not a MIME header\r\n"}
-		headerCount := text
-		headerCount.headers += strings.Repeat("X-Count:\r\n", 8)
+		badHeader, headerCount := artifactMultipartEligibilityBadHeader, artifactMultipartEligibilityHeaderCount
 		prefix := artifactMultipartEligibilityText("metadata", strings.Repeat("t", (11<<20)-len("actor")-200-len(artifactMultipartEligibilityActor)-len("metadata")-200-8192))
 		capText := func(size int) artifactMultipartEligibilityPart {
-			part := artifactMultipartEligibilityText("tail", strings.Repeat(strings.Repeat("a", 64)+"=\r\n", size/64)+strings.Repeat("a", size%64)+"\x01")
-			part.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
-			return part
+			return artifactMultipartEligibilityQuotedPrintable(artifactMultipartEligibilityText("tail",
+				strings.Repeat(strings.Repeat("a", 64)+"=\r\n", size/64)+strings.Repeat("a", size%64)+"\x01"))
 		}
 		return []artifactMultipartEligibilityRow{
 			{name: "decoded-error-one-byte-before-text-read-cap", parts: []artifactMultipartEligibilityPart{actor, prefix, capText(7988)}, status: 400, code: "ARTIFACT_INPUT"},
@@ -360,7 +358,7 @@ type artifactMultipartCountConfiguration struct {
 var artifactMultipartCountConfigurations = []artifactMultipartCountConfiguration{
 	{name: "build-defaults", parts: -1, headers: -1},
 	{name: "empty-environment", parts: -1, headers: -1},
-	{name: "lowered", setting: "multipartmaxparts=5,multipartmaxheaders=8", parts: 5, headers: 8},
+	{name: "lowered", setting: artifactMultipartLoweredCounts, parts: 5, headers: 8},
 	{name: "raised", setting: "multipartmaxparts=1500,multipartmaxheaders=20000", parts: 1500, headers: 20000},
 	{name: "zero", setting: "multipartmaxparts=0,multipartmaxheaders=0", parts: 0, headers: 0},
 	{name: "invalid", setting: "multipartmaxparts=invalid,multipartmaxheaders=invalid", parts: -1, headers: -1},
@@ -382,25 +380,26 @@ func TestArtifactMultipartEligibilityCountLimits(t *testing.T) {
 
 func runArtifactMultipartCountConfigurations(t *testing.T, takes func(artifactMultipartCountConfiguration) bool) {
 	t.Helper()
-	mode, child := strings.CutPrefix(os.Getenv(artifactMultipartEligibilityChild), "counts/")
-	for _, config := range artifactMultipartCountConfigurations {
-		switch {
-		case !takes(config):
-		case config.name == mode:
-			checkArtifactMultipartCountConfiguration(t, config.parts, config.headers)
-			return
-		case !child:
-			t.Run(config.name, func(t *testing.T) {
-				var setting *string
-				if config.name != "build-defaults" {
-					setting = &config.setting
-				}
-				runArtifactMultipartEligibilityProcess(t, "counts/"+config.name, setting)
-			})
+	if mode, child := strings.CutPrefix(os.Getenv(artifactMultipartEligibilityChild), "counts/"); child {
+		at := slices.IndexFunc(artifactMultipartCountConfigurations, func(config artifactMultipartCountConfiguration) bool { return config.name == mode })
+		if at < 0 || !takes(artifactMultipartCountConfigurations[at]) {
+			t.Fatalf("unknown multipart eligibility subprocess mode %q", mode)
 		}
+		config := artifactMultipartCountConfigurations[at]
+		checkArtifactMultipartCountConfiguration(t, config.parts, config.headers)
+		return
 	}
-	if child {
-		t.Fatalf("unknown multipart eligibility subprocess mode %q", mode)
+	for _, config := range artifactMultipartCountConfigurations {
+		if !takes(config) {
+			continue
+		}
+		t.Run(config.name, func(t *testing.T) {
+			var setting *string
+			if config.name != "build-defaults" {
+				setting = &config.setting
+			}
+			runArtifactMultipartEligibilityProcess(t, "counts/"+config.name, setting)
+		})
 	}
 }
 
@@ -487,7 +486,7 @@ func checkArtifactMultipartCountConfiguration(t *testing.T, maxParts, maxHeaders
 func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 	if os.Getenv(artifactMultipartEligibilityChild) != "headers" {
 		t.Parallel()
-		setting := "multipartmaxparts=5,multipartmaxheaders=8"
+		setting := artifactMultipartLoweredCounts
 		runArtifactMultipartEligibilityProcess(t, "headers", &setting)
 		return
 	}
@@ -575,7 +574,7 @@ func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 func TestArtifactMultipartEligibilityCancellationJoinsParser(t *testing.T) {
 	if os.Getenv(artifactMultipartEligibilityChild) != "cancellation" {
 		t.Parallel()
-		setting := "multipartmaxparts=5,multipartmaxheaders=8"
+		setting := artifactMultipartLoweredCounts
 		runArtifactMultipartEligibilityProcess(t, "cancellation", &setting)
 		return
 	}
