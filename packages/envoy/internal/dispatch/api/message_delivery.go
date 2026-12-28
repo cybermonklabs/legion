@@ -836,7 +836,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	var response any
 	status := http.StatusOK
-	var events []model.Event
+	var events, receipts []model.Event
 	switch {
 	case attempt.ReplyID != nil:
 		if followUp && input.InReplyToBlock != nil {
@@ -936,7 +936,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			sent.State, sent.Error = model.DeliveryStateSent, nil
 			receipt := messageDeliveryReceipt(message, replyReceiptActor(attempt.RequestedBy, message.Author), sent, title)
 			return s.queueReplyReceipt(b, receipt, messageIntentPostKind(message), message.ID, messageTarget(message.Target), attempt.Attempt,
-				func(written model.Event) { events = append(events, written) })
+				func(written model.Event) { receipts = append(receipts, written) })
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -957,6 +957,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.publish(r.Context(), events...)
+	s.publishUnnamed(r.Context(), receipts...)
 	WriteJSON(w, status, response)
 }
 
