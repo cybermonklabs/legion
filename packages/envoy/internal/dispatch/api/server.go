@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -3564,51 +3564,14 @@ func refusalPair(r *http.Request, code apicode.Code) (string, int) {
 	return renderCode(requestAPIVersion(r), code, 0)
 }
 
-// codePair is the name and status code answers with under version, and whether that version
-// answers it at all. A code whose status is the call's answers with status 0 here.
+// codePair is routing.CodePair at a mount's version.
 func codePair(version apiVersion, code apicode.Code) (string, int, bool) {
-	if version == apiV2 {
-		return code.Name(), code.Status(), code.InV2()
-	}
-	return code.V1Name(), code.V1Status(), code.InV1()
+	return routing.CodePair(int(version), code)
 }
 
-// renderCode is the name and status code answers with under version. callStatus is the status
-// of a code that takes its status from the call, and 0 for any other. A code the version does
-// not answer, or one given a status it does not take (or not given the one it does), renders as
-// INTERNAL 500, and the site that wrote it - the first caller outside the writers - is logged,
-// since only the server's own code can be at fault.
+// renderCode is routing.RenderCode at a mount's version.
 func renderCode(version apiVersion, code apicode.Code, callStatus int) (string, int) {
-	name, status, answers := codePair(version, code)
-	if code.StatusFromCall() {
-		status = callStatus
-	}
-	if !answers || code.StatusFromCall() != (callStatus != 0) {
-		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
-			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
-		name, status, _ = codePair(version, apicode.InternalError)
-	}
-	return name, status
-}
-
-// refusalSite is the file and line of the first caller outside the error writers, for
-// renderCode's log line.
-func refusalSite() string {
-	pcs := make([]uintptr, 16)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError",
-			"codeProblem", "versionedProblem", "contextRefusalPair", "handlerProblem", "authenticationProblem", "envoyProblem",
-			"brokerLookupProblem", "brokerRefusalProblem", "brokerUnansweredProblem", "ambiguousTargetProblem":
-		default:
-			return frame.File + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return "unknown"
-		}
-	}
+	return routing.RenderCode(int(version), code, callStatus)
 }
 
 func encodeJSON(value any) ([]byte, error) {
