@@ -5,6 +5,7 @@ package privateprojects
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -195,6 +196,36 @@ func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r.exec(t, `update projects set visibility = 'private' where key = 'PUB'`)
 	wake <- struct{}{}
 	r.awaitKeys(t, "PRIV", "PUB")
+}
+
+// A person made limited while every project is public puts no key into the bucket, and its marker says that something may be hidden,
+// on the wake that follows the change. It stops saying so once nobody is limited.
+func TestTheMarkerSaysThatAPersonIsLimited(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	r.exec(t, `update projects set visibility = 'public' where key = 'PRIV'`)
+	wake := make(chan struct{}, 1)
+	r.run(t, time.Hour, wake)
+	awaitMarker := func(mayHide bool) {
+		t.Helper()
+		testwait.Eventually(t, fmt.Sprintf("the marker to say whether something may be hidden: %t", mayHide), func() bool {
+			kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+			require.NoError(t, err)
+			entry, err := kv.Get(bus.PrivateProjectsSyncedKey)
+			return err == nil && bus.SyncedMarkerMayHide(entry.Value()) == mayHide
+		})
+		r.awaitKeys(t)
+	}
+	awaitMarker(false)
+	for _, step := range []struct {
+		kind    string
+		mayHide bool
+	}{{"restricted", true}, {"full", false}} {
+		r.exec(t, `insert into people (email, member_kind) values ('limited@example.com', '`+step.kind+`')
+			on conflict (email) do update set member_kind = excluded.member_kind`)
+		wake <- struct{}{}
+		awaitMarker(step.mayHide)
+	}
 }
 
 // A deleted bucket stays missing until the provisioner creates it again.

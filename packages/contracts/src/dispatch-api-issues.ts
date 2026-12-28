@@ -362,6 +362,9 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
         roles: z.array(z.string()),
         results: z.array(z.string()),
+        result_sources: z
+          .array(z.strictObject({ project: z.string(), role: z.string() }).readonly())
+          .optional(),
         ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
         failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
         serial: z.number().int(),

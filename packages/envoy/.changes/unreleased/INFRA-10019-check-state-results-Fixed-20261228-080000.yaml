@@ -1,0 +1,7 @@
+component: Dispatch
+kind: Fixed
+body: >-
+  The event `check.state_changed` names no result that an issue of a private project recorded, and no role that only such a result counts for, to a reader who may not see that issue. The state itself is the same for every reader. While a project is private or a person is limited, the copy of the event on the message stream has a new optional field, `result_sources`, which the listener reads. While neither is so, the event is unchanged, on the stream and for every reader. Otherwise a session whose token names projects gets over Envoy only the results of the check's own project and of those projects.
+time: 2026-12-28T08:00:00.000000Z
+custom:
+  Issue: INFRA-10019

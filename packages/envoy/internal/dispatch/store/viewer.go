@@ -191,6 +191,10 @@ const buildStep = "2"
 const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', ` +
 	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
 
+// MayHideSQL asks public.dispatch_role_for_build whether anything may be hidden from somebody, for the server's own work: the
+// step of the build before is answered without a viewer, which that work does not have. In doubt it says yes.
+const MayHideSQL = `(coalesce(public.dispatch_role_for_build(1), '` + RequestRole + `') <> 'none')`
+
 // keptRoleSQL takes the role that the transaction got. It does not ask again: a second answer could differ from the first,
 // and each question costs a read of the stored switch. A later release's function answers none, the
 // tables' owner, for this build's step while that release rolls out. Whatever else stands there gives the role that hides.
