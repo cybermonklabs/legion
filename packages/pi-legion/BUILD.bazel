@@ -507,6 +507,7 @@ bun_test(
         "test/omp-logs.ts",
         "//:.bun-version",
         "//:.omp-pin",
+        "//packages/cipher-client:srcs",
         "//packages/contracts:reads_judge_policy",
         "//packages/envoy/scripts:reads_pi_legion",
         "//packages/test-fixtures:package.json",
