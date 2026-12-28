@@ -515,3 +515,30 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[bun_test(
+    name = "bun_test_late_%s_%d" % (part, turn),
+    size = "large",
+    timeout = "long",
+    srcs = ["tests/%s.test.ts" % src],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "tests/%s.test.ts" % src,
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA,
+    script = None,
+    services = ["nats"],
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+) for part, src in [
+    ("claude", "answers-claude"),
+    ("codex", "codex-real"),
+    ("terminal", "codex-real-terminal"),
+] for turn in [1, 2, 3]]
