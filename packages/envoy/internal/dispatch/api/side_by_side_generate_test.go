@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
+const callerSessionOfPerson = "session-person"
+
 const (
 	kindCredential sidebyside.Kind = "a credential the caller record holds no answer to"
 	kindRefusal    sidebyside.Kind = "a refusal the route declares"
@@ -41,6 +43,11 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 					return w.personSessionToken(session, "alice", []string{callerOtherProject}, false)
 				}
 				return w.sessionToken(session, "dispatch.write", []string{callerOtherProject})
+			})},
+		{id: callerSessionOfPerson, what: "the broker token of the request's own session, acting for alice under the project scope person",
+			only: []string{"PATCH /api/v1/priorities/{id}", "PATCH /api/v2/priorities/{id}"},
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				return w.personSessionToken(cmp.Or(target.session, w.session), "alice", target.projects, false)
 			})},
 		{id: "personal-unknown", what: "a personal token no row holds",
 			present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string {
@@ -178,14 +185,25 @@ func (w *callerWorld) endedTokens(t *testing.T) map[string]string {
 }
 
 // sideBySideHeaders are the request headers a route's handler reads that its answer's Vary does not
-// name, each with a value it takes.
+// name, each with a value it takes. What a test hook takes, a server without the hooks refuses.
 var sideBySideHeaders = map[string]map[string][]string{
 	"GET /api/v1/agents/{session_id}/stream/history": {contracts.DispatchAgentHistoryProbeHeader: {"true"}},
 	"GET /api/v2/agents/{session_id}/stream/history": {contracts.DispatchAgentHistoryProbeHeader: {"true"}},
-	"POST /api/v1/agents/{session_id}/messages":      {contracts.DispatchMessageSourceHeader: {contracts.DispatchLiveViewMessageSource}},
-	"POST /api/v2/agents/{session_id}/messages":      {contracts.DispatchMessageSourceHeader: {contracts.DispatchLiveViewMessageSource}},
+	"POST /api/v1/agents/{session_id}/messages":      sendHeaders,
+	"POST /api/v2/agents/{session_id}/messages":      sendHeaders,
 	"POST /api/v1/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
 	"POST /api/v2/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
+	"POST /api/v1/asks/{id}/rewrites":                {TestModelHeader: {"tour"}},
+	"POST /api/v2/asks/{id}/rewrites":                {TestModelHeader: {"tour"}},
+	"POST /api/v1/asks/{id}/instructed-rewrites":     {TestModelHeader: {"tour"}},
+	"POST /api/v2/asks/{id}/instructed-rewrites":     {TestModelHeader: {"tour"}},
+	"POST /api/v1/definitions":                       {TestModelHeader: {"tour"}},
+	"POST /api/v2/definitions":                       {TestModelHeader: {"tour"}},
+}
+
+var sendHeaders = map[string][]string{
+	contracts.DispatchMessageSourceHeader:   {contracts.DispatchLiveViewMessageSource},
+	contracts.DispatchWebCapabilitiesHeader: {contracts.WebCapabilitySendAtCommit},
 }
 
 // noItem are query values no item of a seed matches.
@@ -285,8 +303,8 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 	t.Helper()
 	id, admitted := admittedOf(answers)
 	if !admitted {
-		rec.cannot(mount.name(), sidebyside.Unmade{Kind: sidebyside.KindCaller, Detail: "an answer below 300",
-			Reason: "the recorder answered no caller's valid request so; its generated requests go as " + id})
+		rec.cannot(mount.name(), sidebyside.Unmade{Kind: sidebyside.KindCaller, Detail: "a request answered 2xx, so its generated requests go as " + id,
+			Reason: cmp.Or(callerUnadmitted[mount.name()], "the recorder answered no caller's valid request 2xx")})
 	}
 	valid := admittedCaller{kind: sideBySideCaller(t, id), answer: answers[id]}
 	build := request(t, w, mount)

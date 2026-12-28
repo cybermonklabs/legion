@@ -448,6 +448,35 @@ func TestTheHeadersAnAnswerVariesOnAreSent(t *testing.T) {
 
 // A request that two layers each refuse shows which refuses first; a refused body claims no key, so
 // the valid body under the same key follows it.
+// A write of text names the count of its document's deletes that the text was read at. The seed's
+// documents were never deleted, so one names a later count, as a caller that names no page and as a
+// page whose build knows no such count.
+func TestTextReadBeforeADeleteIsSentAsEachCallerItIsToldApartBy(t *testing.T) {
+	t.Parallel()
+	of := writeRoute()
+	of.Members.Members = append(of.Members.Members, Member{Name: "delete_count"})
+	got := made(t, of, writeTemplate(), Answer{}, KindStale)
+	plain, paged := got["from a caller that names no page"], got["from an earlier page"]
+	for name, request := range map[string]Template{"no page": plain, "an earlier page": paged} {
+		var body struct {
+			Body  string
+			Count int `json:"delete_count"`
+		}
+		if err := json.Unmarshal(request.Body, &body); err != nil || body.Body != "Which way?" || body.Count != 1 {
+			t.Errorf("%s sends %s (%v), want the valid body at one delete", name, request.Body, err)
+		}
+	}
+	if plain.Header.Get("Dispatch-Web-Build") != "" || paged.Header.Get("Dispatch-Web-Build") == "" {
+		t.Errorf("the page's build is named %q and %q, want it on the second alone", plain.Header.Get("Dispatch-Web-Build"), paged.Header.Get("Dispatch-Web-Build"))
+	}
+	of.Body, of.Members = BodyForm, &Object{Members: []Member{{Name: "file"}, {Name: "delete_count"}}}
+	form := formTemplate(t, map[string]string{"name": "notes.md"}, "notes.md", "Notes.")
+	fields, _ := readForm(t, made(t, of, form, Answer{}, KindStale)["from an earlier page"])
+	if fields["delete_count"] != "1" || fields["name"] != "notes.md" {
+		t.Errorf("the form holds %v, want its own fields at one delete", fields)
+	}
+}
+
 func TestARequestTwoLayersRefuseIsMadeForEachPair(t *testing.T) {
 	t.Parallel()
 	of, valid := writeRoute(), writeTemplate()

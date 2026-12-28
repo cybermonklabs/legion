@@ -45,6 +45,7 @@ const (
 	KindNoItem         Kind = "a read that matches no item"
 	KindPastTime       Kind = "a past-time read"
 	KindHeader         Kind = "a request header the handler reads"
+	KindStale          Kind = "text read before its document was deleted"
 	KindMalformedQuery Kind = "a malformed query"
 	KindRefusedBody    Kind = "a refused body"
 	KindTwoRefusals    Kind = "a request two layers refuse"
@@ -52,7 +53,7 @@ const (
 
 // DeclaredKinds are the kinds Generate makes for each route or names with the reason it cannot.
 var DeclaredKinds = []Kind{KindSession, KindUnknownKey, KindUnknownMember, KindMissingMember, KindMissingRecord, KindPastLimit,
-	KindKeyRepeated, KindKeyReused, KindKeyInvalid, KindOptionalKey, KindSort, KindRepeatedKey, KindUnstorable, KindNoItem, KindPastTime, KindHeader, KindMalformedQuery,
+	KindKeyRepeated, KindKeyReused, KindKeyInvalid, KindOptionalKey, KindSort, KindRepeatedKey, KindUnstorable, KindNoItem, KindPastTime, KindHeader, KindStale, KindMalformedQuery,
 	KindRefusedBody, KindTwoRefusals}
 
 // The callers a generated request is sent as in place of the one its route admits, as package api's
@@ -80,6 +81,8 @@ const (
 	refusedJSON      = `{"`
 	jsonType         = "application/json"
 	keyHeader        = "Idempotency-Key"
+	buildHeader      = "Dispatch-Web-Build"
+	deleteCount      = "delete_count"
 	timeSample       = "2026-12-01T00:00:00Z"
 )
 
@@ -300,6 +303,7 @@ func Generate(of Declared, valid Template, answered Answer) ([]Variant, []Unmade
 	g.body()
 	g.keys()
 	g.headers()
+	g.stale()
 	g.undecoded()
 	g.twoRefusals()
 	return g.variants, g.unmade
@@ -711,8 +715,12 @@ func withForm(change func(parts []formPart) []formPart) func(Template) Template 
 	}
 }
 
+func formField(name, value string) formPart {
+	return formPart{header: map[string][]string{"Content-Disposition": {`form-data; name="` + name + `"`}}, name: name, content: []byte(value)}
+}
+
 var unknownField = withForm(func(parts []formPart) []formPart {
-	return append(parts, formPart{header: map[string][]string{"Content-Disposition": {`form-data; name="` + undeclaredName + `"`}}, content: []byte("1")})
+	return append(parts, formField(undeclaredName, "1"))
 })
 
 func (g *generator) body() {
@@ -894,6 +902,25 @@ func (g *generator) headers() {
 	if len(g.variants) == before && !slices.ContainsFunc(g.unmade, func(u Unmade) bool { return u.Kind == KindHeader }) {
 		g.cannot(KindHeader, "", "its valid request names no condition, and its answer carries no ETag and varies on no header")
 	}
+}
+
+// stale names a count of deletes that no document of the seed has: a server tells a page whose build
+// knows no such count apart from every other caller.
+func (g *generator) stale() {
+	if !slices.ContainsFunc(g.members(), func(member Member) bool { return member.Name == deleteCount }) {
+		g.cannot(KindStale, "", "it declares no "+deleteCount+", so it stores no text a caller read")
+		return
+	}
+	past := withBody(func(body map[string]any) { body[deleteCount] = json.Number("1") })
+	if isForm(g.valid) {
+		past = withForm(func(parts []formPart) []formPart {
+			return append(parts, formField(deleteCount, "1"))
+		})
+	}
+	g.add(KindStale, "from a caller that names no page", past)
+	g.add(KindStale, "from an earlier page", func(valid Template) Template {
+		return withHeader(buildHeader, "/assets/index-earlier.js")(past(valid))
+	})
 }
 
 func malformedQuery(valid Template) Template {
