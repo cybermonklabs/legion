@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("documents", documentsTourSteps) }
@@ -470,9 +471,7 @@ func (tour *routeTour) subscribeToDocument(t *testing.T, document string) string
 		t.Fatalf("read the document %s: %v", document, err)
 	}
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.listener.mu.Lock()
-	tour.listener.interests[session] = []string{documentSubscriberBase(project, slug) + ".>"}
-	tour.listener.mu.Unlock()
+	tour.set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{documentSubscriberBase(project, slug) + ".>"}}})
 	return session
 }
 
@@ -480,12 +479,9 @@ func (tour *routeTour) unloadableDocument(t *testing.T) string {
 	t.Helper()
 	document := tour.document(t)
 	awaitSettled(t, tour.database, document)
-	ctx := context.Background()
-	if err := tour.served.deps.Docs.Evict(ctx, document); err != nil {
-		t.Fatalf("close the document's room: %v", err)
-	}
+	tour.set(t, sidebyside.State{Evicted: document})
 	seedExec(t, tour.database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
-	corrupted, err := tour.database.Pool.Exec(ctx, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, document)
+	corrupted, err := tour.database.Pool.Exec(context.Background(), `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, document)
 	if err != nil || corrupted.RowsAffected() == 0 {
 		t.Fatalf("corrupt the document's history: %d rows, %v", corrupted.RowsAffected(), err)
 	}

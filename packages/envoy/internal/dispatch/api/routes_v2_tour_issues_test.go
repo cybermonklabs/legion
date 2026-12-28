@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("issues", issuesTourSteps) }
@@ -397,9 +398,7 @@ func (tour *routeTour) result(t *testing.T, issue tourIssue) string {
 func (tour *routeTour) subscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.listener.mu.Lock()
-	tour.listener.interests[session] = []string{issueSubscriberBase(key) + ".>"}
-	tour.listener.mu.Unlock()
+	tour.set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{issueSubscriberBase(key) + ".>"}}})
 	return session
 }
 

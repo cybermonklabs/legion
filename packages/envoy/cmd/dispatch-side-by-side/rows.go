@@ -26,20 +26,6 @@ type tableShape struct {
 	Serial map[string]string `json:"serial,omitempty"`
 }
 
-// worldShapes names each sequence of shapes after world too: each world has a database of its own,
-// so one number names other rows in two worlds.
-func worldShapes(world string, shapes map[string]tableShape) map[string]tableShape {
-	named := make(map[string]tableShape, len(shapes))
-	for table, shape := range shapes {
-		serial := make(map[string]string, len(shape.Serial))
-		for column, domain := range shape.Serial {
-			serial[column] = world + ": " + domain
-		}
-		named[table] = tableShape{Name: shape.Name, Key: shape.Key, Serial: serial}
-	}
-	return named
-}
-
 // leftOutTables are the tables whose rows the run does not compare, each with its reason.
 var leftOutTables = sidebyside.ProcessTables
 
@@ -143,7 +129,7 @@ func (p *pairing) sameKeys(c *comparer) {
 	}
 	p.joinAlike(c, func(written change) (string, bool) {
 		key := identityOf(p.identity, image(written))
-		return written.Op + "\x00" + key, !generated.MatchString(key)
+		return written.Op + "\x00" + key, !sidebyside.Generated.MatchString(key)
 	})
 }
 
@@ -375,7 +361,7 @@ func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
 	if members, ok := leftOutColumnMembers[shape.Name+"."+column]; ok {
 		l, r = withoutMembers(l, members), withoutMembers(r, members)
 	}
-	return c.sameAny(l, r)
+	return c.sameTokenPart(column, l, r) || c.sameAny(l, r)
 }
 
 // sameAny holds two decoded values to be the same once the ids and times in them are matched.
@@ -388,7 +374,7 @@ func (c *comparer) sameAny(left, right any) bool {
 		}
 		for _, key := range slices.Sorted(maps.Keys(l)) {
 			value, ok := r[key]
-			if !ok || !c.sameAny(l[key], value) {
+			if !ok || !c.sameTokenPart(key, l[key], value) && !c.sameAny(l[key], value) {
 				return false
 			}
 		}

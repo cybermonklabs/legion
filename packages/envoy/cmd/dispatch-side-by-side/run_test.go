@@ -153,12 +153,9 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	testcleanup.Add(t, control.Close)
-	return &sideServers{
-		worlds:  map[string]map[string]string{"notes": {"": served.URL}},
-		control: control.URL,
-		pools:   map[string]*pgxpool.Pool{"notes": pool},
-		logged:  map[string]*sidebyside.ChangeCursor{},
-	}
+	s := newSide(base)
+	s.servers, s.control, s.pool = map[string]string{"": served.URL}, control.URL, pool
+	return s
 }
 
 func wordsOf(body string) int { return len(body) }
@@ -208,13 +205,14 @@ func sendOn(t *testing.T, sides [2]*sideServers, requests []sidebyside.Request) 
 	t.Helper()
 	ctx := t.Context()
 	sides[head].which = head
-	shapes, err := tableShapes(ctx, sides[base].pools["notes"])
+	shapes, err := tableShapes(ctx, sides[base].pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := &runLog{Requests: requests, Changed: map[string]bool{}, Owed: map[string]map[string]bool{}}
-	r := &runner{cmp: newComparer(), client: newClient(), sides: sides, shapes: map[string]map[string]tableShape{"notes": worldShapes("notes", shapes)}, log: log}
-	if err := r.sendAll(ctx, requests, 0); err != nil {
+	log := newRunLog(nil)
+	log.Requests = requests
+	r := &runner{cmp: newComparer(), client: newClient(), sides: sides, shapes: shapes, log: log}
+	if err := r.sendAll(ctx, requests); err != nil {
 		t.Fatal(err)
 	}
 	return log
@@ -245,7 +243,7 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 	}
 	for which, s := range sides {
 		var marked, tagged, woken, events int
-		if err := s.pools["notes"].QueryRow(ctx, `
+		if err := s.pool.QueryRow(ctx, `
 			select (select count(*) from marks join notes on notes.id = marks.note), (select count(*) from untouched where key = 'private'),
 				(select count(*) from notes_outside.woken), (select count(distinct id) from events)`).Scan(&marked, &tagged, &woken, &events); err != nil {
 			t.Fatal(err)

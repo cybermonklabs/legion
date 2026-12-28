@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -137,7 +136,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + receivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + receivingRequestKey(t, w.set, "caller-") + "/received"}
 			})
 		}
 	}
@@ -187,14 +186,10 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	return requests
 }
 
-func receivingRequestKey(t *testing.T, served *server, prefix string) string {
+func receivingRequestKey(t *testing.T, set func(*testing.T, sidebyside.State), prefix string) string {
 	t.Helper()
 	key := prefix + uuid.NewString()
-	body, stop := served.receiving.start(model.CanonicalLogin("alice"), key, io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
-	testcleanup.Add(t, stop)
-	if _, err := io.CopyN(io.Discard, body, 3); err != nil {
-		t.Fatalf("read the keyed body: %v", err)
-	}
+	set(t, sidebyside.State{Receiving: &sidebyside.Receiving{Login: "alice", Key: key, Read: 3, Length: int64(len("arriving"))}})
 	return key
 }
 

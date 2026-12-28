@@ -82,7 +82,7 @@ func TestASubjectLimitsWhatTheReportNamesAsNotCoveredButNotItsDifferences(t *tes
 		Changed:     map[string]bool{},
 		Differences: []difference{{Request: 0, Where: "table issues column title", Row: "key=A-1", Base: `"a"`, Head: `"b"`}},
 	}
-	of, err := readSubject(writeSubject(t, `{"name":"asks","routes":["ANY /api/v2/asks"],"tables":["asks"]}`), input, []string{"asks", "doc_updates", "issues"})
+	of, err := readSubject(writeSubject(t, `{"name":"asks","routes":["ANY /api/v2/asks"],"tables":["asks"]}`), input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,11 @@ func TestASubjectThatNamesNothingIsRefused(t *testing.T) {
 		`{"name":"asks","routes":["GET /api/v2/asks"],"tables":["askz"]}`,
 		`{"name":"asks","routes":["GET /api/v2/asks"],"tables":["asks"],"other":1}`,
 	} {
-		if _, err := readSubject(writeSubject(t, text), input, []string{"asks"}); err == nil {
+		of, err := readSubject(writeSubject(t, text), input)
+		if err == nil {
+			err = of.holds([]string{"asks", "issues"})
+		}
+		if err == nil {
 			t.Errorf("the subject %s was read, want it refused", text)
 		}
 	}

@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -201,10 +202,14 @@ type callerWorld struct {
 	appKey                         string
 	// armed is each pause the world armed while it was built, which only its server's memory holds.
 	armed []string
+	// note records a state a drive sets outside a request and the database, while the side-by-side
+	// run's recorder records the world.
+	note func(state sidebyside.State)
 }
 
 // callerFakes are the addresses of the fakes a caller world's server calls. The side-by-side run's
-// served worlds call the recorder's (side_by_side_test.go).
+// served worlds call the recorder's, but for the Envoy listener and the secrets broker, which hold
+// what a drive sets there: each has its own (side_by_side_test.go).
 type callerFakes struct {
 	GitHub        string `json:"github"`
 	GitHubOAuth   string `json:"github_oauth,omitempty"`

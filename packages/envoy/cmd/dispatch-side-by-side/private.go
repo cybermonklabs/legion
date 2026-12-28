@@ -122,58 +122,48 @@ func privateRow(ctx context.Context, pool *pgxpool.Pool, path []privateStep, val
 }
 
 // privateSeeds reads each side's paths to projects, marks each table that holds a row in a private
-// project in the seed of a world on each side, and each table whose rows reach no project.
+// project in the world's seed on each side, and each table whose rows reach no project.
 func (b *both) privateSeeds(ctx context.Context, log *runLog) ([2]map[string][]privateStep, error) {
 	var paths [2]map[string][]privateStep
-	log.Private, log.NoPath = map[string][2]bool{}, map[string]bool{}
 	for which, s := range b.sides {
-		for _, world := range slices.Sorted(maps.Keys(s.pools)) {
-			pool := s.pools[world]
-			if paths[which] == nil {
-				read, err := privatePaths(ctx, pool)
-				if err != nil {
-					return paths, fmt.Errorf("the %s: %w", side(which), err)
-				}
-				paths[which] = read
+		var err error
+		if paths[which], err = privatePaths(ctx, s.pool); err != nil {
+			return paths, fmt.Errorf("the %s: %w", side(which), err)
+		}
+		for _, table := range b.tables {
+			path, ok := paths[which][table]
+			if !ok {
+				log.NoPath[table] = true
+				continue
 			}
-			for _, table := range b.tables {
-				path, ok := paths[which][table]
-				if !ok {
-					log.NoPath[table] = true
-					continue
-				}
-				private := log.Private[table]
-				if private[which] {
-					continue
-				}
-				count, err := privateRows(ctx, pool, table, path)
-				if err != nil {
-					return paths, fmt.Errorf("the %s's world %s: %w", side(which), world, err)
-				}
-				private[which] = count > 0
-				log.Private[table] = private
+			count, err := privateRows(ctx, s.pool, table, path)
+			if err != nil {
+				return paths, fmt.Errorf("the %s: %w", side(which), err)
 			}
+			private := log.Private[table]
+			private[which] = count > 0
+			log.Private[table] = private
 		}
 	}
 	return paths, nil
 }
 
-// notePrivate marks each table that a Setup's row put in a private project on one side.
-func (r *runner) notePrivate(ctx context.Context, which side, pool *pgxpool.Pool, written []change) error {
+// privateTables answers each table not yet marked so that written put a row of in a private project
+// on one side.
+func (r *runner) privateTables(ctx context.Context, which side, written []change) ([]string, error) {
+	var tables []string
 	for _, row := range written {
 		path, ok := r.private[which][row.Table]
-		if !ok || row.New == nil || r.log.Private[row.Table][which] {
+		if !ok || row.New == nil || r.log.Private[row.Table][which] || slices.Contains(tables, row.Table) {
 			continue
 		}
-		private, err := privateRow(ctx, pool, path, row.New)
+		private, err := privateRow(ctx, r.sides[which].pool, path, row.New)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if private {
-			marked := r.log.Private[row.Table]
-			marked[which] = true
-			r.log.Private[row.Table] = marked
+			tables = append(tables, row.Table)
 		}
 	}
-	return nil
+	return tables, nil
 }

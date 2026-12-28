@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,30 +22,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-// sideServers is one side of the run as the run reaches it: each world's servers and the clone
-// each serves, the control server of the process that serves them, and the id this side's server
-// made in place of each the recorder's made.
+// sideServers is one side of a world as the run reaches it: its servers and the clone they serve, the
+// control server of the process that serves them, and the id this side's server made in place of
+// each the recorder's made.
 type sideServers struct {
 	which   side
-	worlds  map[string]map[string]string
+	servers map[string]string
 	control string
-	pools   map[string]*pgxpool.Pool
-	logged  map[string]*sidebyside.ChangeCursor
+	pool    *pgxpool.Pool
+	logged  sidebyside.ChangeCursor
 	ids     map[string]string
-	// serials maps, for each sequence (by the domain tableShape.Serial names), each number a
-	// replayed row carried on the recorder to the number this side gave that row.
+	// serials maps, for each sequence (by the domain tableShape.Serial names), each number a row
+	// carried on the recorder to the number this side gave the row in its place, once a replay wrote
+	// the row or a line named it.
 	serials map[string]map[string]string
+	// searchMoved is whether a row of search_items was written since orderSearchItems.
+	searchMoved bool
 }
 
-// runner sends each request to both sides, one side and then the other, and compares what each
+func newSide(which side) *sideServers {
+	return &sideServers{which: which, ids: map[string]string{}, serials: map[string]map[string]string{}, searchMoved: true}
+}
+
+// runner sends each request of a world to one side and then the other, and compares what each
 // answered, stored and published.
 type runner struct {
 	cmp      *comparer
 	client   *http.Client
 	sides    [2]*sideServers
-	shapes   map[string]map[string]tableShape
+	shapes   map[string]tableShape
 	keys     map[string]*ecdsa.PrivateKey
-	origins  map[string]string
+	origin   string
 	log      *runLog
 	progress io.Writer
 	// private is each side's path from each table to projects (privatePaths), by which a row a
@@ -72,95 +79,159 @@ func newClient() *http.Client {
 	}
 }
 
-func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, first int) error {
+// served is what one side did with one line of the stream: its answer, the rows it wrote and what it
+// published, up to the end of its settle; the owed tables among those rows that still hold work, and
+// those whose row it put in a private project; and the rows the line names that the side holds none
+// of. list is the whole of the list the answer is a page of, on a route of idOrdered.
+type served struct {
+	answer                answer
+	list                  []any
+	changes               []change
+	published             sidebyside.Published
+	owed, private, unheld []string
+	start, end            time.Time
+}
+
+func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) error {
 	beaten := time.Now()
-	for k, request := range requests {
-		at := first + k
-		var answers [2]answer
-		var changes [2][]change
-		var published [2]sidebyside.Published
-		for _, which := range []side{base, head} {
-			s := r.sides[which]
-			if s.ids == nil {
-				s.ids = map[string]string{}
+	for at, request := range requests {
+		var sides [2]served
+		for which := range sides {
+			var err error
+			if sides[which], err = r.serve(ctx, side(which), request); err != nil {
+				return fmt.Errorf("request %d (%s as %s) on the %s: %w", at, request.Mount, request.Caller, side(which), err)
 			}
-			start := time.Now()
-			if request.Replay != nil {
-				if err := s.replay(ctx, request.World, request.Replay, r.shapes[request.World]); err != nil {
-					return fmt.Errorf("request %d (the store writes of the Setup of %s) on the %s: %w", at, request.Mount, which, err)
-				}
-			} else {
-				sent := s.rewrite(request)
-				proof, err := r.prove(sent)
-				if err != nil {
-					return fmt.Errorf("request %d: %w", at, err)
-				}
-				start = time.Now()
-				if answers[which], err = s.send(ctx, r.client, sent, proof); err != nil {
-					return fmt.Errorf("request %d (%s as %s) to the %s: %w", at, request.Mount, request.Caller, which, err)
-				}
-				s.learn(request.Answer, answers[which])
-			}
-			changed, err := s.changes(ctx, request.World)
-			if err != nil {
-				return fmt.Errorf("request %d on the %s: %w", at, which, err)
-			}
-			if request.Writes || request.Replay != nil || len(changed) > 0 {
-				for round := 1; ; round++ {
-					if err := s.settle(ctx, r.client, request.World); err != nil {
-						return fmt.Errorf("request %d on the %s: %w", at, which, err)
-					}
-					later, err := s.changes(ctx, request.World)
-					if err != nil {
-						return fmt.Errorf("request %d on the %s: %w", at, which, err)
-					}
-					changed = append(changed, later...)
-					if len(later) == 0 || round == settleRounds {
-						break
-					}
-				}
-			}
-			r.cmp.window(which, at, start, time.Now())
-			changes[which] = changed
-			if request.Setup > 0 || request.Replay != nil {
-				if err := r.notePrivate(ctx, which, s.pools[request.World], changed); err != nil {
-					return fmt.Errorf("request %d on the %s: %w", at, which, err)
-				}
-			}
-			if published[which], err = s.published(ctx, r.client, request.World); err != nil {
-				return fmt.Errorf("request %d on the %s: %w", at, which, err)
-			}
-			owed, err := stillOwed(ctx, s.pools[request.World], changed)
-			if err != nil {
-				return fmt.Errorf("request %d on the %s: %w", at, which, err)
-			}
-			for _, table := range owed {
+		}
+		for which, done := range sides {
+			r.cmp.window(side(which), at, done.start, done.end)
+			for _, table := range done.owed {
 				if r.log.Owed[request.Mount] == nil {
 					r.log.Owed[request.Mount] = map[string]bool{}
 				}
 				r.log.Owed[request.Mount][table] = true
 			}
-		}
-		for _, written := range append(changes[base], changes[head]...) {
-			r.log.Changed[written.Table] = true
-		}
-		found := r.cmp.rows(at, r.shapes[request.World], changes[base], changes[head])
-		found = append(found, r.cmp.published(at, published[base], published[head])...)
-		if request.Replay == nil {
-			found = append(r.cmp.answers(at, answers[base], answers[head]), found...)
-			if request.Answer != nil && answers[base].Status != request.Answer.Status {
-				r.log.ServedOtherwise = append(r.log.ServedOtherwise, servedOtherwise{Request: at, Route: request.Mount, Caller: request.Caller,
-					Recorded: request.Answer.Status, Served: answers[base].Status})
+			for _, table := range done.private {
+				marked := r.log.Private[table]
+				marked[which] = true
+				r.log.Private[table] = marked
+			}
+			for _, written := range done.changes {
+				r.log.Changed[written.Table] = true
+			}
+			for _, row := range done.unheld {
+				r.log.Unheld = append(r.log.Unheld, unheld{Request: at, Route: request.Mount, Side: side(which).String(), Row: row})
 			}
 		}
-		r.log.Differences = append(r.log.Differences, found...)
-		if r.progress != nil && ((k+1)%500 == 0 || time.Since(beaten) >= beat) {
-			say(r.progress, "sending: %d of %d requests sent to both sides, the last %s in %s; %d differences", k+1, len(requests),
-				request.Mount, request.World, len(r.log.Differences))
+		r.compare(at, request, sides)
+		if r.progress != nil && time.Since(beaten) >= beat {
+			say(r.progress, "%s: %d of %d requests sent to both sides, the last %s; %d differences", request.World, at+1, len(requests),
+				request.Mount, len(r.log.Differences))
 			beaten = time.Now()
 		}
 	}
 	return nil
+}
+
+func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
+	r.cmp.route = request.Mount
+	r.cmp.pairTokens(sides[base].answer, sides[head].answer)
+	found := r.cmp.rows(at, r.shapes, sides[base].changes, sides[head].changes)
+	found = append(found, r.cmp.published(at, sides[base].published, sides[head].published)...)
+	if request.Sent() {
+		if _, listed := idOrdered[request.Mount]; listed && request.Setup == 0 {
+			found = append(r.cmp.lists(at, sides[base], sides[head]), found...)
+		} else {
+			found = append(r.cmp.answers(at, sides[base].answer, sides[head].answer), found...)
+		}
+		if served := sides[base].answer.Status; request.Answer != nil && served != request.Answer.Status {
+			r.log.ServedOtherwise = append(r.log.ServedOtherwise, servedOtherwise{Request: at, Route: request.Mount, Caller: request.Caller,
+				Recorded: request.Answer.Status, Served: served})
+		}
+	}
+	r.log.Differences = append(r.log.Differences, found...)
+}
+
+// serve sends one line of the stream to one side, and settles the side where the line writes.
+func (r *runner) serve(ctx context.Context, which side, request sidebyside.Request) (served, error) {
+	s := r.sides[which]
+	done := served{start: time.Now()}
+	var err error
+	if done.unheld, err = s.learnRows(ctx, request.Names); err != nil {
+		return done, err
+	}
+	switch {
+	case request.Replay != nil:
+		unheld, err := s.replay(ctx, request.Replay, r.shapes)
+		if err != nil {
+			return done, fmt.Errorf("the store writes of its Setup: %w", err)
+		}
+		done.unheld = append(done.unheld, unheld...)
+	case request.State != nil:
+		if err := s.set(ctx, r.client, *request.State); err != nil {
+			return done, err
+		}
+	default:
+		if err := r.ask(ctx, s, request, &done); err != nil {
+			return done, err
+		}
+	}
+	if done.changes, err = readChanges(ctx, s.pool, &s.logged); err != nil {
+		return done, err
+	}
+	if request.Writes || !request.Sent() || len(done.changes) > 0 {
+		for round := 1; ; round++ {
+			if err := s.settle(ctx, r.client); err != nil {
+				return done, err
+			}
+			later, err := readChanges(ctx, s.pool, &s.logged)
+			if err != nil {
+				return done, err
+			}
+			done.changes = append(done.changes, later...)
+			if len(later) == 0 || round == settleRounds {
+				break
+			}
+		}
+	}
+	done.end = time.Now()
+	s.searchMoved = s.searchMoved || slices.ContainsFunc(done.changes, func(written change) bool { return written.Table == searchItems })
+	if request.Setup > 0 || !request.Sent() {
+		if done.private, err = r.privateTables(ctx, which, done.changes); err != nil {
+			return done, err
+		}
+	}
+	if done.published, err = s.published(ctx, r.client); err != nil {
+		return done, err
+	}
+	done.owed, err = stillOwed(ctx, s.pool, done.changes)
+	return done, err
+}
+
+// ask sends a request to one side and learns from its answer the ids that side made, but for a list in
+// the order of random ids, where the recorder's row at a place is not the side's.
+func (r *runner) ask(ctx context.Context, s *sideServers, request sidebyside.Request, done *served) error {
+	if searchReads.MatchString(request.Target) {
+		if err := s.orderSearchItems(ctx); err != nil {
+			return err
+		}
+	}
+	sent := s.rewrite(request)
+	proof, err := r.prove(sent)
+	if err != nil {
+		return err
+	}
+	done.start = time.Now()
+	if done.answer, err = s.send(ctx, r.client, sent, proof); err != nil {
+		return err
+	}
+	if _, listed := idOrdered[request.Mount]; !listed || request.Setup > 0 {
+		s.learn(request.Answer, done.answer)
+		return nil
+	}
+	if done.answer.Status == http.StatusOK {
+		done.list, err = r.wholeList(ctx, s, sent)
+	}
+	return err
 }
 
 // prove signs a broker token's DPoP proof for the request as one side sends it, with the key the
@@ -173,7 +244,7 @@ func (r *runner) prove(request sidebyside.Request) (string, error) {
 	if key == nil {
 		return "", fmt.Errorf("the recording holds no DPoP key %q", request.DPoPKey)
 	}
-	return signProof(key, request.Method, r.origins[request.World]+request.Target, request.Header.Get("Authorization"))
+	return signProof(key, request.Method, r.origin+request.Target, request.Header.Get("Authorization"))
 }
 
 type capturedSigning struct{ signed *http.Request }
@@ -217,9 +288,9 @@ func parseKey(text string) (*ecdsa.PrivateKey, error) {
 var socketHeaders = []string{"Upgrade", "Connection", "Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions", "Sec-Websocket-Protocol"}
 
 func (s *sideServers) send(ctx context.Context, client *http.Client, request sidebyside.Request, proof string) (answer, error) {
-	address, ok := s.worlds[request.World][request.Server]
+	address, ok := s.servers[request.Server]
 	if !ok {
-		return answer{}, fmt.Errorf("the %s serves no %q server of the world %q", s.which, request.Server, request.World)
+		return answer{}, fmt.Errorf("the %s serves no %q server", s.which, request.Server)
 	}
 	header := request.Header.Clone()
 	if header == nil {
@@ -279,31 +350,34 @@ func dialSocket(ctx context.Context, address string, request sidebyside.Request,
 	return answer{Status: response.StatusCode, Header: response.Header, Body: body}, nil
 }
 
-func (s *sideServers) changes(ctx context.Context, world string) ([]change, error) {
-	cursor := s.logged[world]
-	if cursor == nil {
-		cursor = &sidebyside.ChangeCursor{}
-		s.logged[world] = cursor
-	}
-	return readChanges(ctx, s.pools[world], cursor)
-}
-
-func (s *sideServers) settle(ctx context.Context, client *http.Client, world string) error {
-	_, err := s.call(ctx, client, http.MethodPost, "/settle", world)
-	if err != nil {
-		return fmt.Errorf("settle the world %q: %w", world, err)
+func (s *sideServers) settle(ctx context.Context, client *http.Client) error {
+	if _, err := s.call(ctx, client, http.MethodPost, "/settle", nil); err != nil {
+		return fmt.Errorf("settle: %w", err)
 	}
 	return nil
 }
 
-func (s *sideServers) published(ctx context.Context, client *http.Client, world string) (sidebyside.Published, error) {
-	body, err := s.call(ctx, client, http.MethodGet, "/published", world)
+// set sets on this side what a drive's Setup set outside a request and the database, with this
+// side's own ids.
+func (s *sideServers) set(ctx context.Context, client *http.Client, state sidebyside.State) error {
+	text, err := json.Marshal(state)
 	if err != nil {
-		return sidebyside.Published{}, fmt.Errorf("read what the world %q published: %w", world, err)
+		return fmt.Errorf("encode a state: %w", err)
+	}
+	if _, err := s.call(ctx, client, http.MethodPost, "/state", []byte(s.rewriteText(string(text)))); err != nil {
+		return fmt.Errorf("set a state: %w", err)
+	}
+	return nil
+}
+
+func (s *sideServers) published(ctx context.Context, client *http.Client) (sidebyside.Published, error) {
+	body, err := s.call(ctx, client, http.MethodGet, "/published", nil)
+	if err != nil {
+		return sidebyside.Published{}, fmt.Errorf("read what it published: %w", err)
 	}
 	var published sidebyside.Published
 	if err := json.Unmarshal(body, &published); err != nil {
-		return sidebyside.Published{}, fmt.Errorf("decode what the world %q published: %w", world, err)
+		return sidebyside.Published{}, fmt.Errorf("decode what it published: %w", err)
 	}
 	return published, nil
 }
@@ -312,10 +386,10 @@ func (s *sideServers) published(ctx context.Context, client *http.Client, world 
 // deadline, far later.
 const settleBound = 5 * time.Minute
 
-func (s *sideServers) call(ctx context.Context, client *http.Client, method, path, world string) ([]byte, error) {
+func (s *sideServers) call(ctx context.Context, client *http.Client, method, path string, body []byte) ([]byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, settleBound)
 	defer cancel()
-	calling, err := http.NewRequestWithContext(bounded, method, s.control+path+"?world="+url.QueryEscape(world), nil)
+	calling, err := http.NewRequestWithContext(bounded, method, s.control+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -326,12 +400,12 @@ func (s *sideServers) call(ctx context.Context, client *http.Client, method, pat
 		return nil, err
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
+	answered, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the control server answered %d: %s", response.StatusCode, body)
+		return nil, fmt.Errorf("the control server answered %d: %s", response.StatusCode, answered)
 	}
-	return body, nil
+	return answered, nil
 }

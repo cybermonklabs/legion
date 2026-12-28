@@ -1,0 +1,161 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// worldParts are what a drive's Setup sets outside a request and the database: its world's server's
+// memory, and the fakes that hold what a drive gives them.
+type worldParts struct {
+	served   *server
+	listener *fakeListener
+	secrets  *tourSecretsBroker
+	stream   *agentstream.Memory
+}
+
+// set sets one state. The recorder's worlds and the served ones set it by this code, so that a side
+// holds what the recorder held.
+func (w worldParts) set(t *testing.T, state sidebyside.State) {
+	t.Helper()
+	switch {
+	case state.Interests != nil:
+		w.listener.mu.Lock()
+		defer w.listener.mu.Unlock()
+		w.listener.interests[state.Interests.Session] = state.Interests.Topics
+	case state.Secret != nil:
+		w.secrets.put(*state.Secret)
+	case state.History != nil:
+		w.stream.SetHistory(state.History.Session, state.History.Before, agentstream.Frame(state.History.Frame))
+	case state.Receiving != nil:
+		of := state.Receiving
+		arriving := io.NopCloser(strings.NewReader(strings.Repeat("a", int(of.Length))))
+		body, stop := w.served.receiving.start(model.CanonicalLogin(of.Login), of.Key, arriving, of.Length)
+		testcleanup.Add(t, stop)
+		if _, err := io.CopyN(io.Discard, body, of.Read); err != nil {
+			t.Fatalf("read the body keyed %s: %v", of.Key, err)
+		}
+	case state.Evicted != "":
+		if err := w.served.deps.Docs.Evict(t.Context(), state.Evicted); err != nil {
+			t.Fatalf("close the room of the document %s: %v", state.Evicted, err)
+		}
+	case state.MergeWindow != nil:
+		w.served.deps.MergeWindowRepos = state.MergeWindow.Repositories
+	default:
+		t.Fatalf("the state %+v sets nothing", state)
+	}
+}
+
+func (tour *routeTour) set(t *testing.T, state sidebyside.State) {
+	t.Helper()
+	if tour.note != nil {
+		tour.note(state)
+	}
+	worldParts{served: tour.served, listener: tour.listener, secrets: tour.secrets, stream: tour.agentStream}.set(t, state)
+}
+
+func (w *callerWorld) set(t *testing.T, state sidebyside.State) {
+	t.Helper()
+	if w.note != nil {
+		w.note(state)
+	}
+	worldParts{served: w.served}.set(t, state)
+}
+
+// A drive subscribes a session in the fake listener, and gives the fake secrets broker the record a
+// login's code reads, neither through a request. A served world holds each once it is told, in fakes
+// of its own, so the same requests answer there as on the recorder, whose own fakes they leave as
+// they were.
+func TestAServedWorldHoldsWhatADriveSetOutsideTheDatabase(t *testing.T) {
+	t.Parallel()
+	recorder := newCallerWrites(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	fakes := map[string]string{}
+	encoded, err := json.Marshal(recorder.fakes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &fakes); err != nil {
+		t.Fatal(err)
+	}
+	world := serveSideBySideWorld(t, storetest.Open(t), sidebyside.World{Name: "writes", Writes: true, Fakes: fakes, AppKey: recorder.appKey},
+		slog.New(slog.DiscardHandler))
+	issue := createArtifactIssue(t, world.handler)
+	const session = "session-tour-subscriber-0001"
+	interests := sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{issueSubscriberBase(issue.Key) + ".>"}}}
+	recorder.tour.set(t, interests)
+	drop := func(want int, when string) {
+		t.Helper()
+		if got := dispatchRequest(t, world.handler, http.MethodDelete, "/api/v2/issues/"+issue.Key+"/subscribers/"+session, nil, "alice"); got.Code != want {
+			t.Errorf("drop the subscriber %s: status=%d body=%s, want %d", when, got.Code, cutBody(got.Body.String()), want)
+		}
+	}
+	drop(http.StatusNotFound, "before the served world is told of it")
+	tell := func(state sidebyside.State) {
+		t.Helper()
+		body, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.do(t, "POST /state", body); err != nil {
+			t.Fatalf("tell the served world %s: %v", body, err)
+		}
+	}
+	tell(interests)
+	drop(http.StatusNoContent, "once the served world is told of it")
+	recorder.tour.listener.mu.Lock()
+	if kept := recorder.tour.listener.interests[session]; !slices.Equal(kept, interests.Interests.Topics) {
+		t.Errorf("the recorder's session listens to %q once the served world dropped its own, want %q", kept, interests.Interests.Topics)
+	}
+	recorder.tour.listener.mu.Unlock()
+
+	login := func(set *tourSecretsBroker) string {
+		record := "tour-record-" + uuid.NewString()
+		set.answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, tourLoginRecord(record, "pending"))
+		set.answer(http.MethodPost, "/v1/credential-requests/"+record+"/approve", http.StatusOK, map[string]any{"credential_id": "tour-credential", "state": "approved"})
+		return record
+	}
+	var set []sidebyside.State
+	recorder.tour.secrets.note = func(state sidebyside.State) { set = append(set, state) }
+	first := login(recorder.tour.secrets)
+	recorder.tour.secrets.note = nil
+	login(recorder.tour.secrets)
+	for _, state := range set {
+		tell(state)
+	}
+	approved := dispatchRequest(t, world.handler, http.MethodPut, "/api/v2/credential-requests/"+first+"/state",
+		map[string]any{"state": "approved", "code": "ABCD-1234"}, "alice")
+	if approved.Code != http.StatusOK {
+		t.Errorf("approve the first drive's login once a second drive set its own on the recorder: status=%d body=%s, want 200", approved.Code, cutBody(approved.Body.String()))
+	}
+}
+
+// The settle after a write fills search_items with the write's own items, as the worker of a
+// deployed server does within a second, so they are charged to that write and not to the next search.
+func TestTheSettleAfterAWriteFillsItsSearchItems(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	sideBySideSettle(t, served, database)
+	var queued int
+	var held bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from search_items_queue), exists (select 1 from search_items where kind = 'issue' and id = $1)`, issue.Key).Scan(&queued, &held); err != nil {
+		t.Fatalf("read the search items: %v", err)
+	}
+	if queued != 0 || !held {
+		t.Errorf("once the write is settled %d items wait in the queue and the issue is searchable: %v; want 0 and true", queued, held)
+	}
+}

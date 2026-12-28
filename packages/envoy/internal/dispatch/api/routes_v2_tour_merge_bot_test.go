@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -16,8 +17,8 @@ func mergeBotTourSteps() []tourStep {
 	}
 	shadow := func(t *testing.T, tour *routeTour) tourRequest {
 		previous := tour.served.deps.MergeWindowRepos
-		tour.served.deps.MergeWindowRepos = []string{"cybermonklabs/legion"}
-		testcleanup.Add(t, func() { tour.served.deps.MergeWindowRepos = previous })
+		tour.set(t, sidebyside.State{MergeWindow: &sidebyside.MergeWindow{Repositories: []string{"cybermonklabs/legion"}}})
+		testcleanup.Add(t, func() { tour.set(t, sidebyside.State{MergeWindow: &sidebyside.MergeWindow{Repositories: previous}}) })
 		return day(t, tour)
 	}
 	unserved := func(t *testing.T, tour *routeTour) tourRequest {

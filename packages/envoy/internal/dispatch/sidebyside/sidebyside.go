@@ -2,13 +2,13 @@
 // list, record and serve modes of package api's test binary exchange, and the change log both read.
 //
 // The run builds that test binary at a pull request's base and at its head. The base's binary
-// lists the mounts (ListTest), then records, on its own worlds, every request the drives of the
-// selected mounts send: each request a drive's Setup sends, and the request it then sends as each
-// caller, each with the answer the recorder's own server gave (RecordTest). Each world's seed is
-// its database once built, before any Setup: the recorder writes WorldFile and waits for the run's
-// ClonedFile before it runs the drives. It keeps the worlds' fakes up while the run sends. Each
-// side's binary then serves the worlds on clones of the seed (ServeTest). Each mode runs only when
-// its flag names its file.
+// lists the mounts and the worlds (ListTest). For each world, in processes of the world's own, it
+// then records every request the drives of the selected mounts send there: each request a drive's
+// Setup sends, and the request it then sends as each caller, each with the answer the recorder's own
+// server gave (RecordTest). The world's seed is its database once built, before any Setup: the
+// recorder writes WorldFile and waits for the run's ClonedFile before it runs the drives. It keeps
+// the world's fakes up while the run sends. Each side's binary then serves the world on a clone of
+// the seed (ServeTest). Each mode runs only when its flag names its file.
 package sidebyside
 
 import (
@@ -25,7 +25,7 @@ import (
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 3
+const Form = 4
 
 // The flags and tests of package api's test binary.
 const (
@@ -38,25 +38,23 @@ const (
 	ServeTest  = "TestSideBySideServe"
 )
 
-// The files of a recording directory. The run writes Selection before the recorder starts; the
-// recorder writes WorldFile and RequestsFile as it goes, then RecordFile once every world's drives
-// have run and its fakes serve. It appends to ProgressFile a line as each world starts and ends and
-// as each drive starts, so that a run that stops shows where, and its worlds' servers write
-// ServerLogFile (ServerLog), so that an answer the run did not expect shows its cause.
+// The files of a world's recording directory. The run writes Selection before the recorder starts;
+// the recorder writes WorldFile once the world is built, and waits until the run has copied its
+// database and written ClonedFile. It writes RequestsFile as it goes, then RecordFile once the
+// world's drives have run and its fakes serve. It appends to ProgressFile a line as each drive
+// starts, so that a run that stops shows where, and its world's server writes ServerLogFile
+// (ServerLog), so that an answer the run did not expect shows its cause.
 const (
 	SelectionFile = "selection.json"
+	WorldFile     = "world.json"
+	ClonedFile    = "world.cloned"
 	RequestsFile  = "requests.jsonl"
 	RecordFile    = "record.json"
 	ProgressFile  = "progress.log"
 	ServerLogFile = "server.log"
 )
 
-// WorldFile is the file the recorder writes once the world at index k of the recording is built,
-// and ClonedFile the one the run writes once it has copied that world's database.
-func WorldFile(k int) string  { return fmt.Sprintf("world-%d.json", k) }
-func ClonedFile(k int) string { return fmt.Sprintf("world-%d.cloned", k) }
-
-// ServerLog is the handler of the recorder's servers' log: it writes to w, as JSON lines, each line
+// ServerLog is the handler of a world's servers' log, the recorder's and each side's: it writes to w, as JSON lines, each line
 // at warning level or above, and each line whose status is a server fault (5xx), such as the
 // access-log line of a request whose handler failed, which follows the handler's own line naming
 // the error.
@@ -128,11 +126,15 @@ func (m Mount) Name() string { return m.Method + " " + m.Pattern }
 type List struct {
 	Form   int     `json:"form"`
 	Mounts []Mount `json:"mounts"`
+	// Worlds names each world the recorder can build.
+	Worlds []string `json:"worlds"`
 }
 
-// Selection names the mounts the recorder records, by Mount.Name.
+// Selection names the world a recorder records and the mounts whose drives it sends there, by
+// Mount.Name.
 type Selection struct {
 	Form   int      `json:"form"`
+	World  string   `json:"world"`
 	Mounts []string `json:"mounts"`
 }
 
@@ -169,6 +171,60 @@ type Request struct {
 	// through the store between two of its requests, in the order the recorder's change log holds
 	// them, which the run writes to each side's clone at this place in the stream.
 	Replay []Change `json:"replay,omitempty"`
+	// State, where it is set, makes the line no request either: it is what a drive's Setup set in its
+	// server's memory or in a fake there, which the run sets on each side at this place in the stream.
+	State *State `json:"state,omitempty"`
+	// Names are the rows whose ids the line names and no line before it did.
+	Names []Name `json:"names,omitempty"`
+}
+
+// Sent is whether the line is a request, and neither a replay nor a state.
+func (r Request) Sent() bool { return r.Replay == nil && r.State == nil }
+
+// State is one thing a drive's Setup sets outside a request and the database: the member that is
+// set says what. The recorder sets it on its own world and each side on its own, by the same code.
+type State struct {
+	// Interests are the topics a session listens to, in the fake Envoy listener.
+	Interests *Interests `json:"interests,omitempty"`
+	// Secret is what the fake secrets broker answers a route.
+	Secret *SecretAnswer `json:"secret,omitempty"`
+	// History is a page of a session's history its agent stream answers.
+	History *History `json:"history,omitempty"`
+	// Receiving is a keyed request's body the server is still reading.
+	Receiving *Receiving `json:"receiving,omitempty"`
+	// Evicted is a document whose room the server closes.
+	Evicted string `json:"evicted,omitempty"`
+	// MergeWindow holds the repositories the server's merge window serves.
+	MergeWindow *MergeWindow `json:"merge_window,omitempty"`
+}
+
+type Interests struct {
+	Session string   `json:"session"`
+	Topics  []string `json:"topics"`
+}
+
+type SecretAnswer struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	Status int    `json:"status"`
+	Body   string `json:"body"`
+}
+
+type History struct {
+	Session string          `json:"session"`
+	Before  string          `json:"before"`
+	Frame   json.RawMessage `json:"frame"`
+}
+
+type Receiving struct {
+	Login  string `json:"login"`
+	Key    string `json:"key"`
+	Read   int64  `json:"read"`
+	Length int64  `json:"length"`
+}
+
+type MergeWindow struct {
+	Repositories []string `json:"repositories"`
 }
 
 // Answer is an HTTP answer.
@@ -203,12 +259,15 @@ type World struct {
 	// Armed is each test-hook pause the world's server armed while the world was built: only that
 	// server's memory holds it, so the serve mode arms it again on the server it builds.
 	Armed []string `json:"armed,omitempty"`
+	// TagKey is the key the world's servers seal a question map's ETag with.
+	TagKey []byte `json:"tag_key,omitempty"`
 }
 
 // Record is RecordFile.
 type Record struct {
-	Form   int     `json:"form"`
-	Worlds []World `json:"worlds"`
+	Form int `json:"form"`
+	// World is the world as the drives left it, or nil where no selected mount sends a request there.
+	World *World `json:"world,omitempty"`
 	// Keys is the PKCS #8 PEM of each key a broker token of the recording is bound to.
 	Keys map[string]string `json:"keys"`
 	// Unbuilt is each mount of a world whose drive failed to build its request, or that the recorder
@@ -231,27 +290,24 @@ var ProcessTables = map[string]string{
 	"duty_passes": "when each background duty last ran, on each server's own clock",
 }
 
-// Serve is the serve mode's file.
+// Serve is the serve mode's file: a world and the clone of its seed that the server serves.
 type Serve struct {
-	Form   int          `json:"form"`
-	Worlds []ServeWorld `json:"worlds"`
-	// Ready is the file the serve mode writes once every world serves.
-	Ready string `json:"ready"`
-}
-
-// ServeWorld is a world and the clone of its seed that a server serves.
-type ServeWorld struct {
+	Form        int    `json:"form"`
 	World       World  `json:"world"`
 	DatabaseURL string `json:"database_url"`
+	// Ready is the file the serve mode writes once the world serves, and ServerLog the one the
+	// world's server writes its log to (ServerLog).
+	Ready     string `json:"ready"`
+	ServerLog string `json:"server_log"`
 }
 
 // Ready is the serve mode's ready file.
 type Ready struct {
 	Form int `json:"form"`
-	// Control is the control server's URL: POST /settle?world=<name>, GET /published?world=<name>.
+	// Control is the control server's URL: POST /settle, POST /state with a State, GET /published.
 	Control string `json:"control"`
-	// Worlds holds the URL of each world's servers, by world name and then by Request.Server.
-	Worlds map[string]map[string]string `json:"worlds"`
+	// Servers holds the URL of each of the world's servers, by Request.Server.
+	Servers map[string]string `json:"servers"`
 }
 
 // Published is the control server's answer to GET /published: each envelope the world's server
@@ -412,21 +468,4 @@ func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
 		}
 	}
 	return changes, nil
-}
-
-// Tables answers the tables of the rows Next answers, each once, in the order first logged.
-func (c *ChangeCursor) Tables(ctx context.Context, q Querier) ([]string, error) {
-	changes, err := c.Next(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{}
-	var tables []string
-	for _, change := range changes {
-		if !seen[change.Table] {
-			seen[change.Table] = true
-			tables = append(tables, change.Table)
-		}
-	}
-	return tables, nil
 }

@@ -10,10 +10,10 @@
 //
 // The requests are the drives' (callerRequests: the read drives, the write drives, the v2 tour and
 // the caller kinds of testdata/caller_answers_base.json), which the base's binary records with the
-// seed (sidebyside.RecordTest). Each side's binary serves the worlds on a clone of the seed
+// seed (sidebyside.RecordTest). Each side's binary serves a world on a clone of the seed
 // (sidebyside.ServeTest). The run adds a change log to each clone (side_by_side.changes), charges
 // each row a server wrote to the request it served or to the settle after it, and writes
-// <out>/report.json and <out>/report.md.
+// <out>/report.json and <out>/report.md. Each world runs in processes and on databases of its own.
 //
 // Usage:
 //
@@ -37,14 +37,8 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -52,11 +46,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
+	"sync"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -64,7 +55,7 @@ import (
 type options struct {
 	base, head, out, databaseURL, subject string
 	routes                                []string
-	recordBound, worldBound, bootBound    time.Duration
+	recordBound, bootBound                time.Duration
 }
 
 func main() {
@@ -82,9 +73,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.databaseURL, "database-url", os.Getenv("DISPATCH_TEST_DATABASE_URL"), "a Postgres server's URL whose login may create databases")
 	flags.StringVar(&opts.subject, "subject", "", "a JSON file of the subject's name, routes and tables, to which the report's lists of what it did not cover keep")
 	flags.Var(&routes, "route", "'<METHOD> <pattern>' of the routes the run sends, a filter for debugging; repeat it")
-	flags.DurationVar(&opts.recordBound, "record-bound", 4*time.Hour, "the longest the base's binary may take to record the requests")
-	flags.DurationVar(&opts.worldBound, "world-bound", 30*time.Minute, "the longest the base's binary may take to record the drives of one world")
-	flags.DurationVar(&opts.bootBound, "boot-bound", 30*time.Minute, "the longest each side's binary may take to serve its worlds")
+	flags.DurationVar(&opts.recordBound, "record-bound", 30*time.Minute, "the longest the base's binary may take to make a world and to record its drives")
+	flags.DurationVar(&opts.bootBound, "boot-bound", 30*time.Minute, "the longest each side's binary may take to serve a world")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -99,9 +89,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-side-by-side:", err)
 		return 2
 	}
-	if len(found.ServedOtherwise) > 0 {
-		fmt.Fprintf(stderr, "dispatch-side-by-side: the base answered %d requests otherwise than the recorder, so the run is not as its drives meant; %s\n",
-			len(found.ServedOtherwise), filepath.Join(opts.out, "report.md"))
+	if len(found.ServedOtherwise) > 0 || len(found.Unheld) > 0 {
+		fmt.Fprintf(stderr, "dispatch-side-by-side: the base answered %d requests otherwise than the recorder, and %d rows a request or a replay names are not on a side, "+
+			"so the run is not as its drives meant; %s\n", len(found.ServedOtherwise), len(found.Unheld), filepath.Join(opts.out, "report.md"))
 		return 2
 	}
 	if len(found.Differences) > 0 {
@@ -115,10 +105,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // notCoveredByDesign is what no run compares.
 var notCoveredByDesign = []notCovered{
 	{What: "cmd/dispatch's wiring", Why: "the servers compared are each commit's internal/dispatch/api test binary as its caller worlds serve it, since the caller record needs the cookie, the Identity-Aware Proxy and the header sign-in on one server and envoy-dispatch takes one (DISPATCH_IDENTITY); envoy-dispatch's settings, its NATS and its outside services are not built or compared"},
-	{What: "the wire to Envoy's listener", Why: "both servers call the recorder's one fake listener, so what it received is not compared; the rows each delivery is recorded in are"},
+	{What: "the wire to Envoy's listener", Why: "each side's server calls a fake listener of its own, and what it received is not compared; the rows each delivery is recorded in are"},
 	{What: "a web push", Why: "the run reads no push a server sends to a device"},
 	{What: "an embedding", Why: "the caller worlds' servers have no embedder"},
-	{What: "what a drive's Setup left outside the database", Why: "a fake's state a Setup set, or a value its server holds in memory (a Deps field a step changed, an armed test-hook pause, a keyed body being received), does not reach the served worlds: the run replays only the rows the recorder's change log holds"},
+	{What: "what a drive's Setup left outside the database", Why: "the run sets on each side only the states sidebyside.State names (the listener's topics, the secrets broker's answers, a session's history, a keyed body being received, a closed document room, the merge window's repositories); both sides call the recorder's one GitHub, OAuth, token broker, sign-in and model fakes, which answer as the last drive of the world left them"},
 	{What: "an edit sent over a document's socket", Why: "the run opens each socket a drive opens and compares its handshake, and sends no message over it, so an edit only the editor makes there, such as taking an open question block out of a document and putting it back, is not compared"},
 }
 
@@ -129,6 +119,9 @@ var matchedNotHeldEqual = []notCovered{
 	{What: "a time", Why: "equal, or made by each side within the same request and its settle, or after the same request and before the next, or at its boot; a time past the run lies as far past the request on both sides, give or take how far apart the sides ran a request; a time within the run that a request wrote into its own past (now() less an interval) lies as far before that request on both sides, give or take the longer of its two spans; a time before the run is the seed's and must be equal"},
 	{What: "a number of Unix milliseconds", Why: "a whole number from 1500000000000 to 4200000000000 is placed as a time"},
 	{What: "a transaction id", Why: "a column of type xid or xid8 is matched through the map, since both servers' transactions draw on one database server's counter"},
+	{What: "a time named to the whole second", Why: "matches where some moment of its second on the one side lies at the same step of the run as some moment of the other's"},
+	{What: "a personal token's prefix and hash", Why: "are paired by the tokens themselves, where the two sides' answers show them; a prefix or a hash of a token no answer showed must be equal"},
+	{What: "a search's choice among items that score alike", Why: "is the search index's, by where a row lies in search_items: before each search the run rewrites each side's search_items in the order its items were written, so both sides choose from the same"},
 	{What: "a bytea value", Why: "its bytes are compared as the JSON they hold, else as text"},
 }
 
@@ -141,8 +134,8 @@ func say(progress io.Writer, format string, args ...any) {
 }
 
 func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, error) {
-	recordDir := filepath.Join(opts.out, "record")
-	if err := os.MkdirAll(recordDir, 0o755); err != nil {
+	progress = &sharedWriter{to: progress}
+	if err := os.MkdirAll(opts.out, 0o755); err != nil {
 		return report{}, err
 	}
 	baseCommit, baseTree, err := checkout(ctx, opts.base)
@@ -169,442 +162,85 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	} else if err := buildServer(ctx, opts.head, binaries[head], buildLog); err != nil {
 		return report{}, err
 	}
-	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL)
-	mounts, err := listMounts(ctx, binaries[base], opts, env)
+	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL, testSlots)
+	list, err := listMounts(ctx, binaries[base], opts, env)
 	if err != nil {
 		return report{}, err
 	}
-	selected, err := selectRoutes(mounts, opts.routes)
+	selected, err := selectRoutes(list.Mounts, opts.routes)
 	if err != nil {
 		return report{}, err
 	}
-	selection := sidebyside.Selection{Form: sidebyside.Form}
-	for _, mount := range selected {
-		selection.Mounts = append(selection.Mounts, mount.Name())
-	}
-	if err := writeJSON(filepath.Join(recordDir, sidebyside.SelectionFile), selection); err != nil {
-		return report{}, err
-	}
-	say(progress, "%d routes of %d selected; recording their requests", len(selected), len(mounts))
-	b, err := newBoth(ctx, opts)
-	if err != nil {
-		return report{}, err
-	}
-	defer b.close(progress)
-	recorder, err := startTest("the recorder", binaries[base], apiDir(opts.base), sidebyside.RecordTest, sidebyside.RecordFlag, recordDir,
-		filepath.Join(opts.out, "record.log"), env)
-	if err != nil {
-		return report{}, err
-	}
-	defer recorder.stop(time.Minute)
-	if err := b.record(ctx, recorder, recordDir, recordBounds{whole: opts.recordBound, world: opts.worldBound, beat: beat}, progress); err != nil {
-		return report{}, err
-	}
-	var record sidebyside.Record
-	if err := readJSON(filepath.Join(recordDir, sidebyside.RecordFile), &record); err != nil {
-		return report{}, err
-	}
-	if record.Form != sidebyside.Form {
-		return report{}, fmt.Errorf("the recording is of form %d, and this run reads form %d", record.Form, sidebyside.Form)
-	}
-	requests, err := readRequests(filepath.Join(recordDir, sidebyside.RequestsFile))
-	if err != nil {
-		return report{}, err
-	}
-	say(progress, "recorded %d requests on %d worlds", len(requests), len(record.Worlds))
-	log := &runLog{Requests: requests, Changed: map[string]bool{}, Owed: map[string]map[string]bool{}, Unbuilt: map[string]string{},
-		NotCovered: slices.Clone(notCoveredByDesign)}
-	for _, unbuilt := range record.Unbuilt {
-		log.Unbuilt[unbuilt.Mount] = unbuilt.Reason + " (on " + unbuilt.World + ")"
-	}
-	if err := b.serve(ctx, opts, record, binaries, env, progress, log); err != nil {
-		return report{}, err
-	}
-	var of scope
+	of := scope{}
 	if opts.subject != "" {
-		if of, err = readSubject(opts.subject, mounts, b.tables); err != nil {
+		if of, err = readSubject(opts.subject, list.Mounts); err != nil {
 			return report{}, err
 		}
 	}
 	of.filter = opts.routes
-	private, err := b.privateSeeds(ctx, log)
+	selection := sidebyside.Selection{Form: sidebyside.Form}
+	for _, mount := range selected {
+		selection.Mounts = append(selection.Mounts, mount.Name())
+	}
+	say(progress, "%d routes of %d selected; running %d worlds", len(selected), len(list.Mounts), len(list.Worlds))
+	runs, err := runWorlds(ctx, list.Worlds, func(ctx context.Context, k int, name string) (worldRun, error) {
+		selection := selection
+		selection.World = name
+		return runWorld(ctx, worldOptions{options: opts, name: name, dir: filepath.Join(opts.out, fmt.Sprintf("world-%d", k)), selection: selection,
+			binaries: binaries, env: env, holdsTables: of.holds}, progress)
+	})
 	if err != nil {
 		return report{}, err
 	}
-	keys, origins := map[string]*ecdsa.PrivateKey{}, map[string]string{}
-	for name, text := range record.Keys {
-		if keys[name], err = parseKey(text); err != nil {
-			return report{}, fmt.Errorf("the recording's key %q: %w", name, err)
-		}
-	}
-	for _, world := range record.Worlds {
-		origins[world.Name] = world.Origin
-	}
-	r := &runner{cmp: b.cmp, client: newClient(), sides: b.sides, shapes: b.shapes, keys: keys, origins: origins, log: log, progress: progress,
-		private: private}
-	say(progress, "sending %d requests to both sides", len(requests))
-	if err := r.sendAll(ctx, requests, 0); err != nil {
+	whole := joinRuns(runs)
+	if err := writeJSON(filepath.Join(opts.out, "windows.json"), whole.windows); err != nil {
 		return report{}, err
 	}
-	if err := b.compareLater(ctx, len(requests), log); err != nil {
-		return report{}, err
-	}
-	spans := map[string]any{}
-	for which := range b.cmp.windows {
-		var each [][2]time.Time
-		for _, span := range b.cmp.windows[which] {
-			each = append(each, [2]time.Time{span.start, span.end})
-		}
-		spans[side(which).String()] = map[string]any{"boot": [2]time.Time{b.cmp.boot[which].start, b.cmp.boot[which].end}, "requests": each}
-	}
-	if err := writeJSON(filepath.Join(opts.out, "windows.json"), spans); err != nil {
-		return report{}, err
-	}
-	found := newReport(selected, b.tables, log, of)
+	found := newReport(selected, whole.tables, whole.log, of)
 	found.Base, found.Head = baseCommit, headCommit
-	found.Matched = matchedNotHeldEqual
+	found.Matched = append(slices.Clone(matchedNotHeldEqual), found.Matched...)
 	if err := writeJSON(filepath.Join(opts.out, "report.json"), found); err != nil {
 		return report{}, err
 	}
-	if err := os.WriteFile(filepath.Join(opts.out, "report.md"), []byte(found.markdown()), 0o644); err != nil {
-		return report{}, err
-	}
-	if err := b.stopSides(); err != nil {
-		return found, fmt.Errorf("a side failed as it stopped, after the run wrote %s: %w", filepath.Join(opts.out, "report.md"), err)
-	}
-	return found, nil
+	return found, os.WriteFile(filepath.Join(opts.out, "report.md"), []byte(found.markdown()), 0o644)
 }
 
-func listMounts(ctx context.Context, binary string, opts options, env []string) ([]sidebyside.Mount, error) {
+// testSlots lets every binary of the run start: each takes its share of the test connection slots
+// of the database server (internal/testpg/testdb), as many tests' connections as it could open,
+// where the binaries of the run open a few each and all stay up at once.
+const testSlots = "DISPATCH_TEST_SLOTS=1000"
+
+// sharedWriter lets the worlds say where they are on one writer.
+type sharedWriter struct {
+	mu sync.Mutex
+	to io.Writer
+}
+
+func (w *sharedWriter) Write(text []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.to.Write(text)
+}
+
+func listMounts(ctx context.Context, binary string, opts options, env []string) (sidebyside.List, error) {
 	path := filepath.Join(opts.out, "list.json")
-	list := exec.CommandContext(ctx, binary, "-test.run", "^"+sidebyside.ListTest+"$", "-test.count=1", "-test.v", "-"+sidebyside.ListFlag+"="+path)
-	list.Dir, list.Env = apiDir(opts.base), env
-	output, err := list.CombinedOutput()
+	listing := exec.CommandContext(ctx, binary, "-test.run", "^"+sidebyside.ListTest+"$", "-test.count=1", "-test.v", "-"+sidebyside.ListFlag+"="+path)
+	listing.Dir, listing.Env = apiDir(opts.base), env
+	output, err := listing.CombinedOutput()
 	if writeErr := os.WriteFile(filepath.Join(opts.out, "list.log"), output, 0o644); writeErr != nil {
-		return nil, writeErr
+		return sidebyside.List{}, writeErr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("list the base's mounts: %w; its log is %s", err, filepath.Join(opts.out, "list.log"))
+		return sidebyside.List{}, fmt.Errorf("list the base's mounts: %w; its log is %s", err, filepath.Join(opts.out, "list.log"))
 	}
-	var mounts sidebyside.List
-	if err := readJSON(path, &mounts); err != nil {
-		return nil, err
+	var list sidebyside.List
+	if err := readJSON(path, &list); err != nil {
+		return sidebyside.List{}, err
 	}
-	if mounts.Form != sidebyside.Form {
-		return nil, fmt.Errorf("the base's list is of form %d, and this run reads form %d", mounts.Form, sidebyside.Form)
+	if list.Form != sidebyside.Form {
+		return sidebyside.List{}, fmt.Errorf("the base's list is of form %d, and this run reads form %d", list.Form, sidebyside.Form)
 	}
-	return mounts.Mounts, nil
-}
-
-func readRequests(path string) ([]sidebyside.Request, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	var requests []sidebyside.Request
-	lines := bufio.NewReader(file)
-	decoder := json.NewDecoder(lines)
-	for {
-		var request sidebyside.Request
-		if err := decoder.Decode(&request); errors.Is(err, io.EOF) {
-			return requests, nil
-		} else if err != nil {
-			return nil, fmt.Errorf("read the requests: %w", err)
-		}
-		requests = append(requests, request)
-	}
-}
-
-// both is the two served sides: the clones they serve, their processes, and what the run read of
-// the clones once both had booted.
-type both struct {
-	admin     *pgx.Conn
-	run       string
-	clones    []string
-	addresses map[string][2]string
-	processes []*process
-	sides     [2]*sideServers
-	cmp       *comparer
-	shapes    map[string]map[string]tableShape
-	watched   map[string][2][]string
-	tables    []string
-	worlds    []string
-	server    string
-}
-
-func newBoth(ctx context.Context, opts options) (*both, error) {
-	admin, err := pgx.Connect(ctx, opts.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("connect to the database server: %w", err)
-	}
-	if err := checkDumpClient(ctx, admin); err != nil {
-		_ = admin.Close(ctx)
-		return nil, err
-	}
-	suffix := make([]byte, 4)
-	if _, err := rand.Read(suffix); err != nil {
-		return nil, err
-	}
-	b := &both{admin: admin, run: hex.EncodeToString(suffix), server: opts.databaseURL, addresses: map[string][2]string{},
-		cmp: newComparer(), shapes: map[string]map[string]tableShape{}, watched: map[string][2][]string{}}
-	for which := range b.sides {
-		b.sides[which] = &sideServers{which: side(which), pools: map[string]*pgxpool.Pool{}, logged: map[string]*sidebyside.ChangeCursor{}}
-	}
-	return b, nil
-}
-
-// recordBounds are how long the recorder may take: in all (whole), on one world from the copy of the
-// previous world's seed (world), and how often the run says where the recorder is (beat).
-type recordBounds struct{ whole, world, beat time.Duration }
-
-// record copies each world's database, the seed, as the recorder writes that it has built the world
-// and before it runs any drive there, until the recorder has written its record. Each beat it says
-// where the recorder is: its last drive, from its progress file, and how many requests it has
-// written. A world that runs past its bound ends the run, naming that place.
-func (b *both) record(ctx context.Context, recorder *process, dir string, bounds recordBounds, progress io.Writer) error {
-	started := time.Now()
-	worldStarted, beaten := started, started
-	for k := 0; ; {
-		if _, err := os.Stat(filepath.Join(dir, sidebyside.WorldFile(k))); err == nil {
-			var world sidebyside.World
-			if err := readJSON(filepath.Join(dir, sidebyside.WorldFile(k)), &world); err != nil {
-				return err
-			}
-			if err := b.cloneWorld(ctx, k, world); err != nil {
-				return err
-			}
-			if err := os.WriteFile(filepath.Join(dir, sidebyside.ClonedFile(k)), nil, 0o644); err != nil {
-				return err
-			}
-			say(progress, "copied the seed of %s", world.Name)
-			worldStarted = time.Now()
-			k++
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(dir, sidebyside.RecordFile)); err == nil {
-			return nil
-		}
-		if !recorder.running() {
-			return fmt.Errorf("the recorder ended (%v) before it wrote its record, at %s; its log is %s", recorder.err, recordingPlace(dir), recorder.log)
-		}
-		switch now := time.Now(); {
-		case now.Sub(started) > bounds.whole:
-			return fmt.Errorf("the recorder wrote no record within %s, at %s; its log is %s", bounds.whole, recordingPlace(dir), recorder.log)
-		case now.Sub(worldStarted) > bounds.world:
-			return fmt.Errorf("the recorder spent more than %s on one world, at %s; its log is %s", bounds.world, recordingPlace(dir), recorder.log)
-		case now.Sub(beaten) >= bounds.beat:
-			say(progress, "recording: %s", recordingPlace(dir))
-			beaten = now
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-recorder.ended:
-		case <-time.After(min(time.Second, bounds.beat)):
-		}
-	}
-}
-
-// recordingPlace answers where the recorder is: the last line of its progress file and the count
-// of the requests it has written.
-func recordingPlace(dir string) string {
-	place := "no drive started"
-	if logged, err := os.ReadFile(filepath.Join(dir, sidebyside.ProgressFile)); err == nil {
-		if lines := strings.Split(strings.TrimSpace(string(logged)), "\n"); lines[len(lines)-1] != "" {
-			place = lines[len(lines)-1]
-		}
-	}
-	written := 0
-	if requests, err := os.ReadFile(filepath.Join(dir, sidebyside.RequestsFile)); err == nil {
-		written = bytes.Count(requests, []byte("\n"))
-	}
-	return fmt.Sprintf("%s; %d requests written", place, written)
-}
-
-func (b *both) cloneWorld(ctx context.Context, k int, world sidebyside.World) error {
-	names := [2]string{fmt.Sprintf("side_by_side_%s_%d_base", b.run, k), fmt.Sprintf("side_by_side_%s_%d_head", b.run, k)}
-	b.clones = append(b.clones, names[base], names[head])
-	if err := cloneSeed(ctx, b.admin, b.server, world.Database, names[base], names[head]); err != nil {
-		return err
-	}
-	var addresses [2]string
-	for which, name := range names {
-		address, err := databaseURL(b.server, name)
-		if err != nil {
-			return err
-		}
-		pool, err := pgxpool.New(ctx, address)
-		if err != nil {
-			return fmt.Errorf("connect to %s: %w", name, err)
-		}
-		b.sides[which].pools[world.Name] = pool
-		if err := prepareClone(ctx, pool); err != nil {
-			return fmt.Errorf("prepare %s: %w", name, err)
-		}
-		addresses[which] = address
-	}
-	b.addresses[world.Name] = addresses
-	return nil
-}
-
-// serve starts each side's server on its clones, waits for both to boot and settle, adds the change
-// log to each clone and compares the two sides' clones whole, as their boots left them.
-func (b *both) serve(ctx context.Context, opts options, record sidebyside.Record, binaries [2]string, env []string, progress io.Writer, log *runLog) error {
-	var serves [2]sidebyside.Serve
-	for which := range serves {
-		serves[which] = sidebyside.Serve{Form: sidebyside.Form, Ready: filepath.Join(opts.out, "ready-"+side(which).String()+".json")}
-	}
-	for _, world := range record.Worlds {
-		addresses, ok := b.addresses[world.Name]
-		if !ok {
-			return fmt.Errorf("the recorder recorded the world %q, which it never wrote as built", world.Name)
-		}
-		b.worlds = append(b.worlds, world.Name)
-		for which := range serves {
-			serves[which].Worlds = append(serves[which].Worlds, sidebyside.ServeWorld{World: world, DatabaseURL: addresses[which]})
-		}
-	}
-	say(progress, "starting both sides on %d worlds", len(b.worlds))
-	var started [2]time.Time
-	for which, roots := range [2]string{opts.base, opts.head} {
-		name := side(which).String()
-		path := filepath.Join(opts.out, "serve-"+name+".json")
-		if err := writeJSON(path, serves[which]); err != nil {
-			return err
-		}
-		started[which] = time.Now()
-		served, err := startTest("the "+name, binaries[which], apiDir(roots), sidebyside.ServeTest, sidebyside.ServeFlag, path,
-			filepath.Join(opts.out, "serve-"+name+".log"), env)
-		if err != nil {
-			return err
-		}
-		b.processes = append(b.processes, served)
-	}
-	for which, served := range b.processes {
-		if err := served.waitFile(ctx, serves[which].Ready, opts.bootBound); err != nil {
-			return err
-		}
-		var ready sidebyside.Ready
-		if err := readJSON(serves[which].Ready, &ready); err != nil {
-			return err
-		}
-		if ready.Form != sidebyside.Form {
-			return fmt.Errorf("the %s's ready file is of form %d, and this run reads form %d", side(which), ready.Form, sidebyside.Form)
-		}
-		b.sides[which].worlds, b.sides[which].control = ready.Worlds, ready.Control
-	}
-	client := newClient()
-	for which, s := range b.sides {
-		for _, world := range b.worlds {
-			if err := s.settle(ctx, client, world); err != nil {
-				return fmt.Errorf("the %s's boot: %w", side(which), err)
-			}
-			if _, err := s.published(ctx, client, world); err != nil {
-				return fmt.Errorf("the %s's boot: %w", side(which), err)
-			}
-		}
-		b.cmp.bootWindow(side(which), started[which], time.Now())
-	}
-	tables := map[string]bool{}
-	for _, world := range b.worlds {
-		var watched [2][]string
-		for which, s := range b.sides {
-			var err error
-			if watched[which], err = sidebyside.InstallChangeLog(ctx, s.pools[world]); err != nil {
-				return fmt.Errorf("the %s's world %q: %w", side(which), world, err)
-			}
-		}
-		b.watched[world] = watched
-		for _, table := range append(watched[base], watched[head]...) {
-			tables[table] = true
-		}
-		shapes, err := tableShapes(ctx, b.sides[base].pools[world])
-		if err != nil {
-			return err
-		}
-		b.shapes[world] = worldShapes(world, shapes)
-		var rows [2][]change
-		for which, s := range b.sides {
-			if rows[which], err = snapshot(ctx, s.pools[world], watched[which]); err != nil {
-				return fmt.Errorf("the %s's world %q: %w", side(which), world, err)
-			}
-		}
-		for _, found := range b.cmp.rows(atBoot, b.shapes[world], rows[base], rows[head]) {
-			found.World = world
-			log.Differences = append(log.Differences, found)
-		}
-	}
-	b.tables = slices.Sorted(func(yield func(string) bool) {
-		for table := range tables {
-			if !yield(table) {
-				return
-			}
-		}
-	})
-	say(progress, "both sides serve %d worlds; their boots compared", len(b.worlds))
-	return nil
-}
-
-// compareLater compares the tables a server made during the run, which no trigger watched, whole.
-func (b *both) compareLater(ctx context.Context, end int, log *runLog) error {
-	for _, world := range b.worlds {
-		var rows [2][]change
-		for which, s := range b.sides {
-			tables, err := sidebyside.PublicTables(ctx, s.pools[world])
-			if err != nil {
-				return err
-			}
-			var later []string
-			for _, table := range tables {
-				if !slices.Contains(b.watched[world][which], table) {
-					later = append(later, table)
-				}
-			}
-			if rows[which], err = snapshot(ctx, s.pools[world], later); err != nil {
-				return err
-			}
-		}
-		for _, found := range b.cmp.rows(end, b.shapes[world], rows[base], rows[head]) {
-			found.World = world
-			log.Differences = append(log.Differences, found)
-		}
-	}
-	return nil
-}
-
-// stopSides stops each side's binary and fails if one ended otherwise than with its test passed, so
-// a crash past the last request fails the run.
-func (b *both) stopSides() error {
-	var failed []error
-	for _, served := range b.processes {
-		if err := served.stop(time.Minute); err != nil {
-			failed = append(failed, err)
-		}
-	}
-	b.processes = nil
-	return errors.Join(failed...)
-}
-
-func (b *both) close(progress io.Writer) {
-	if err := b.stopSides(); err != nil {
-		say(progress, "%v", err)
-	}
-	for _, s := range b.sides {
-		if s == nil {
-			continue
-		}
-		for _, pool := range s.pools {
-			pool.Close()
-		}
-	}
-	ctx := context.Background()
-	for _, clone := range b.clones {
-		if err := dropDatabase(ctx, b.admin, clone); err != nil {
-			say(progress, "drop %s: %v", clone, err)
-		}
-	}
-	_ = b.admin.Close(ctx)
+	return list, nil
 }
 
 func readJSON(path string, into any) error {

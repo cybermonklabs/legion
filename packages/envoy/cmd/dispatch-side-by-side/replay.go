@@ -12,23 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-// replay writes the rows a drive's Setup wrote through the recorder's store to this side's clone of
-// world, in the order the recorder logged them, each id an earlier answer taught this side
+// replay writes the rows a drive's Setup wrote through the recorder's store to this side's clone, in
+// the order the recorder logged them, each id an earlier answer taught this side
 // rewritten to its own. It writes only the rows a statement wrote itself (depth 1), with the
 // tables' triggers on, so that each trigger writes its rows and wakes its work as on the recorder;
 // the rows the recorder's triggers wrote are left to this side's. A row inserted into a table that
 // numbers its rows from a sequence takes this side's next number, since the side's sequence has not
 // run in step with the recorder's; each later replayed row that names that number, as a foreign key
 // or as the key of an update, names this side's number instead.
-func (s *sideServers) replay(ctx context.Context, world string, rows []sidebyside.Change, shapes map[string]tableShape) error {
-	tx, err := s.pools[world].Begin(ctx)
+func (s *sideServers) replay(ctx context.Context, rows []sidebyside.Change, shapes map[string]tableShape) ([]string, error) {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin the replay: %w", err)
+		return nil, fmt.Errorf("begin the replay: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if s.serials == nil {
-		s.serials = map[string]map[string]string{}
-	}
+	var unheld []string
 	columns := map[string]tableColumns{}
 	for _, row := range rows {
 		if row.Depth != 1 {
@@ -36,14 +34,18 @@ func (s *sideServers) replay(ctx context.Context, world string, rows []sidebysid
 		}
 		if _, read := columns[row.Table]; !read {
 			if columns[row.Table], err = writableColumns(ctx, tx, row.Table); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		if err := s.replayRow(ctx, tx, row, columns[row.Table], shapes[row.Table]); err != nil {
-			return fmt.Errorf("replay a row %s of %s: %w", strings.ToLower(row.Op), row.Table, err)
+		held, err := s.replayRow(ctx, tx, row, columns[row.Table], shapes[row.Table])
+		if err != nil {
+			return nil, fmt.Errorf("replay a row %s of %s: %w", strings.ToLower(row.Op), row.Table, err)
+		}
+		if !held {
+			unheld = append(unheld, row.Table+" "+string(row.Old))
 		}
 	}
-	return tx.Commit(ctx)
+	return unheld, tx.Commit(ctx)
 }
 
 func qualified(table string) string { return pgx.Identifier{"public", table}.Sanitize() }
@@ -81,19 +83,20 @@ func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns
 	return found, nil
 }
 
-func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.Change, columns tableColumns, shape tableShape) error {
+// replayRow writes one row, and answers whether the side held the row an update or a delete names.
+func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.Change, columns tableColumns, shape tableShape) (bool, error) {
 	name := qualified(row.Table)
 	if row.Op == "TRUNCATE" {
 		_, err := tx.Exec(ctx, "truncate "+name)
-		return err
+		return true, err
 	}
 	written, err := s.sideImage(ctx, tx, row.New, row.Op == "INSERT", columns, shape)
 	if err != nil {
-		return err
+		return false, err
 	}
 	before, err := s.sideImage(ctx, tx, row.Old, false, columns, shape)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var where []string
 	for _, key := range shape.Key {
@@ -101,33 +104,33 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 		where = append(where, name+"."+column+" = prior."+column)
 	}
 	if row.Op != "INSERT" && len(where) == 0 {
-		return fmt.Errorf("the table has no primary key to name the row by")
+		return false, fmt.Errorf("the table has no primary key to name the row by")
 	}
 	switch row.Op {
 	case "INSERT":
 		list := strings.Join(membersIn(written, columns.names, nil), ", ")
 		_, err := tx.Exec(ctx, "insert into "+name+" ("+list+") overriding system value select "+list+
 			" from jsonb_populate_record(null::"+name+", $1::jsonb)", written)
-		return err
+		return true, err
 	case "UPDATE":
 		changed := membersIn(written, columns.names, before)
 		if len(changed) == 0 {
-			return nil
+			return true, nil
 		}
 		var set []string
 		for _, column := range changed {
 			set = append(set, column+" = replayed."+column)
 		}
-		_, err := tx.Exec(ctx, "update "+name+" set "+strings.Join(set, ", ")+
+		updated, err := tx.Exec(ctx, "update "+name+" set "+strings.Join(set, ", ")+
 			" from jsonb_populate_record(null::"+name+", $1::jsonb) replayed, jsonb_populate_record(null::"+name+", $2::jsonb) prior where "+
 			strings.Join(where, " and "), written, before)
-		return err
+		return updated.RowsAffected() > 0, err
 	case "DELETE":
-		_, err := tx.Exec(ctx, "delete from "+name+" using jsonb_populate_record(null::"+name+", $1::jsonb) prior where "+
+		deleted, err := tx.Exec(ctx, "delete from "+name+" using jsonb_populate_record(null::"+name+", $1::jsonb) prior where "+
 			strings.Join(where, " and "), before)
-		return err
+		return deleted.RowsAffected() > 0, err
 	}
-	return fmt.Errorf("the operation %q is not one the change log writes", row.Op)
+	return false, fmt.Errorf("the operation %q is not one the change log writes", row.Op)
 }
 
 // sideImage answers a row image as this side writes it: each generated id rewritten to this side's

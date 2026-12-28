@@ -1,0 +1,329 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg"
+)
+
+// stub is a side whose server a test writes: its routes on mux, its rows in a database of its own
+// that holds schema, and the states and settles its control server got, in order.
+type stub struct {
+	*sideServers
+	mux  *http.ServeMux
+	mu   sync.Mutex
+	told []string
+}
+
+func newStub(t *testing.T, schema string) *stub {
+	t.Helper()
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, testpg.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, pool.Close)
+	if _, err := pool.Exec(ctx, schema); err != nil {
+		t.Fatalf("make the schema: %v", err)
+	}
+	if _, err := sidebyside.InstallChangeLog(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	s := &stub{sideServers: newSide(base), mux: http.NewServeMux()}
+	server := httptest.NewServer(s.mux)
+	testcleanup.Add(t, server.Close)
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method == http.MethodPost {
+			s.mu.Lock()
+			s.told = append(s.told, strings.TrimSpace(r.URL.Path+" "+string(body)))
+			s.mu.Unlock()
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	testcleanup.Add(t, control.Close)
+	s.pool, s.servers, s.control = pool, map[string]string{"": server.URL}, control.URL
+	return s
+}
+
+func (s *stub) exec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	if _, err := s.pool.Exec(t.Context(), statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+func (s *stub) answers(w http.ResponseWriter, r *http.Request, status int, statement string, args ...any) {
+	var body []byte
+	err := s.pool.QueryRow(r.Context(), statement, args...).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func sendTo(t *testing.T, left, right *stub, requests ...sidebyside.Request) *runLog {
+	t.Helper()
+	return sendOn(t, [2]*sideServers{left.sideServers, right.sideServers}, requests)
+}
+
+func noneFound(t *testing.T, log *runLog) {
+	t.Helper()
+	if len(log.Differences)+len(log.ServedOtherwise)+len(log.Unheld) != 0 {
+		t.Errorf("differences %+v, served otherwise %+v, unheld %+v; want none", log.Differences, log.ServedOtherwise, log.Unheld)
+	}
+}
+
+const checksSchema = `
+create table checks (id uuid primary key default gen_random_uuid(), issue_key text not null, made timestamptz not null default now());
+create table events (id bigserial primary key, issue_key text, artifact_id uuid, project_key text, seq int not null, type text not null);`
+
+// checksServer files a check and an event for each issue and answers neither's id, reads a check by
+// its id, and takes an agreement with an event it holds. Its events are numbered from first.
+func checksServer(t *testing.T, first int) *stub {
+	t.Helper()
+	s := newStub(t, checksSchema)
+	s.exec(t, `select setval('events_id_seq', $1, false)`, first)
+	s.mux.HandleFunc("POST /issues/{key}", func(w http.ResponseWriter, r *http.Request) {
+		s.answers(w, r, http.StatusCreated, `with filed as (insert into checks (issue_key) values ($1)),
+			told as (insert into events (issue_key, seq, type) values ($1, 1, 'ask.answered')) select '{}'::bytea`, r.PathValue("key"))
+	})
+	s.mux.HandleFunc("GET /checks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.answers(w, r, http.StatusOK, `select convert_to(jsonb_build_object('issue_key', issue_key)::text, 'utf8') from checks where id::text = $1`, r.PathValue("id"))
+	})
+	s.mux.HandleFunc("PUT /agreement", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Event int64 `json:"answer_event_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&input)
+		s.answers(w, r, http.StatusOK, `select convert_to(jsonb_build_object('issue_key', issue_key)::text, 'utf8') from events where id = $1`, input.Event)
+	})
+	return s
+}
+
+const recordedCheck = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+func files(issue string) sidebyside.Request {
+	return sidebyside.Request{Mount: "POST /issues/{key}", Method: http.MethodPost, Target: "/issues/" + issue, Writes: true}
+}
+
+// A drive read a check's id, and an event's number, from the recorder's store, and no answer showed
+// either: each side is sent the id of the row it wrote in that row's place.
+func TestARequestThatNamesARowOnlyTheStoreShowedReachesEachSidesOwn(t *testing.T) {
+	t.Parallel()
+	read := sidebyside.Request{Mount: "GET /checks/{id}", Method: http.MethodGet, Target: "/checks/" + recordedCheck, Answer: &sidebyside.Answer{Status: http.StatusOK},
+		Names: []sidebyside.Name{{Value: recordedCheck, Table: "checks", Row: json.RawMessage(`{"id":"` + recordedCheck + `","issue_key":"A-2","made":"2026-12-27T10:00:00Z"}`)}}}
+	again := read
+	again.Names = nil
+	agree := sidebyside.Request{Mount: "PUT /agreement", Method: http.MethodPut, Target: "/agreement", Body: []byte(`{"agreed":true,"answer_event_id":41}`), Writes: true,
+		Answer: &sidebyside.Answer{Status: http.StatusOK},
+		Names:  []sidebyside.Name{{Value: "41", Table: "events", Row: json.RawMessage(`{"id":41,"issue_key":"A-2","seq":1,"type":"ask.answered"}`)}}}
+	noneFound(t, sendTo(t, checksServer(t, 7), checksServer(t, 90), files("A-1"), files("A-2"), files("A-3"), read, again, agree))
+}
+
+// A row a request or a replay names that a side holds none of, or two it cannot tell apart, is a
+// failure of the run: that side was not in the state the line needs.
+func TestARowASideDoesNotHoldIsAFailureOfTheRun(t *testing.T) {
+	t.Parallel()
+	row := json.RawMessage(`{"id":"` + recordedCheck + `","issue_key":"A-2"}`)
+	read := sidebyside.Request{Mount: "GET /checks/{id}", Method: http.MethodGet, Target: "/checks/" + recordedCheck,
+		Names: []sidebyside.Name{{Value: recordedCheck, Table: "checks", Row: row}}}
+	changed := sidebyside.Request{Mount: "GET /checks/{id}", Replay: []sidebyside.Change{
+		{Table: "checks", Op: "UPDATE", Old: row, New: json.RawMessage(`{"id":"` + recordedCheck + `","issue_key":"A-9"}`), Depth: 1}}}
+	log := sendTo(t, checksServer(t, 1), checksServer(t, 1), files("A-1"), files("A-1"), read, changed)
+	var named []string
+	for _, row := range log.Unheld {
+		named = append(named, fmt.Sprintf("%d %s %s", row.Request, row.Side, strings.Fields(row.Row)[0]))
+	}
+	if want := []string{"2 base checks", "2 head checks", "3 base checks", "3 head checks"}; !slices.Equal(named, want) {
+		t.Fatalf("unheld rows: %q (%+v), want %q", named, log.Unheld, want)
+	}
+	summary := newReport(nil, nil, log, scope{}).markdown()
+	if !strings.Contains(summary, "4 rows a request or a replay names are not on a side") {
+		t.Errorf("the summary does not count the rows no side holds:\n%s", summary)
+	}
+}
+
+// A drive's Setup closed a document's room and gave the fake secrets broker an answer: each side is
+// told both, the document by that side's own id, before the requests after them, and settles.
+func TestAStateASetupSetOutsideTheDatabaseIsSetOnEachSide(t *testing.T) {
+	t.Parallel()
+	sides := [2]*stub{newStub(t, checksSchema), newStub(t, checksSchema)}
+	for _, s := range sides {
+		s.mux.HandleFunc("POST /documents", func(w http.ResponseWriter, r *http.Request) {
+			s.answers(w, r, http.StatusCreated, `insert into checks (issue_key) values ('A-1') returning convert_to(jsonb_build_object('id', id)::text, 'utf8')`)
+		})
+	}
+	log := sendTo(t, sides[base], sides[head],
+		sidebyside.Request{Mount: "POST /rebuild", Setup: 1, Method: http.MethodPost, Target: "/documents", Writes: true,
+			Answer: &sidebyside.Answer{Status: http.StatusCreated, Body: []byte(`{"id":"` + recordedCheck + `"}`)}},
+		sidebyside.Request{Mount: "POST /rebuild", Setup: 1, State: &sidebyside.State{Evicted: recordedCheck}},
+		sidebyside.Request{Mount: "POST /rebuild", Setup: 1, State: &sidebyside.State{Secret: &sidebyside.SecretAnswer{Method: "GET", Path: "/v1/pending", Status: 200, Body: "{}"}}})
+	noneFound(t, log)
+	for which, s := range sides {
+		var own string
+		if err := s.pool.QueryRow(t.Context(), `select id::text from checks`).Scan(&own); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"/settle", `/state {"evicted":"` + own + `"}`, "/settle", `/state {"secret":{"method":"GET","path":"/v1/pending","status":200,"body":"{}"}}`, "/settle"}
+		if !slices.Equal(s.told, want) {
+			t.Errorf("the %s was told %q, want %q", side(which), s.told, want)
+		}
+	}
+	if replayed := newReport(nil, nil, log, scope{}); replayed.Requests != 1 {
+		t.Errorf("the report counts %d requests, want the one: a state is none", replayed.Requests)
+	}
+}
+
+// marksServer lists the marks it holds by kind and then by their random ids, a page at a time.
+func marksServer(t *testing.T, order, pinned string) *stub {
+	t.Helper()
+	s := newStub(t, `create table marks (kind text not null, id uuid primary key default gen_random_uuid(), name text not null, pinned boolean not null default false);`)
+	s.mux.HandleFunc("POST /marks/{name}", func(w http.ResponseWriter, r *http.Request) {
+		s.answers(w, r, http.StatusCreated, `insert into marks (kind, name, pinned) values ('thread', $1, $1 = $2)
+			returning convert_to(jsonb_build_object('id', id)::text, 'utf8')`, r.PathValue("name"), pinned)
+	})
+	s.mux.HandleFunc("GET /marks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.answers(w, r, http.StatusOK, `select convert_to(jsonb_build_object('name', name)::text, 'utf8') from marks where id::text = $1`, r.PathValue("id"))
+	})
+	s.mux.HandleFunc("GET /api/v2/me/marks", func(w http.ResponseWriter, r *http.Request) {
+		limit, offset := 2, 0
+		if asked := r.URL.Query().Get("limit"); asked != "" {
+			limit, _ = strconv.Atoi(asked)
+		}
+		offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
+		s.answers(w, r, http.StatusOK, `select convert_to(jsonb_build_object('total', (select count(*) from marks), 'limit', $1::int, 'offset', $2::int, 'items',
+			coalesce((select jsonb_agg(to_jsonb(m) - 'at' order by at) from (select kind, id, name, pinned, row_number() over (order by kind, id `+order+`) as at from marks
+				order by kind, id `+order+` limit $1 offset $2) m), '[]'))::text, 'utf8')`, limit, offset)
+	})
+	return s
+}
+
+// The caller's marks are listed by kind and then by random ids, so each side's page of them holds
+// other rows, in another order. The run reads the whole list on both sides, pairs its rows by the
+// map of the ids, and compares each, and holds each side to its own order.
+func TestAListOrderedByRandomIDsIsComparedWholeRowByRow(t *testing.T) {
+	t.Parallel()
+	var requests []sidebyside.Request
+	for k := range 5 {
+		requests = append(requests, sidebyside.Request{Mount: "POST /marks", Method: http.MethodPost, Target: fmt.Sprintf("/marks/m%d", k), Writes: true})
+	}
+	const first, second = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	list := sidebyside.Request{Mount: "GET /api/v2/me/marks", Method: http.MethodGet, Target: "/api/v2/me/marks",
+		Answer: &sidebyside.Answer{Status: http.StatusOK, Body: []byte(`{"items":[{"id":"` + first + `"},{"id":"` + second + `"}],"total":5}`)}}
+	named := sidebyside.Request{Mount: "GET /marks/{id}", Method: http.MethodGet, Target: "/marks/" + second, Answer: &sidebyside.Answer{Status: http.StatusOK},
+		Names: []sidebyside.Name{{Value: second, Table: "marks", Row: json.RawMessage(`{"id":"` + second + `","kind":"thread","name":"m3","pinned":false}`)}}}
+	requests = append(requests, list, named)
+	noneFound(t, sendTo(t, marksServer(t, "", ""), marksServer(t, "", ""), requests...))
+
+	pinned := sendTo(t, marksServer(t, "", ""), marksServer(t, "", "m4"), append(slices.Clone(requests[:5]), list)...)
+	var where []string
+	for _, found := range pinned.Differences {
+		if found.Request == 5 {
+			where = append(where, placeOf(found.Where)+" "+found.Base+" "+found.Head)
+		}
+	}
+	if want := []string{"body /items/*/pinned false true"}; !slices.Equal(where, want) {
+		t.Errorf("a mark pinned on the head alone: the list differs at %q, want %q", where, want)
+	}
+	turned := sendTo(t, marksServer(t, "", ""), marksServer(t, "desc", ""), append(slices.Clone(requests[:5]), list)...)
+	if len(turned.Differences) != 1 || turned.Differences[0].Where != "body /items (their order by id)" {
+		t.Errorf("a head that lists them the other way round: %+v, want their order alone", turned.Differences)
+	}
+}
+
+// Search takes the best hundred items of a kind from an index that breaks a tie by where the row lies
+// in the table, which each side's own writes and vacuums decide. The run puts both sides' items in
+// one physical order before each search.
+func TestASearchReadsBothSidesItemsInOnePhysicalOrder(t *testing.T) {
+	t.Parallel()
+	item := func(turn int) *stub {
+		s := newStub(t, `create table search_items (kind text not null, id text not null, issue_key text, name text not null, text text not null,
+			written_at timestamptz not null, primary key (kind, id));`)
+		s.mux.HandleFunc("POST /items", func(w http.ResponseWriter, r *http.Request) {
+			s.answers(w, r, http.StatusCreated, `with written as (insert into search_items select 'issue', 'A-' || n, 'A-' || n, 'A toured issue', 'A toured issue',
+				'2026-12-27T10:00:00Z'::timestamptz + n * interval '1 second' from generate_series(1, 9) n order by (n + $1) % 9) select '{}'::bytea`, turn)
+		})
+		s.mux.HandleFunc("GET /api/v2/search-results", func(w http.ResponseWriter, r *http.Request) {
+			s.answers(w, r, http.StatusOK, `select convert_to(jsonb_agg(id order by written_at desc)::text, 'utf8') from (select * from search_items limit 4) best`)
+		})
+		return s
+	}
+	noneFound(t, sendTo(t, item(0), item(4), sidebyside.Request{Mount: "POST /items", Method: http.MethodPost, Target: "/items", Writes: true},
+		sidebyside.Request{Mount: "GET /api/v2/search-results", Method: http.MethodGet, Target: "/api/v2/search-results?q=toured+issue"}))
+}
+
+// A token is made on each side with the request that answers it, so the run pairs the two tokens
+// before it compares the row that holds their prefix and hash.
+func TestATokenARequestMakesPairsTheRowThatHoldsItsHash(t *testing.T) {
+	t.Parallel()
+	maker := func(letter string) *stub {
+		s := newStub(t, `create table agent_tokens (id uuid primary key default gen_random_uuid(), prefix text not null, token_hash bytea not null);`)
+		token := "dsp_" + strings.Repeat(letter, 43)
+		s.mux.HandleFunc("POST /tokens", func(w http.ResponseWriter, r *http.Request) {
+			s.answers(w, r, http.StatusCreated, `insert into agent_tokens (prefix, token_hash) values (substr($1, 5, 8), sha256($1::text::bytea))
+				returning convert_to(jsonb_build_object('id', id, 'prefix', prefix, 'token', $1::text)::text, 'utf8')`, token)
+		})
+		return s
+	}
+	noneFound(t, sendTo(t, maker("a"), maker("b"), sidebyside.Request{Mount: "POST /tokens", Method: http.MethodPost, Target: "/tokens", Writes: true}))
+}
+
+// Each world numbers its requests from 0; the report numbers them through, in the order of the
+// worlds, and keeps a difference at a world's boot or past its last request there.
+func TestTheWorldsRunsAreNumberedThroughAsOne(t *testing.T) {
+	t.Parallel()
+	world := func(name, mount string, requests int, at ...int) worldRun {
+		log := newRunLog(nil)
+		for range requests {
+			log.Requests = append(log.Requests, sidebyside.Request{World: name, Mount: mount})
+		}
+		for _, request := range at {
+			log.Differences = append(log.Differences, difference{Request: request, World: name, Where: "status"})
+		}
+		log.ServedOtherwise = []servedOtherwise{{Request: requests - 1}}
+		log.Changed[name], log.Private["asks"] = true, [2]bool{name == "reads", name == "writes"}
+		return worldRun{log: log, tables: []string{"asks", name}, windows: map[string]any{}}
+	}
+	whole := joinRuns([]worldRun{world("reads", "GET /a", 3, atBoot, 2, 3), {log: newRunLog(nil)}, world("writes", "PUT /b", 2, 0, 1, 2)})
+	var at []int
+	for _, found := range whole.log.Differences {
+		at = append(at, found.Request)
+	}
+	if want := []int{atBoot, 2, 5, 3, 4, 5}; !slices.Equal(at, want) {
+		t.Errorf("the differences are charged to %v, want %v", at, want)
+	}
+	if served := whole.log.ServedOtherwise; len(served) != 2 || served[0].Request != 2 || served[1].Request != 4 {
+		t.Errorf("served otherwise: %+v, want requests 2 and 4", served)
+	}
+	found := newReport(nil, whole.tables, whole.log, scope{})
+	if found.Requests != 5 || !slices.Equal(found.Worlds, []string{"reads", "writes"}) || whole.log.Private["asks"] != [2]bool{true, true} ||
+		!slices.Equal(whole.tables, []string{"asks", "reads", "writes"}) {
+		t.Errorf("the whole holds %d requests of %q, tables %q, private rows %v", found.Requests, found.Worlds, whole.tables, whole.log.Private)
+	}
+	if found.Differences[2].Route != "(after the last request)" || found.Differences[3].Route != "PUT /b" {
+		t.Errorf("the differences are charged to %q and %q", found.Differences[2].Route, found.Differences[3].Route)
+	}
+}

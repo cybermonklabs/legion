@@ -2,10 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -55,19 +60,29 @@ const absent = "(absent)"
 // leftOutHeaders are compared on no answer: a clock and a trace name the moment and the process
 // that answered, never what the server answered.
 var leftOutHeaders = map[string]string{
-	"Date":                  "the server's clock at the answer",
-	"Traceparent":           "a trace header",
-	"Tracestate":            "a trace header",
-	"Server-Timing":         "a trace header",
-	"X-Request-Id":          "a trace header",
-	"X-Cloud-Trace-Context": "a trace header",
+	"Date":                           "the server's clock at the answer",
+	"Traceparent":                    "a trace header",
+	"Tracestate":                     "a trace header",
+	"Server-Timing":                  "a trace header",
+	"X-Request-Id":                   "a trace header",
+	"X-Cloud-Trace-Context":          "a trace header",
+	"X-Dispatch-Snippet-Validity-Ms": "the milliseconds left until the snippet expires, by the server's clock at the answer",
+	"Sec-Websocket-Accept":           "a digest of the random key the run sends to open each socket, which the run's own client checks as it opens one",
 }
 
 // derivedHeaders are digests or sizes of the body's bytes, which a matched id or time changes;
 // they are compared as the body's own bytes are, so equal where the bodies' bytes are equal.
 var derivedHeaders = map[string]string{
-	"Etag":           "a digest of the body's bytes: where the bodies differ only by matched ids and times, it is matched as an id",
+	"Etag": "a digest of the body's bytes: where the bodies differ only by matched ids and times, it is matched as an id. A question " +
+		"map's (qm3.) is sealed under a random nonce: it is opened, and what it holds compared as a body's members are",
 	"Content-Length": "the size of the body's bytes: where the bodies differ only by matched ids and times, the body's comparison covers it",
+}
+
+// tagsPastTheBody are the routes whose ETag digests more than the answer's bytes show, each with why:
+// two answers of the same bytes there can carry two tags, which are matched as ids.
+var tagsPastTheBody = map[string]string{
+	"GET /api/v1/issues/{key}/events": "the tag digests the issue's created_at, which a page of its events need not show",
+	"GET /api/v2/issues/{key}/events": "the tag digests the issue's created_at, which a page of its events need not show",
 }
 
 type window struct{ start, end time.Time }
@@ -85,12 +100,18 @@ type comparer struct {
 		known    bool
 		low, top time.Duration
 	}
-	// request is the request whose answer, rows or envelopes are being compared.
+	// request is the request whose answer, rows or envelopes are being compared, and route its route.
 	request int
+	route   string
+	// tokens holds, for the prefix and the hash of each personal token the base answered, those of the
+	// token the head answered in its place (pairTokens).
+	tokens map[string]string
+	// tagKey is the key the world's servers seal a question map's ETag with.
+	tagKey []byte
 }
 
 func newComparer() *comparer {
-	return &comparer{ids: map[string]string{}, back: map[string]string{}, request: -1}
+	return &comparer{ids: map[string]string{}, back: map[string]string{}, tokens: map[string]string{}, request: -1}
 }
 
 // windowSlack covers the step between the clock that times a request and the database's clock,
@@ -115,6 +136,20 @@ func (c *comparer) bootWindow(s side, start, end time.Time) {
 	if !c.boot[base].start.IsZero() && !c.boot[head].start.IsZero() {
 		c.lagOf(c.boot[base], c.boot[head])
 	}
+}
+
+// spans answers when each side booted and served each request, for a reader who checks where a time was
+// placed.
+func (c *comparer) spans() map[string]any {
+	spans := map[string]any{}
+	for which := range c.windows {
+		requests := make([][2]time.Time, len(c.windows[which]))
+		for k, span := range c.windows[which] {
+			requests[k] = [2]time.Time{span.start, span.end}
+		}
+		spans[side(which).String()] = map[string]any{"boot": [2]time.Time{c.boot[which].start, c.boot[which].end}, "requests": requests}
+	}
+	return spans
 }
 
 func (c *comparer) lagOf(left, right window) {
@@ -201,6 +236,81 @@ func (c *comparer) behindRequest(left, right time.Time) bool {
 	return apart >= -spread && apart <= spread
 }
 
+// sameSecond holds two times each named to the whole second to have been made at the same step of the
+// run: some moment of the one's second lies where some moment of the other's does. A second wholly
+// before the run is the seed's, the same on both sides, and one wholly past it is sameTime's to judge.
+func (c *comparer) sameSecond(left, right time.Time) bool {
+	const second = time.Second - time.Nanosecond
+	l, lend := c.place(base, left).rank(), c.place(base, left.Add(second)).rank()
+	r, rend := c.place(head, right).rank(), c.place(head, right.Add(second)).rank()
+	from, to := max(l, r), min(lend, rend)
+	return from <= to && to > place{kind: beforeRun}.rank() && from < place{kind: beyond}.rank()
+}
+
+// rank orders the places a time can lie in, the earliest first.
+func (p place) rank() int {
+	switch p.kind {
+	case beforeRun:
+		return 2*atBoot - 1
+	case during:
+		return 2 * p.at
+	case between:
+		return 2*p.at + 1
+	}
+	return math.MaxInt
+}
+
+const (
+	personalToken       = "dsp_"
+	personalTokenPrefix = 8
+)
+
+var personalTokens = regexp.MustCompile(`\bdsp_[A-Za-z0-9_-]{43}`)
+
+// tokenParts are the members and columns that hold a part of a personal token, each with what it is.
+var tokenParts = map[string]string{
+	"prefix":     "the first characters of a random personal token",
+	"token_hash": "the SHA-256 of a random personal token",
+}
+
+// pairTokens pairs the parts of each personal token the base's answer shows with those of the token
+// the head's answer shows in its place.
+func (c *comparer) pairTokens(left, right answer) {
+	l, r := personalTokens.FindAll(left.Body, -1), personalTokens.FindAll(right.Body, -1)
+	if len(l) != len(r) {
+		return
+	}
+	for k := range l {
+		from, to := partsOf(l[k]), partsOf(r[k])
+		for part, value := range from {
+			c.tokens[part+" "+value] = to[part]
+		}
+	}
+}
+
+func partsOf(token []byte) map[string]string {
+	sum := sha256.Sum256(token)
+	return map[string]string{
+		"prefix":     string(token[len(personalToken) : len(personalToken)+personalTokenPrefix]),
+		"token_hash": `\x` + hex.EncodeToString(sum[:]),
+	}
+}
+
+// sameTokenPart answers whether member name holds a part of a personal token on the two sides that
+// the tokens themselves pair (pairTokens).
+func (c *comparer) sameTokenPart(name string, left, right any) bool {
+	if _, part := tokenParts[name]; !part {
+		return false
+	}
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		return false
+	}
+	paired, known := c.tokens[name+" "+l]
+	return known && paired == r
+}
+
 // match holds a value each side made to name the same thing: the first meeting of two values pairs
 // them, and each later meeting of either must meet the other. Two equal values pair with each other.
 func (c *comparer) match(left, right string) bool {
@@ -216,12 +326,6 @@ func (c *comparer) match(left, right string) bool {
 	}
 	return true
 }
-
-var generated = regexp.MustCompile(
-	`(?P<time>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?))` +
-		`|(?P<id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}` +
-		`|\b[a-z][a-z0-9]{1,15}_[A-Za-z0-9_-]{20,}\b` +
-		`|\b[0-9a-f]{32,}\b)`)
 
 var timeLayouts = []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02T15:04:05.999999999Z07", "2006-01-02 15:04:05.999999999Z07"}
 
@@ -242,8 +346,8 @@ type segment struct {
 func segments(text string) []segment {
 	var parts []segment
 	at := 0
-	timeGroup := generated.SubexpIndex("time")
-	for _, found := range generated.FindAllStringSubmatchIndex(text, -1) {
+	timeGroup := sidebyside.Generated.SubexpIndex("time")
+	for _, found := range sidebyside.Generated.FindAllStringSubmatchIndex(text, -1) {
 		if found[0] > at {
 			parts = append(parts, segment{text: text[at:found[0]]})
 		}
@@ -295,7 +399,8 @@ func (c *comparer) sameString(left, right string) bool {
 				}
 				continue
 			}
-			if !c.sameTime(lt, rt) {
+			whole := !strings.Contains(l[k].text, ".") && !strings.Contains(r[k].text, ".")
+			if !c.sameTime(lt, rt) && (!whole || !c.sameSecond(lt, rt)) {
 				return false
 			}
 		case "id":
@@ -307,7 +412,8 @@ func (c *comparer) sameString(left, right string) bool {
 	return true
 }
 
-func (c *comparer) answers(at int, left, right answer) []difference {
+// heads compares two answers' statuses and headers.
+func (c *comparer) heads(at int, left, right answer) []difference {
 	c.request = at
 	var found []difference
 	differ := func(where, l, r string) {
@@ -331,17 +437,15 @@ func (c *comparer) answers(at int, left, right answer) []difference {
 		l, lok := left.Header[name]
 		r, rok := right.Header[name]
 		lt, rt := headerText(l, lok), headerText(r, rok)
-		_, derived := derivedHeaders[name]
 		switch {
 		case !lok || !rok:
 			differ("header "+name, lt, rt)
-		case derived && sameBytes:
-			if lt != rt {
+		case name == "Content-Length":
+			if sameBytes && lt != rt {
 				differ("header "+name, lt, rt)
 			}
-		case name == "Content-Length":
-		case derived:
-			if !c.match(lt, rt) {
+		case name == "Etag":
+			if !c.sameTag(lt, rt, sameBytes) {
 				differ("header "+name, lt, rt)
 			}
 		default:
@@ -349,6 +453,14 @@ func (c *comparer) answers(at int, left, right answer) []difference {
 				differ("header "+name, lt, rt)
 			}
 		}
+	}
+	return found
+}
+
+func (c *comparer) answers(at int, left, right answer) []difference {
+	found := c.heads(at, left, right)
+	differ := func(where, l, r string) {
+		found = append(found, difference{Request: at, Where: where, Base: l, Head: r})
 	}
 	lv, lerr := decodeJSON(left.Body)
 	rv, rerr := decodeJSON(right.Body)
@@ -358,8 +470,51 @@ func (c *comparer) answers(at int, left, right answer) []difference {
 		}
 		return found
 	}
-	c.values("body ", "", lv, rv, leftOutAnswerMembers, func(where, l, r string) { differ(where, l, r) })
+	c.values("body ", "", lv, rv, leftOutAnswerMembers, differ)
 	return found
+}
+
+// sameTag holds two ETags to be the same: equal where the bodies' bytes are, unless the route's tag
+// digests more than they show, and otherwise matched as ids; a question map's is opened first.
+func (c *comparer) sameTag(left, right string, sameBytes bool) bool {
+	l, lsealed := c.openTag(left)
+	r, rsealed := c.openTag(right)
+	switch {
+	case lsealed && rsealed:
+		return c.sameAny(l, r)
+	case lsealed || rsealed:
+		return false
+	case left == right:
+		return true
+	case sameBytes && tagsPastTheBody[c.route] == "":
+		return false
+	}
+	return c.match(left, right)
+}
+
+const sealedTag = `"qm3.`
+
+// openTag answers what a question map's ETag holds: AES-GCM under a random nonce, which leads the
+// sealed bytes. It reads the state without checking the seal, whose associated data names the
+// caller's credential, which the run does not know: a tag it opens wrongly holds no JSON.
+func (c *comparer) openTag(tag string) (any, bool) {
+	const nonce, seal = 12, 16
+	encoded, named := strings.CutPrefix(tag, sealedTag)
+	if !named {
+		return nil, false
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(encoded, `"`))
+	if err != nil || len(sealed) < nonce+seal {
+		return nil, false
+	}
+	block, err := aes.NewCipher(c.tagKey)
+	if err != nil {
+		return nil, false
+	}
+	state := make([]byte, len(sealed)-nonce-seal)
+	cipher.NewCTR(block, append(slices.Clone(sealed[:nonce]), 0, 0, 0, 2)).XORKeyStream(state, sealed[nonce:len(sealed)-seal])
+	held, err := decodeJSON(state)
+	return held, err == nil
 }
 
 // published compares what each side published on the bus while it served request at: the outbox
@@ -459,6 +614,8 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 				differ(prefix+step, render(lv), absent)
 			case !lok:
 				differ(prefix+step, absent, render(rv))
+			case c.sameTokenPart(key, lv, rv):
+			case prefix == "body " && computedTimes[step] != "" && c.sameComputed(lv, rv):
 			default:
 				c.values(prefix, step, lv, rv, leftOut, differ)
 			}
@@ -492,11 +649,35 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 	}
 }
 
+// computedTimes are the members of an answer's JSON that hold a time the server computes from its
+// clock at the request and that lies before the run, each with why: it matches where it lies as far
+// before the request on both sides.
+var computedTimes = map[string]string{
+	"/telemetry/window/from": "the start of the Legion board's telemetry window, a fixed span before the request",
+}
+
+func (c *comparer) sameComputed(left, right any) bool {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		return false
+	}
+	lt, lok := parseTime(l)
+	rt, rok := parseTime(r)
+	return lok && rok && c.behindRequest(lt, rt)
+}
+
 // leftOutAnswerMembers are the members of an answer's JSON the run compares nowhere, by their JSON
 // pointer with each array index written *, each with its reason.
 var leftOutAnswerMembers = map[string]string{
-	"/calls/*/elapsed_ms": "a duration the server measured on its own clock",
-	"/calls/*/queued_ms":  "a duration the server measured on its own clock",
+	"/calls/*/elapsed_ms":         "a duration the server measured on its own clock",
+	"/calls/*/queued_ms":          "a duration the server measured on its own clock",
+	"/items/*/calls/*/elapsed_ms": "a duration the server measured on its own clock",
+	"/items/*/calls/*/queued_ms":  "a duration the server measured on its own clock",
+	"/took_ms":                    "how long the server took to answer the search, by its own clock",
+	"/read_ms":                    "how long the near-copy check's read took, by the server's own clock",
+	"/items/*/read_ms":            "how long the near-copy check's read took, by the server's own clock",
+	"/asks/*/age_seconds":         "the ask's age in whole seconds at the server's clock when it answered; created_at is compared",
 }
 
 // leftOutEnvelopeMembers are the members of a published envelope the run compares nowhere, by their
@@ -520,6 +701,7 @@ var leftOutColumns = map[string]string{
 	"related_checks.keyword_ms": "a duration the server measured on its own clock",
 	"related_checks.total_ms":   "a duration the server measured on its own clock",
 	"near_copy_checks.read_ms":  "a duration the server measured on its own clock",
+	"search_records.total_us":   "a duration the server measured on its own clock",
 }
 
 // leftOutColumnMembers are members of the JSON a column holds that the run compares nowhere, by
@@ -528,6 +710,13 @@ var leftOutColumnMembers = map[string]map[string]string{
 	"ask_rewrites.calls": {
 		"elapsed_ms": "a duration the server measured on its own clock",
 		"queued_ms":  "a duration the server measured on its own clock",
+	},
+	"definitions.calls": {
+		"elapsed_ms": "a duration the server measured on its own clock",
+		"queued_ms":  "a duration the server measured on its own clock",
+	},
+	"search_records.steps": {
+		"us": "how long the search's step took, by the server's own clock",
 	},
 }
 

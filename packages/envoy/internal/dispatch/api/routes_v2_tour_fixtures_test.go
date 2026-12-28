@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -45,6 +46,9 @@ type routeTour struct {
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
 	keys                        atomic.Int32
+	// note records a state a step sets outside a request and the database, while the side-by-side
+	// run's recorder records the tour.
+	note func(state sidebyside.State)
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -302,6 +306,8 @@ type tourSecretsBroker struct {
 	mu      sync.Mutex
 	answers map[string]tourBrokerAnswer
 	calls   map[string]int
+	// note records an answer a step sets, as routeTour.note does.
+	note func(state sidebyside.State)
 }
 
 type tourBrokerAnswer struct {
@@ -334,9 +340,17 @@ func (b *tourSecretsBroker) answer(method, path string, status int, body any) {
 	if err != nil {
 		panic(err)
 	}
+	set := sidebyside.SecretAnswer{Method: method, Path: path, Status: status, Body: string(encoded)}
+	if b.note != nil {
+		b.note(sidebyside.State{Secret: &set})
+	}
+	b.put(set)
+}
+
+func (b *tourSecretsBroker) put(set sidebyside.SecretAnswer) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.answers[method+" "+path] = tourBrokerAnswer{Status: status, Body: string(encoded)}
+	b.answers[set.Method+" "+set.Path] = tourBrokerAnswer{Status: set.Status, Body: set.Body}
 }
 
 func (b *tourSecretsBroker) callsTo(method, path string) int {

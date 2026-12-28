@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,13 +26,35 @@ var (
 	sideBySideList = flag.String(sidebyside.ListFlag, "",
 		"write every mount, and whether a drive holds a request for it, to this file, for cmd/dispatch-side-by-side")
 	sideBySideRecord = flag.String(sidebyside.RecordFlag, "",
-		"record the drives' requests of the mounts this directory's selection names, then serve their worlds' fakes until standard input closes, for cmd/dispatch-side-by-side")
+		"record the drives' requests of the world and the mounts this directory's selection names, then serve the world's fakes until standard input closes, for cmd/dispatch-side-by-side")
 	sideBySideServe = flag.String(sidebyside.ServeFlag, "",
-		"serve the worlds this file names on the databases it names until standard input closes, for cmd/dispatch-side-by-side")
+		"serve the world this file names on the database it names until standard input closes, for cmd/dispatch-side-by-side")
 )
 
+// sideBySideWorld is a world the recorder can build: one of the reads and one of the writes for each
+// of callerServers.
+type sideBySideWorld struct {
+	server callerServer
+	reads  bool
+}
+
+func (w sideBySideWorld) String() string {
+	if w.reads {
+		return "reads, " + w.server.String()
+	}
+	return "writes, " + w.server.String()
+}
+
+func sideBySideWorlds() []sideBySideWorld {
+	var worlds []sideBySideWorld
+	for _, server := range callerServers {
+		worlds = append(worlds, sideBySideWorld{server: server, reads: true}, sideBySideWorld{server: server})
+	}
+	return worlds
+}
+
 // TestSideBySideList writes, with -side-by-side-list, each mount of the server (callerMounts) and
-// whether callerRequests holds a request for it.
+// whether callerRequests holds a request for it, and each world.
 //
 //nolint:paralleltest // it reads a flag, and runs alone in the side-by-side run's process
 func TestSideBySideList(t *testing.T) {
@@ -45,35 +70,43 @@ func TestSideBySideList(t *testing.T) {
 			Driven: requests[mount.name()] != nil,
 		})
 	}
+	for _, world := range sideBySideWorlds() {
+		list.Worlds = append(list.Worlds, world.String())
+	}
 	writeSideBySide(t, *sideBySideList, list)
 }
 
 // sideBySideSettle waits until the server's detached work has ended, its outbox has published what
-// it can and its documents have settled.
+// it can and its documents have settled, and fills search_items with what the writes queued, as the
+// search items worker of a deployed server does.
 func sideBySideSettle(t *testing.T, served *server, database *store.Store) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
 	awaitRelayAndOutboxIdle(t, database)
 	awaitSettledDocuments(t, database)
+	drainSearchItems(t, context.Background(), database)
 }
 
-// sideBySideServed is a world as the serve mode serves it: its server, the outbox relay beside it
-// and the publishers both write to.
+// sideBySideServed is a world as the serve mode serves it: its server, the fakes that hold what a
+// drive sets in them, the outbox relay beside the server and the publishers both write to.
 type sideBySideServed struct {
-	served   *server
+	worldParts
+	handler  http.Handler
 	database *store.Store
 	outbox   *recordingOutboxPublisher
 	agents   *AgentPublishRecorder
 	read     struct{ outbox, agents int }
+	urls     map[string]string
 }
 
-// TestSideBySideServe serves, with -side-by-side-serve, each world its file names: it migrates the
+// TestSideBySideServe serves, with -side-by-side-serve, the world its file names: it migrates the
 // world's database with this build's migrations, builds the world's server with the world's options
-// (callerReadsOptions, callerWritesOptions) on the recorder's fakes, with the two sign-in servers
-// forCaller gives the going-run review routes, and an outbox relay beside it whose publisher it
-// reads. Each request reaches the server from the address the recorder's did (brokerTestAddress).
-// A control server settles a world (sideBySideSettle) and answers what it published since the last
-// read, until standard input closes.
+// (callerReadsOptions, callerWritesOptions) on the recorder's fakes, but for a listener and a secrets
+// broker of its own, with the two sign-in servers forCaller gives the going-run review routes, and an
+// outbox relay beside it whose publisher it reads. Each request reaches the server from the address
+// the recorder's did (brokerTestAddress). A control server settles the world (sideBySideSettle), sets
+// what a drive set outside a request and the database (worldParts.set) and answers what the world
+// published since the last read, until standard input closes.
 //
 //nolint:paralleltest // it reads a flag, and runs alone in the side-by-side run's process
 func TestSideBySideServe(t *testing.T) {
@@ -82,31 +115,36 @@ func TestSideBySideServe(t *testing.T) {
 	}
 	var serve sidebyside.Serve
 	readSideBySide(t, *sideBySideServe, &serve)
-	ready := sidebyside.Ready{Form: sidebyside.Form, Worlds: map[string]map[string]string{}}
-	worlds := map[string]*sideBySideServed{}
-	for _, entry := range serve.Worlds {
-		world, urls := serveSideBySideWorld(t, entry)
-		worlds[entry.World.Name], ready.Worlds[entry.World.Name] = world, urls
+	serverLog, err := os.Create(serve.ServerLog)
+	if err != nil {
+		t.Fatalf("create the server log: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = serverLog.Close() })
+	opened, err := store.Open(context.Background(), serve.DatabaseURL)
+	if err != nil {
+		t.Fatalf("open the database of %s: %v", serve.World.Name, err)
+	}
+	testcleanup.Add(t, opened.Pool.Close)
+	world := serveSideBySideWorld(t, storetest.WithTestDeadline(t, opened), serve.World, slog.New(sidebyside.ServerLog(serverLog)))
+	type answer struct {
+		published sidebyside.Published
+		err       error
 	}
 	type job struct {
-		world  *sideBySideServed
-		settle bool
-		done   chan sidebyside.Published
+		call string
+		body []byte
+		done chan answer
 	}
 	jobs := make(chan job)
 	ended := make(chan struct{})
 	defer close(ended)
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		world := worlds[r.URL.Query().Get("world")]
-		if world == nil {
-			http.Error(w, "no world of that name", http.StatusNotFound)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		work := job{world: world, settle: r.Method == http.MethodPost && r.URL.Path == "/settle", done: make(chan sidebyside.Published, 1)}
-		if !work.settle && (r.Method != http.MethodGet || r.URL.Path != "/published") {
-			http.Error(w, "POST /settle or GET /published", http.StatusNotFound)
-			return
-		}
+		work := job{call: r.Method + " " + r.URL.Path, body: body, done: make(chan answer, 1)}
 		select {
 		case jobs <- work:
 		case <-ended:
@@ -114,15 +152,18 @@ func TestSideBySideServe(t *testing.T) {
 			return
 		}
 		select {
-		case published := <-work.done:
-			WriteJSON(w, http.StatusOK, published)
+		case done := <-work.done:
+			if done.err != nil {
+				http.Error(w, done.err.Error(), http.StatusBadRequest)
+				return
+			}
+			WriteJSON(w, http.StatusOK, done.published)
 		case <-ended:
 			http.Error(w, "the serve mode ended before the work did", http.StatusServiceUnavailable)
 		}
 	}))
 	testcleanup.Add(t, control.Close)
-	ready.Control = control.URL
-	writeSideBySide(t, serve.Ready, ready)
+	writeSideBySide(t, serve.Ready, sidebyside.Ready{Form: sidebyside.Form, Control: control.URL, Servers: world.urls})
 	stdin := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -131,67 +172,84 @@ func TestSideBySideServe(t *testing.T) {
 	for {
 		select {
 		case work := <-jobs:
-			if work.settle {
-				sideBySideSettle(t, work.world.served, work.world.database)
-				work.done <- sidebyside.Published{}
-				continue
-			}
-			work.done <- work.world.published(t)
+			published, err := world.do(t, work.call, work.body)
+			work.done <- answer{published: published, err: err}
 		case <-stdin:
 			return
 		}
 	}
 }
 
-func serveSideBySideWorld(t *testing.T, entry sidebyside.ServeWorld) (*sideBySideServed, map[string]string) {
+// do answers one call of the control server, in the test's own goroutine, whose waits can end the
+// test.
+func (world *sideBySideServed) do(t *testing.T, call string, body []byte) (sidebyside.Published, error) {
+	t.Helper()
+	switch call {
+	case "POST /settle":
+		sideBySideSettle(t, world.served, world.database)
+		return sidebyside.Published{}, nil
+	case "POST /state":
+		var state sidebyside.State
+		if err := json.Unmarshal(body, &state); err != nil {
+			return sidebyside.Published{}, fmt.Errorf("decode the state: %w", err)
+		}
+		world.set(t, state)
+		return sidebyside.Published{}, nil
+	case "GET /published":
+		return world.published(t), nil
+	}
+	return sidebyside.Published{}, fmt.Errorf("%s is none of POST /settle, POST /state and GET /published", call)
+}
+
+func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.World, logs *slog.Logger) *sideBySideServed {
 	t.Helper()
 	ctx := context.Background()
-	opened, err := store.Open(ctx, entry.DatabaseURL)
-	if err != nil {
-		t.Fatalf("open the database of %s: %v", entry.World.Name, err)
-	}
-	testcleanup.Add(t, opened.Pool.Close)
-	database := storetest.WithTestDeadline(t, opened)
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the database of %s: %v", entry.World.Name, err)
+		t.Fatalf("migrate the database of %s: %v", of.Name, err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
-		t.Fatalf("build the search indexes of %s: %v", entry.World.Name, err)
+		t.Fatalf("build the search indexes of %s: %v", of.Name, err)
 	}
 	if _, err := database.RetireIndexes(ctx); err != nil {
-		t.Fatalf("drop the retired indexes of %s: %v", entry.World.Name, err)
+		t.Fatalf("drop the retired indexes of %s: %v", of.Name, err)
 	}
-	encoded, err := json.Marshal(entry.World.Fakes)
+	encoded, err := json.Marshal(of.Fakes)
 	if err != nil {
-		t.Fatalf("encode the fakes of %s: %v", entry.World.Name, err)
+		t.Fatalf("encode the fakes of %s: %v", of.Name, err)
 	}
 	var fakes callerFakes
 	if err := json.Unmarshal(encoded, &fakes); err != nil {
-		t.Fatalf("decode the fakes of %s: %v", entry.World.Name, err)
-	}
-	setting := callerServer{hooks: entry.World.Hooks, issueCreateScope: entry.World.IssueCreateScope, public: entry.World.Public}
-	var options testServerOptions
-	if entry.World.Writes {
-		options = callerWritesOptions(t, setting, fakes, database, entry.World.AppKey)
-	} else {
-		fakes.Envoy = callerReadsListener(t)
-		options = callerReadsOptions(t, setting, fakes, database, entry.World.AppKey)
+		t.Fatalf("decode the fakes of %s: %v", of.Name, err)
 	}
 	world := &sideBySideServed{outbox: &recordingOutboxPublisher{}, agents: NewAgentPublishRecorder()}
+	world.secrets = newTourSecretsBroker(t)
+	fakes.AgentSecrets = world.secrets.server.URL
+	setting := callerServer{hooks: of.Hooks, issueCreateScope: of.IssueCreateScope, public: of.Public}
+	var options testServerOptions
+	if of.Writes {
+		listenerURL, listener := newFakeListener(t, nil, nil)
+		world.listener, fakes.Envoy = listener, tourDeliveryListener(t, listenerURL)
+		options = callerWritesOptions(t, setting, fakes, database, of.AppKey)
+	} else {
+		fakes.Envoy = callerReadsListener(t)
+		options = callerReadsOptions(t, setting, fakes, database, of.AppKey)
+	}
+	options.logger, options.documentLogger = logs, logs
 	options.agentPublisher = world.agents
+	world.stream = options.agentStream.(*agentstream.Memory)
 	handler, served, deps, registered := newRegisteredTestServer(t, options)
 	if setting.hooks {
 		callerHookedDocuments(t, registered, &deps, served)
 	}
-	armSideBySidePauses(t, handler, entry.World.Armed)
-	world.served, world.database = registered, served
+	armSideBySidePauses(t, handler, of.Armed)
+	world.handler, world.served, world.database = handler, registered, served
 	runRelayBesideUntil(registered, world.outbox, cleanupsOf(t))
 	for _, quiet := range quietServersOn(served.Pool.Config().ConnConfig.Database) {
 		if quiet.served == registered {
 			quiet.relaying.Store(true)
 		}
 	}
-	urls := map[string]string{"": sideBySideListen(t, handler)}
+	world.urls = map[string]string{"": sideBySideListen(t, handler)}
 	identities := deps.Identity.(*callerIdentity)
 	for name, signIn := range map[string]identity.Identity{sidebyside.SignInCookie: identities.cookie, sidebyside.SignInIAP: identities.iap} {
 		signedDeps := registered.deps
@@ -199,9 +257,9 @@ func serveSideBySideWorld(t *testing.T, entry sidebyside.ServeWorld) (*sideBySid
 		mux := http.NewServeMux()
 		signedServer := register(mux, registered.lifetime, signedDeps)
 		testcleanup.Add(t, func() { waitBackgroundOf(t, signedServer) })
-		urls[name] = sideBySideListen(t, mux)
+		world.urls[name] = sideBySideListen(t, mux)
 	}
-	return world, urls
+	return world
 }
 
 func sideBySideListen(t *testing.T, handler http.Handler) string {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,12 +14,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -57,8 +58,8 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
-			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
-				tour.agentStream.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.set(t, sidebyside.State{History: &sidebyside.History{Session: plannerSessionID, Before: "probe", Frame: json.RawMessage(agentHistoryEmptyPage)}})
 				return tourRequest{
 					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
 				}
@@ -296,7 +297,7 @@ func miscTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				key := receivingRequestKey(t, tour.served, "tour-")
+				key := receivingRequestKey(t, tour.set, "tour-")
 				return tourRequest{Path: map[string]string{"key": key}, As: alice}
 			},
 		},

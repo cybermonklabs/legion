@@ -1,7 +1,12 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -10,9 +15,6 @@ import (
 // its target, its headers and its body, replaced by the id this side's server made in its place, as
 // the answers to the same earlier request showed (learn).
 func (s *sideServers) rewrite(request sidebyside.Request) sidebyside.Request {
-	if len(s.ids) == 0 {
-		return request
-	}
 	request.Target = s.rewriteText(request.Target)
 	header := http.Header{}
 	for name, values := range request.Header {
@@ -24,11 +26,86 @@ func (s *sideServers) rewrite(request sidebyside.Request) sidebyside.Request {
 	if request.Body != nil {
 		request.Body = []byte(s.rewriteText(string(request.Body)))
 	}
+	for _, member := range sidebyside.NumberMembers {
+		request.Body = member.Written.ReplaceAllFunc(request.Body, func(found []byte) []byte {
+			parts := member.Written.FindSubmatch(found)
+			if own, known := s.serials[member.Table+".id"][string(parts[2])]; known {
+				return append(slices.Clone(parts[1]), own...)
+			}
+			return found
+		})
+	}
 	return request
 }
 
+// learnRows learns, for each row of the recorder's that a line names and no earlier line taught, the
+// id of the row this side wrote in its place: the one that holds the most columns alike, each id this
+// side is known to have made in place of the recorder's rewritten to its own. It answers each row it
+// finds none for, or finds two it cannot tell apart.
+func (s *sideServers) learnRows(ctx context.Context, names []sidebyside.Name) ([]string, error) {
+	var unheld []string
+	for _, name := range names {
+		number := !sidebyside.Generated.MatchString(name.Value)
+		if _, known := s.ids[name.Value]; known && !number {
+			continue
+		}
+		recorded, err := decodeRow([]byte(s.rewriteText(string(name.Row))))
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.pool.Query(ctx, `select new from side_by_side.changes where tbl = $1 and op = 'INSERT' order by seq`, name.Table)
+		if err != nil {
+			return nil, fmt.Errorf("read the rows of %s: %w", name.Table, err)
+		}
+		written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
+			var encoded []byte
+			if err := row.Scan(&encoded); err != nil {
+				return nil, err
+			}
+			return decodeRow(encoded)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read the rows of %s: %w", name.Table, err)
+		}
+		own, alone := inPlaceOf(recorded, written)
+		switch {
+		case !alone:
+			unheld = append(unheld, name.Table+" "+string(name.Row))
+		case number:
+			if s.serials[name.Table+".id"] == nil {
+				s.serials[name.Table+".id"] = map[string]string{}
+			}
+			s.serials[name.Table+".id"][name.Value] = own
+		default:
+			s.ids[name.Value] = own
+		}
+	}
+	return unheld, nil
+}
+
+// inPlaceOf answers the id of the one row of written that holds more columns as recorded does than
+// any other.
+func inPlaceOf(recorded map[string]any, written []map[string]any) (string, bool) {
+	best, alone, own := 0, false, ""
+	for _, row := range written {
+		alike := 0
+		for column, value := range recorded {
+			if other, held := row[column]; held && column != "id" && render(other) == render(value) {
+				alike++
+			}
+		}
+		switch {
+		case alike > best:
+			best, alone, own = alike, true, plain(row["id"])
+		case alike == best:
+			alone = false
+		}
+	}
+	return own, alone
+}
+
 func (s *sideServers) rewriteText(text string) string {
-	return generated.ReplaceAllStringFunc(text, func(found string) string {
+	return sidebyside.Generated.ReplaceAllStringFunc(text, func(found string) string {
 		if mapped, ok := s.ids[found]; ok {
 			return mapped
 		}

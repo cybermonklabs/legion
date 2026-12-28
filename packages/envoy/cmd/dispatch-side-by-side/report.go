@@ -34,6 +34,21 @@ type runLog struct {
 	// whose rows reach no project.
 	Private map[string][2]bool
 	NoPath  map[string]bool
+	// Unheld is each row a request or a replay names that a side holds none of in its place: that side
+	// was not in the state the line needs.
+	Unheld []unheld
+}
+
+func newRunLog(covered []notCovered) *runLog {
+	return &runLog{Changed: map[string]bool{}, Owed: map[string]map[string]bool{}, Unbuilt: map[string]string{}, NotCovered: covered,
+		Private: map[string][2]bool{}, NoPath: map[string]bool{}}
+}
+
+type unheld struct {
+	Request int    `json:"request"`
+	Route   string `json:"route"`
+	Side    string `json:"side"`
+	Row     string `json:"row"`
 }
 
 type servedOtherwise struct {
@@ -106,6 +121,7 @@ type report struct {
 	NotCovered      []notCovered      `json:"not_covered"`
 	Replayed        []notCovered      `json:"replayed_not_served"`
 	ServedOtherwise []servedOtherwise `json:"served_otherwise"`
+	Unheld          []unheld          `json:"unheld"`
 	Differences     []located         `json:"differences"`
 	// First is every difference charged to the first request, in the order of the requests, that
 	// differs; Tally counts all the differences by where they are, in the order each place first
@@ -133,9 +149,8 @@ type subjectFile struct {
 	Tables []string `json:"tables"`
 }
 
-// readSubject reads the --subject file. A route that names no mount, or a table the run does not
-// have, is refused, as a mistyped one.
-func readSubject(path string, mounts []sidebyside.Mount, tables []string) (scope, error) {
+// readSubject reads the --subject file. A route that names no mount is refused, as a mistyped one.
+func readSubject(path string, mounts []sidebyside.Mount) (scope, error) {
 	text, err := os.ReadFile(path)
 	if err != nil {
 		return scope{}, err
@@ -158,12 +173,19 @@ func readSubject(path string, mounts []sidebyside.Mount, tables []string) (scope
 		of.routes[mount.Name()] = true
 	}
 	for _, table := range file.Tables {
-		if !slices.Contains(tables, table) {
-			return scope{}, fmt.Errorf("the subject %s names the table %q, which the servers' databases do not hold", path, table)
-		}
 		of.tables[table] = true
 	}
 	return of, nil
+}
+
+// holds refuses a subject that names a table the servers' databases do not hold, as a mistyped one.
+func (of scope) holds(tables []string) error {
+	for _, table := range slices.Sorted(maps.Keys(of.tables)) {
+		if !slices.Contains(tables, table) {
+			return fmt.Errorf("the subject %s names the table %q, which the servers' databases do not hold", of.subject, table)
+		}
+	}
+	return nil
 }
 
 func (of scope) route(name string) bool { return of.routes == nil || of.routes[name] }
@@ -193,6 +215,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			for _, row := range request.Replay {
 				replayed[drive][row.Table] = true
 			}
+			continue
+		}
+		if !request.Sent() {
 			continue
 		}
 		r.Requests++
@@ -291,11 +316,16 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		r.Background = append(r.Background, notCovered{What: route, Why: "leaves work owed in " + strings.Join(owed, ", ") + " after the settle"})
 	}
 	r.NotCovered = run.NotCovered
+	for _, mount := range input {
+		if order, listed := idOrdered[mount.Name()]; listed {
+			r.Matched = append(r.Matched, notCovered{What: "the rows " + mount.Name() + " lists", Why: "it lists them " + order})
+		}
+	}
 	for _, drive := range slices.Sorted(maps.Keys(replayed)) {
 		r.Replayed = append(r.Replayed, notCovered{What: drive, Why: "its Setup wrote " + strings.Join(slices.Sorted(maps.Keys(replayed[drive])), ", ") +
 			" through the store, outside a request; the run wrote those rows on each side, so their comparison shows only that each side's ids were mapped"})
 	}
-	r.ServedOtherwise = run.ServedOtherwise
+	r.ServedOtherwise, r.Unheld = run.ServedOtherwise, run.Unheld
 	for _, found := range run.Differences {
 		switch {
 		case found.Request < 0:
@@ -309,6 +339,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 				Caller: request.Caller, Target: request.Method + " " + request.Target})
 			if request.Replay != nil {
 				r.Differences[len(r.Differences)-1].Target = "the Setup's store writes, replayed"
+			}
+			if request.State != nil {
+				r.Differences[len(r.Differences)-1].Target = "what the Setup set outside the database"
 			}
 		}
 	}
@@ -364,6 +397,14 @@ func (r report) markdown() string {
 		line("")
 		for _, served := range r.ServedOtherwise {
 			line("- request %d, %s as %s: recorded %d, served %d", served.Request, served.Route, served.Caller, served.Recorded, served.Served)
+		}
+		line("")
+	}
+	if len(r.Unheld) > 0 {
+		line("**%d rows a request or a replay names are not on a side: the run is not as its drives meant.**", len(r.Unheld))
+		line("")
+		for _, row := range r.Unheld {
+			line("- request %d, %s: the %s holds no such row: %s", row.Request, row.Route, row.Side, clip(row.Row))
 		}
 		line("")
 	}

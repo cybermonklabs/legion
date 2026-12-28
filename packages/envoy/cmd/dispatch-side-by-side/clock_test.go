@@ -1,0 +1,193 @@
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func namedOnly(t *testing.T, got []difference, want ...string) {
+	t.Helper()
+	var where []string
+	for _, found := range got {
+		where = append(where, found.Where)
+	}
+	if !slices.Equal(where, want) {
+		t.Errorf("differences %+v, want them at %q", got, want)
+	}
+}
+
+// Each field a server fills from its own clock is left out where the list names it, and every other
+// field beside it is still compared.
+func TestAFieldTheServersClockFillsIsLeftOutAndTheFieldsBesideItAreCompared(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, left, right, still string }{
+		{"a search's time", `{"took_ms":169,"total":3}`, `{"took_ms":172,"total":4}`, "body /total"},
+		{"an open ask's age", `{"asks":[{"age_seconds":887,"id":"a"}]}`, `{"asks":[{"age_seconds":888,"id":"b"}]}`, "body /asks/0/id"},
+		{"a listed definition's model call", `{"items":[{"calls":[{"elapsed_ms":1,"queued_ms":0,"model":"m"}]}]}`,
+			`{"items":[{"calls":[{"elapsed_ms":2,"queued_ms":1,"model":"n"}]}]}`, "body /items/0/calls/0/model"},
+		{"a listed near-copy check's read", `{"items":[{"read_ms":1,"state":"done"}]}`, `{"items":[{"read_ms":0,"state":"failed"}]}`, "body /items/0/state"},
+		{"a near-copy check's read", `{"read_ms":1,"state":"done"}`, `{"read_ms":0,"state":"failed"}`, "body /state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, tc.left), jsonAnswer(200, tc.right)), tc.still)
+		})
+	}
+	t.Run("a header", func(t *testing.T) {
+		t.Parallel()
+		left, right := jsonAnswer(200, `{}`), jsonAnswer(200, `{}`)
+		left.Header = http.Header{"X-Dispatch-Snippet-Validity-Ms": {"86399971"}, "Sec-Websocket-Accept": {"bLelCffYmGaYeNUDEG2VShNALhE="}, "X-Dispatch-Snippet-Source": {"a"}}
+		right.Header = http.Header{"X-Dispatch-Snippet-Validity-Ms": {"86399984"}, "Sec-Websocket-Accept": {"CkcV78qsDLKY454xNUs1I24I8ow="}, "X-Dispatch-Snippet-Source": {"b"}}
+		namedOnly(t, onePlainRequest().answers(0, left, right), "header X-Dispatch-Snippet-Source")
+	})
+	for _, tc := range []struct {
+		name, table string
+		left, right map[string]any
+		still       string
+	}{
+		{"a search record's total", "search_records", row("total_us", 174430, "words", "drive"), row("total_us", 177255, "words", "tour"), "table search_records column words"},
+		{"a search record's steps", "search_records", row("steps", []any{map[string]any{"name": "keys", "us": 6}}, "words", "drive"),
+			row("steps", []any{map[string]any{"name": "keys", "us": 9}}, "words", "tour"), "table search_records column words"},
+		{"a search record's step of another name", "search_records", row("steps", []any{map[string]any{"name": "keys", "us": 6}}),
+			row("steps", []any{map[string]any{"name": "terms", "us": 6}}), "table search_records column steps"},
+		{"a definition's calls", "definitions", row("calls", []any{map[string]any{"elapsed_ms": 1, "queued_ms": 0}}, "words", "drive"),
+			row("calls", []any{map[string]any{"elapsed_ms": 2, "queued_ms": 1}}, "words", "tour"), "table definitions column words"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			shapes := map[string]tableShape{tc.table: {Name: tc.table, Key: []string{"id"}}}
+			tc.left["id"], tc.right["id"] = "one", "one"
+			namedOnly(t, onePlainRequest().rows(0, shapes, []change{{Table: tc.table, Op: "INSERT", New: tc.left}},
+				[]change{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.still)
+		})
+	}
+}
+
+// The Legion board's window starts seven days before the request: each side computes it from its own
+// clock, so it lies before the run and differs, and matches where it is as far before the request.
+func TestTheWindowAReadComputesFromNowMatchesByItsDistanceBeforeTheRequest(t *testing.T) {
+	t.Parallel()
+	board := func(at time.Time) string {
+		return `{"telemetry":{"window":{"from":"` + at.Format(time.RFC3339Nano) + `"}}}`
+	}
+	week := 7 * 24 * time.Hour
+	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
+	namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week)))))
+	namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week-time.Hour)))),
+		"body /telemetry/window/from")
+	namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, `{"seeded":"`+base.Add(-week).Format(time.RFC3339Nano)+`"}`),
+		jsonAnswer(200, `{"seeded":"`+head.Add(-week).Format(time.RFC3339Nano)+`"}`)), "body /seeded")
+}
+
+// A refusal's text names a time to the whole second, so a time made just before a second's end on
+// one side and just after it on the other is named by two seconds, the first of which starts before
+// the request that made it.
+func TestATimeNamedToTheWholeSecondMatchesWhereItsSecondHoldsTheRequest(t *testing.T) {
+	t.Parallel()
+	claimed := func(at string) answer { return jsonAnswer(409, `{"error":"alice claimed this issue at `+at+`"}`) }
+	run := newComparer()
+	at := func(d time.Duration) time.Time { return runStart.Add(d) }
+	run.window(base, 0, at(0), at(500*time.Millisecond))
+	run.window(head, 0, at(20*time.Millisecond), at(520*time.Millisecond))
+	run.window(base, 1, at(5970*time.Millisecond), at(5990*time.Millisecond))
+	run.window(head, 1, at(5995*time.Millisecond), at(6015*time.Millisecond))
+	run.window(base, 2, at(6020*time.Millisecond), at(6040*time.Millisecond))
+	run.window(head, 2, at(6045*time.Millisecond), at(6060*time.Millisecond))
+	namedOnly(t, run.answers(2, claimed("2026-12-27T10:00:05Z"), claimed("2026-12-27T10:00:06Z")))
+	namedOnly(t, run.answers(2, claimed("2026-12-27T10:00:00Z"), claimed("2026-12-27T10:00:06Z")), "body /error")
+	namedOnly(t, run.answers(2, claimed("2026-12-27T09:00:05Z"), claimed("2026-12-27T09:00:06Z")), "body /error")
+}
+
+func tokenRow(id, prefix, token string) change {
+	sum := sha256.Sum256([]byte(token))
+	return change{Table: "agent_tokens", Op: "INSERT", New: row("id", id, "prefix", prefix, "token_hash", `\x`+hex.EncodeToString(sum[:]))}
+}
+
+// A personal token is random, and its prefix and its hash with it. The pair of tokens the two sides
+// answered pairs their prefixes and hashes too, so a row that holds another token's still shows.
+func TestATokensPrefixAndHashMatchOnlyWhereTheTokenItselfDoes(t *testing.T) {
+	t.Parallel()
+	const baseToken, headToken, otherToken = "dsp_smo791x7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"dsp_JRWr2U_Xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "dsp_c-mU3Jw5ccccccccccccccccccccccccccccccccccc"
+	const baseID, headID = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+	shapes := map[string]tableShape{"agent_tokens": {Name: "agent_tokens", Key: []string{"id"}}}
+	created := func(token string) answer {
+		return jsonAnswer(201, `{"prefix":"`+token[4:12]+`","token":"`+token+`"}`)
+	}
+	run := onePlainRequest()
+	run.pairTokens(created(baseToken), created(headToken))
+	namedOnly(t, run.rows(0, shapes, []change{tokenRow(baseID, baseToken[4:12], baseToken)}, []change{tokenRow(headID, headToken[4:12], headToken)}))
+	namedOnly(t, run.answers(0, created(baseToken), created(headToken)))
+	namedOnly(t, run.answers(0, jsonAnswer(200, `{"items":[{"prefix":"smo791x7"}]}`), jsonAnswer(200, `{"items":[{"prefix":"JRWr2U_X"}]}`)))
+	namedOnly(t, run.answers(0, jsonAnswer(200, `{"items":[{"prefix":"smo791x7"}]}`), jsonAnswer(200, `{"items":[{"prefix":"c-mU3Jw5"}]}`)), "body /items/0/prefix")
+
+	wrong := onePlainRequest()
+	wrong.pairTokens(created(baseToken), created(headToken))
+	namedOnly(t, wrong.rows(0, shapes, []change{tokenRow(baseID, baseToken[4:12], baseToken)}, []change{tokenRow(headID, headToken[4:12], otherToken)}),
+		"table agent_tokens column token_hash")
+	unseen := onePlainRequest()
+	namedOnly(t, unseen.rows(0, shapes, []change{tokenRow(baseID, baseToken[4:12], baseToken)}, []change{tokenRow(headID, headToken[4:12], headToken)}),
+		"table agent_tokens column prefix", "table agent_tokens column token_hash")
+}
+
+func sealedMap(t *testing.T, key []byte, credential, state string) string {
+	t.Helper()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `"qm3.` + base64.RawURLEncoding.EncodeToString(aead.Seal(nil, nil, []byte(state), []byte(credential))) + `"`
+}
+
+// The question map's ETag seals what the answer was read at under a random nonce, so it differs on
+// every answer. The run opens it with the worlds' key and compares what it holds.
+func TestAQuestionMapsTagIsOpenedAndWhatItHoldsCompared(t *testing.T) {
+	t.Parallel()
+	key := []byte(strings.Repeat("k", 32))
+	const document = "b719d43c-110a-4abc-87b2-602d56cde614"
+	tagged := func(state string) answer {
+		answered := jsonAnswer(200, `{"questions":[]}`)
+		answered.Header.Set("ETag", sealedMap(t, key, "alice", state))
+		return answered
+	}
+	run := onePlainRequest()
+	run.tagKey = key
+	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), tagged(`{"d":"`+document+`","dr":4}`)))
+	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), tagged(`{"d":"`+document+`","dr":5}`)), "header Etag")
+	unsealed := tagged(`{"d":"` + document + `","dr":4}`)
+	unsealed.Header.Set("ETag", `"qm3.AAAA"`)
+	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), unsealed), "header Etag")
+}
+
+// An event feed's ETag digests its issue's created_at, which the page need not show: two pages of
+// the same bytes then carry two tags, each side's own, which pair as ids do. Any other route's
+// answers of the same bytes must carry one tag.
+func TestATagThatDigestsMoreThanTheBodyShowsPairsOnlyOnTheRoutesThatDigestIt(t *testing.T) {
+	t.Parallel()
+	const first, second, third = `"d4f1e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`,
+		`"fea1a82974fd58c8d68e570c4163d8ff6b416f98e35ab6bdd60dd2b487501a22"`, `"0011a82974fd58c8d68e570c4163d8ff6b416f98e35ab6bdd60dd2b487501a22"`
+	page := func(tag string) answer {
+		answered := jsonAnswer(200, `{"items":[],"total":7}`)
+		answered.Header.Set("ETag", tag)
+		return answered
+	}
+	run := onePlainRequest()
+	run.route = "GET /api/v2/issues/{key}/events"
+	namedOnly(t, run.answers(0, page(first), page(second)))
+	namedOnly(t, run.answers(0, page(first), page(third)), "header Etag")
+	run.route = "GET /api/v2/asks"
+	namedOnly(t, run.answers(0, page(`"1111e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`),
+		page(`"2222e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`)), "header Etag")
+}
