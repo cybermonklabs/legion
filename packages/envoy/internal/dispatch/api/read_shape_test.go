@@ -137,8 +137,8 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 // The issue backlinks reads name on their access line the form each parsed its query into, with
 // the values that decide what the read costs: /api/v1 names counts=only, or direction with the
 // page's limit and offset, each beside versions=latest, and nothing for a whole read of every
-// version; /api/v2 names its page's limit and offset. A read of an issue that does not exist still
-// names its form, and a query the route refuses names none.
+// version; /api/v2 names its relation and its page's limit and offset, defaults included. A read
+// of an issue that does not exist still names its form, and a query the route refuses names none.
 //
 // If this test fails because it is brittle, delete it.
 //
@@ -173,11 +173,14 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 			status: http.StatusNotFound, shape: "versions=latest"},
 		{name: "a v1 direction the route refuses", route: v1, key: issue.Key, query: "direction=sideways",
 			status: http.StatusBadRequest},
-		{name: "a v2 page at its defaults", route: v2, key: issue.Key, status: http.StatusOK, shape: "limit=50;offset=0"},
+		{name: "a v2 page at its defaults", route: v2, key: issue.Key, status: http.StatusOK,
+			shape: "limit=50;offset=0;relation=members"},
 		{name: "a v2 page of linked_from", route: v2, key: issue.Key, query: "relation=linked_from&limit=5&offset=2",
-			status: http.StatusOK, shape: "limit=5;offset=2"},
+			status: http.StatusOK, shape: "limit=5;offset=2;relation=linked_from"},
+		{name: "a v2 page of links", route: v2, key: issue.Key, query: "relation=links&limit=3",
+			status: http.StatusOK, shape: "limit=3;offset=0;relation=links"},
 		{name: "a v2 page of an issue that does not exist", route: v2, key: missing,
-			status: http.StatusNotFound, shape: "limit=50;offset=0"},
+			status: http.StatusNotFound, shape: "limit=50;offset=0;relation=members"},
 		{name: "a v2 limit the route refuses", route: v2, key: issue.Key, query: "limit=0", status: http.StatusBadRequest},
 	} {
 		t.Run(row.name, func(t *testing.T) {

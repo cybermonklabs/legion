@@ -1029,7 +1029,8 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueReferencesV2Query](r)
 	var shape readShape
 	shape.page(query.pageQuery)
-	shape.members = append(shape.members, readShapeMember{"offset", strconv.Itoa(query.Offset)})
+	shape.members = append(shape.members, readShapeMember{"offset", strconv.Itoa(query.Offset)},
+		readShapeMember{"relation", query.Relation})
 	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
