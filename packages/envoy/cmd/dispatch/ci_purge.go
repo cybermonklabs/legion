@@ -125,7 +125,7 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 // statement_timeout, so the wait lifts it (store.ExecLockWait). Where the lane has no position row,
 // no watch writes the rows, and the lock takes none.
 func recordCIPurgeGap(ctx context.Context, tx pgx.Tx, plan bus.CIPurgePlan) ([]string, error) {
-	if err := store.ExecLockWait(ctx, tx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`,
+	if _, err := tx.Exec(ctx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`,
 		bus.DispatchCICopiesPosition); err != nil {
 		return nil, fmt.Errorf("wait for the copy lane's watch: %w", err)
 	}
