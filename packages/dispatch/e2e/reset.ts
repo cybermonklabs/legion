@@ -85,8 +85,6 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
-  // Held with no foreign key to an issue, so the closure below does not find it. A list a
-  // scenario kept would name that scenario's issues by keys the next scenario takes again.
   "issue_continuations",
   "issue_folds",
   "issues_never_appended",

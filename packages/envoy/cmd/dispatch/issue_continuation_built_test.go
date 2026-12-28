@@ -578,7 +578,6 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		}
 	})
 
-	// Each ask appends events, which would move the horizon the changed_after pages above end at.
 	for n := 1; n < len(walkSeed.all); n += 2 {
 		key := walkSeed.all[n]
 		if ans := sendAs(t, owner, http.MethodPost, "/api/v1/issues/"+key+"/asks", `{"question":"Which way?"}`); ans.status != http.StatusCreated {
@@ -1092,8 +1091,6 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		}
 		for _, route := range walkRoutes {
 			t.Run("walk "+wc.name+" on "+route.name, func(t *testing.T) {
-				// The writer moves an issue to triage, which must stand inside the pages already read, so
-				// the issues that earlier walks left there would leave a later walk no place to move to.
 				if _, err := database.Pool.Exec(context.Background(), `update issues set status = 'todo' where project_key = $1 and status = 'triage'`, walkSeed.project); err != nil {
 					t.Fatalf("empty triage: %v", err)
 				}

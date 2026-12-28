@@ -47,15 +47,6 @@ type continuedWalkRow struct {
 	send    pageSender
 }
 
-// newContinuedWalks seeds issuelistseed.Scale(120), one project PS of 120 issues, so that the list
-// of each filter the walks send holds more than three pages of 4 issues and leaves out an issue of
-// the project: 20 open issues (ten backlog, ten todo) are routed to a role the fake listener lists;
-// the reader pins 20, and has read every third issue through its last event; 40 leaves hang under
-// one anchor; every fifth issue and each routed one carries a label, every fourth priority 1 of its own and a word in
-// its title; sixteen leaves state a priority no other issue states, and under each hangs a leaf
-// that only inherits it; every second issue has an open ask; every third is claimed by a session
-// the listener lists, and every fifth of the rest by one it does not; and one leaf hangs under an
-// issue of a private project, whose list the reader is not on.
 func newContinuedWalks(t *testing.T) *continuedWalks {
 	t.Helper()
 	roster := &fakeRoster{}

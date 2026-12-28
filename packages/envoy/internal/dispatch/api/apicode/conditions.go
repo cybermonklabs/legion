@@ -907,9 +907,7 @@ var (
 )
 
 // The conditions of the lists of issues' continuations (GET /api/v2/issues and GET
-// /api/v2/projects/{key}/issues), in the order a request is
-// checked for them: an offset beside a continuation, then the later page's token and the
-// continuation's row it names.
+// /api/v2/projects/{key}/issues).
 var (
 	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
 	// page_token or beside continuation=true.
