@@ -22,9 +22,11 @@ type Outcome struct {
 	Missed bool
 }
 
-// Went is one call that went out, with the names of the faults that find something to do there.
+// Went is one call that went out, At after the script began, with the names of the faults that find
+// something to do there.
 type Went struct {
 	Call string
+	At   time.Duration
 	Can  map[string]bool
 }
 
@@ -69,7 +71,7 @@ func Play(t *testing.T, runs Runs, run Run, bound time.Duration, start Start) (o
 		w.judgeQuiet()
 		out = Outcome{Broken: w.broken, Log: w.log, Host: w.hostAnswers(), Missed: w.missed}
 		for _, a := range w.went {
-			out.Calls = append(out.Calls, Went{a.call, a.can})
+			out.Calls = append(out.Calls, Went{a.call, a.when, a.can})
 		}
 		w.halt()
 		w.mu.Unlock()
