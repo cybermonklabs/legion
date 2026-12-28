@@ -405,16 +405,29 @@ func timedReadErr(ctx context.Context, store *telemetrytest.Store, login telemet
 		}
 	}
 	admin := store.Client(telemetrytest.Admin)
-	if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
-		return read{}, err
-	}
 	logQuery := "SELECT arraySort(groupArray(query_duration_ms))[2], max(read_rows), max(read_bytes), count() " +
 		"FROM system.query_log WHERE log_comment = '" + comment + "' AND type = 'QueryFinish'"
-	answer, err := admin.Query(ctx, logQuery+" FORMAT TabSeparated")
-	if err != nil {
-		return read{}, fmt.Errorf("%s as %s: %v", logQuery, telemetrytest.Admin.User, err)
+	// The server can answer a read before it logs the read's end, so a flush right after the
+	// third answer can miss that read: flush and read the log until it holds three or more.
+	var answer string
+	var err error
+	if waited := testwait.InHelper("timedReadErr", "three finished reads of "+query+" in system.query_log", func() bool {
+		if err = admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+			return true
+		}
+		if answer, err = admin.Query(ctx, logQuery+" FORMAT TabSeparated"); err != nil {
+			err = fmt.Errorf("%s as %s: %v", logQuery, telemetrytest.Admin.User, err)
+			return true
+		}
+		answer = strings.TrimSuffix(answer, "\n")
+		finished, _ := strconv.Atoi(answer[strings.LastIndexByte(answer, '\t')+1:])
+		return finished >= 3
+	}); waited != nil {
+		return read{}, waited
 	}
-	answer = strings.TrimSuffix(answer, "\n")
+	if err != nil {
+		return read{}, err
+	}
 	fields := strings.Split(answer, "\t")
 	if len(fields) != 4 || fields[3] != "3" {
 		return read{}, fmt.Errorf("system.query_log of %q answered %q, want three finished reads", query, answer)

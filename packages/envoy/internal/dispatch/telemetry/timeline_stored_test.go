@@ -3,8 +3,10 @@ package telemetry_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,15 +158,6 @@ func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-func settleTimeline(t *testing.T, store *telemetrytest.Store) {
-	t.Helper()
-	testwait.Until(t, "the newest change past the refresh's 10-second margin", func() (string, bool) {
-		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
-		return got, got == "1"
-	})
-	refreshUntilStored(t, store)
-}
-
 func staleIssues(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
 	return count(t, store, "SELECT uniqExact(c.project, c.issue_key) FROM events.timeline_changes AS c LEFT JOIN (SELECT project, issue_key, max(computed_at) AS computed_at "+
@@ -245,170 +238,467 @@ func startReads(t *testing.T, store *telemetrytest.Store, statements ...string) 
 	}
 }
 
-func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
-	store := fixtureStore(t)
-	admin := store.Client(telemetrytest.Admin)
-	d := func(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
+// TestTheStoredTimelineFollowsEachChange's steps (followsEachChangeSteps) run in parts
+// (followsEachChangeParts), in the steps' order. The first part starts from the fixture store.
+// Each later part replays the writes of the steps before it, refreshes once, and repeats the
+// checks the step before it ended with (followsEachChange.boundary and
+// followsEachChange.boundaryChecks) before its own steps.
+func TestTheStoredTimelineFollowsEachChangeOfACredit(t *testing.T) { runFollowsEachChange(t) }
+
+func TestTheStoredTimelineFollowsEachChangeOfAMoveBack(t *testing.T) { runFollowsEachChange(t) }
+
+func TestTheStoredTimelineFollowsEachChangeOfADeletion(t *testing.T) { runFollowsEachChange(t) }
+
+func TestTheStoredTimelineFollowsEachChangeOfADefault(t *testing.T) { runFollowsEachChange(t) }
+
+func TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd(t *testing.T) { runFollowsEachChange(t) }
+
+func TestTheStoredTimelineFollowsEachChangeBehindItsMark(t *testing.T) { runFollowsEachChange(t) }
+
+func TestTheStoredTimelineFollowsEachChangeOnItsSchedule(t *testing.T) { runFollowsEachChange(t) }
+
+// followsEachChange is a part of TestTheStoredTimelineFollowsEachChange: its store, the fixture that
+// writes the steps' events, and whether the steps only replay their writes.
+type followsEachChange struct {
+	t       *testing.T
+	store   *telemetrytest.Store
+	admin   *telemetry.Client
+	f       *timelineFixture
+	replay  bool
+	started string
+}
+
+// followsEachChangeSteps are the case's steps, in order. A step makes its writes, and, unless it
+// replays, its refreshes and checks.
+var followsEachChangeSteps = []func(*followsEachChange){
+	(*followsEachChange).aCredit,
+	(*followsEachChange).lateDeliveriesUnfed,
+	(*followsEachChange).lateDeliveries,
+	(*followsEachChange).aMove,
+	(*followsEachChange).aMoveBackUnfed,
+	func(c *followsEachChange) { c.repairTimeline("pull request credits") },
+	(*followsEachChange).aTesterVisit,
+	(*followsEachChange).itsDeletion,
+	(*followsEachChange).aSecondTesterVisit,
+	(*followsEachChange).itsDeletionUnfed,
+	func(c *followsEachChange) { c.repairTimeline("comment deletions") },
+	(*followsEachChange).aDefault,
+	(*followsEachChange).aDefaultUnfed,
+	func(c *followsEachChange) { c.repairTimeline("project defaults") },
+	(*followsEachChange).twoAsksAtOnce,
+	(*followsEachChange).anOpenEnd,
+	(*followsEachChange).behindItsMark,
+	(*followsEachChange).theReconcile,
+	(*followsEachChange).theSchedule,
+}
+
+// followsEachChangeSettled is the first step after the settle: the newest change past the
+// refresh's 10-second margin, then refreshes until no issue is stale.
+const followsEachChangeSettled = 16
+
+// followsEachChangeWrites are the writes the steps before each part's first step, and before the
+// last step's end, made: the case's Dispatch events (numbered from 96001) and pull request 9's
+// GitHub deliveries.
+var followsEachChangeWrites = map[int]struct{ events, deliveries int }{
+	4: {3, 4}, 7: {6, 4}, 9: {8, 4}, 12: {10, 4}, 16: {15, 4}, 18: {16, 4}, 19: {17, 4},
+}
+
+// followsEachChangeParts are the parts' first steps and ends in followsEachChangeSteps, by the
+// part's test name. TestFollowsEachChangePartsTileTheSteps checks that they run each step once.
+var followsEachChangeParts = map[string]struct{ first, end int }{
+	"TestTheStoredTimelineFollowsEachChangeOfACredit":          {0, 4},
+	"TestTheStoredTimelineFollowsEachChangeOfAMoveBack":        {4, 7},
+	"TestTheStoredTimelineFollowsEachChangeOfADeletion":        {7, 9},
+	"TestTheStoredTimelineFollowsEachChangeOfADefault":         {9, 12},
+	"TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd": {12, 16},
+	"TestTheStoredTimelineFollowsEachChangeBehindItsMark":      {16, 18},
+	"TestTheStoredTimelineFollowsEachChangeOnItsSchedule":      {18, 19},
+}
+
+// TestFollowsEachChangePartsTileTheSteps checks that followsEachChangeParts run every step of
+// followsEachChangeSteps once and in order, and that the writes before each part's first step and
+// after its last are known.
+func TestFollowsEachChangePartsTileTheSteps(t *testing.T) {
+	if problem := followsEachChangeTiling(followsEachChangeParts, len(followsEachChangeSteps)); problem != "" {
+		t.Error(problem)
+	}
+	gap := maps.Clone(followsEachChangeParts)
+	gap["TestTheStoredTimelineFollowsEachChangeOfAMoveBack"] = struct{ first, end int }{5, 7}
+	if followsEachChangeTiling(gap, len(followsEachChangeSteps)) == "" {
+		t.Error("control: parts that skip step 4 tile the steps")
+	}
+}
+
+func followsEachChangeTiling(parts map[string]struct{ first, end int }, steps int) string {
+	ranges := slices.Collect(maps.Values(parts))
+	slices.SortFunc(ranges, func(a, b struct{ first, end int }) int { return a.first - b.first })
+	next := 0
+	for _, r := range ranges {
+		if r.first != next || r.end <= r.first {
+			return fmt.Sprintf("a part runs steps %d to %d, want one that starts at step %d", r.first, r.end, next)
+		}
+		for _, at := range []int{r.first, r.end} {
+			if _, ok := followsEachChangeWrites[at]; !ok && at > 0 {
+				return fmt.Sprintf("followsEachChangeWrites holds no writes before step %d", at)
+			}
+		}
+		next = r.end
+	}
+	if next != steps {
+		return fmt.Sprintf("the parts end at step %d, want %d", next, steps)
+	}
+	return ""
+}
+
+// runFollowsEachChange runs the part of followsEachChangeParts the test names. The fixture's and the
+// case's ids come from named sequences, so a part writes the ids the parts before it wrote. With no
+// step before the part's first, it starts from the fixture store. Otherwise it replays the earlier
+// steps' writes after the fixture's, refreshes once, and repeats the checks the step before its
+// first ended with. After the settle's place, that refresh is the settle's: no check reads what the
+// 10-second margin holds back, so the replayed changes move an hour back instead of a wait.
+func runFollowsEachChange(t *testing.T) {
+	t.Helper()
+	part, ok := followsEachChangeParts[t.Name()]
+	if !ok {
+		t.Fatalf("followsEachChangeParts holds no part %s", t.Name())
+	}
+	c := startFollowsEachChange(t, part.first)
+	for _, step := range followsEachChangeSteps[part.first:part.end] {
+		step(c)
+	}
+	c.boundary(part.end)
+}
+
+// startFollowsEachChange gives the part whose first step is first, with the steps before it
+// replayed and their end checked (runFollowsEachChange).
+func startFollowsEachChange(t *testing.T, first int) *followsEachChange {
+	t.Helper()
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	holdTimelineRefreshes(t, store)
 	f := newTimelineFixture(t)
+	f.ids = "timeline fixture"
+	timelineIssuesOf(f)
 	f.event = 96000
-	step := func(what string, control bool, publish func()) {
-		t.Helper()
-		// The previous input has been acknowledged and its refresh has finished.
-		// Keep the stored timeline, but clear the old marks so the refresh overlap
-		// cannot recompute this step's issue when its own change feed is broken.
-		if err := admin.Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
-			t.Fatalf("clear old timeline changes before %s: %v", what, err)
-		}
-		if old := count(t, store, "SELECT count() FROM events.timeline_changes"); old != 0 {
-			t.Errorf("timeline change feed still has %d old marks before %s", old, what)
-		}
-		f.publish = nil
+	f.ids = "stored timeline follows each change"
+	f.idCount = 0
+	c := &followsEachChange{t: t, store: store, admin: store.Client(telemetrytest.Admin), f: f, replay: true}
+	for _, step := range followsEachChangeSteps[:first] {
+		step(c)
+	}
+	f.send(store)
+	c.replay = false
+	if first < followsEachChangeSettled {
+		refreshTimeline(t, store)
+	} else {
+		backdateTimelineChanges(t, store)
+		refreshUntilStored(t, store)
+	}
+	if first > 0 {
+		c.boundary(first)
+		c.boundaryChecks(first)
+	}
+	return c
+}
+
+// day is a fixture time of December 2026.
+func day(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
+
+// ran logs a step or check of the case as a part runs it.
+func (c *followsEachChange) ran(what string) {
+	c.t.Helper()
+	c.t.Logf("ran: %s", what)
+}
+
+// boundary checks the writes the store holds against followsEachChangeWrites[at]: a part that ends
+// at a boundary proves the figures, and a later part's replay must match them.
+func (c *followsEachChange) boundary(at int) {
+	t := c.t
+	t.Helper()
+	want, ok := followsEachChangeWrites[at]
+	if !ok {
+		t.Fatalf("followsEachChangeWrites holds no writes before step %d", at)
+	}
+	if got := c.f.event - 96000; got != int64(want.events) {
+		t.Errorf("the steps before step %d wrote %d Dispatch events, want %d", at, got, want.events)
+	}
+	wantEvents := fmt.Sprintf("%d\t96001\t%d", want.events, 96000+want.events)
+	if got := c.store.Query(t, telemetrytest.Admin, "SELECT count(), min(event_id), max(event_id) FROM events.dispatch_events FINAL WHERE event_id > 96000"); got != wantEvents {
+		t.Errorf("before step %d the store holds the case's Dispatch events (count, first, last) %q, want %q", at, got, wantEvents)
+	}
+	if got := count(t, c.store, "SELECT uniqExact(delivery_id) FROM events.github_deliveries WHERE number = 9"); got != want.deliveries {
+		t.Errorf("before step %d the store holds %d of pull request 9's GitHub deliveries, want %d", at, got, want.deliveries)
+	}
+}
+
+// boundaryChecks repeats, after a replay, the checks the step before first ended with.
+func (c *followsEachChange) boundaryChecks(first int) {
+	t := c.t
+	t.Helper()
+	if stored, live := storedAndLive(t, c.store); stored != live {
+		t.Errorf("after the replay of the steps before step %d, TL's stored visits and segments differ from the live views':\nstored %s\n  live %s", first, stored, live)
+	}
+	switch first {
+	case 4:
+		c.checkTheMove()
+	case 12:
+		c.checkTheDefault()
+	case 16:
+		c.checkTheOpenEnd()
+	}
+}
+
+func (c *followsEachChange) step(what string, control bool, publish func()) {
+	t := c.t
+	t.Helper()
+	if c.replay {
 		publish()
-		f.send(store)
-		stored, live := storedAndLiveAfter(t, store, func() { refreshTimeline(t, store) })
-		switch {
-		case control && stored == live:
-			t.Errorf("control: TL's stored visits and segments equal the live views' after %s", what)
-		case !control && stored != live:
-			t.Errorf("TL's stored visits and segments differ from the live views' after %s:\nstored %s\n  live %s", what, stored, live)
-		}
+		return
 	}
-	repairTimeline := func(feed string) {
-		t.Helper()
-		// This fixture fits in one batch. Check the repaired rows rather than
-		// recomputing them until the marks age out. The next step clears them.
-		markAllTimelineIssues(t, store)
-		if stored, live := storedAndLiveAfter(t, store, func() { refreshTimeline(t, store) }); stored != live {
-			t.Errorf("TL's stored timeline differs from the live views after repairing %s:\nstored %s\n  live %s", feed, stored, live)
-		}
+	c.ran(what)
+	// The previous input has been acknowledged and its refresh has finished.
+	// Keep the stored timeline, but clear the old marks so the refresh overlap
+	// cannot recompute this step's issue when its own change feed is broken.
+	if err := c.admin.Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
+		t.Fatalf("clear old timeline changes before %s: %v", what, err)
 	}
-	queueStays := func(issue string) string {
-		t.Helper()
-		return store.Query(t, telemetrytest.Admin, "SELECT countIf(segment = 'merge queue') FROM events.issue_intervals WHERE project = 'TL' AND issue_key = '"+issue+"'")
+	if old := count(t, c.store, "SELECT count() FROM events.timeline_changes"); old != 0 {
+		t.Errorf("timeline change feed still has %d old marks before %s", old, what)
 	}
-	credit := func(issue, when, from, to string) {
-		f.dispatch(issue, "issue.pull_request_attribution_changed", when, daemon, map[string]any{"repo": "acme/widgets", "number": 9, "from": from, "to": to})
+	c.f.publish = nil
+	publish()
+	c.f.send(c.store)
+	stored, live := storedAndLiveAfter(t, c.store, func() { refreshTimeline(t, c.store) })
+	switch {
+	case control && stored == live:
+		t.Errorf("control: TL's stored visits and segments equal the live views' after %s", what)
+	case !control && stored != live:
+		t.Errorf("TL's stored visits and segments differ from the live views' after %s:\nstored %s\n  live %s", what, stored, live)
 	}
+}
 
-	step("a credit of pull request 9 to TL-6", false, func() { credit("TL-6", d("12", "11:01"), "", "TL-6") })
-	restore := changedFeed(t, store, "timeline_changes_github_mv")
-	step("GitHub's late deliveries of pull request 9 with the GitHub feed dropped", true, func() {
-		f.pullRequest(9, "enqueued", d("12", "11:02"), d("12", "11:01"), nil, false)
-		f.pullRequest(9, "dequeued", d("12", "11:08"), d("12", "11:01"), map[string]any{"reason": "REMOVED"}, false)
+func (c *followsEachChange) repairTimeline(feed string) {
+	t := c.t
+	t.Helper()
+	if c.replay {
+		return
+	}
+	c.ran("repairing " + feed)
+	// This fixture fits in one batch. Check the repaired rows rather than
+	// recomputing them until the marks age out. The next step clears them.
+	markAllTimelineIssues(t, c.store)
+	if stored, live := storedAndLiveAfter(t, c.store, func() { refreshTimeline(t, c.store) }); stored != live {
+		t.Errorf("TL's stored timeline differs from the live views after repairing %s:\nstored %s\n  live %s", feed, stored, live)
+	}
+}
+
+// changedFeed changes a change feed for a step that runs; a replayed step writes through the
+// store's own feeds.
+func (c *followsEachChange) changedFeed(view string, replacements ...string) (restore func()) {
+	c.t.Helper()
+	if c.replay {
+		return func() {}
+	}
+	return changedFeed(c.t, c.store, view, replacements...)
+}
+
+func (c *followsEachChange) queueStays(issue string) string {
+	c.t.Helper()
+	return c.store.Query(c.t, telemetrytest.Admin, "SELECT countIf(segment = 'merge queue') FROM events.issue_intervals WHERE project = 'TL' AND issue_key = '"+issue+"'")
+}
+
+func (c *followsEachChange) credit(issue, when, from, to string) {
+	c.f.dispatch(issue, "issue.pull_request_attribution_changed", when, daemon, map[string]any{"repo": "acme/widgets", "number": 9, "from": from, "to": to})
+}
+
+func (c *followsEachChange) aCredit() {
+	c.step("a credit of pull request 9 to TL-6", false, func() { c.credit("TL-6", day("12", "11:01"), "", "TL-6") })
+}
+
+func (c *followsEachChange) lateDeliveriesUnfed() {
+	restore := c.changedFeed("timeline_changes_github_mv")
+	c.step("GitHub's late deliveries of pull request 9 with the GitHub feed dropped", true, func() {
+		c.f.pullRequest(9, "enqueued", day("12", "11:02"), day("12", "11:01"), nil, false)
+		c.f.pullRequest(9, "dequeued", day("12", "11:08"), day("12", "11:01"), map[string]any{"reason": "REMOVED"}, false)
 	})
 	restore()
-	step("GitHub's late deliveries of pull request 9", false, func() {
-		f.pullRequest(9, "enqueued", d("12", "20:02"), d("12", "11:01"), nil, false)
-		f.pullRequest(9, "dequeued", d("12", "20:08"), d("12", "11:01"), map[string]any{"reason": "REMOVED"}, false)
-	})
-	if got := queueStays("TL-6"); got != "1" {
-		t.Errorf("TL-6 has %s merge-queue segments after pull request 9's stays, want its 1 (11:02 to 11:08)", got)
-	}
+}
 
-	step("the move of pull request 9 from TL-6 to TL-5", false, func() {
-		credit("TL-6", d("12", "21:00"), "TL-6", "TL-5")
-		credit("TL-5", d("12", "21:00"), "TL-6", "TL-5")
+func (c *followsEachChange) lateDeliveries() {
+	c.step("GitHub's late deliveries of pull request 9", false, func() {
+		c.f.pullRequest(9, "enqueued", day("12", "20:02"), day("12", "11:01"), nil, false)
+		c.f.pullRequest(9, "dequeued", day("12", "20:08"), day("12", "11:01"), map[string]any{"reason": "REMOVED"}, false)
 	})
-	if got := queueStays("TL-6") + " " + queueStays("TL-5"); got != "0 1" {
-		t.Errorf("TL-6 and TL-5 have %s merge-queue segments after the move, want 0 and 1 (20:02 to 20:08)", got)
+	if c.replay {
+		return
 	}
-	restore = changedFeed(t, store, "timeline_changes_facts_mv", "FROM events.issue_facts", "FROM events.issue_facts WHERE type != 'issue.pull_request_attribution_changed'")
-	step("a move back of pull request 9 with the Dispatch feed missing credits", true, func() {
-		credit("TL-5", d("12", "21:05"), "TL-5", "TL-6")
-		credit("TL-6", d("12", "21:05"), "TL-5", "TL-6")
+	if got := c.queueStays("TL-6"); got != "1" {
+		c.t.Errorf("TL-6 has %s merge-queue segments after pull request 9's stays, want its 1 (11:02 to 11:08)", got)
+	}
+}
+
+func (c *followsEachChange) aMove() {
+	c.step("the move of pull request 9 from TL-6 to TL-5", false, func() {
+		c.credit("TL-6", day("12", "21:00"), "TL-6", "TL-5")
+		c.credit("TL-5", day("12", "21:00"), "TL-6", "TL-5")
+	})
+	if !c.replay {
+		c.checkTheMove()
+	}
+}
+
+func (c *followsEachChange) checkTheMove() {
+	c.t.Helper()
+	if got := c.queueStays("TL-6") + " " + c.queueStays("TL-5"); got != "0 1" {
+		c.t.Errorf("TL-6 and TL-5 have %s merge-queue segments after the move, want 0 and 1 (20:02 to 20:08)", got)
+	}
+}
+
+func (c *followsEachChange) aMoveBackUnfed() {
+	restore := c.changedFeed("timeline_changes_facts_mv", "FROM events.issue_facts", "FROM events.issue_facts WHERE type != 'issue.pull_request_attribution_changed'")
+	c.step("a move back of pull request 9 with the Dispatch feed missing credits", true, func() {
+		c.credit("TL-5", day("12", "21:05"), "TL-5", "TL-6")
+		c.credit("TL-6", day("12", "21:05"), "TL-5", "TL-6")
 	})
 	restore()
-	repairTimeline("pull request credits")
+}
 
-	testerVisits := func() string {
-		t.Helper()
-		return store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-5' AND stage = 'tester'")
+func (c *followsEachChange) aTesterVisit() {
+	c.step("a tester's visit of TL-5", false, func() {
+		c.started = c.f.comment("TL-5", day("12", "20:30"), farm, "Stage started: tester tl-5-tester\nSession: ses_t5\nModel: model-b")
+	})
+}
+
+func (c *followsEachChange) itsDeletion() {
+	c.step("the deletion of the tester's start", false, func() {
+		c.f.dispatch("TL-5", "comment.deleted", day("12", "20:35"), person, map[string]any{"id": c.started})
+	})
+	if c.replay {
+		return
 	}
-	var started string
-	step("a tester's visit of TL-5", false, func() {
-		started = f.comment("TL-5", d("12", "20:30"), farm, "Stage started: tester tl-5-tester\nSession: ses_t5\nModel: model-b")
-	})
-	step("the deletion of the tester's start", false, func() {
-		f.dispatch("TL-5", "comment.deleted", d("12", "20:35"), person, map[string]any{"id": started})
-	})
-	if got := testerVisits(); got != "0" {
-		t.Errorf("TL-5 has %s tester visits after its start was deleted, want 0", got)
+	if got := c.store.Query(c.t, telemetrytest.Admin, "SELECT count() FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-5' AND stage = 'tester'"); got != "0" {
+		c.t.Errorf("TL-5 has %s tester visits after its start was deleted, want 0", got)
 	}
-	step("a second tester's visit of TL-5", false, func() {
-		started = f.comment("TL-5", d("12", "20:40"), farm, "Stage started: tester tl-5-tester-b\nSession: ses_t5b\nModel: model-b")
+}
+
+func (c *followsEachChange) aSecondTesterVisit() {
+	c.step("a second tester's visit of TL-5", false, func() {
+		c.started = c.f.comment("TL-5", day("12", "20:40"), farm, "Stage started: tester tl-5-tester-b\nSession: ses_t5b\nModel: model-b")
 	})
-	restore = changedFeed(t, store, "timeline_changes_facts_mv", "FROM events.issue_facts", "FROM events.issue_facts WHERE type != 'comment.deleted'")
-	step("the deletion of the second tester's start with the Dispatch feed missing deletions", true, func() {
-		f.dispatch("TL-5", "comment.deleted", d("12", "20:45"), person, map[string]any{"id": started})
+}
+
+func (c *followsEachChange) itsDeletionUnfed() {
+	restore := c.changedFeed("timeline_changes_facts_mv", "FROM events.issue_facts", "FROM events.issue_facts WHERE type != 'comment.deleted'")
+	c.step("the deletion of the second tester's start with the Dispatch feed missing deletions", true, func() {
+		c.f.dispatch("TL-5", "comment.deleted", day("12", "20:45"), person, map[string]any{"id": c.started})
 	})
 	restore()
-	repairTimeline("comment deletions")
+}
 
-	step("a change of the project's default assignee", false, func() {
-		f.dispatch("", "settings.project_default_assignee.updated", d("11", "09:30"), person, map[string]any{"assignee": "eve@example.com"})
+func (c *followsEachChange) aDefault() {
+	c.step("a change of the project's default assignee", false, func() {
+		c.f.dispatch("", "settings.project_default_assignee.updated", day("11", "09:30"), person, map[string]any{"assignee": "eve@example.com"})
 	})
+	if !c.replay {
+		c.checkTheDefault()
+	}
+}
+
+func (c *followsEachChange) checkTheDefault() {
+	c.t.Helper()
 	const askPeople = "SELECT groupArray(person) FROM (SELECT person FROM events.person_waits WHERE project = 'TL' AND issue_key = 'TL-2' ORDER BY from_at)"
-	if got := store.Query(t, telemetrytest.Admin, askPeople); got != "['dee@example.com','eve@example.com']" {
-		t.Errorf("TL-2's ask waits on %s after the default's change at 09:30, want dee then eve", got)
+	if got := c.store.Query(c.t, telemetrytest.Admin, askPeople); got != "['dee@example.com','eve@example.com']" {
+		c.t.Errorf("TL-2's ask waits on %s after the default's change at 09:30, want dee then eve", got)
 	}
-	restore = changedFeed(t, store, "timeline_changes_defaults_mv")
-	step("a change of the project's default assignee with the defaults feed dropped", true, func() {
-		f.dispatch("", "settings.project_default_assignee.updated", d("11", "09:20"), person, map[string]any{"assignee": "fay@example.com"})
+}
+
+func (c *followsEachChange) aDefaultUnfed() {
+	restore := c.changedFeed("timeline_changes_defaults_mv")
+	c.step("a change of the project's default assignee with the defaults feed dropped", true, func() {
+		c.f.dispatch("", "settings.project_default_assignee.updated", day("11", "09:20"), person, map[string]any{"assignee": "fay@example.com"})
 	})
 	restore()
-	repairTimeline("project defaults")
+}
 
-	step("two asks of TL-4 opened in one instant", false, func() {
-		f.ask("TL-4", "ask.opened", d("12", "09:30"), session("ses_tl4"), "ask-a", "open", "zed@example.com")
-		f.ask("TL-4", "ask.opened", d("12", "09:30"), session("ses_tl4"), "ask-b", "open", "amy@example.com")
-		f.ask("TL-4", "ask.answered", d("12", "09:40"), person, "ask-a", "answered", "zed@example.com")
-		f.ask("TL-4", "ask.answered", d("12", "09:40"), person, "ask-b", "answered", "amy@example.com")
+func (c *followsEachChange) twoAsksAtOnce() {
+	t, store := c.t, c.store
+	c.step("two asks of TL-4 opened in one instant", false, func() {
+		c.f.ask("TL-4", "ask.opened", day("12", "09:30"), session("ses_tl4"), "ask-a", "open", "zed@example.com")
+		c.f.ask("TL-4", "ask.opened", day("12", "09:30"), session("ses_tl4"), "ask-b", "open", "amy@example.com")
+		c.f.ask("TL-4", "ask.answered", day("12", "09:40"), person, "ask-a", "answered", "zed@example.com")
+		c.f.ask("TL-4", "ask.answered", day("12", "09:40"), person, "ask-b", "answered", "amy@example.com")
 	})
+	if c.replay {
+		return
+	}
 	const tieWait = "SELECT person, ref FROM events.issue_intervals WHERE project = 'TL' AND issue_key = 'TL-4' AND segment = 'on a person'"
 	if got := timelineRows(t, store, tieWait); got != "zed@example.com\task/ask-a" {
 		t.Errorf("TL-4's wait on two asks opened at once names %q, want the lesser ref, ask-a, and its person, zed", got)
 	}
-	restore = changedView(t, store, "issue_intervals", "(c.rank, c.from_at, c.ref, c.person, c.segment, c.detail)", "(c.rank, c.from_at, c.person, c.ref, c.segment, c.detail)")
+	restore := changedView(t, store, "issue_intervals", "(c.rank, c.from_at, c.ref, c.person, c.segment, c.detail)", "(c.rank, c.from_at, c.person, c.ref, c.segment, c.detail)")
 	if got := timelineRows(t, store, tieWait); got != "amy@example.com\task/ask-b" {
 		t.Errorf("control: TL-4's wait, the claims ordered by person before ref, names %q, want ask-b and amy", got)
 	}
 	restore()
+}
 
-	const openEnd = "SELECT to_at > computed_at + INTERVAL 1 SECOND, abs(minutes - dateDiff('millisecond', from_at, to_at) / 60000) < 0.0001, " +
-		"toUnixTimestamp64Milli(to_at) FROM events.issue_timeline WHERE project = 'TL' AND issue_key = 'TL-5' AND open"
-	readOpenEnd := func() (row string, endsInRead bool) {
-		const clock = "SELECT toUnixTimestamp64Milli(now64(3, 'UTC'))"
-		before := count(t, store, clock)
-		row = timelineRows(t, store, openEnd)
-		after := count(t, store, clock)
-		fields := strings.Split(row, "\t")
-		if len(fields) != 3 {
-			t.Fatalf("TL-5's stored open segments read %q, want one", row)
-		}
-		end, err := strconv.Atoi(fields[2])
-		if err != nil {
-			t.Fatalf("TL-5's stored open segment reads %q, want its end last", row)
-		}
-		t.Logf("TL-5's open segment ends %d ms after the clock before the read, and the read took %d ms", end-before, after-before)
-		return row, before <= end && end <= after
+func (c *followsEachChange) anOpenEnd() {
+	if c.replay {
+		return
 	}
-	testwait.Until(t, "the server's clock a second past TL-5's refresh", func() (string, bool) {
-		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(computed_at) + INTERVAL 1 SECOND FROM events.issue_timeline_rows WHERE project = 'TL' AND issue_key = 'TL-5'")
-		return got, got == "1"
-	})
-	if row, endsInRead := readOpenEnd(); !endsInRead || !strings.HasPrefix(row, "1\t1\t") {
-		t.Errorf("TL-5's stored open segment (ends after its refresh, minutes to its end, its end) reads %q, want 1 for the first two and an end between the clock before the read and after it (%t)", row, endsInRead)
-	}
-	restore = changedView(t, store, "issue_timeline", "if(s.open, greatest(s.to_at, as_of), s.to_at) AS to_at", "s.to_at AS to_at")
-	if row, endsInRead := readOpenEnd(); endsInRead {
-		t.Errorf("control: TL-5's open segment at its stored end still ends in the read: %q", row)
+	c.ran("TL-5's stored open segment ends in the read")
+	c.checkTheOpenEnd()
+	restore := changedView(c.t, c.store, "issue_timeline", "if(s.open, greatest(s.to_at, as_of), s.to_at) AS to_at", "s.to_at AS to_at")
+	if row, endsInRead := c.readOpenEnd(); endsInRead {
+		c.t.Errorf("control: TL-5's open segment at its stored end still ends in the read: %q", row)
 	}
 	restore()
+}
 
-	settleTimeline(t, store)
-	restore = changedFeed(t, store, "timeline_changes_facts_mv")
-	f.publish = nil
-	f.comment("TL-5", d("12", "21:10"), farm, "Stage started: merger tl-5-merger\nSession: ses_m5\nModel: model-c")
+func (c *followsEachChange) checkTheOpenEnd() {
+	t := c.t
+	t.Helper()
+	testwait.Until(t, "the server's clock a second past TL-5's refresh", func() (string, bool) {
+		got := c.store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(computed_at) + INTERVAL 1 SECOND FROM events.issue_timeline_rows WHERE project = 'TL' AND issue_key = 'TL-5'")
+		return got, got == "1"
+	})
+	if row, endsInRead := c.readOpenEnd(); !endsInRead || !strings.HasPrefix(row, "1\t1\t") {
+		t.Errorf("TL-5's stored open segment (ends after its refresh, minutes to its end, its end) reads %q, want 1 for the first two and an end between the clock before the read and after it (%t)", row, endsInRead)
+	}
+}
+
+const openEnd = "SELECT to_at > computed_at + INTERVAL 1 SECOND, abs(minutes - dateDiff('millisecond', from_at, to_at) / 60000) < 0.0001, " +
+	"toUnixTimestamp64Milli(to_at) FROM events.issue_timeline WHERE project = 'TL' AND issue_key = 'TL-5' AND open"
+
+func (c *followsEachChange) readOpenEnd() (row string, endsInRead bool) {
+	t := c.t
+	t.Helper()
+	const clock = "SELECT toUnixTimestamp64Milli(now64(3, 'UTC'))"
+	before := count(t, c.store, clock)
+	row = timelineRows(t, c.store, openEnd)
+	after := count(t, c.store, clock)
+	fields := strings.Split(row, "\t")
+	if len(fields) != 3 {
+		t.Fatalf("TL-5's stored open segments read %q, want one", row)
+	}
+	end, err := strconv.Atoi(fields[2])
+	if err != nil {
+		t.Fatalf("TL-5's stored open segment reads %q, want its end last", row)
+	}
+	t.Logf("TL-5's open segment ends %d ms after the clock before the read, and the read took %d ms", end-before, after-before)
+	return row, before <= end && end <= after
+}
+
+func (c *followsEachChange) behindItsMark() {
+	t, f, store := c.t, c.f, c.store
+	restore := c.changedFeed("timeline_changes_facts_mv")
+	if !c.replay {
+		c.ran("a change of TL-5 behind the refresh's mark")
+		f.publish = nil
+	}
+	f.comment("TL-5", day("12", "21:10"), farm, "Stage started: merger tl-5-merger\nSession: ses_m5\nModel: model-c")
+	if c.replay {
+		return
+	}
 	f.send(store)
 	restore()
 	refreshTimeline(t, store)
@@ -419,15 +709,32 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	if stored, live := storedAndLiveAfter(t, store, func() { refreshTimeline(t, store) }); stored == live {
 		t.Errorf("control: TL's stored visits and segments equal the live views' after the refresh, though TL-5's change row came behind its mark")
 	}
+}
+
+func (c *followsEachChange) theReconcile() {
+	if c.replay {
+		return
+	}
+	t, store := c.t, c.store
+	c.ran("the reconcile")
 	if stored, live := storedAndLiveAfter(t, store, func() {
 		reconcileTimeline(t, store)
 		refreshTimeline(t, store)
 	}); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views' after the reconcile:\nstored %s\n  live %s", stored, live)
 	}
+}
 
-	f.publish = nil
-	f.comment("TL-5", d("12", "21:30"), farm, "Stage started: reviewer tl-5-reviewer\nSession: ses_r5\nModel: model-c")
+func (c *followsEachChange) theSchedule() {
+	t, f, store := c.t, c.f, c.store
+	if !c.replay {
+		c.ran("the scheduled refresh")
+		f.publish = nil
+	}
+	f.comment("TL-5", day("12", "21:30"), farm, "Stage started: reviewer tl-5-reviewer\nSession: ses_r5\nModel: model-c")
+	if c.replay {
+		return
+	}
 	written := time.Now()
 	f.send(store)
 	if stored, live := storedAndLive(t, store); stored == live {

@@ -74,7 +74,13 @@ CONTAINER_PARTS = {
         "TestLegionReaderReadsTheDeploysOfAPublicProjectAlone",
     ],
     "telemetry_containers_timeline_refresh_test": [
-        "TestTheStoredTimelineFollowsEachChange",
+        "TestTheStoredTimelineFollowsEachChangeOfACredit",
+        "TestTheStoredTimelineFollowsEachChangeOfAMoveBack",
+        "TestTheStoredTimelineFollowsEachChangeOfADeletion",
+        "TestTheStoredTimelineFollowsEachChangeOfADefault",
+        "TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd",
+        "TestTheStoredTimelineFollowsEachChangeBehindItsMark",
+        "TestTheStoredTimelineFollowsEachChangeOnItsSchedule",
     ],
     "telemetry_containers_timeline_refresh_batch_test": [
         "TestTheRefreshCoversMoreStaleIssuesThanItsBatchAcrossRuns",
@@ -757,7 +763,6 @@ _PART_CASE_CAPS = {
         "no_loss_controls",
         "no_loss",
         "one_record",
-        "timeline_refresh",
         "timeline_volume",
         "two_replicas",
     ]
