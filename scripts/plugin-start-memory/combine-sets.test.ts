@@ -214,7 +214,7 @@ describe("combine-sets", () => {
   );
 
   test.each([false, true])(
-    "refuses null/string packed commits (null first: %s)",
+    "refuses null/string packed commits (null first: %j)",
     async (nullFirst) => {
       const directory = makeDirectory();
       const sets = Array.from({ length: 5 }, (_, i) =>
@@ -380,7 +380,7 @@ describe("combine-sets", () => {
     ["pluginAnonKiB", "100"],
     ["differenceMiB", null],
   ];
-  test.each(badPairFields)("refuses a malformed pair %s", async (field, value) => {
+  test.each(badPairFields)("refuses a malformed pair %s: %j", async (field, value) => {
     const directory = makeDirectory();
     const sets = Array.from({ length: 5 }, (_, i) => {
       const set = summary(directory, i + 1);

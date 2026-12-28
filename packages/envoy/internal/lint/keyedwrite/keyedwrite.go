@@ -107,6 +107,8 @@ type Exception struct {
 
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
+const decorated = "the cut decorator under the pool: the rule reads each statement at the pool's call site, and a transaction at a cut is read-only"
+
 const rawLeasePool = "the lease pool's raw handle wraps the pgx pool it opens on demand, and its statement methods are what the rule looks for at their call sites; following into it would judge every call an interface could send there"
 
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write
@@ -116,6 +118,17 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/person_credential_write.go", "server.preparePersonCredential"}, Reason: "any guarded sign-in refresh belongs to the person, not to the keyed credential write"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginTx"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginRead"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Begin"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
@@ -123,7 +136,12 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.Exec"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.QueryRow"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.SendBatch"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginTx"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginRead"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Exec"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Query"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.QueryRow"}, Reason: rawLeasePool},
