@@ -191,7 +191,7 @@ func (state *startupState) prepareServer() {
 }
 
 func (r *jobRunner) startShares(ctx context.Context, shares *accesslog.Shares) {
-	r.startJob(jobCallerShares, func() { shares.Run(context.WithoutCancel(ctx)) })
+	r.startJob(jobCallerShares, func() { shares.Run(ctx) })
 }
 
 func (state *startupState) serve() {
