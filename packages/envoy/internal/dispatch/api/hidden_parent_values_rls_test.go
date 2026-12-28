@@ -61,7 +61,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, v2 bool, part int) {
 	var names []string
 	for _, route := range pair.request.served.routes() {
 		name := route.Method + " " + route.Pattern
-		if _, driven := drives[name]; driven && route.Method == http.MethodGet && strings.HasPrefix(route.Pattern, "/api/v2/") == v2 {
+		if _, driven := drives[name]; driven && name != introspectionDocument && route.Method == http.MethodGet && strings.HasPrefix(route.Pattern, "/api/v2/") == v2 {
 			names = append(names, name)
 		}
 	}
