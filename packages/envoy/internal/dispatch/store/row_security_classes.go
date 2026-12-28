@@ -55,8 +55,9 @@ type RowSecurityParent struct {
 // RowSecurityTable is one relation's entry in RowSecurityClasses.
 type RowSecurityTable struct {
 	Class RowSecurityClass
-	// Key names the column that holds a row's project where it is not project_key. A table with a
-	// project_key of another meaning keeps the row's project in subject_project.
+	// Key names the column that holds a row's project where it is not project_key. The row's project
+	// is in subject_project where project_key has another meaning in the table, or where the earlier
+	// build reads another table's project_key by its bare name in a join with this one.
 	Key string
 	// Parties names the column that holds the persons who may read a row of no project, where it is
 	// not parties.
@@ -484,8 +485,9 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_run_launches":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 	"workflow_run_reports":          {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 
-	"answer_agreements":              {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
-	"artifact_deletions":             {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
+	"answer_agreements": {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
+	// The earlier build joins this one to artifacts (docs.ArtifactColumns).
+	"artifact_deletions":             {Class: RowSecurityOwned, Key: "subject_project", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_retirements":           {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_reviews":               {Class: RowSecurityOwned, Parents: from{projectDocumentOf("artifact_id")}, Owner: actorOwner("actor"), Writer: true, WriterActor: "t.actor"},
 	"artifact_version_counts":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
@@ -728,6 +730,7 @@ var RowSecurityClasses = RowSecurityList{
 	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
 	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
 	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true},
+	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},

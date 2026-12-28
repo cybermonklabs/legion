@@ -330,19 +330,26 @@ func visibleToWriter(column string) string {
 
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
 
-func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
+// goingEvidenceConditions are what a row of a run's evidence needs beside its keys, since it copies words of other rows:
+// a request reads it once its targets are known, or as a full member of every project, and a read-only login reads it
+// only to dump the database. They belong in the permissive policies: a restrictive one would reach OpenRole too, and
+// PostgreSQL would plan its reads around the condition.
+func goingEvidenceConditions(name string) (complete, limited string, found bool) {
 	switch name {
 	case "going_request_sources", "going_request_posts", "going_events":
 	default:
-		return RowSecurityPolicy{}, false
+		return "", "", false
 	}
-	predicate := `("target_project_keys" is not null and array_position("target_project_keys", null) is null
+	complete = `("target_project_keys" is not null and array_position("target_project_keys", null) is null
 		and "target_owner_required" is not null and "target_parties" is not null) or ` + fullMemberOfEveryProject
+	limited = `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
+		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
 	if name == "going_events" {
-		predicate = `"name" <> 'item' or (` + predicate + `)`
+		complete = `"name" <> 'item' or (` + complete + `)`
+		limited = `"name" <> 'item' or ` + limited
 	}
-	return RowSecurityPolicy{Name: "dispatch_going_evidence_read", Command: "SELECT",
-		Roles: []string{RequestRole}, Using: predicate}, true
+	return complete, limited, true
 }
 
 func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stampSourceCache) string {
@@ -364,13 +371,3 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stam
 	return present
 }
 
-func goingEvidenceReaderPolicy(name string) RowSecurityPolicy {
-	using := `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
-		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
-	if name == "going_events" {
-		using = `"name" <> 'item' or ` + using
-	}
-	return RowSecurityPolicy{Name: "dispatch_going_evidence_reader", Command: "SELECT",
-		Roles: []string{"public"}, Using: using}
-}

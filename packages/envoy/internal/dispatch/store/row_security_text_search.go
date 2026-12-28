@@ -27,10 +27,13 @@ const statusCommentAuthor = `((t.author->>'kind' = 'system' and t.author->>'id' 
 const partlyHiddenStatusComment = statusCommentAuthor + `
        and not (select public.dispatch_search_sees_every_project())`
 
+// PostgreSQL calls a function that is the argument of unnest while it plans, once for each place that reads the table,
+// so the projects come from a subquery of their own.
 var requestRowViewer = RowSecurityViewer{
-	Projects: "(select public.dispatch_viewer_projects())",
-	Open:     "(select public.dispatch_viewer_open())",
-	Parties:  "(select public.dispatch_viewer_parties())",
+	Projects:  "(select public.dispatch_viewer_projects())",
+	Open:      "(select public.dispatch_viewer_open())",
+	Parties:   "(select public.dispatch_viewer_parties())",
+	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
 }
 
 func requestReadSQL(name, parameters, arguments, returns, settings, body string) string {
@@ -87,8 +90,7 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
      where %[1]s
        and (%[2]s)
        and t.%[3]s = project
-       and coalesce((select i.project_key from public.issues i where i.key = t.issue_key),
-         (select a.project_key from public.artifacts a where a.id = t.artifact_id)) = project
+       and (select i.project_key from public.issues i where i.key = t.issue_key) = project
   ), taken as materialized (
     select case when k.entry is null then k.search else held.old_search end as search
       from (select named.id, min(named.entry) as entry, (array_agg(named.search) filter (where named.entry is null))[1] as search

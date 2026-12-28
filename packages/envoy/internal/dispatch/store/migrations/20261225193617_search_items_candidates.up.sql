@@ -183,7 +183,7 @@ as $$
     from pg_stats s
    cross join lateral unnest(s.most_common_vals::text::text[], s.most_common_freqs) as m(project, frequency)
    where s.schemaname = 'public' and s.tablename = 'search_items' and s.attname = 'project_key'
-     and m.project = any(projects) and m.project = any((select public.dispatch_viewer_projects())::text[])
+     and m.project = any(projects) and m.project in (select unnest((select public.dispatch_viewer_projects())))
 $$;
 revoke all on function public.dispatch_search_project_share(text[]) from public;
 grant execute on function public.dispatch_search_project_share(text[]) to dispatch_app;

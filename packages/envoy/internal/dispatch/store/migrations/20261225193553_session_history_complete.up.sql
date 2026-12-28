@@ -34,7 +34,7 @@ $$;
 revoke all on public.session_history_complete from public, dispatch_app;
 alter table public.session_history_complete enable row level security;
 create policy dispatch_row_security on public.session_history_complete to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.session_history_complete using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.session_history_complete using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 
 create function public.dispatch_session_reader_person(person text, first_at timestamptz, seen_before boolean) returns text
 language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$

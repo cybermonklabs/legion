@@ -388,6 +388,12 @@
 // can miss a prepared transaction whose locks carry no PID. Let the holder finish or end it,
 // then start the server again.
 //
+// # Warnings of a migration
+//
+// A migration that goes on although something is wrong says so with RAISE WARNING, and each runner logs
+// it at WARN with the migration's file name ([LogWarning]). The text reaches the operator's logs, so it
+// holds no row's words and no query's text. A NOTICE is not logged.
+//
 // # Text settings, name resolution and session cleanup
 //
 // The runners use standard_conforming_strings on, backslash_quote safe_encoding and

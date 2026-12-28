@@ -141,6 +141,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A replay shows a short answer only while its caller may read every source that the answer was given.
   `ShortCardSourcesReadable` decides it for the stream and for the run's node: it lists the stored sources as the tables' owner, so that row security cannot drop a hidden one from the decision, and judges each as the caller, in one snapshot.
   A short answer whose `going_requests` row is gone is read only by a reader from whom nothing is hidden, because the sources went with that row.
+  The stream asks this for every reader, also while every project is public, so removing a document withdraws the answer.
+  A document that is gone before the run stores its sources ends the run with that withdrawal, before a model is called.
   A reversal finds a later write that its caller may not see, without showing who made it or what it says.
 
 - Search applies stored project, party and copied-target protection before limiting indexed keyword or vector candidates.
@@ -239,6 +241,7 @@ The three share one module, which pins their dependency versions, and one image;
   A null name counts as `dispatch_app`, because `set_config('role', null, true)` gives back the role the login started with, and a request fails where the function is missing, fails or names a role the login cannot take.
   Startup refuses a request role with any right that row security does not hold, such as the ownership or the privileges that it inherits from a relation's owner.
   A policy admits the projects that `dispatch_viewer_projects()` names: the installed list, and for an open viewer every project while none is private or being made private in the statement's snapshot, which is also when the server skips its own hidden-row checks.
+  While that holds, an open viewer's comparison of projects also admits a row that names a project which Dispatch does not hold; the place of a new row is judged by the list alone, so no row takes such a name from a session (`writerKeysSQL`, `internal/dispatch/store/row_security_writer_keys.go`).
   `dispatch_privacy_active()` alone answers whether a project is private or being made private, and it runs as its owner, because the policy on `projects` hides a private project from exactly the caller who may not see it.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time; the run of the API package's tests fails where a request of it was refused one.
   A command-bar plan is judged by what its run's own credential sees, also where the person who reviews it sees more.

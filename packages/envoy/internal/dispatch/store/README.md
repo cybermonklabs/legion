@@ -324,7 +324,14 @@ Each connection of the request pool starts as `dispatch_app`, and each transacti
 Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
 `dispatch_viewer_projects()` answers the installed projects, and for an open viewer every project of the statement's snapshot while privacy is not active in it.
 That is the condition under which the server skips its own hidden-row checks (`viewerSeesEveryRow`, `api/seen_target.go`), so a project made after a request read its grants hides nothing from it.
-A policy calls `dispatch_viewer_projects()` in a scalar subquery, `(select dispatch_viewer_projects())`, which Postgres runs once a statement and not once a row.
+A policy or an owner-run function reads `dispatch_viewer_projects()` in a subquery, `project_key in (select unnest((select dispatch_viewer_projects())))`, which Postgres runs once for each place in a statement that reads the table, and keeps as a hash table.
+Without the inner `select`, the planner also runs the function while it plans, to guess how many rows `unnest` gives.
+`= any((select dispatch_viewer_projects())::text[])` also runs it once there, but compares each row with each project of the list in turn, so a read of the whole table takes time with the number of rows times the number of projects.
+A column that lists several projects is looked up in a `jsonb` object of the viewer's projects with `?&`, which passes over a null, so `array_position(column, null) is null` stands beside it: a null there means a project that is not known.
+While nothing is private, a full member's rule asks neither: `(select dispatch_viewer_open() and not coalesce(dispatch_privacy_active(), true))` stands before each comparison of projects, with `column is not null` where the column can be null.
+It admits a row that names a project which does not exist, too.
+It never stands around a whole rule, which also judges the row's owner and parties, and never in a rule for a login other than the requests', because every login may set `dispatch.viewer_open` (`RowSecurityViewer.AllPublic`).
+No subquery of a generated policy names a column of the policy's table, or the server could not copy the policies of a partitioned table onto its partitions.
 
 `dispatch_privacy_active()` answers whether privacy is active: a project is private, or some project's newest row of `project_privacy_preparations` is `preparing` or `committed`.
 The grant read (`access.VisibleProjectsSQL`) calls it too, so from the start of a preparation every new request hides rows and reads a stored event's values as the owner, before any project turns private.
@@ -355,7 +362,7 @@ A text match (`search @@ query`) is not leakproof in any form, so a request find
 Postgres takes a function with no parallel word as unsafe, and then runs no part of a statement that calls it in parallel.
 A function is safe where it and each function it calls only read; `stable` does not say so.
 
-Row-level security on `issues` (migration `20261225194950_issue_row_security`) is enabled without `FORCE`, with one policy admitting `dispatch_app` only to projects returned by `dispatch_viewer_projects()` and one compatibility policy (`not (select dispatch_request_role())`) preserving non-request logins.
+Row-level security on `issues` (migration `20261225194950_issue_row_security`) is enabled without `FORCE`, with one policy admitting `dispatch_app` only to projects returned by `dispatch_viewer_projects()`, whose first condition spares an open viewer the look into that list while privacy is not active, and one compatibility policy (`not (select dispatch_request_role())`) preserving non-request logins.
 `dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
 
 **A request reads or writes as the tables' owner only under a rule that its route declares.**
