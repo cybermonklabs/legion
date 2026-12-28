@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
@@ -25,7 +26,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func writeRoomStateRowTx(ctx context.Context, q execer, artifactID string, generation, head int64) error {
+type roomStateWriter interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func writeRoomStateRowTx(ctx context.Context, q roomStateWriter, artifactID string, generation, head int64) error {
 	if _, err := q.Exec(ctx, `
 		insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
 		values ($1, $2, $3, false, null)
@@ -37,7 +42,7 @@ func writeRoomStateRowTx(ctx context.Context, q execer, artifactID string, gener
 	return nil
 }
 
-func writeRoomStateRow(t *testing.T, q execer, artifactID string, generation, head int64) {
+func writeRoomStateRow(t *testing.T, q roomStateWriter, artifactID string, generation, head int64) {
 	t.Helper()
 	if err := writeRoomStateRowTx(testwait.Context(t), q, artifactID, generation, head); err != nil {
 		t.Fatalf("%v", err)
