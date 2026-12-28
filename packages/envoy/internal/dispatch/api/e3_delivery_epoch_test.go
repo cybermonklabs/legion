@@ -340,10 +340,11 @@ func (rig *deliveryEpochRig) refresh(t *testing.T) {
 
 func (rig *deliveryEpochRig) awaitNothingOwed(t *testing.T, since, limit int, without string) int {
 	t.Helper()
-	n := testwait.Until(t, "each view made for the present access, or more recomputes than it may cost", func() (int, bool) {
-		owing := len(rig.owing(without))
-		n := rig.recomputes(since, "")
-		return n, n > limit || owing == 0
+	var n int
+	testwait.Until(t, "each view made for the present access, or more recomputes than it may cost", func() ([]string, bool) {
+		owing := rig.owing(without)
+		n = rig.recomputes(since, "")
+		return owing, n > limit || len(owing) == 0
 	})
 	if changed := rig.access.Load(); changed != nil && epochEnded(*changed) {
 		t.Fatalf("access changed once more than the test changed it, after %d recomputes", n)
@@ -1153,6 +1154,14 @@ func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 			name: "a pull request of a pipeline that gets a hidden issue", person: "carol", sub: "pipeline", text: `"max_minutes":300`, shown: true, recomputes: 4,
 			before: func(t *testing.T, rig *deliveryEpochRig) { rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour)) },
 			change: hideMerged,
+		},
+		{
+			name: "a pull request whose own keys hide it, though nothing logs them", person: "carol", text: "feat: change 3", shown: true, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) { rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour)) },
+			change: func(t *testing.T, rig *deliveryEpochRig) {
+				seedExec(t, rig.database, "a key fill's own write", `alter table delivery_pull_requests disable trigger user`)
+				seedExec(t, rig.database, "the first keys", `update delivery_pull_requests set target_project_keys = '{VAULT}' where number = 3`)
+			},
 		},
 		{
 			name: "an unfetchable pull request from before the window that gets a hidden issue", person: "carol", sub: "pipeline", frames: "freshness",

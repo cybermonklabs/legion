@@ -549,16 +549,16 @@ func accessCaseStatementsRow(number, request, reader string, who accessCaseReade
 			t.Helper()
 			names := []string{world.hidden.issue, world.hidden.ask, world.hidden.comment, world.hidden.message,
 				world.hidden.document, accessCasePrivateLens}
-			reads := func(sent []sentStatement) string {
+			reads := func(sent []sentStatement) (named, sql string) {
 				for _, statement := range sent {
 					if slices.Contains(accessCaseMembershipReads, statement.sql) {
 						continue
 					}
 					if named, holds := accessCaseNamesHidden(statement, names); holds {
-						return named
+						return named, statement.sql
 					}
 				}
-				return ""
+				return "", ""
 			}
 			send := func(sender accessCaseReader, target, sent, what string) (*httptest.ResponseRecorder, []sentStatement) {
 				t.Helper()
@@ -572,14 +572,15 @@ func accessCaseStatementsRow(number, request, reader string, who accessCaseReade
 			if got := gateRefusalOf(owner).Code; owner.Code != control.status || (control.code != "" && got != control.code) {
 				t.Errorf("%s / %s: alice's control is answered %d %s, want %d %s: the route did not reach the private row, so this reading sees nothing",
 					number, request, owner.Code, strings.TrimSpace(owner.Body.String()), control.status, control.code)
-			} else if reads(readBack) == "" {
+			} else if named, _ := reads(readBack); named == "" {
 				t.Errorf("%s / %s: alice's control sent %d statements and none beyond a membership read named a row of %s, so this reading sees nothing",
 					number, request, len(readBack), world.hidden.project)
 			}
-			if reads(sent) == "" {
-				return accessCaseHidden
+			if named, sql := reads(sent); named != "" {
+				t.Logf("%s / %s / %s: the handler, which answers %d, sends a statement that names %s: %s", number, request, reader, answer.Code, named, sql)
+				return accessCaseLeaks
 			}
-			return accessCaseLeaks
+			return accessCaseHidden
 		}}
 }
 

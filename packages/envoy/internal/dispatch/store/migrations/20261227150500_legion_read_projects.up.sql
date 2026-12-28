@@ -3,4 +3,6 @@
 -- The column is null for a whole read, for a batch with an issue whose project cannot be read, and in each row of a
 -- build before it.
 -- dispatch_reader gets no grant on it: no operator query reads it.
+set local lock_timeout = '3s';
+
 alter table public.legion_reads add column projects text[];

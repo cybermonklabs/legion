@@ -358,7 +358,7 @@ func deliveryViewContext(ctx context.Context) context.Context {
 	return store.WithOwnerRules(ctx, liveSocketRoute, []store.OwnerRule{
 		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences,
 		store.OwnerReadsIssueInheritance, store.OwnerWalksIssueTree,
-		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups,
+		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups, ownerComparesDeliveryInputs,
 	})
 }
 

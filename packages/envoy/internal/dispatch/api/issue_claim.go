@@ -23,7 +23,7 @@ var hiddenClaimHolder = model.Actor{Kind: "system", ID: contracts.DispatchHidden
 
 func claimHolder(actor model.Actor, liveTitle string) string {
 	if actor.SameAs(hiddenClaimHolder) {
-		return "system " + actor.ID + ", a session that you may not see,"
+		return "another session"
 	}
 	if actor.Kind != "session" {
 		return actor.Kind + " " + actor.ID
@@ -49,12 +49,9 @@ type claimConflict struct {
 
 func (c *claimConflict) Error() string {
 	at := c.claim.At.UTC().Format(time.RFC3339)
-	remedy, alternative := "any human can release it", "or any human can"
+	alternative := "or any human can"
 	if c.forcible {
-		remedy, alternative = "a human can force the claim", "or a human can force the claim"
-	}
-	if c.claim.Actor.SameAs(hiddenClaimHolder) {
-		return fmt.Sprintf("%s claimed this issue at %s; %s", claimHolder(c.claim.Actor, ""), at, remedy)
+		alternative = "or a human can force the claim"
 	}
 	switch c.claim.Actor.Kind {
 	case "session":
@@ -157,7 +154,7 @@ func (s *server) fetchHolderLiveness(ctx context.Context, q store.Queryer, viewe
 	}
 	s.log().WarnContext(ctx, "dispatch: could not read a hidden claim holder's session", "session", holder.Actor.ID, "error", err)
 	return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
-		"Dispatch could not reach the Envoy listener, so it cannot tell whether %s is still working", claimHolder(hiddenClaimHolder, ""))
+		"Envoy did not answer, so Dispatch cannot tell whether %s is still working", claimHolder(hiddenClaimHolder, ""))
 }
 
 func (s *server) readHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {

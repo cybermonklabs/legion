@@ -187,12 +187,17 @@ func ViewerProjects(viewerParam string) string {
 
 // StoredRowReadable is the rule of the row policy of table, as the row aliased alias holds its keys, for the viewer that
 // viewerParam binds and not for the viewer of the connection. It does not pass the server's own viewer (all), and it can
-// be null, so it stands only where a null keeps the row out.
+// be null, so it stands only where a null keeps the row out. The rule of a table that copies rows about a repository, such as
+// events, reads what every project names, so there the statement runs as the owner of the tables; as a request's role it
+// keeps those rows out.
 func StoredRowReadable(table, alias, viewerParam string) string {
+	projects, open := ViewerProjects(viewerParam), ViewerFlag(viewerParam, "open")
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects: ViewerProjects(viewerParam),
-		Open:     ViewerFlag(viewerParam, "open"),
-		Parties:  "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
+		Projects:                projects,
+		Open:                    open,
+		Parties:                 "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
+		ClosedRepositories:      store.ClosedRepositoriesSQL(projects, open),
+		HiddenNamedRepositories: store.HiddenNamedRepositoriesSQL(projects, open),
 	})
 	if err != nil {
 		panic(err)

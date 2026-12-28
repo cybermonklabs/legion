@@ -183,3 +183,98 @@ func lateContent(t *testing.T, name string, body map[string]any, form bool) (enc
 	}
 	return content.Bytes(), writer.FormDataContentType()
 }
+
+// TestALateWriteNamesNoParentThatTurnedPrivate holds the body of a write to a visible issue while nothing is private, and
+// the project of its parent turns private before the body arrives. The answer and the stored event are those of the same
+// write to a twin that begins after the change.
+func TestALateWriteNamesNoParentThatTurnedPrivate(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []struct {
+		name   string
+		listed bool
+	}{{"a writer outside the project", false}, {"a writer on its list", true}} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(version+"/"+reader.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newPrivateProjectRig(t, testServerOptions{})
+				seedMember(t, rig.database, rig.deps, lateWriter, "full", "")
+				parent := rig.issue(t, privateTestProject, "The parent that turns private", map[string]any{"priority": 1})
+				child := func() string {
+					return rig.issue(t, brokerTestProject, "A child", map[string]any{"parent": parent})
+				}
+				late, twin := child(), child()
+				if reader.listed {
+					accessWrite(t, rig.database, "list the writer", func(tx pgx.Tx) error {
+						_, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, lateWriter, model.Actor{Kind: "user", ID: brokerTestPerson})
+						return err
+					})
+				}
+				write := func(issue string, arrives func()) (answer, event string) {
+					t.Helper()
+					encoded, err := json.Marshal(map[string]any{"title": "Written late"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					request := httptest.NewRequest(http.MethodPatch, "/api/"+version+"/issues/"+issue, &lateBody{Reader: bytes.NewReader(encoded), arrives: arrives})
+					request.ContentLength = int64(len(encoded))
+					request.Header.Set("Content-Type", "application/json")
+					request.Header.Set("X-Dispatch-User", lateWriter)
+					response := httptest.NewRecorder()
+					rig.handler.ServeHTTP(response, request)
+					if response.Code != http.StatusOK {
+						t.Fatalf("write %s: status=%d body=%s", issue, response.Code, response.Body.String())
+					}
+					if err := rig.database.Pool.QueryRow(t.Context(), `select type || ' ' || payload::text from events where issue_key = $1 order by id desc limit 1`, issue).Scan(&event); err != nil {
+						t.Fatal(err)
+					}
+					return response.Body.String(), event
+				}
+				lateAnswer, lateEvent := write(late, func() {
+					by := model.Actor{Kind: "user", ID: brokerTestPerson}
+					accessWrite(t, rig.database, "switch the parent's project to private", func(tx pgx.Tx) error {
+						if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
+							return err
+						}
+						if _, err := tx.Exec(t.Context(), `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+							values ($1, 1, 'preparing', $2, now())`, privateTestProject, brokerTestPerson); err != nil {
+							return err
+						}
+						_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by, noWaitRestriction)
+						return err
+					})
+					rig.served.socketAccess.Invalidate()
+				})
+				twinAnswer, twinEvent := write(twin, nil)
+				if got, want := lateIssueFacts(t, lateAnswer), lateIssueFacts(t, twinAnswer); got != want {
+					t.Errorf("the late write answers %s, and the one after the change %s", got, want)
+				}
+				if got, want := lateIssueFacts(t, strings.TrimPrefix(lateEvent, "issue.updated ")), lateIssueFacts(t, strings.TrimPrefix(twinEvent, "issue.updated ")); got != want {
+					t.Errorf("the late write stores the event of %s, and the one after the change of %s", got, want)
+				}
+				if named := strings.Contains(lateAnswer, privateTestProject); named != reader.listed {
+					t.Errorf("the late write names the parent's project: %t, want %t: %s", named, reader.listed, lateAnswer)
+				}
+			})
+		}
+	}
+}
+
+// lateIssueFacts are the members of an issue that an ancestor decides.
+func lateIssueFacts(t *testing.T, encoded string) string {
+	t.Helper()
+	var issue map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(encoded), &issue); err != nil {
+		t.Fatalf("decode %s: %v", encoded, err)
+	}
+	facts := map[string]json.RawMessage{}
+	for _, member := range []string{"title", "parent", "ancestors", "priority", "resolved_priority", "priority_from", "changed"} {
+		if value, found := issue[member]; found {
+			facts[member] = value
+		}
+	}
+	out, err := json.Marshal(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}

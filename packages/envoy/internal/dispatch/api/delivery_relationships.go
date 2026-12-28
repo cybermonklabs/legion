@@ -46,7 +46,10 @@ const deliveryInputsSQL = `
 					where head.number = split_part(pull.id, '#', 2)::int and lower(head.repo) = split_part(pull.id, '#', 1)),
 				(select concat_ws(' ', item.item_claim_issue_keys::text, item.item_claims_unread, item.item_words_unread)
 					from pull_request_items item
-					where item.number = split_part(pull.id, '#', 2)::int and item.repo = split_part(pull.id, '#', 1))))
+					where item.number = split_part(pull.id, '#', 2)::int and item.repo = split_part(pull.id, '#', 1)),
+				(select concat_ws(' ', row.target_project_keys::text, row.target_owner_required, row.words_unread)
+					from delivery_pull_requests row
+					where row.number = split_part(pull.id, '#', 2)::int and lower(row.repo) = split_part(pull.id, '#', 1))))
 			from unnest($2::text[]) as pull(id)), '{}')`
 
 // readDeliveryInputs names a pull request in pulls as deliveryInputPull does.
