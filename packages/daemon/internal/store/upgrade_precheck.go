@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -109,6 +110,9 @@ func UpgradeCheckVersions(check string) []int64 {
 
 // PrecheckUpgrade runs the four checks in order against what q reads. The CLI calls it in one
 // REPEATABLE READ READ ONLY transaction; the boot calls it the same way through the daemon's pool.
+// Over a store the boot would convert but for a version it records that this build does not embed,
+// it answers as the boot's refusal does: refused where a check refuses, else unknown with the
+// check's code or the schema code, and one finding for each such version.
 //
 // A class of the suspension check reads only while its own migration is pending, and each
 // relation and column it names is either needed or guarded. A needed one is anything whose
@@ -131,7 +135,7 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 	case !recorded:
 		return uninitializedPrecheck()
 	}
-	versions := suspensionVersionReport(applied)
+	versions := suspensionVersionReport(applied, nil)
 	firstPending, err := firstPendingVersion(applied)
 	if err != nil {
 		return unreadablePrecheck(PrecheckErrorQuery, versions)
@@ -140,14 +144,40 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 	if err != nil {
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
-	return precheckOf([]upgradeCheckOutcome{
+	cutover, err := readCutover(ctx, q)
+	if err != nil {
+		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
+	}
+	versions = suspensionVersionReport(applied, cutover.capture)
+	all, err := migrations.All()
+	if err != nil {
+		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
+	}
+	decision := conversionDecisionOf(recordedOf(applied), all, cutover.state)
+	return refusedAsTheBootRefuses(precheckOf([]upgradeCheckOutcome{
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return censusCheck(ctx, q, project, columns) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return legacyWaitsCheck(ctx, q, applied, columns) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return obsoleteHoldsCheck(ctx, q, applied) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, q, applied, columns, pendingClasses(applied, false), true, firstPending)
+			return suspensionCheck(ctx, q, applied, columns, pendingClasses(applied, false), true, firstPending, decision.converts())
 		}),
-	}, versions)
+	}, versions), decision)
+}
+
+func refusedAsTheBootRefuses(precheck UpgradePrecheck, decision upgradeConversionDecision) UpgradePrecheck {
+	if !decision.attempts() || len(decision.unrecognised) == 0 {
+		return precheck
+	}
+	answer := conversionRefusal(precheck, versionsOf(decision.pending), decision.unrecognised).Result
+	for _, version := range decision.unrecognised {
+		answer.Findings = append(answer.Findings, UpgradeFinding{
+			Migration: int64(version),
+			Condition: unrecognisedCondition,
+			Rows:      1,
+			Issues:    []string{},
+		})
+	}
+	return answer
 }
 
 func firstPendingVersion(applied map[int64]bool) (int64, error) {
@@ -225,11 +255,16 @@ func recheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project str
 	case !recorded:
 		return uninitializedPrecheck()
 	}
-	versions := suspensionVersionReport(applied)
+	versions := suspensionVersionReport(applied, nil)
 	columns, err := readColumns(ctx, tx, precheckRelations)
 	if err != nil {
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
+	cutover, err := readCutover(ctx, tx)
+	if err != nil {
+		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
+	}
+	versions = suspensionVersionReport(applied, cutover.capture)
 	census := checkInSavepoint(ctx, tx, func() upgradeCheckOutcome { return censusCheck(ctx, tx, project, columns) })
 	if stopped := precheckOf([]upgradeCheckOutcome{census}, versions); stopped.Stops() {
 		return stopped
@@ -244,7 +279,7 @@ func recheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project str
 	return precheckOf([]upgradeCheckOutcome{
 		census,
 		checkInSavepoint(ctx, tx, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, tx, applied, columns, classes, false, version)
+			return suspensionCheck(ctx, tx, applied, columns, classes, false, version, cutover.converts(applied))
 		}),
 	}, versions)
 }
@@ -331,12 +366,67 @@ func unreadablePrecheck(code string, versions []SuspensionVersion) UpgradePreche
 	return precheck
 }
 
-func suspensionVersionReport(applied map[int64]bool) []SuspensionVersion {
+const (
+	cutoverNative    = "native"
+	cutoverConverted = "converted"
+)
+
+const cutoverTableHeld = `select exists (select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+	where c.relname = 'upgrade_cutover' and c.relkind in ('r', 'p') and n.nspname = any (current_schemas(true)))`
+
+const cutoverStanding = `select conversion_id::text, state, admission_contract, coalesce(capture, '{}'::jsonb)
+	from upgrade_cutover where state <> 'reversed'`
+
+type cutoverRow struct {
+	id       string
+	state    string
+	contract string
+	capture  map[string]string
+}
+
+func readCutover(ctx context.Context, q UpgradePrecheckReader) (cutoverRow, error) {
+	var held bool
+	if err := q.QueryRow(ctx, cutoverTableHeld).Scan(&held); err != nil {
+		return cutoverRow{}, fmt.Errorf("look for upgrade_cutover: %w", err)
+	}
+	if !held {
+		return cutoverRow{}, nil
+	}
+	var read cutoverRow
+	switch err := q.QueryRow(ctx, cutoverStanding).Scan(&read.id, &read.state, &read.contract, &read.capture); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return cutoverRow{}, nil
+	case err != nil:
+		return cutoverRow{}, fmt.Errorf("read the cutover row of this store: %w", err)
+	}
+	return read, nil
+}
+
+func (c cutoverRow) converts(applied map[int64]bool) bool {
+	all, err := migrations.All()
+	if err != nil {
+		return false
+	}
+	return conversionDecisionOf(recordedOf(applied), all, c.state).converts()
+}
+
+func recordedOf(applied map[int64]bool) map[int]bool {
+	recorded := make(map[int]bool, len(applied))
+	for version := range applied {
+		recorded[int(version)] = true
+	}
+	return recorded
+}
+
+func suspensionVersionReport(applied map[int64]bool, capture map[string]string) []SuspensionVersion {
 	report := make([]SuspensionVersion, 0, len(suspensionVersions()))
 	for _, version := range suspensionVersions() {
 		history := HistoryNotApplied
 		if applied[version] {
 			history = HistoryUnavailable
+			if capture[strconv.FormatInt(version, 10)] == HistoryCaptured {
+				history = HistoryCaptured
+			}
 		}
 		report = append(report, SuspensionVersion{Migration: version, Applied: applied[version], History: history})
 	}
@@ -367,7 +457,7 @@ var precheckRelations = []string{
 	"claims", "daemon_boot", "issue_release_worker_sessions", "issue_releases", "issues", "leader", "listener_reports",
 	"outbox", "pending_task_deliveries", "plan_tasks", "pod_holds", "pod_release_give_ups", "pod_releases",
 	"pod_replacements", "pod_resumes", "pod_wake_backstops", "project_pause_pod_holds", "project_pause_stops",
-	"project_pauses", "run_retros",
+	"project_pauses", "run_retros", "writer_retirements",
 }
 
 type relationColumns map[string]map[string]bool
@@ -447,11 +537,8 @@ func countCondition(ctx context.Context, q UpgradePrecheckReader, sql string, ar
 
 const censusLocks = `select l.classid::bigint, l.objid::bigint, l.objsubid::int, a.application_name
 	from pg_catalog.pg_locks l left join pg_catalog.pg_stat_activity a on a.pid = l.pid
-	where l.locktype = 'advisory' and l.granted
+	where l.locktype = 'advisory' and l.granted and l.pid <> pg_backend_pid()
 		and l.database = (select oid from pg_catalog.pg_database where datname = current_database())`
-
-const censusKeys = `select p, hashtextextended('legion.daemon:' || p, 0)::bigint,
-	(hashtext(p)::bigint & 4294967295) from unnest($1::text[]) as p`
 
 type advisoryLock struct {
 	key      int64
@@ -460,11 +547,6 @@ type advisoryLock struct {
 	objsubid int32
 	project  string
 	parsed   bool
-}
-
-type projectKeys struct {
-	hold   int64
-	writer int64
 }
 
 func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, columns relationColumns) upgradeCheckOutcome {
@@ -489,16 +571,15 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 		return unknownCheck(CheckWriterCensus, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
 	}
 
-	var held, writing, unread, unnamedHolds []string
-	var unnamedWriters int64
+	var held, writing, quiet []string
 	unknown := false
 	for _, candidate := range candidates {
 		key := keys[candidate]
 		holds := slices.ContainsFunc(locks, func(lock advisoryLock) bool {
-			return lock.objsubid == 1 && lock.key == key.hold && lock.parsed && lock.project == candidate
+			return lock.objsubid == 1 && lock.key == key.Hold && lock.parsed && lock.project == candidate
 		})
 		writes := slices.ContainsFunc(locks, func(lock advisoryLock) bool {
-			return lock.objsubid == 2 && lock.classid == int64(pg.NamespaceLeader) && lock.objid == key.writer
+			return lock.objsubid == 2 && lock.classid == key.WriterClass && lock.objid == key.Writer
 		})
 		if holds {
 			held = append(held, candidate)
@@ -507,20 +588,31 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 			writing = append(writing, candidate)
 		}
 		if !holds && !writes {
+			quiet = append(quiet, candidate)
+		}
+	}
+	retired, err := readRetirements(ctx, q, quiet, columns)
+	if err != nil {
+		return unknownCheck(CheckWriterCensus, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
+	}
+	var unread, unnamedHolds []string
+	var unnamedWriters int64
+	for _, candidate := range quiet {
+		if !retired[candidate] {
 			unknown = true
 			unread = append(unread, candidate)
 		}
 	}
 	for _, lock := range locks {
 		switch {
-		case lock.objsubid == 2 && lock.classid == int64(pg.NamespaceLeader):
-			if !slices.ContainsFunc(named, func(project string) bool { return keys[project].writer == lock.objid }) {
+		case lock.objsubid == 2 && lock.classid == keys[project].WriterClass:
+			if !slices.ContainsFunc(named, func(project string) bool { return keys[project].Writer == lock.objid }) {
 				unknown = true
 				unnamedWriters++
 			}
-		case lock.objsubid == 1 && !(lock.parsed && keys[lock.project].hold == lock.key):
+		case lock.objsubid == 1 && !(lock.parsed && keys[lock.project].Hold == lock.key):
 			for _, holder := range holders {
-				if keys[holder].hold == lock.key {
+				if keys[holder].Hold == lock.key {
 					unknown = true
 					unnamedHolds = append(unnamedHolds, holder)
 				}
@@ -653,24 +745,39 @@ func readCensusProjects(ctx context.Context, q UpgradePrecheckReader, project st
 	return named, nil
 }
 
-func readProjectKeys(ctx context.Context, q UpgradePrecheckReader, projects []string) (map[string]projectKeys, error) {
-	keys := map[string]projectKeys{}
-	if len(projects) == 0 {
-		return keys, nil
-	}
-	rows, err := q.Query(ctx, censusKeys, projects)
-	if err != nil {
-		return nil, fmt.Errorf("read the keys of the projects this database records: %w", err)
-	}
-	var project string
-	var hold, writer int64
-	if _, err := pgx.ForEachRow(rows, []any{&project, &hold, &writer}, func() error {
-		keys[project] = projectKeys{hold: hold, writer: writer}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the keys of the projects this database records: %w", err)
+func readProjectKeys(ctx context.Context, q UpgradePrecheckReader, projects []string) (map[string]pg.ProjectKeys, error) {
+	keys := make(map[string]pg.ProjectKeys, len(projects))
+	for _, project := range projects {
+		computed, err := pg.ProjectKeysOf(ctx, q, project)
+		if err != nil {
+			return nil, fmt.Errorf("read the keys of the projects this database records: %w", err)
+		}
+		keys[project] = computed
 	}
 	return keys, nil
+}
+
+const censusRetired = `select r.project from writer_retirements r join leader l on l.project = r.project
+	where r.project = any($1::text[]) and r.fenced_epoch = l.epoch`
+
+func readRetirements(ctx context.Context, q UpgradePrecheckReader, projects []string, columns relationColumns) (map[string]bool, error) {
+	retired := map[string]bool{}
+	if len(projects) == 0 || !columns.holds("writer_retirements.project", "writer_retirements.fenced_epoch",
+		"leader.project", "leader.epoch") {
+		return retired, nil
+	}
+	rows, err := q.Query(ctx, censusRetired, projects)
+	if err != nil {
+		return nil, fmt.Errorf("read the retired writers this database records: %w", err)
+	}
+	var project string
+	if _, err := pgx.ForEachRow(rows, []any{&project}, func() error {
+		retired[project] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the retired writers this database records: %w", err)
+	}
+	return retired, nil
 }
 
 const legacyWaitsQuery = `with running as (
@@ -788,7 +895,7 @@ func obsoleteHoldsShape(read []obsoleteHoldsRow) bool {
 }
 
 func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[int64]bool, columns relationColumns,
-	classes []upgradeClass, report bool, firstPending int64) upgradeCheckOutcome {
+	classes []upgradeClass, report bool, firstPending int64, converting bool) upgradeCheckOutcome {
 	workflow := columns.holds("issues.key", "issues.status")
 	if report && !workflow {
 		return uninitializedCheck(CheckSuspensionPreservation)
@@ -797,7 +904,10 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 	var notes []UpgradeNote
 	code := ""
 	for _, class := range classes {
+		refuses := class.refuses && !converting
 		switch {
+		case !report && !refuses:
+			continue
 		case !workflow || !columns.holds(class.needs...):
 			if code == "" && (class.version <= firstPending || class.rowsBeforeBuilt) {
 				code = PrecheckErrorSchema
@@ -815,7 +925,7 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 			}
 			continue
 		}
-		if class.refuses && counted.inWorkflow > 0 {
+		if refuses && counted.inWorkflow > 0 {
 			findings = append(findings, UpgradeFinding{
 				Migration: class.version,
 				Condition: class.name,
@@ -826,7 +936,7 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 		if !report {
 			continue
 		}
-		if !class.refuses {
+		if !refuses {
 			notes = append(notes, UpgradeNote{
 				Migration: class.version,
 				Condition: class.name,
