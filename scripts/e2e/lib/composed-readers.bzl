@@ -58,5 +58,9 @@ def composed_readers(recipe):
         name = "composed_previous",
         release = "@dispatch_composed_source//:release",
         overlay = "//packages/daemon/internal/dispatch:composed_previous_reader_test.go.in",
+<<<<<<< a3b0cc423ffe1b34b8effd129b7d10fca6767cb4
+=======
+        tags = ["manual"],
+>>>>>>> 477a94e445c1db1844c5441500595693577119f5
         recipe = recipe,
     )

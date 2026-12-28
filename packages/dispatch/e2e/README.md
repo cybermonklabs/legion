@@ -1140,13 +1140,10 @@ The deep rows attach a JSON record and screenshots under each row's output direc
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.
 The shared browser readers therefore distinguish native box occupancy, content exposure and each element's visibility; `contentVisibilityAuto` stays off so ordinary offscreen text is not missing.
-The visibility controls reject hidden headings while retaining boxless visible overrides and drawn empty or zero-width blocks.
-A separate control folds and unfolds a deep list through its real outline control, verifies the product's `hidden="until-found"` state, and keeps the model and stored document unchanged.
 Room measurements omit undrawn text, but line blockers keep hidden or transparent boxes that still consume space.
 Each level's widest-font calculation still includes every stored text block, including empty and undrawn descendants.
 Shallow stored-tree and block-box comparisons retain those nodes and compare their drawn bits, so hiding a base-drawn block at the head is a difference, never an eligibility exclusion.
 Only the head must match the stored tree: a real base's layout and text room alone decide eligibility, and its actual drawn blocks are the geometry reference.
-An always-run shallow control opens an independent gate-free page with a different rendered source tree and requires a 2 px head shift to remain a comparison failure, including without an optional base build.
 After typing, the caret reading requires editor focus and a collapsed DOM selection synchronized with the model at the required last/deepest target's end.
 It measures that DOM range's own exposed rectangle inside the column and does not substitute model coordinates or an earlier visible target.
 `e2e/deep-layout.e2e.ts` also holds two independently selectable ask rows: `an open ask in a 33-deep list keeps twenty characters of room` and `an open ask in 60 nested quotes keeps twenty characters of room`.
@@ -1155,9 +1152,9 @@ The first reads `ask`, `ask-in-list-nested-8-deep` and `ask-in-list-nested-33-de
 The closed ask rows compare their full authored structural DOM, including folded source-option lists, and separately require the question's text to be drawn.
 All four cases check the question's room, and both narrow cases put back a frame gate that counts its left side alone as a negative control.
 The top-level and 8-deep cases also compare the frame's geometry with the base, and the 33-deep case checks that removing the nesting gates reports the editor's page-scroll.
+One more row, `every empty item of nested-empty-items is drawn`, compares one page with the fixture's shape: it opens no base page and attaches no record.
 The nested-ask corpus documents remain in the shallow rows' selection too.
-`e2e/shallow-layout.e2e.ts` also holds one row that reads the corpus documents that hold a list or a quote until its 2 px control has parted a kept one from the base at each window.
-Each shallow row that reads corpus documents stores each batch of up to twelve of them before it reads any of that batch, then reads two of them at a time, each on pages of its own.
+Each shallow row stores its corpus documents in batches of up to twelve before it reads any of a batch, then reads two at a time, each on pages of its own.
 Each corpus part contains a different document that the reference build kept at both windows.
 The parts divide the other documents without dropping any, and a part still fails if its base keeps no document at either window.
 The deep and shallow specs compare against a base, and each record names it.
@@ -2238,8 +2235,7 @@ carries `@engine-only`, which the Chromium stub projects exclude. The Bazel grou
 from the Chromium shards. In a twin's replay, a request its recording does not answer fails the row
 at teardown, naming the request (e2e/stub/stub-test.ts). `e2e/stub-engines.stub.e2e.ts` holds
 the layer's own rows, which read the engine the page runs in against the one `stubProjects`
-names; `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`; and
-`e2e/stub-engines.test.ts` holds each project to the rows it lists.
+names; and `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`.
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is

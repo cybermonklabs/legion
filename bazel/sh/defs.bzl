@@ -244,6 +244,11 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         **kwargs
     )
 
+def _service_helper_tags(tags):
+    """The tags of the targets between a public test and its services, manual when the test is: they
+    hold the test's data, so an untagged one makes //... build what the test's own tag keeps out."""
+    return ["ci-service-inner"] + (["manual"] if "manual" in (tags or []) else [])
+
 def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs):
     """deadline_test with services: src as `<name>_run`, the test of a service_test, the
     service_test under deadline.sh when a deadline is given (service_deadline_test). The runner is
@@ -258,7 +263,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         name = name + "_run",
         srcs = [src],
         data = data,
-        tags = ["ci-service-inner"],
+        tags = _service_helper_tags(tags),
         testonly = True,
         **kwargs
     )
@@ -277,7 +282,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        tags = _service_helper_tags(tags) if deadline != None else public_tags,
         **service_attrs
     )
     if deadline != None:
@@ -437,7 +442,7 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         name = name + "_inner",
         srcs = [runner],
         data = data,
-        tags = ["ci-service-inner"] + inner_tags,
+        tags = _service_helper_tags(tags) + inner_tags,
         testonly = True,
         **runner_attrs
     )
@@ -456,7 +461,7 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        tags = _service_helper_tags(tags) if deadline != None else public_tags,
         **service_attrs
     )
     if deadline != None:
