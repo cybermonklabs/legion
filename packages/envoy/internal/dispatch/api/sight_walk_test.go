@@ -249,6 +249,8 @@ func (f *sightFixture) serve(route apiRoute, call sightCall, login string) *http
 }
 
 func heldMarkers(markers []string, call sightCall, body string) []string {
+	// The API's own descriptions name this refusal, whose code holds the hidden project's key as a word.
+	body = strings.ReplaceAll(body, apicode.SessionProjectHidden.Name(), "")
 	longestFirst := slices.Clone(call.sent)
 	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
 	for _, sent := range longestFirst {
