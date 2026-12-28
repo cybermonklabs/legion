@@ -1,0 +1,683 @@
+package oauth_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+)
+
+var (
+	errPathUnread = errors.New("the table of the paths cannot be read")
+	bothPaths     = []sessionpath.Path{sessionpath.Legacy, sessionpath.Native}
+)
+
+// pathQuestion is a stand-in for the store of the sessions' paths (oauth.PathSettings.Tell): it
+// answers what answers set last, and keeps each request it was asked since then.
+type pathQuestion struct {
+	mu    sync.Mutex
+	told  sessionpath.Told
+	err   error
+	asked []sessionpath.TokenRequest
+}
+
+func (q *pathQuestion) configure(c *oauth.Config) { c.Paths.Tell = q.tell }
+
+func (q *pathQuestion) tell(_ context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.asked = append(q.asked, r)
+	return q.told, q.err
+}
+
+func (q *pathQuestion) answers(told sessionpath.Told, err error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.told, q.err, q.asked = told, err, nil
+}
+
+func (q *pathQuestion) requests() []sessionpath.TokenRequest {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(q.asked)
+}
+
+func (q *pathQuestion) wasAsked(t *testing.T, want ...sessionpath.TokenRequest) {
+	t.Helper()
+	if got := q.requests(); len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+		t.Errorf("the path was asked for with %+v, want %+v", got, want)
+	}
+}
+
+// pathFields are the members of a token's answer that name its session's path.
+func pathFields(body map[string]any) map[string]any {
+	fields := map[string]any{}
+	for name, value := range body {
+		if strings.HasPrefix(name, "envoy_") {
+			fields[name] = value
+		}
+	}
+	return fields
+}
+
+func answersPath(t *testing.T, body, want map[string]any) {
+	t.Helper()
+	if got := pathFields(body); !reflect.DeepEqual(got, want) {
+		t.Errorf("the token's answer names the path %v, want %v", got, want)
+	}
+}
+
+func (f *exchangeFixture) carriesPath(t *testing.T, token string, want oauthwire.SessionPath) {
+	t.Helper()
+	if got := f.introspected(t, token).Path; !reflect.DeepEqual(got, want) {
+		t.Errorf("the token names the path %+v, want %+v", got, want)
+	}
+}
+
+func (f *exchangeFixture) podPathForm(t *testing.T, uid, session string, fields url.Values) url.Values {
+	t.Helper()
+	form := exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, session)
+	for name, values := range fields {
+		form[name] = values
+	}
+	return form
+}
+
+func TestATokenRequestThatSaysWhatItsProgramRunsIsToldThePath(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newExchangeFixture(t, question.configure)
+	f.registers(t, account, "pod-uid-1", "implementer-g2")
+	key := newKey(t)
+	for _, row := range []struct {
+		name   string
+		told   sessionpath.Told
+		err    error
+		answer map[string]any
+		token  oauthwire.SessionPath
+	}{
+		{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, nil, map[string]any{"envoy_path": "legacy"}, oauthwire.SessionPath{Path: "legacy"}},
+		{"native", sessionpath.Told{Path: sessionpath.Native}, nil, map[string]any{"envoy_path": "native"}, oauthwire.SessionPath{Path: "native"}},
+		{"too_old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld}, nil,
+			map[string]any{"envoy_path": "native", "envoy_path_problem": "program_too_old"},
+			oauthwire.SessionPath{Path: "native", Problem: "program_too_old"}},
+		{"unfinished_restore", sessionpath.Told{Problem: sessionpath.TryAgain}, nil,
+			map[string]any{"envoy_path_problem": "try_again"}, oauthwire.SessionPath{Problem: "try_again"}},
+		{"unread_table", sessionpath.Told{}, errPathUnread,
+			map[string]any{"envoy_path_problem": "try_again"}, oauthwire.SessionPath{Problem: "try_again"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			question.answers(row.told, row.err)
+			status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g2",
+				url.Values{"envoy_paths": {"legacy native"}, "envoy_replaces": {"implementer-g1 Implementer-G0"}}), key)
+			token := accessTokenOf(t, status, body)
+			answersPath(t, body, row.answer)
+			want := row.token
+			want.Programs = []string{"legacy", "native"}
+			f.carriesPath(t, token, want)
+			question.wasAsked(t, sessionpath.TokenRequest{Session: "implementer-g2", Holder: "person:" + person,
+				Programs: bothPaths, Replaces: []string{"implementer-g1", "Implementer-G0"}})
+		})
+	}
+}
+
+func TestANarrowedTokenCarriesItsSessionsPath(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newNarrowingFixture(t, question.configure)
+	tr := narrowingRows["pod-entry"].trade(t, f)
+	tr.form.Set("envoy_paths", "native")
+	question.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
+	status, body := f.send(t, tr, oauthwire.ScopeRead, "")
+	token := accessTokenOf(t, status, body)
+	answersPath(t, body, map[string]any{"envoy_path": "native"})
+	f.carriesPath(t, token, oauthwire.SessionPath{Path: "native", Programs: []string{"native"}})
+}
+
+// perMint are the values that no two answers of the token endpoint share.
+var perMint = regexp.MustCompile(`"(access_token|credential_id|credential_expires_at|expires_in)":("[^"]+"|[0-9]+)`)
+
+// wholeAnswer is everything the token endpoint answers tr, but for the values of perMint and the
+// time and the length of the response, and the token beside it.
+func wholeAnswer(t *testing.T, f *signInFixture, tr narrowingTrade) (whole, token string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, f.url+"/token", strings.NewReader(tr.form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("DPoP", dpopProof(t, tr.key, f.url+"/token"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := regexp.MustCompile(`"access_token":"([^"]+)"`).FindSubmatch(raw); held != nil {
+		token = string(held[1])
+	}
+	resp.Header.Del("Date")
+	resp.Header.Del("Content-Length")
+	return fmt.Sprintf("%d %v\n%s", resp.StatusCode, resp.Header, perMint.ReplaceAll(raw, []byte(`"$1":0`))), token
+}
+
+func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	plain := newNarrowingFixture(t, func(*oauth.Config) {})
+	asking := newNarrowingFixture(t, question.configure)
+	for _, kinds := range tradeKinds {
+		for _, kind := range kinds {
+			t.Run(kind, func(t *testing.T) {
+				want, token := wholeAnswer(t, plain, narrowingRows[kind].trade(t, plain))
+				if token == "" {
+					t.Fatalf("the trade answered %s, want a token", want)
+				}
+				for _, row := range []struct {
+					name  string
+					told  sessionpath.Told
+					err   error
+					token oauthwire.SessionPath
+				}{
+					{"told legacy", sessionpath.Told{Path: sessionpath.Legacy}, nil, oauthwire.SessionPath{Path: "legacy"}},
+					{"told that its program is too old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld}, nil,
+						oauthwire.SessionPath{Path: "native", Problem: "program_too_old"}},
+					{"told nothing", sessionpath.Told{}, nil, oauthwire.SessionPath{}},
+					{"asked in a restore", sessionpath.Told{Problem: sessionpath.TryAgain}, nil, oauthwire.SessionPath{}},
+					{"asked of an unread table", sessionpath.Told{}, errPathUnread, oauthwire.SessionPath{}},
+				} {
+					tr := narrowingRows[kind].trade(t, asking)
+					question.answers(row.told, row.err)
+					got, token := wholeAnswer(t, asking, tr)
+					if got != want {
+						t.Errorf("a client that sends no path field, %s, is answered\n%s\nwant the answer of a broker without the question,\n%s", row.name, got, want)
+					}
+					answer := asking.introspected(t, token)
+					if !reflect.DeepEqual(answer.Path, row.token) {
+						t.Errorf("its token, %s, names the path %+v, want %+v", row.name, answer.Path, row.token)
+					}
+					question.wasAsked(t, sessionpath.TokenRequest{Session: tr.session, Holder: sessionpath.HolderOf(answer.Person, answer.Service)})
+				}
+			})
+		}
+	}
+}
+
+func TestAnActorsAnswerAndTokenCarryItsPathAtEachMint(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := pilotFixtureWith(t, question.configure, nil)
+	key := newKey(t)
+	binding := registerPilot(t, f, key, 1)
+	issue := func(t *testing.T) (int, map[string]any) {
+		return f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
+	}
+	renew := func(t *testing.T) (int, map[string]any) {
+		status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
+		return status, body
+	}
+	for _, mint := range []struct {
+		name string
+		mint func(*testing.T) (int, map[string]any)
+	}{{"issuance", issue}, {"renewal", renew}} {
+		for _, row := range []struct {
+			name   string
+			told   sessionpath.Told
+			err    error
+			answer map[string]any
+			token  oauthwire.SessionPath
+		}{
+			{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, nil, map[string]any{"envoy_path": "legacy"}, oauthwire.SessionPath{Path: "legacy"}},
+			{"not_moved", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.NotMoved}, nil,
+				map[string]any{"envoy_path": "native", "envoy_path_problem": "not_moved"}, oauthwire.SessionPath{Path: "native", Problem: "not_moved"}},
+			{"native", sessionpath.Told{Path: sessionpath.Native}, nil, map[string]any{"envoy_path": "native"}, oauthwire.SessionPath{Path: "native"}},
+			{"unread_table", sessionpath.Told{}, errPathUnread, map[string]any{"envoy_path_problem": "try_again"}, oauthwire.SessionPath{Problem: "try_again"}},
+		} {
+			t.Run(mint.name+"/"+row.name, func(t *testing.T) {
+				question.answers(row.told, row.err)
+				status, body := mint.mint(t)
+				token := accessTokenOf(t, status, body)
+				answersPath(t, body, row.answer)
+				f.carriesPath(t, token, row.token)
+				question.wasAsked(t, sessionpath.TokenRequest{Session: pilotSession, Holder: "person:" + person, Actor: true})
+			})
+		}
+	}
+}
+
+// TestARefusedTokenRequestAsksNoPath holds that a request which gets no token changes nothing of the
+// session that it names: the question stores what the session's program can run and who stands behind it.
+func TestARefusedTokenRequestAsksNoPath(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newExchangeFixture(t, question.configure)
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	f.exchanged(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", nil), newKey(t))
+	f.registers(t, otherAccount, "pod-uid-other", "implementer-g1")
+	for _, row := range []struct{ name, subject string }{
+		{"a session that another identity holds", f.podTokenOf(t, otherAccount, "pod-uid-other")},
+		{"a pod that nobody registered for the session", f.podToken(t, "pod-uid-2", nil)},
+	} {
+		question.answers(sessionpath.Told{Path: sessionpath.Legacy}, nil)
+		form := exchangeForm(row.subject, oauthwire.SubjectTokenTypeKubernetes, "implementer-g1")
+		form.Set("envoy_paths", "legacy")
+		if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+			t.Errorf("%s: %d %v, want 400 invalid_grant", row.name, status, body)
+		}
+		if asked := question.requests(); len(asked) != 0 {
+			t.Errorf("%s: the refused request asked for the path with %+v", row.name, asked)
+		}
+	}
+}
+
+func TestAPersonsSignInAsksForThePathOnceAndOnlyForItsOwnSession(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newSignInFixtureWith(t, question.configure)
+	form := f.personTrade(t, "ada-box-1")
+	form.Set("envoy_paths", "legacy native")
+	question.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
+	status, body := f.exchange(t, form, newKey(t))
+	f.carriesPath(t, accessTokenOf(t, status, body), oauthwire.SessionPath{Path: "native", Programs: []string{"legacy", "native"}})
+	question.wasAsked(t, sessionpath.TokenRequest{Session: "ada-box-1", Holder: "person:" + person, Programs: bothPaths})
+}
+
+func TestAPlaceholderTradeAsksForNoPath(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newResultsFixture(t, question.configure)
+	form := askingForThePlaceholder(f.resultRunForm(t, "7"))
+	form.Set("envoy_paths", "native")
+	status, body := f.exchange(t, form, newKey(t))
+	accessTokenOf(t, status, body)
+	answersPath(t, body, map[string]any{})
+	question.wasAsked(t)
+}
+
+func TestARegisteredSessionsDelegationRefusesThePathFields(t *testing.T) {
+	t.Parallel()
+	f := ciphertest.NewDelegationRig(t)
+	for _, field := range []string{"envoy_paths", "envoy_replaces"} {
+		form := ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken)
+		form.Set(field, "legacy")
+		refused := ciphertest.TokenForm(t, f.Broker.URL, f.Daemon.Key, form)
+		if refused.Status != http.StatusBadRequest || !strings.Contains(string(refused.Body), oauthwire.DelegationRequestInvalid) || refused.AccessToken != "" {
+			t.Errorf("a delegation with %s = %d %s, want 400 %s and no token", field, refused.Status, refused.Body, oauthwire.DelegationRequestInvalid)
+		}
+	}
+}
+
+func TestNoWordAndNoNameOfTheNewFieldsRefusesATokenRequest(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newExchangeFixture(t, question.configure)
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	key := newKey(t)
+	names := make([]string, sessionpath.ReplacesLimit+4)
+	for i := range names {
+		names[i] = fmt.Sprintf("example-session-%02d", i)
+	}
+	newest := names[:sessionpath.ReplacesLimit]
+	noNames := "example-* > pod/ example\x01name " + strings.Repeat("a", exchange.MaxSessionBytes+1)
+	for _, row := range []struct {
+		name     string
+		fields   url.Values
+		programs []sessionpath.Path
+		replaces []string
+	}{
+		{"an unknown word beside a known one", url.Values{"envoy_paths": {"example-later-path native"}}, []sessionpath.Path{sessionpath.Native}, nil},
+		{"no word that this release knows", url.Values{"envoy_paths": {"example-later-path"}}, []sessionpath.Path{sessionpath.Legacy}, nil},
+		{"no word at all", url.Values{"envoy_paths": {""}}, []sessionpath.Path{sessionpath.Legacy}, nil},
+		{"both words, one of them twice", url.Values{"envoy_paths": {"native  legacy native"}}, bothPaths, nil},
+		{"the names alone", url.Values{"envoy_replaces": {"example-session-01"}}, nil, []string{"example-session-01"}},
+		{"more names than count", url.Values{"envoy_replaces": {strings.Join(names, " ")}}, nil, newest},
+		{"names that are no session's", url.Values{"envoy_replaces": {noNames + " example-session-01"}}, nil, []string{"example-session-01"}},
+		{"as many names as count behind ones that are no session's", url.Values{"envoy_replaces": {noNames + " " + strings.Join(newest, " ")}}, nil, newest},
+	} {
+		question.answers(sessionpath.Told{Path: sessionpath.Legacy}, nil)
+		status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", row.fields), key)
+		if status != http.StatusOK {
+			t.Errorf("%s: %d %v, want a token", row.name, status, body)
+			continue
+		}
+		want := sessionpath.TokenRequest{Session: "implementer-g1", Holder: "person:" + person, Programs: row.programs, Replaces: row.replaces}
+		if asked := question.requests(); len(asked) != 1 || !reflect.DeepEqual(asked[0], want) {
+			t.Errorf("%s: the path was asked for with %+v, want %+v", row.name, asked, want)
+		}
+	}
+}
+
+func TestAPathQuestionWithNoAnswerHoldsNoRequestUp(t *testing.T) {
+	t.Parallel()
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.Paths.Tell = func(ctx context.Context, _ sessionpath.TokenRequest) (sessionpath.Told, error) {
+			<-ctx.Done()
+			return sessionpath.Told{}, ctx.Err()
+		}
+		c.Paths.Stored = func(ctx context.Context, _ string) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+	})
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	key := newKey(t)
+	for _, row := range []struct {
+		name   string
+		fields url.Values
+		answer map[string]any
+		token  oauthwire.SessionPath
+	}{
+		{"a program that knows the fields", url.Values{"envoy_paths": {"native"}}, map[string]any{"envoy_path_problem": "try_again"},
+			oauthwire.SessionPath{Problem: "try_again", Programs: []string{"native"}}},
+		{"a released client", nil, map[string]any{}, oauthwire.SessionPath{}},
+	} {
+		status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", row.fields), key)
+		token := accessTokenOf(t, status, body)
+		answersPath(t, body, row.answer)
+		f.carriesPath(t, token, row.token)
+		if row.fields == nil {
+			continue
+		}
+		answer, err := f.provider.IntrospectStoredPathAs(t.Context(), token, testReader)
+		if err != nil || !answer.Active || answer.StoredPath != "unknown" || answer.PathProblem != "try_again" {
+			t.Errorf("the introspection that asks for the path = %+v, %v; want a live token whose session's path is unknown, with try_again", answer, err)
+		}
+	}
+}
+
+// TestATokenWhosePathCannotBeWrittenIsNoOldProgramsToken holds that a program which knows the fields
+// gets no token that is silent of its path: the hub takes a silent token for one of a program that can
+// run legacy alone, and stores that path for a new session.
+func TestATokenWhosePathCannotBeWrittenIsNoOldProgramsToken(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newExchangeFixture(t, question.configure)
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	key := newKey(t)
+	if _, err := f.pool.Exec(t.Context(), `create function refuse_update() returns trigger language plpgsql as $$ begin raise exception 'example outage'; end $$;
+		create trigger refuse_update before update on oauth_access_tokens for each row execute function refuse_update()`); err != nil {
+		t.Fatalf("refuse each rewrite of a token: %v", err)
+	}
+	question.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
+	status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}}), key)
+	if status != http.StatusInternalServerError || body["error"] != "server_error" || body["access_token"] != nil {
+		t.Errorf("a program that knows the fields = %d %v, want 500 server_error and no token", status, body)
+	}
+	status, body = f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", nil), key)
+	token := accessTokenOf(t, status, body)
+	answersPath(t, body, map[string]any{})
+	f.carriesPath(t, token, oauthwire.SessionPath{})
+}
+
+// TestATokenOfAnotherBuildIntrospects reads a token's row as a broker from before the path claims
+// wrote it, and one that holds a claim and a path of a later broker.
+func TestATokenOfAnotherBuildIntrospects(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newExchangeFixture(t, question.configure)
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	question.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
+	token := f.exchanged(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}}), newKey(t))
+	_, signature, _ := strings.Cut(token, ".")
+	request := f.idOf(t, `select request_id from oauth_access_tokens where signature = $1`, signature)
+	for _, row := range []struct {
+		name, stored string
+		path         oauthwire.SessionPath
+		records      oauthwire.TokenRecords
+	}{
+		{"a later broker's", `jsonb_set(jsonb_set(request, '{session,extra,example_later_claim}', '{"example": true}'), '{session,extra,envoy_path}', '"example-later-path"')`,
+			oauthwire.SessionPath{Path: "example-later-path", Programs: []string{"native"}},
+			oauthwire.TokenRecords{Request: request, Registration: "pod-uid-1/" + registrar}},
+		{"an earlier broker's", `request #- '{session,extra,envoy_path}' #- '{session,extra,envoy_paths}' #- '{session,extra,session_registration}'`,
+			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request}},
+	} {
+		tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set request = `+row.stored+` where signature = $1`, signature)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("%s token: rewrite its row: %v, %v", row.name, tag, err)
+		}
+		answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+		if err != nil || !answer.Active || answer.Session != "implementer-g1" || answer.Person != person {
+			t.Errorf("%s token introspects as %+v, %v; want the live token of its session", row.name, answer, err)
+		}
+		if !reflect.DeepEqual(answer.Path, row.path) || answer.Records != row.records {
+			t.Errorf("%s token names the path %+v and the records %+v, want %+v and %+v", row.name, answer.Path, answer.Records, row.path, row.records)
+		}
+	}
+}
+
+func (f *fixture) idOf(t *testing.T, query string, args ...any) string {
+	t.Helper()
+	var id string
+	if err := f.pool.QueryRow(t.Context(), query, args...).Scan(&id); err != nil || id == "" {
+		t.Fatalf("read a record's id with %s: %q, %v", query, id, err)
+	}
+	return id
+}
+
+func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
+	t.Parallel()
+	exchanged := func(t *testing.T, f *signInFixture, form url.Values, key *ecdsa.PrivateKey) string {
+		t.Helper()
+		return f.exchanged(t, form, key)
+	}
+	credentialOf := func(t *testing.T, f *signInFixture, key *ecdsa.PrivateKey) string {
+		t.Helper()
+		return f.idOf(t, `select id::text from launcher_credentials where key_thumbprint = $1`, thumbprint(t, key))
+	}
+	for _, row := range []struct {
+		name string
+		mint func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords)
+	}{
+		{"a pod with a registered session", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
+			f.registers(t, account, "Pod-UID-1", "implementer-g1")
+			token := exchanged(t, f, f.podPathForm(t, "Pod-UID-1", "implementer-g1", nil), newKey(t))
+			return f, token, oauthwire.TokenRecords{
+				Registration: f.idOf(t, `select pod_uid || '/' || registrar from oauth_pod_sessions where session = 'implementer-g1'`)}
+		}},
+		{"a pod whose entry fixes its session", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
+			form := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, "")
+			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{}
+		}},
+		{"a pane", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
+			pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
+			for _, generation := range []int64{3, 7} {
+				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, "pane-1", thumbprint(t, pane), generation); err != nil {
+					t.Fatalf("register the pane at generation %d: %v", generation, err)
+				}
+			}
+			token := exchanged(t, f, exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, "pane-1"), pane)
+			return f, token, oauthwire.TokenRecords{
+				Registration: f.idOf(t, `select machine || '/' || generation from oauth_pane_sessions where session = 'pane-1'`)}
+		}},
+		{"a person on a machine", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns(t) })
+			box := newKey(t)
+			token := exchanged(t, f, f.personTrade(t, "ada-box-1"), box)
+			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, box),
+				SignIn: f.idOf(t, `select id::text from person_signins where thumbprint = $1`, thumbprint(t, box))}
+		}},
+		{"a machine login", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
+			key, credential := newKey(t), f.newCredential(t)
+			form := exchangeForm(f.devBoxTokenOf(t, key, person, credential), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox")
+			return f, exchanged(t, f, form, key), oauthwire.TokenRecords{Credential: credential}
+		}},
+		{"a Dispatch sign-in", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := newNarrowingFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
+			key := newKey(t)
+			form := exchangeForm(f.signInToken(t, key, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin")
+			return f, exchanged(t, f, form, key), oauthwire.TokenRecords{
+				Credential: f.idOf(t, `select id::text from launcher_credentials where dispatch_scopes is not null`)}
+		}},
+		{"a machine by its Google identity", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
+			key := newKey(t)
+			token := exchanged(t, f, machineForm(t, f, "fleet-1"), key)
+			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key)}
+		}},
+		{"an actor", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := pilotFixture(t)
+			key := newKey(t)
+			registerPilot(t, f, key, 1)
+			token := exchanged(t, f, machineForm(t, f, pilotSession), key)
+			return f, token, oauthwire.TokenRecords{Binding: f.idOf(t, `select id::text from oauth_actor_bindings where session = $1`, pilotSession)}
+		}},
+		{"an actor that renewed its token", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := pilotFixture(t)
+			key := newKey(t)
+			registered := registerPilot(t, f, key, 1)
+			exchanged(t, f, machineForm(t, f, pilotSession), key)
+			status, _, body := f.post(t, "/actor-bindings/"+registered.ID+"/renew", nil, key)
+			return f, accessTokenOf(t, status, body), oauthwire.TokenRecords{
+				Binding: f.idOf(t, `select id::text from oauth_actor_bindings where session = $1`, pilotSession)}
+		}},
+		{"a GitHub workflow", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
+			form := exchangeForm(f.workflowToken(t, "7", nil), oauthwire.SubjectTokenTypeGitHub, "ci-1")
+			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f, token, want := row.mint(t)
+			_, signature, _ := strings.Cut(token, ".")
+			want.Request = f.idOf(t, `select request_id from oauth_access_tokens where signature = $1`, signature)
+			answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+			if err != nil || !answer.Active || answer.Records != want {
+				t.Errorf("the token's answer = active %t with the records %+v, %v; want the live token's, %+v", answer.Active, answer.Records, err, want)
+			}
+		})
+	}
+}
+
+// storedPaths is a stand-in for the question of a session's stored path (oauth.PathSettings.Stored)
+// and for the stack's offer.
+type storedPaths struct {
+	path    string
+	err     error
+	offered bool
+	asked   []string
+}
+
+func (s *storedPaths) stored(_ context.Context, session string) (string, error) {
+	s.asked = append(s.asked, session)
+	return s.path, s.err
+}
+
+func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *testing.T) {
+	t.Parallel()
+	const install = "example-program 1.2.3 or later"
+	var paths storedPaths
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.Paths = oauth.PathSettings{Stored: paths.stored, Offers: func(session string) bool { return paths.offered && session == "Ada-Box-1" }, Install: install}
+	})
+	mint := func(t *testing.T, change func(*oauthstore.MintedGrant)) string {
+		t.Helper()
+		grant := oauthstore.MintedGrant{ID: uuid.NewString(), Session: "Ada-Box-1", Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
+			Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}
+		change(&grant)
+		token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+		if err != nil {
+			t.Fatalf("mint the token: %v", err)
+		}
+		return token
+	}
+	told := func(path, problem string, programs ...string) func(*oauthstore.MintedGrant) {
+		return func(g *oauthstore.MintedGrant) {
+			g.Claims.Path, g.Claims.PathProblem, g.Claims.Programs = path, problem, programs
+		}
+	}
+	actor := func(path, problem string) func(*oauthstore.MintedGrant) {
+		return func(g *oauthstore.MintedGrant) {
+			told(path, problem)(g)
+			g.Claims.ActorUID, g.Claims.Owner, g.Claims.BindingGeneration = pilotUID, pilotOwner, 1
+		}
+	}
+	reads := func(g *oauthstore.MintedGrant) {
+		g.Scopes = []string{oauthwire.ScopeRead}
+		g.Claims.Person, g.Claims.Service, g.Claims.ProjectScope, g.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
+	}
+	type answer struct{ path, problem, install string }
+	for _, row := range []struct {
+		name  string
+		token func(*oauthstore.MintedGrant)
+		paths storedPaths
+		want  answer
+	}{
+		{"on_legacy", told("legacy", "", "legacy", "native"), storedPaths{path: "legacy"}, answer{path: "legacy"}},
+		{"on_native", told("native", "", "legacy", "native"), storedPaths{path: "native"}, answer{path: "native"}},
+		{"without_a_path", told("legacy", "", "legacy"), storedPaths{path: "none"}, answer{path: "none"}},
+		{"too_old_on_native", told("native", "program_too_old", "legacy"), storedPaths{path: "native"}, answer{"native", "program_too_old", install}},
+		{"silent_client_on_native", told("", ""), storedPaths{path: "native"}, answer{"native", "program_too_old", install}},
+		{"moved_since_its_token", told("legacy", "", "legacy", "native"), storedPaths{path: "native"}, answer{path: "native"}},
+		{"too_old_and_moved_since_its_token", told("legacy", "", "legacy"), storedPaths{path: "native"}, answer{path: "native"}},
+		{"moved_back_since_its_token", told("native", "", "legacy", "native"), storedPaths{path: "legacy"}, answer{path: "legacy"}},
+		{"unread_table", told("legacy", "", "legacy", "native"), storedPaths{err: errPathUnread}, answer{"unknown", "try_again", ""}},
+		{"unfinished_restore", told("native", "", "legacy", "native"), storedPaths{path: "unknown"}, answer{"unknown", "try_again", ""}},
+		{"told_to_ask_again", told("", "try_again", "legacy", "native"), storedPaths{path: "legacy"}, answer{"legacy", "try_again", ""}},
+		{"actor_before_the_offer", actor("legacy", ""), storedPaths{path: "legacy"}, answer{path: "legacy"}},
+		{"actor_since_the_offer_with_a_token_from_before", actor("legacy", ""), storedPaths{path: "legacy", offered: true}, answer{path: "legacy"}},
+		{"actor_not_moved", actor("native", "not_moved"), storedPaths{path: "legacy", offered: true}, answer{"legacy", "not_moved", ""}},
+		{"actor_moved_since_its_token", actor("native", "not_moved"), storedPaths{path: "native", offered: true}, answer{path: "native"}},
+		{"token_that_the_hub_takes_for_no_session", reads, storedPaths{path: "native"}, answer{path: "native"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			paths = row.paths
+			token := mint(t, row.token)
+			plain, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+			if err != nil || !plain.Active {
+				t.Fatalf("IntrospectAs = %+v, %v; want a live token", plain, err)
+			}
+			if got := (answer{plain.StoredPath, plain.PathProblem, plain.PathInstall}); got != (answer{}) || len(paths.asked) != 0 {
+				t.Errorf("an introspection that does not ask is answered the path %+v and asked for that of %v, want neither", got, paths.asked)
+			}
+			asked, err := f.provider.IntrospectStoredPathAs(t.Context(), token, testReader)
+			if err != nil {
+				t.Fatalf("IntrospectStoredPathAs: %v", err)
+			}
+			if got := (answer{asked.StoredPath, asked.PathProblem, asked.PathInstall}); got != row.want {
+				t.Errorf("the introspection that asks is answered %+v, want %+v", got, row.want)
+			}
+			if !slices.Equal(paths.asked, []string{"Ada-Box-1"}) {
+				t.Errorf("it asked for the paths of %v, want its session's alone", paths.asked)
+			}
+			asked.StoredPath, asked.PathProblem, asked.PathInstall = "", "", ""
+			asked.ValidFor = plain.ValidFor
+			if !reflect.DeepEqual(asked, plain) {
+				t.Errorf("beside the path the introspection that asks is answered %+v, want the plain one's %+v", asked, plain)
+			}
+		})
+	}
+	t.Run("not_live", func(t *testing.T) {
+		paths = storedPaths{path: "native"}
+		answer, err := f.provider.IntrospectStoredPathAs(t.Context(), "no-token-of-this-broker", testReader)
+		if err != nil || !reflect.DeepEqual(answer, oauthwire.Introspection{}) || len(paths.asked) != 0 {
+			t.Errorf("a token that is not live is answered %+v, %v and asked for the path of %v, want not live alone", answer, err, paths.asked)
+		}
+	})
+}

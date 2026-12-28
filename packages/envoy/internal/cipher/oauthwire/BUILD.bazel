@@ -23,6 +23,7 @@ go_test(
         "claims_test.go",
         "oauthwire_test.go",
         "projects_test.go",
+        "session_path_test.go",
         "sha256_test.go",
         "valid_for_test.go",
     ],

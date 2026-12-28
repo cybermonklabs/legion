@@ -67,6 +67,26 @@ const (
 	MembershipHeld               = "membership_held"
 )
 
+// The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
+// an introspection.
+const (
+	// FormPaths is what the session's program can run, its paths joined by one space. A token request
+	// without it is one of a program that can run legacy alone.
+	FormPaths = "envoy_paths"
+	// FormReplaces is the sessions that the request's session replaces, the newest first, joined by
+	// one space.
+	FormReplaces = "envoy_replaces"
+	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
+	// FormPaths are answered it and ExtraPathProblem.
+	ExtraPath = "envoy_path"
+	// ExtraPathProblem is why the session's program takes no mail with the token.
+	ExtraPathProblem = "envoy_path_problem"
+	// FormPath is the introspection's question for the stored path of the token's session, asked with
+	// the value FormPathStored.
+	FormPath       = "envoy_path"
+	FormPathStored = "stored"
+)
+
 const (
 	TokenTypeProxyPlaceholder = "urn:envoy:params:oauth:token-type:proxy-placeholder"
 	AirlockResultsName        = "DISPATCH_RESULTS_TOKEN"
@@ -512,6 +532,17 @@ type Introspection struct {
 	// Records are the records whose end ends the token's right, which the NATS auth service labels
 	// the session's connection with. They are in no answer over HTTP.
 	Records TokenRecords `json:"-"`
+	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
+	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
+	// while a restore of the broker's database is not finished. Only an introspection that asks for
+	// it (FormPath) is answered it, and PathProblem and PathInstall beside it.
+	StoredPath string `json:"envoy_stored_path,omitempty"`
+	// PathProblem is why the hub gives the session's program no mail with this token now:
+	// program_too_old, not_moved or try_again, and absent where it names no reason.
+	PathProblem string `json:"envoy_path_problem,omitempty"`
+	// PathInstall is one line with the versions of the programs that can run native, as the stack's
+	// operator wrote it, beside the problem program_too_old alone.
+	PathInstall string `json:"envoy_path_install,omitempty"`
 }
 
 // SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the
