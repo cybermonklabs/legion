@@ -50,7 +50,11 @@ func IndependentPassesOwedForPlan(ctx context.Context, tx pgx.Tx, records Store,
 
 	delivery := pulls[merging]
 	var included []string
+	mergingReadHeld := false
 	if IssueMerged(delivery) {
+		if owner, found := plan.TaskOf(merging); found && !plan.Implements(merging) {
+			mergingReadHeld = !plan.ReadStandsOnPull(owner, delivery, evidence)
+		}
 		protected := make(map[string]bool, len(pulls))
 		for _, task := range plan.Tasks {
 			pr := pulls[task.Task]
@@ -71,6 +75,7 @@ func IndependentPassesOwedForPlan(ctx context.Context, tx pgx.Tx, records Store,
 			continue
 		}
 		head, stands, joinedReadHeld := plan.IndependentPassForDelivery(task, pr, evidence)
+		joinedReadHeld = joinedReadHeld || mergingReadHeld
 		if !stands && !joinedReadHeld {
 			stands, err = AssignedReviewStands(ctx, records, tx, issue, plan, task.Task, head)
 			if err != nil {

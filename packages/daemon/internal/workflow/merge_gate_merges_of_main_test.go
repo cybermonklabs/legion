@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -322,6 +324,175 @@ func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 			t.Fatalf("after settle %d m = %+v and d = %+v, want m still verifying and d still passed without a verifying hold",
 				settle, loaded["m"], loaded["d"])
 		}
+	}
+}
+
+func TestAnObservedMergeOfAReviewOnlyPullKeepsItsInputsOwedUntilItsReadStands(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		carry bool
+	}{
+		{name: "uncarried_head"},
+		{name: "standing_read_carried_to_delivered_head", carry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-a", "test-a"},
+					state: record.TaskDone, place: stepPlace(2)},
+				planTask{id: "join", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-join"}, needs: []string{"a"},
+					state: record.TaskRunning, place: stepPlace(1)})
+			f.engine.cfg.ProductionCheckRole = ""
+			key, pr := f.issue.Key, f.pulls["join"]
+			layout := fixturegit.NewIssueLayout(t, claim.IssueBranch(key), strings.ToLower(key))
+			a := layout.Push(layout.Commit(pr.Base, map[string]string{"work.txt": "implementation\n"}, "implementation A"), pr.Branch)
+			layout.Push(layout.Commit(pr.Base, map[string]string{"main.txt": "change on main\n"}, "base moves"), pr.Base)
+			layout.Do(layout.Seed, "git", "checkout", "--quiet", "--detach", a)
+			layout.Do(layout.Seed, "git", "fetch", "--quiet", "origin", pr.Base)
+			layout.Do(layout.Seed, "git", "merge", "--no-edit", "--no-ff", "FETCH_HEAD")
+			b := layout.Push(layout.Do(layout.Seed, "git", "rev-parse", "HEAD"), pr.Branch)
+			merge := layout.SquashMerge(pr.Branch, pr.Base)
+			t.Logf("Git fixture pins implementation A %s, moved pull head B %s and merge %s", a, b, merge)
+
+			pr.HeadSHA = a
+			seedPR(t, f.pool, pr)
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), record.NewStore()
+				input := f.pulls["a"]
+				if err := records.DeletePullRequest(ctx, tx, input.Repo, input.Number); err != nil {
+					return err
+				}
+				if err := records.SetPassedHead(ctx, tx, key, 1, "a", a); err != nil {
+					return err
+				}
+				if err := records.SetJoinedHeads(ctx, tx, key, 1, "a", a, nil); err != nil {
+					return err
+				}
+				if err := records.SetJoinedHeads(ctx, tx, key, 1, "join", a, map[string]string{"a": a}); err != nil {
+					return err
+				}
+				if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "a", Attester: "a",
+					Position: 2, Entry: 1, SourceHead: a, ReadHead: a, Verdict: "pass", Report: "test-a"}); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `insert into flow_runs (project, issue, began_at, began_by) values ($1, $2, $3, 'admission')`,
+					f.issue.Project, key, stepClock.Add(-time.Hour))
+				return err
+			})
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			mustTake(t, "the approval at A", apply("join-approved", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+				State: "approved", CommitID: a, HeadSHA: a, Author: "maintainer", AuthorCanWrite: true}))
+			f.completionHead = a
+			mustTake(t, "the reviewer's completion at A", f.complete("join", claim.RoleReviewer, "rev-join", "", "review-at-a"))
+			proveTaskHead(t, f.pool, f.engine, key, "join")
+
+			gateAt := func(head string, release bool) {
+				t.Helper()
+				onTask(t, f.pool, f.engine, key, "join", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					join, _ := s.plan.TaskOf("join")
+					input, _ := s.plan.TaskOf("a")
+					pull, err := f.engine.scopePullRequestRow(ctx, tx, s)
+					if err != nil {
+						return err
+					}
+					evidence, err := f.engine.store.Attestations(ctx, tx, key, 1)
+					if err != nil {
+						return err
+					}
+					if s.plan.Implements("join") || !slices.Equal(s.plan.MergeImplementations("join", nil), []string{"a"}) ||
+						input.PassedHead != a || !s.plan.IndependentPassStands("a", evidence) ||
+						join.JoinedHead != a || !s.plan.ReadStands(join, evidence) ||
+						pull == nil || pull.Task != "join" || pull.Number != pr.Number || pull.HeadSHA != head ||
+						pull.State != record.PullRequestOpen {
+						t.Fatalf("before the merge gate at %s, want review-only join owning the pull, a's independent pass and join's standing read at A; got input %+v, join %+v, pull %+v, evidence %+v",
+							head, input, join, pull, evidence)
+					}
+					got, err := f.engine.mergeAttested(ctx, tx, &s)
+					if err == nil && got != release {
+						t.Fatalf("native join merge gate at %s = %t, want %t with a's independent pass at %s", head, got, release, a)
+					}
+					t.Logf("native join merge gate at %s released %t with a's independent pass at %s", head, got, a)
+					return err
+				})
+			}
+			gateAt(a, true)
+			mustTake(t, "the pull moving to B", apply("join-moved", intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number,
+				Branch: pr.Branch, Base: pr.Base, Before: a, HeadSHA: b, UpdatedAt: stepClock.Add(time.Minute)}))
+			gateAt(b, false)
+			if tc.carry {
+				onTask(t, f.pool, f.engine, key, "join", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					return f.engine.ReadForward(ctx, tx, s.issue, s.taskID, a, b)
+				})
+				gate := &mergesOfMainGate{attestationFixture: f}
+				read, queued := gate.queuedForwardRead("join")
+				if !queued || !read.Carry || read.From != a || read.Head != b {
+					t.Fatalf("forward read = %+v, queued %t, want carry from %s to %s", read, queued, a, b)
+				}
+				gate.answerForwardRead(read, true)
+				gateAt(b, true)
+			}
+
+			before := tasksOf(t, f.pool, f.engine, key)
+			var evidenceBefore []record.Attestation
+			seedRecord(t, f.pool, func(tx pgx.Tx) (err error) {
+				evidenceBefore, err = f.engine.store.Attestations(t.Context(), tx, key, 1)
+				return err
+			})
+			fact := intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, Base: pr.Base, HeadSHA: b, MergeSHA: merge,
+				MergedAt: stepClock.Add(20 * time.Minute)}
+			mustTake(t, "the external merge at B", apply("join-merged", fact))
+			mustTake(t, "the same merge under a new delivery ID", apply("join-merged-replayed", fact))
+			delivered := issueOf(t, f.pool, f.engine, key)
+			pull := pullRequestsOf(t, f.pool, key)[pr.Number]
+			if delivered.Phase != phase.Verifying || delivered.Merge.Number != pr.Number || delivered.Merge.Head != b ||
+				delivered.Merge.SHA != merge || pull.State != record.PullRequestMerged || !pull.MergedAsOwn || pull.Task != "join" {
+				t.Fatalf("external merge: issue %s, merge %+v, pull %+v; want join's pull delivered at B and verifying",
+					delivered.Phase, delivered.Merge, pull)
+			}
+			var deliveries int
+			if err := f.pool.QueryRow(t.Context(), `select count(*) from flow_runs where project = $1 and issue = $2
+				and delivered_at is not null and delivery_pr_repo = $3 and delivery_pr_number = $4`,
+				f.issue.Project, key, pr.Repo, pr.Number).Scan(&deliveries); err != nil || deliveries != 1 {
+				t.Fatalf("flow deliveries of join's pull after replay = %d, error %v; want one", deliveries, err)
+			}
+			t.Logf("recorded %d delivery for join's pull #%d after replay", deliveries, pr.Number)
+
+			answer := answerOf(key, nil, passing("goal", merge))
+			mustTake(t, "the passing goal checks at the merge", apply("join-goal-passed", intake.CloseChecksRead{
+				Issue: key, Generation: 1, ReadAt: stepClock.Add(21 * time.Minute), Answer: &answer}))
+			checked := issueOf(t, f.pool, f.engine, key)
+			wait, err := storedWaitOf(checked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := tasksOf(t, f.pool, f.engine, key)
+			if input, prior := after["a"], before["a"]; input.State != prior.State || input.Place != prior.Place ||
+				input.PassedHead != a || input.Counts.Pass != prior.Counts.Pass || len(taskStarts(t, f.pool, key, "a")) != 0 {
+				t.Errorf("a changed after the merge and check read: before %+v, after %+v", prior, input)
+			}
+			if join, prior := after["join"], before["join"]; join.Place.Kind != record.PlaceMerge ||
+				join.JoinAttempt != prior.JoinAttempt || join.Counts.Pass != prior.Counts.Pass {
+				t.Errorf("join started another review after the merge: before %+v, after %+v", prior, join)
+			}
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				evidence, err := f.engine.store.Attestations(t.Context(), tx, key, 1)
+				if err == nil && !slices.Equal(evidenceBefore, evidence) {
+					t.Errorf("merge and check read changed the attestations: before %+v, after %+v", evidenceBefore, evidence)
+				}
+				return err
+			})
+			if tc.carry {
+				if checked.Phase != phase.Done || checked.ClosedOnChecksAt == nil || len(wait.IndependentPassesOwed) != 0 {
+					t.Fatalf("with join's read carried to B: phase %s, closed %v, debt %v; want checked close with no debt",
+						checked.Phase, checked.ClosedOnChecksAt, wait.IndependentPassesOwed)
+				}
+			} else if checked.Phase != phase.Verifying || checked.ClosedOnChecksAt != nil || wait.Unread != nil ||
+				!slices.Equal(wait.IndependentPassesOwed, []string{"a"}) || wait.IndependentPassHeads["a"] != a {
+				t.Fatalf("checked close with join's native read held at B: phase %s, closed %v, unread %+v, debt %v at %v; want verifying after a passing goal read with only a owed at %s",
+					checked.Phase, checked.ClosedOnChecksAt, wait.Unread, wait.IndependentPassesOwed, wait.IndependentPassHeads, a)
+			}
+		})
 	}
 }
 
