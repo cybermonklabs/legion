@@ -95,8 +95,8 @@ var _ = declareSettingGroup(settingGroup{
 var _ = declareSettingGroup(settingGroup{
 	Order: 1390,
 	Settings: []setting{
-		{Name: "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", Default: "5 seconds after each try's start for the hold, 3 seconds for the step before a take-over", Required: "no",
-			Description: "When each try of a test process's delivery and Legion state intakes to take their durables ends: the read and take of the durable's hold, instead of 5 seconds after the try's start, and the step a take-over runs before it changes the durable, instead of 3 seconds after its start. Accepts an RFC 3339 moment or `none` for no end. A test whose processes must log no failed try sets its own give-up moment, so a try a loaded machine makes slow is answered rather than logged as failed. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
+		{Name: "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", Default: "5 seconds after each try's start", Required: "no",
+			Description: "When each try of a test process's delivery and Legion state intakes to take their durables' holds ends, instead of 5 seconds after the try's start. Accepts an RFC 3339 moment or `none` for no end. A test whose processes must log no failed try sets its own give-up moment, so a try a loaded machine makes slow is answered rather than logged as failed. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 		{Name: "DISPATCH_TEST_ENVOY_CALL_DEADLINE", Default: "each call's window: `5s` after the call starts", Required: "no",
 			Description: "When each call a test process makes to the Envoy listener ends, instead of 5 seconds after it starts. Accepts an RFC 3339 moment or `none` for no end. A test that holds a call at its stand-in listener until a fact it waits on sets its own give-up moment, so a slow machine does not end the call first. A call whose own context ends sooner still ends then. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 	},
