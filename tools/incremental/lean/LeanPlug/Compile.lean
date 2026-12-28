@@ -36,12 +36,37 @@ structure Compiled where
   /-- Puts its files in their places and takes its record in, so that answers change. The server does this in one step with
   the line that says that the module ended. -/
   settle : IO Unit := pure ()
+  /-- Waits until the clock of the file system has moved past the last change of its files (`waitForClock`). -/
+  wait : IO Unit := pure ()
   /-- What was below it (`Below.deep`), where Lean lost track of what the compile read of its imports: it then needs all of
   that to be the same. -/
   below? : Option Digest := none
   /-- What may be missing from the questions, each a sentence. -/
   missing : Array String := #[]
   ms : Nat := 0
+
+/-- Waits until the clock of the file system of these files, on which `dir` is too, has moved past the last change of each. The
+engine takes an output that has the time of the line that says that its module ended, or a later one, for changed by somebody
+else. The clock moves in ticks of some milliseconds, so a compile's own last write can have that time. -/
+def waitForClock (dir : FilePath) (files : Array FilePath) : IO Unit := do
+  let times ← files.filterMapM fun file => return (← file.metadata.toBaseIO).toOption.map (·.statusChanged)
+  let clock := dir / s!".clock.{← IO.Process.getPID}"
+  -- The time that a file gets that is written now. It is a new one each time, as the engine's is: a kernel can give a file that
+  -- somebody has looked at a finer time than the others.
+  let time : IO IO.FS.SystemTime := do
+    discard <| (IO.FS.removeFile clock).toBaseIO
+    IO.FS.writeFile clock "now"
+    return (← clock.metadata).statusChanged
+  -- a clock with steps of seconds moves in this time too
+  for _ in [0:3000] do
+    match ← time.toBaseIO with
+    | .ok now =>
+      if times.all (compare · now == .lt) then break
+      IO.sleep 1
+    | .error _ =>
+      IO.sleep 10 -- the longest tick
+      break
+  discard <| (IO.FS.removeFile clock).toBaseIO
 
 /-- Whether a flag of a trace says only that Lean lost track of which data of the imports the compile read. Its result is
 good while every byte below it is the same: then `lake build` leaves such a module alone too. The other flags are of what
@@ -173,7 +198,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     IO.FS.removeDirAll stage
     p.readRecord m
   return {asked with
-    settle, identity, outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg n f)
+    settle, wait := waitForClock (stages mod.pkg) (outputs.map (·.2)), identity, outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg n f)
     missing := if changed then asked.missing.push "its source changed while it compiled" else asked.missing
     ms := (← IO.monoMsNow) - start }
 

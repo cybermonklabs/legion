@@ -12,6 +12,8 @@ The plug-in with one thing left out on purpose, to show that the tests can fail:
 - `still`: the graph below a module, on which what it sees rests, never changes.
 - `blind`: what a module asks where Lean lost track of its reads, all that is below it, never changes.
 - `shared`: every module gets the answers of the module that asked first.
+- `late`: no fault. The last write of a module comes right before the line that it ended.
+- `unwaited`: the same, and the line does not wait until the clock of the file system has moved past that write.
 -/
 
 open Lean Lean.ModuleUsage Lake.Usage LeanPlug
@@ -23,6 +25,12 @@ def main (args : List String) : IO UInt32 := do
     let answer (q : Question) : BaseIO Digest :=
       if kinds.contains q.kind.label then return .absent else backend.records.free backend.githash q
     serve backend (forAll := return answer)
+  let writesLate (c : Compiled) : Compiled := {c with settle := do
+    c.settle
+    let some (_, .arr #[.str place, .str path]) := c.outputs.find? (·.1 == "log") | throw <| IO.userError "it has no messages"
+    let some (_, dir) := backend.places.find? (·.1 == place) | throw <| IO.userError s!"no place is named {place}"
+    let file : System.FilePath := (dir : System.FilePath) / path
+    IO.FS.writeFile file (← IO.FS.readFile file)}
   match fault with
   | "order" => serve backend fun c => standpoint {c with modules := c.modules.qsort (Name.quickLt ·.name ·.name)}
   | "flags" => serve backend fun c => standpoint {c with modules := c.modules.map fun m =>
@@ -32,6 +40,8 @@ def main (args : List String) : IO UInt32 := do
   | "stale" => serve backend (digest := return .absent)
   | "still" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with graph := .absent}}
   | "blind" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with deep := .absent}}
+  | "late" => serve {backend with run := fun m => return writesLate (← backend.run m)}
+  | "unwaited" => serve {backend with run := fun m => return {writesLate (← backend.run m) with wait := pure ()}}
   | "shared" =>
     let first ← IO.mkRef none
     serve {backend with answerer := fun m => do

@@ -83,6 +83,10 @@ Where many threads add to one table, give each a part of its own (`LeanPlug/Inde
 The engine asks a module in the order of its record, and no further than an answer that differs.
 So a record begins with the lists of modules, which a changed import nearly always changes.
 
+Before the line that a module ended, the plug-in waits until the clock of the file system has moved past the last write: the engine keeps no result whose files have the time of that line.
+That takes some milliseconds at most, and modules that end together share one wait.
+`waits` and `waiting_ms` in that line count them; a run that keeps everything has none.
+
 ## What it does not do
 
 It builds what `lake build` builds when you name no target, as far as that is modules: a program counts as the module at its root, with what that imports.

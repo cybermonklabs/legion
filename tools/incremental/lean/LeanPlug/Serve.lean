@@ -93,6 +93,9 @@ structure Counts where
   writing : Nat := 0
   compiling : Nat := 0
   telling : Nat := 0
+  /-- How often the plug-in waited for the clock of a file system (`waitForClock`), and nanoseconds in it. -/
+  waits : Nat := 0
+  waiting : Nat := 0
 
 /-- Where the units, their answers and their results come from: a project (`Project.backend`), or records of builds
 that were captured (`programs/captured.lean`). -/
@@ -121,6 +124,15 @@ structure Backend where
   look : Name → IO Unit := fun _ => pure ()
   finish : IO Unit := pure ()
 
+/-- A module that ended and whose files are not in their places yet. -/
+structure Ending where
+  /-- `Compiled.settle` and `Compiled.wait`. -/
+  settle : IO Unit
+  wait : IO Unit
+  /-- The line that says that it ended, and the one that says why it failed after all. -/
+  done : String
+  failed : String → String
+
 /-- What the server keeps between requests. -/
 structure Server where
   backend : Backend
@@ -140,6 +152,8 @@ structure Server where
   /-- Held while a request is answered, and while a module ends: the engine takes an answer to be of the state after the
   `ran` lines that came before it, and of no later one. -/
   still : Std.Mutex Unit
+  /-- All that are here are put in place together, so that one tick of the clock serves them all. -/
+  ended : Std.Mutex (Array Ending)
   /-- The modules that the last two requests of that kind asked `mayKeep` about. -/
   decided : IO.Ref (Array Name × Array Name)
 
@@ -372,8 +386,15 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
     ("observed_by", .str "plug-in"),
     ("outputs", Json.mkObj outputs.toList)]
   let done := s!"\{\"ran\":\{{lists},{others.drop 1}}"
+  let ending : Ending := {settle := c.settle, wait := c.wait, done, failed := fun why => (failed why).compress}
+  s.ended.atomically (m := BaseIO) (modify (·.push ending))
   s.still.atomically (m := IO) do
-    s.sayLine (← try c.settle; pure done catch e => pure (failed (toString e)).compress)
+    -- also those of other threads, and nothing if another thread has said the line of this one meanwhile
+    let ended ← s.ended.atomically (m := BaseIO) (modifyGet fun all => (all, #[]))
+    let lines ← ended.mapM fun e => try e.settle; pure e.done catch why => pure (e.failed (toString why))
+    unless ended.isEmpty do
+      s.timed (fun n t => {n with waits := n.waits + 1, waiting := n.waiting + t}) (ended.forM (·.wait))
+    for line in lines do s.sayLine line
 
 /-- Compiles these modules, one after the other, and says how each ended. -/
 def Server.run (s : Server) (id : Nat) (units : Array Name) : IO Unit := do
@@ -413,6 +434,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
   let s : Server := {
     backend, view, forAll, digest, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Numbers.new
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0, still := ← Std.Mutex.new ()
+    ended := ← Std.Mutex.new #[]
     decided := ← IO.mkRef (#[], #[]) }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
     ("version", .str s!"11, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
@@ -467,6 +489,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
       ("before_ms", toJson (n.before / 1000000)), ("seeing_ms", toJson (n.seeing / 1000000)), ("answering_all_ms", toJson (n.answeringAll / 1000000)),
       ("answering_one_ms", toJson (n.answeringOne / 1000000)), ("writing_ms", toJson (n.writing / 1000000)),
       ("compiling_ms", toJson (n.compiling / 1000000)), ("telling_ms", toJson (n.telling / 1000000)),
+      ("waits", toJson n.waits), ("waiting_ms", toJson (n.waiting / 1000000)),
       ("asks_of_runs", toJson n.asks), ("questions", toJson names), ("facts", toJson facts)]
     let h ← IO.FS.Handle.mk file .append
     h.putStrLn line.compress

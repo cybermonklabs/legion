@@ -22,6 +22,7 @@ FAULTS = {
     "still": "and so must the graph, on which that rests",
     "blind": "and that changes with a theorem that it never asked for",
     "shared": "an answer for one module is not given to another (test 5)",
+    "unwaited": "the line that a module ended comes after the time of its last write",
 }
 
 

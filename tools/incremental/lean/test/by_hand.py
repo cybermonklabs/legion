@@ -8,6 +8,7 @@ It compiles a part of the garden through `run`, then changes files and asks agai
 
 import argparse
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -31,7 +32,7 @@ class PlugIn:
         self.command = [*options.wrap.split(), *options.plugin.split(), options.cache]
         self.process = subprocess.Popen(self.command, cwd=project, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.names, self.facts, self.runs, self.asked = [], [], 0, {}
-        assert "plugin" in self.read()
+        self.project, self.places = project, self.read()["plugin"]["places"]
 
     def say(self, message):
         self.process.stdin.write(json.dumps(message) + "\n")
@@ -44,7 +45,19 @@ class PlugIn:
         message = json.loads(line)
         if isinstance(message, dict) and "failed" in message:
             raise Ended(message["failed"])
+        if isinstance(message, dict) and "outputs" in message.get("ran", {}):
+            self.compare_times(message["ran"]["outputs"].values())
         return message
+
+    def compare_times(self, outputs):
+        """Compares the time of each file of a module with that of a file written now, just after the line that says that the
+        module ended. The engine takes an output with the time of the line, or a later one, for changed by somebody else."""
+        # a new file: a kernel can give one that somebody has looked at a finer time than the others
+        clock = os.open(self.project / ".lake", os.O_TMPFILE | os.O_WRONLY)
+        now = os.fstat(clock).st_ctime_ns
+        os.close(clock)
+        files = [self.project / self.places[one["path"][0]] / one["path"][1] for one in outputs if "path" in one]
+        waited.append(bool(files) and all(file.stat().st_ctime_ns < now for file in files))
 
     def answer(self, *questions, asker=None):
         self.say({"answer": {"asker": asker, "questions": list(questions), "values": []}})
@@ -95,6 +108,8 @@ class PlugIn:
 
 
 failures = []
+# for each module that ended, whether each of its files is older than the line that says so
+waited = []
 
 
 def check(what, holds, seen=""):
@@ -443,6 +458,7 @@ def main():
     check("it fails where no default target has a module", found is None and "builds modules alone" in said, said.strip()[-200:])
     found, said = with_targets('["nobody"]')
     check("it fails where a default target is not there", found is None and "has no target nobody" in said, said.strip()[-200:])
+    check("the line that a module ended comes after the time of its last write", waited and all(waited), f"{waited.count(False)} of {len(waited)} came too early")
     print(f"{len(failures)} failed")
     return 1 if failures else 0
 
