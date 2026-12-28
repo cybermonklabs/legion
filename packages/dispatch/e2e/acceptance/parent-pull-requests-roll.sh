@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 
+# shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail
 set +x
 
@@ -12,7 +13,7 @@ usage() {
 require_env DATABASE_URL
 require_env NEW_SERVER_BIN
 require_env OLD_SERVER_BIN
-require_commands bun curl jq openssl psql python3
+require_commands bun curl go jq openssl psql python3
 
 readonly driver=parent-pull-requests-roll.sh
 readonly database_url="$DATABASE_URL"
@@ -24,7 +25,9 @@ readonly login=alice token=e2e-token
 stamp="$(date +%s)-$$"
 readonly session="parent-pull-requests-roll-$stamp" project=RLP
 readonly fork=acme/fork parent=acme-upstream/widgets
-readonly h1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+readonly fork_id=4242
+readonly h1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 h10=a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0
+readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
 readonly check_control="A wrong head leaves no pass standing."
 readonly poll_limit=30
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -76,11 +79,11 @@ await_value() {
 }
 
 heads_of() {
-  printf "select coalesce(string_agg(h.repo || '#' || h.number || ' read_via=' || coalesce(to_jsonb(h) ->> 'read_via', '') || ' state=' || h.state || ' issue=' || coalesce(h.issue_key, ''), '; ' order by h.repo), 'no row') from pull_request_heads h where h.number = %d" "$1"
+  printf "select coalesce(string_agg(h.repo || '#' || h.number || ' read_via=' || coalesce(to_jsonb(h) ->> 'read_via', '') || ' head_repo=' || coalesce(to_jsonb(h) ->> 'head_repo', '') || ' state=' || h.state || ' issue=' || coalesce(h.issue_key, ''), '; ' order by h.repo), 'no row') from pull_request_heads h where h.number = %d" "$1"
 }
 
-jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" \
-  '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", commits: [$h], parent: $p},
+jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" --argjson id "$fork_id" \
+  '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", database_id: $id, commits: [$h], parent: $p},
     ($p): {installation_missing: true, installation_id: 2, contents: "read", visibility: "PUBLIC"}}' \
   >"$work/fixture.json"
 
@@ -145,16 +148,16 @@ run setup "upload verification.md to $key" artifact --issue "$key" --name verifi
 pass setup "uploaded verification.md to $key, holding the before_merge checks c1 and c2"
 hold_roles setup "$key" "tester=$session"
 fake setup "the fake names $parent#7, headed at $h1 on $fork's branch $key-popup, for $fork's commit $h1" \
-  '.[$p].pulls = {"7": {head_sha: $h, state: "open", title: "Fix the popup", head_repo: $f,
+  '.[$p].pulls = {"7": {head_sha: $h, state: "open", title: "Fix the popup", head_repo: $f, head_repo_id: $id,
                         head_ref: $ref, base_ref: "main", updated_at: "2026-12-10T05:13:17Z"}}
    | .[$f].commit_pulls = {($h): ["\($p)#7"]}' \
-  --arg f "$fork" --arg p "$parent" --arg h "$h1" --arg ref "$key-popup"
+  --arg f "$fork" --arg p "$parent" --arg h "$h1" --arg ref "$key-popup" --argjson id "$fork_id"
 
 run learn "the new server records a pass of c1 at $h1" result --issue "$key" --check c1 --verdict pass \
   --commit "$h1" --surface cli --run true --observed "the new server of parent-pull-requests-roll.sh" --negative-control "$check_control"
 pass learn "the new server recorded a pass of c1 at $h1"
-await_value learn "pull request 7 is stored under $parent alone, read via $fork, open, credited to $key" \
-  "$parent#7 read_via=$fork state=open issue=$key" "$(heads_of 7)"
+await_value learn "pull request 7 is stored under $parent alone, read via $fork, its head $fork, open, credited to $key" \
+  "$parent#7 read_via=$fork head_repo=$fork state=open issue=$key" "$(heads_of 7)"
 
 DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s boot_server old "the old server" "$OLD_SERVER_BIN"
 old_pid="$server_pid"
@@ -170,8 +173,9 @@ attribution_rule="$(sed -n 's/^const AttributionRuleVersion = \([0-9][0-9]*\)$/\
 readonly h8=a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8 m8=b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8
 fake guard "the fake answers $parent#8 merged at $m8, headed at $h8 on $fork's branch $key-second" \
   '.[$p].pulls["8"] = {head_sha: $h, state: "closed", merged: true, merged_at: $at, merge_commit_sha: $m,
-                       title: "Fix the menu", head_repo: $f, head_ref: $ref, base_ref: "main", updated_at: $at}' \
-  --arg f "$fork" --arg p "$parent" --arg h "$h8" --arg m "$m8" --arg ref "$key-second" --arg at "2026-12-12T09:00:00Z"
+                       title: "Fix the menu", head_repo: $f, head_repo_id: $id, head_ref: $ref, base_ref: "main", updated_at: $at}' \
+  --arg f "$fork" --arg p "$parent" --arg h "$h8" --arg m "$m8" --arg ref "$key-second" --arg at "2026-12-12T09:00:00Z" \
+  --argjson id "$fork_id"
 psql_run guard "store pull request 8 under $fork" -v fork="$fork" -v sha="$h8" -v ref="$key-second" -v issue="$key" \
   -v url="https://github.com/$parent/pull/8" -v rule="$attribution_rule" <<'SQL'
 insert into pull_request_heads
@@ -183,7 +187,7 @@ pass guard "stored $(<"$work/psql.out")"
 sleep 15
 db guard "the rows of pull request 8 after 15 s beside the old build" "$(heads_of 8)"
 printf 'OBSERVED: rows of pull request 8 after 15 s beside the old build: %s\n' "$answer"
-[[ "$answer" == "$fork#8 read_via= state=open issue=$key" ]] ||
+[[ "$answer" == "$fork#8 read_via= head_repo= state=open issue=$key" ]] ||
   fail guard "pull request 8 stays under $fork while a process of another build lives" "read '$answer'"
 pass guard "pull request 8 stays under $fork while a process of another build lives"
 waits="$(grep -c -F 'the parent pull requests move waits for the fleet to serve one build' "$work/the new server.log" || true)"
@@ -195,9 +199,77 @@ server_pid="$new_pid"
 deadline=$((SECONDS + 90))
 while :; do
   db control "the rows of pull request 8 after the old build stopped" "$(heads_of 8)"
-  [[ "$answer" != "$parent#8 read_via=$fork state=merged issue=$key" ]] || break
+  [[ "$answer" != "$parent#8 read_via=$fork head_repo=$fork state=merged issue=$key" ]] || break
   ((SECONDS < deadline)) || fail control "pull request 8 moves to $parent once only this build lives" "read '$answer' for 90 s"
   sleep 2
 done
-pass control "pull request 8 moved to $parent, read via $fork, once only this build lives: $answer"
-pass "$driver" "complete: the move waits while a process of another build lives, and moves once it is gone"
+pass control "pull request 8 moved to $parent, read via $fork, its head $fork, once only this build lives: $answer"
+
+# The installed parent: the release before keys its pull request under the fork it was read
+# through, and its own event of the parent credits nobody. Only the old server reads the stack
+# bus here, so it alone takes the event.
+start_nats
+start_ci_listener
+fake installed "the fake answers $parent installed (installation 2) and names $parent#10, headed at $h10 on $fork's branch $key-widget, for $fork's commit $h10" \
+  'del(.[$p].installation_missing) | .[$p].pull_requests = "read"
+   | .[$p].pulls["10"] = {head_sha: $h, state: "open", title: "Fix the widget", head_repo: $f, head_repo_id: $id,
+                          head_ref: $ref, base_ref: "main", updated_at: "2026-12-13T09:00:00Z"}
+   | .[$f].commits += [$h] | .[$f].commit_pulls[$h] = ["\($p)#10"]' \
+  --arg f "$fork" --arg p "$parent" --arg h "$h10" --arg ref "$key-widget" --argjson id "$fork_id"
+curl -sS --max-time 60 -o "$work/requests.json" "http://127.0.0.1:$github_port/__fixture/requests" 2>"$work/curl" ||
+  fail installed "read $parent's id from the fake GitHub" "$(<"$work/curl")"
+parent_id="$(jq -er --arg p "$parent" '.repositories[$p].database_id | numbers' "$work/requests.json")" ||
+  fail installed "read $parent's id from the fake GitHub" "$(head -c 600 "$work/requests.json")"
+readonly parent_id
+DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_E2E_NATS_URLS="$nats_url" \
+  boot_server installed "the old server, again" "$OLD_SERVER_BIN"
+old_base="$base" old_pid="$server_pid"
+db installed "the live processes' commits" \
+  "select string_agg(coalesce(nullif(commit, ''), '<none>'), ' ' order by started_at) from server_processes where heartbeat_at > now() - interval '15 seconds'"
+[[ "$answer" == *" "* ]] || fail installed "two live processes" "read '$answer'"
+pass installed "two live processes of two builds: $answer"
+base="$old_base" run installed "the old server records a pass of c2 at $h10" result --issue "$key" --check c2 \
+  --verdict pass --commit "$h10" --surface cli --run true \
+  --observed "the old server of parent-pull-requests-roll.sh" --negative-control "$check_control"
+pass installed "the old server recorded a pass of c2 at $h10"
+deadline=$((SECONDS + poll_limit))
+while :; do
+  db installed "the rows of pull request 10 after the old server's read-through" "$(heads_of 10)"
+  [[ "$answer" != *"$fork#10 read_via= head_repo= "* ]] || break
+  ((SECONDS < deadline)) ||
+    fail installed "the old server keys $parent#10 under $fork by its read-through" "read '$answer' for $poll_limit s"
+  sleep 1
+done
+printf 'OBSERVED: rows of pull request 10 after the old server'"'"'s read-through: %s\n' "$answer"
+pass installed "the old server keyed $parent#10 under $fork by its read-through: $answer"
+at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+fake installed "the fake answers $parent#10 retitled \"Fix the widget again\"" \
+  '.[$p].pulls["10"] += {title: "Fix the widget again", updated_at: $at}' --arg p "$parent" --arg at "$at"
+post_github_webhook pull_request "$(python3 -c 'import uuid; print(uuid.uuid4())')" "$(jq -c --arg p "$parent" \
+  --argjson pid "$parent_id" --arg head "$fork" --argjson hid "$fork_id" --arg sha "$h10" --arg ref "$key-widget" \
+  --arg at "$at" '
+  def named($full): .full_name = $full | .name = ($full | split("/") | .[1]) | .owner.login = ($full | split("/") | .[0]);
+  .action = "edited" | .changes = {title: {from: "Fix the widget"}} | .number = 10 | .installation.id = 2
+  | .repository |= (named($p) | .id = $pid | .fork = false)
+  | .pull_request |= (.number = 10 | .state = "open" | .merged = false | .merged_at = null | .merge_commit_sha = null
+      | .closed_at = null | .title = "Fix the widget again" | .body = "" | .updated_at = $at
+      | .html_url = "https://github.com/\($p)/pull/10"
+      | .head.sha = $sha | .head.ref = $ref | .head.repo |= (named($head) | .id = $hid | .fork = true)
+      | .base.ref = "main" | .base.repo |= (named($p) | .id = $pid | .fork = false))' "$fixture")"
+await_value installed "the old server's event of $parent#10 writes it under $parent, credited to nobody" \
+  "issue= title=Fix the widget again" \
+  "select coalesce((select 'issue=' || coalesce(issue_key, '') || ' title=' || coalesce(title, '') from pull_request_heads where repo = '$parent' and number = 10), 'no row of $parent#10')"
+
+baseline_stop_pid "$old_pid"
+server_pid="$new_pid"
+deadline=$((SECONDS + 90))
+while :; do
+  db installed "the rows of pull request 10 after the old build stopped" "$(heads_of 10)"
+  [[ "$answer" != "$parent#10 read_via= head_repo=$fork state=open issue=$key" ]] || break
+  ((SECONDS < deadline)) ||
+    fail installed "pull request 10 moves to $parent, read via no fork, its head $fork, and the rule term credits $key again, once only this build lives" \
+      "read '$answer' for 90 s"
+  sleep 2
+done
+pass installed "pull request 10 moved to $parent, read via no fork, its head $fork, credited to $key again: $answer"
+pass "$driver" "complete: the move waits while a process of another build lives, and moves once it is gone, an installed parent's row too"
