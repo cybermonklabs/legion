@@ -299,7 +299,7 @@ export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">
   return {
     notification: async ({ content, blocks, eventId, dispatchMessageId, status }) => {
       if (status === true) {
-        await claude.showStatus(content)
+        await claude.showStatus(content, eventId)
         return "taken"
       }
       await claude.show({
@@ -394,7 +394,7 @@ export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string): Promise<void>
   /** Shows a notice that asks nothing of the model and wakes no idle session. */
-  status(content: string): Promise<void>
+  status(content: string, eventId?: string): Promise<void>
 }
 
 export interface FollowResult {
@@ -1286,6 +1286,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
     ...deliveryQueuePart,
     ...personRepliesPart,
   }
+  let deferredGapStatus: { readonly content: string; readonly eventId: string } | undefined
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
@@ -1319,6 +1320,23 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
       if ("refused" in person) return person.refused
       const { entry, prepared, startHandoff, guardWrite } = person
       const run = queued<ChannelDeliveryResult>(async () => {
+        if (deferredGapStatus !== undefined) {
+          const deferred = deferredGapStatus
+          deferredGapStatus = undefined
+          try {
+            if (input.notifier.card !== undefined) {
+              await input.notifier.card({ content: deferred.content, status: true })
+            } else {
+              await input.notifier.notification({
+                content: deferred.content,
+                status: true,
+                eventId: deferred.eventId,
+              })
+            }
+          } catch {
+            deferredGapStatus = deferred
+          }
+        }
         const turn = prepared === undefined ? undefined : await prepared
         const refusal = entry?.admission === undefined ? undefined : await entry.admission
         const step = personTurnStep({ entry, write: turn, refusal })
@@ -1370,13 +1388,21 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         }
       })
     },
-    status(content) {
+    status(content, eventId) {
       return queued(async () => {
         if (input.stopping?.() === true) return
-        if (input.notifier.card !== undefined) {
-          await input.notifier.card({ content, status: true })
-        } else {
-          await input.notifier.notification({ content, status: true })
+        try {
+          if (input.notifier.card !== undefined) {
+            await input.notifier.card({ content, status: true })
+          } else {
+            await input.notifier.notification({ content, status: true, eventId })
+          }
+          deferredGapStatus = undefined
+        } catch (error) {
+          if (eventId !== undefined) {
+            deferredGapStatus = { content, eventId }
+          }
+          throw error
         }
       })
     },
@@ -1697,8 +1723,8 @@ function installChannelSetup<Host extends object, Mod>(
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
-  const showStatus = (content: string): Promise<void> =>
-    vars.shuttingDown ? Promise.resolve() : delivery.status(content)
+  const showStatus = (content: string, eventId?: string): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content, eventId)
   const handoffFile = handoffFileOf({ options })
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
@@ -1732,24 +1758,16 @@ function installChannelSetup<Host extends object, Mod>(
   let ledgerBound: string | undefined
 
   let gapEpoch = 0
-  let gapAckPending: { relay: Relay; epoch: number } | undefined
 
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
     if (notice.kind === "retention_gap") {
       const epoch = ++gapEpoch
       const relay = vars.relay
-      gapAckPending = undefined
-      return showStatus(gapNoticeText(notice))
-        .then(() => {
-          if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
-            gapAckPending = { relay, epoch }
-          }
-        })
-        .catch((error: unknown) => {
-          sessionStderr(
-            `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
-          )
-        })
+      return showStatus(gapNoticeText(notice), notice.eventId).then(() => {
+        if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+          relay.delivery.gapDisplayed()
+        }
+      })
     }
     return showNotice(gapNoticeText(notice)).catch((error: unknown) => {
       sessionStderr(
@@ -1757,17 +1775,6 @@ function installChannelSetup<Host extends object, Mod>(
       )
       throw error
     })
-  }
-
-  const displayPendingGap = (event: { readonly kind: string }): void => {
-    if (event.kind !== "turn-start" || gapAckPending === undefined) return
-    const { relay, epoch } = gapAckPending
-    if (gapEpoch !== epoch || vars.relay !== relay) {
-      gapAckPending = undefined
-      return
-    }
-    gapAckPending = undefined
-    relay.delivery.gapDisplayed()
   }
 
   const ledger: DeliveryLedger = createDeliveryLedger({
@@ -1828,7 +1835,6 @@ function installChannelSetup<Host extends object, Mod>(
     deregister,
     dedupe,
     tellGapNotice,
-    displayPendingGap,
     ledger,
     restoreDelivery,
   }
@@ -2819,7 +2825,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     shutdownSettleMs,
     deregister,
     showNotice,
-    displayPendingGap,
     ledger,
     restoreDelivery,
     restoreTurns,
@@ -3159,7 +3164,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     },
     observe(event) {
       observeTurnEvent({ vars, event })
-      displayPendingGap(event)
     },
     gapDisplayed() {
       vars.relay?.delivery.gapDisplayed()
