@@ -385,6 +385,111 @@ func ownCIPullRequest(number int, head, headRef, baseRef string) mergewindow.Pul
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
 }
 
+func TestOwnCILateDraftRuns(t *testing.T) {
+	t.Parallel()
+	const (
+		head     = "a835b906c371dc09916b3f6b4e1afe173a394d26"
+		number   = 15188
+		realRun  = 52336673749
+		draftRun = 52336976012
+	)
+	realCreated := time.Date(2026, 12, 28, 16, 26, 46, 0, time.UTC)
+	draftCreated := time.Date(2026, 12, 28, 16, 28, 27, 0, time.UTC)
+	run := func(id int64, attempt int, status, conclusion string, created time.Time) map[string]any {
+		return ownCIRunOf(id, attempt, head, "draft-run-test", status, conclusion, created, number)
+	}
+	addDraft := func(t *testing.T, w *ownCIWorld, id int64, editJobs func(map[string]any)) map[string]any {
+		t.Helper()
+		var jobs map[string]any
+		path := "testdata/own-ci-run-52336976012/jobs-attempt-1.json"
+		if err := json.Unmarshal(mustRead(t, path), &jobs); err != nil {
+			t.Fatal(err)
+		}
+		listed := run(id, 1, "completed", "skipped", draftCreated)
+		if editJobs != nil {
+			editJobs(jobs)
+		}
+		w.finished(listed, jobs)
+		return listed
+	}
+	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: realRun}
+	draftOnly := mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: draftRun, Why: "no_ci_job"}
+	for _, row := range []struct {
+		name, status, conclusion string
+		attempt                  int
+		olderPass, secondDraft   bool
+		checkCache               bool
+		editDraftJobs            func(map[string]any)
+		want                     mergebot.OwnCI
+	}{
+		{name: "draft_after_green_rerun", status: "completed", conclusion: "success", attempt: 2, checkCache: true, want: passed},
+		{name: "draft_after_red", status: "completed", conclusion: "failure", attempt: 1, olderPass: true,
+			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "no_timeout"}},
+		{name: "draft_after_cancelled", status: "completed", conclusion: "cancelled", attempt: 1, olderPass: true,
+			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "cancelled"}},
+		{name: "draft_after_running", status: "in_progress", attempt: 2, olderPass: true,
+			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "unfinished"}},
+		{name: "draft_only", want: draftOnly},
+		{name: "two_drafts_after_green", status: "completed", conclusion: "success", attempt: 2, secondDraft: true, want: passed},
+		{name: "skipped_run_with_no_jobs", olderPass: true, want: draftOnly, editDraftJobs: func(jobs map[string]any) {
+			jobs["total_count"], jobs["jobs"] = 0, []any{}
+		}},
+		{name: "skipped_ci_job", olderPass: true, want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: draftRun, Why: "skipped"},
+			editDraftJobs: func(jobs map[string]any) {
+				jobs["jobs"].([]any)[0].(map[string]any)["name"] = mergebot.CICheck
+			}},
+		{name: "skipped_run_with_a_job_that_ran", olderPass: true, want: draftOnly, editDraftJobs: func(jobs map[string]any) {
+			listed := jobs["jobs"].([]any)
+			finished := maps.Clone(listed[0].(map[string]any))
+			finished["name"], finished["conclusion"] = "a second job", "success"
+			jobs["total_count"], jobs["jobs"] = 2, append(listed, finished)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newOwnCIWorld()
+			if row.olderPass {
+				w.finished(run(realRun-1, 1, "completed", "success", realCreated.Add(-time.Minute)), ciJobs(1, head, "success", 161869143537, passedSteps...))
+			}
+			if row.status == "completed" {
+				check, steps := int64(161874226933), passedSteps
+				switch row.conclusion {
+				case "failure":
+					check, steps = 161848033409, onlyBuildFailed
+					w.annotations[check] = []any{}
+				case "cancelled":
+					check, steps = 161869143538, nil
+				}
+				w.finished(run(realRun, row.attempt, row.status, row.conclusion, realCreated), ciJobs(row.attempt, head, row.conclusion, check, steps...))
+			} else if row.status == "in_progress" {
+				w.runs = append(w.runs, run(realRun, row.attempt, row.status, "", realCreated))
+			}
+			draft := addDraft(t, w, draftRun, row.editDraftJobs)
+			if row.secondDraft {
+				addDraft(t, w, draftRun+1, nil)
+			}
+
+			reads := ownCIReads(t, w)
+			read := func() mergebot.OwnCI { return reads.OwnCI(t.Context(), ownCIRepo, number, head, "main") }
+			if got := read(); got != row.want {
+				t.Fatalf("OwnCI = %+v, want %+v", got, row.want)
+			}
+			if row.checkCache {
+				before := w.count("jobs")
+				if got := read(); got != passed || w.count("jobs") != before {
+					t.Fatalf("reread = %+v with %d more job requests, want the kept pass", got, w.count("jobs")-before)
+				}
+				w.mu.Lock()
+				w.runs = []map[string]any{draft}
+				w.mu.Unlock()
+				if got := read(); got != draftOnly {
+					t.Fatalf("after the real run left the listing, OwnCI = %+v, want %+v", got, draftOnly)
+				}
+			}
+		})
+	}
+}
+
 // TestMergeBotReadyCIStoppedAtItsLimit is c-timeout-ready's test of the bot (INFRA-7964's R16):
 // each case reads the fact on the pull request's own ci from GitHub as the case holds it, through
 // mergebotgithub's reader, and every other readiness fact holds. Ready decides admission, holders
@@ -849,9 +954,9 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 					return results, nil
 				}}
 			snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: required, PullRequests: []mergewindow.PullRequest{pr}}
-			take, unread := mergebot.View{Bot: bot}.WouldTake(t.Context(), snapshot, pr)
-			if take != (row.want == ownCIReady) || (unread != "") != (row.want == ownCIUnreadFact) {
-				t.Fatalf("WouldTake answered %t, %q; want the take of Ready's answer %+v", take, unread, r)
+			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), snapshot, pr)
+			if got.Take != (row.want == ownCIReady) || (got.Unread != "") != (row.want == ownCIUnreadFact) || got.ResultsUnread {
+				t.Fatalf("WouldTake answered %+v; want the take of Ready's answer %+v, and no failed read of the issue's results", got, r)
 			}
 			if row.check != nil {
 				row.check(t, w, reads, pr)

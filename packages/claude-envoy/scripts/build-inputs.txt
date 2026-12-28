@@ -32,6 +32,7 @@ packages/pi-legion/agents
 skills
 
 scripts/codex-skill-transform.ts
+scripts/plugin-skills.ts
 scripts/third-party-notices.ts
 
 .github/scripts/release-push.sh

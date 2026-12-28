@@ -5,7 +5,7 @@
 # credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
 # npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
 # key only in the env of the steps that push. (release.yaml's one publish job publishes the
-# packages of its four build jobs, one after another.)
+# packages of its build jobs, one after another.)
 # This check pins that shape, so a later edit cannot undo it quietly:
 #
 # 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
@@ -185,6 +185,7 @@ NOT_DEPENDENCY_SCRIPTS = (
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
     ".github/scripts/release-publish-npm.sh",
+    ".github/scripts/release-npm-package-exists.sh",
     ".github/scripts/release-publish-index.sh",
     ".github/scripts/release-registry-image.sh",
     ".github/scripts/repo-paths.sh",
@@ -925,10 +926,10 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 
 
 CREDENTIAL_FREE_BUILDS = {
-    "legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build",
+    "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
     "worker_image", "worker_image_test", "envoy_image_build", "envoy_image_test",
     "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
-    "infra_build", "nats_hub_build", "postgres_fixture_test", "loadtest_image_build",
+    "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
 }
 
 
@@ -1027,20 +1028,40 @@ def public_write(step: Mapping) -> bool:
     return False
 
 
-def nats_write(step: Mapping) -> bool:
+def commit_image_write(job: Mapping, step: Mapping, *, postgres: bool = False) -> bool:
     try:
         terms = top_level_conjuncts(step.get("if"))
     except ConditionError:
         return False
-    if terms is None or "inputs.nats_digest != ''" not in terms:
+    if terms is None:
+        return False
+    if postgres:
+        env = job.get("env") or {}
+        if ("inputs.postgres_digest != ''" not in terms
+                or env.get("POSTGRES_IMAGE") != "ghcr.io/cybermonklabs/legion/ci"
+                or env.get("POSTGRES_DIGEST") != "${{ inputs.postgres_digest }}"
+                or step.get("env") or "steps.postgres.outcome == 'success'" not in terms):
+            return False
+    elif "inputs.nats_digest != ''" not in terms:
         return False
     uses = str(step.get("uses", "")).split("@", 1)[0].lower()
     if uses == "actions/attest-build-provenance":
         with_ = step.get("with") or {}
+        if postgres:
+            return "steps.postgres.outputs.signed != 'true'" in terms and with_ == {
+                "subject-name": "${{ env.POSTGRES_IMAGE }}",
+                "subject-digest": "${{ inputs.postgres_digest }}",
+            }
         return with_.get("subject-name") == "${{ env.NATS_IMAGE }}" and with_.get("subject-digest") == "${{ inputs.nats_digest }}"
     writes = []
     for words in commands_of(str(step.get("run", ""))):
         if words[:2] == ["skopeo", "copy"] and any(word.startswith("docker://") for word in words):
+            if postgres:
+                writes.append("steps.postgres.outputs.held != 'true'" in terms and words == [
+                    "skopeo", "copy", "--all", "--preserve-digests", "$archive",
+                    "docker://$POSTGRES_IMAGE:postgres-fixture-sha-$GITHUB_SHA",
+                ])
+                continue
             destinations = [word for word in words if word.startswith("docker://")]
             writes.append(destinations == ["docker://$ref"] or all(
                 word.startswith("docker://$NATS_IMAGE:nats-hub-sha-") for word in destinations
@@ -1075,6 +1096,28 @@ def requires_source(raw, output: str, *, commit_only: bool = False) -> bool:
     return False
 
 
+def check_postgres_signer() -> None:
+    name = "publish_postgres"
+    target = required_job(INFRA, name, "publishes the PostgreSQL fixture independently")
+    if target is None:
+        return
+    job, line = target
+    check_job_guard(INFRA, name, job, line, (PRODUCTION, "github.ref == 'refs/heads/main'", "inputs.postgres_digest != ''"))
+    if job.get("concurrency") != PRODUCTION_QUEUE:
+        problem(INFRA, line, f"job '{name}' must reacquire release-production with cancel-in-progress: false and queue: max")
+    scopes = {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"}
+    if (job.get("permissions") != scopes or job.get("cache-mode") != "none"
+            or job.get("environment") != {"name": "release", "deployment": False}):
+        problem(INFRA, line, f"job '{name}' must retain the release environment, image signing scopes and no cache")
+    steps = job.get("steps") or []
+    if (needs_of(job) or "continue-on-error" in job
+            or any(isinstance(step, Mapping) and "continue-on-error" in step for step in steps)):
+        problem(INFRA, line, f"job '{name}' must fail independently of the other publications")
+    for index, step in enumerate(steps):
+        if isinstance(step, Mapping) and public_write(step) and not commit_image_write(job, step, postgres=True):
+            problem(INFRA, line_of(step, line), f"job '{name}' {describe(step, index)} must only publish or attest the checked PostgreSQL fixture")
+
+
 def check_signer(path: Path) -> None:
     target = required_job(path, "publish", "reacquires the production queue before versioned publication")
     if target is None:
@@ -1090,7 +1133,7 @@ def check_signer(path: Path) -> None:
     guard_index, guard = guards[0]
     guard_run = str(guard.get("run", ""))
     prefixes = {
-        WORKER: ("pi-envoy-v", "pi-legion-v", "claude-envoy-v", "legion-v"),
+        WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v"),
         LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
     }[path]
     commands = commands_of(guard_run)
@@ -1109,7 +1152,7 @@ def check_signer(path: Path) -> None:
         if not isinstance(step, Mapping) or not public_write(step):
             continue
         cond = str(step.get("if", ""))
-        if path == INFRA and index < guard_index and nats_write(step):
+        if path == INFRA and index < guard_index and commit_image_write(job, step):
             continue
         output = "current"
         if path == WORKER:
@@ -1117,6 +1160,7 @@ def check_signer(path: Path) -> None:
             for markers, family in (
                 (("@sjawhar/pi-envoy", "pi-envoy-v"), "pi_envoy"),
                 (("@sjawhar/pi-legion", "pi-legion-v"), "pi_legion"),
+                (("@sjawhar/pi-dispatch", "pi-dispatch-v"), "pi_dispatch"),
                 (("@sjawhar/claude-envoy", "@sjawhar/codex-envoy", "claude-envoy-v"), "claude"),
             ):
                 if any(marker in run for marker in markers):
@@ -1131,9 +1175,9 @@ def check_signer(path: Path) -> None:
 
 def check_release_calls() -> None:
     shapes = {
-        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build", "worker_image"]),
+        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
         "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
-        "infra_publish": (INFRA, ["infra_build", "nats_hub_build"]),
+        "infra_publish": (INFRA, ["infra_build", "nats_hub_build", "postgres_fixture_build"]),
     }
     for name, (signer, builds) in shapes.items():
         target = required_job(RELEASE, name, "preserves the main signer graph after planning")
@@ -1142,7 +1186,13 @@ def check_release_calls() -> None:
         job, line = target
         if job.get("uses") != f"./{signer}" or not {"plan_and_reserve", *builds}.issubset(needs_of(job)):
             problem(RELEASE, job.lines.get("needs", line), f"job '{name}' must call its local signer after plan_and_reserve and its applicable builds")
-        check_job_guard(RELEASE, name, job, line, (PRODUCTION, "needs.plan_and_reserve.result == 'success'"))
+        required = (PRODUCTION, "needs.plan_and_reserve.result == 'success'")
+        if signer == INFRA:
+            required += ("needs.plan_and_reserve.outputs.planned == 'true'", "!cancelled()")
+            digest = "${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}"
+            if (job.get("with") or {}).get("postgres_digest") != digest:
+                problem(RELEASE, job.lines.get("with", line), f"job '{name}' must forward the PostgreSQL digest only from a successful fixture build")
+        check_job_guard(RELEASE, name, job, line, required)
         if signer == WORKER and (job.get("with") or {}).get("builds") != "${{ toJSON(needs) }}":
             problem(RELEASE, job.lines.get("with", line), f"job '{name}' must forward its actual build results and frozen plan as toJSON(needs)")
 
@@ -1180,6 +1230,8 @@ def check_production() -> None:
                         f"the {signer_label[path]} must require its named release secrets")
         if path in signer_secrets:
             check_signer(path)
+        if path == INFRA:
+            check_postgres_signer()
 
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
@@ -1260,7 +1312,8 @@ def check_production() -> None:
             if "release-production" in str(job.get("concurrency", "")):
                 if job.get("concurrency") != PRODUCTION_QUEUE:
                     problem(path, job.lines.get("concurrency", 1), f"job '{name}' must retain release-production with cancel-in-progress: false and queue: max")
-                if not ((path in signer_secrets and name == "publish") or (path == PROVIDER and name == "reserve")):
+                if not ((path in signer_secrets and name == "publish") or (path == INFRA and name == "publish_postgres")
+                        or (path == PROVIDER and name == "reserve")):
                     problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
             for signer, names in signer_secrets.items():
                 if not uses.lower().endswith(f"/{signer}"):
