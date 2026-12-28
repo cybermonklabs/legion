@@ -810,6 +810,7 @@ jobs:
           name: envoy-infra-assets
           path: assets/
           if-no-files-found: error
+          compression-level: 0
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
