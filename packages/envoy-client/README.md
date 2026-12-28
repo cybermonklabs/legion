@@ -62,13 +62,32 @@ So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms de
 For the whole local suite, run `bun run test`.
 
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
-API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommands`
-runs focused command cases such as artifact uploads and historical reads.
-`:bun_test_device_login` runs the device sign-in and cross-process credential
-refresh tests.
+API over HTTP and the subprocess cases of `dispatch-bin.test.ts`,
+`dispatch-delivery-rank.test.ts` and `dispatch-next-issue.test.ts`.
+Other targets start `bin/dispatch.ts` too: `:bun_test_dispatch_proxy`
+(`dispatch-job-result.test.ts`), `:bun_test_dispatch_subcommands`
+(`results-reading-one-line.test.ts`), the three `entry_` parts of
+`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, the two
+config targets below, and 15 stack lanes: the three `:bun_test_ci_report*` targets,
+the three `:bun_test_ci_results*` targets, `:bun_test_ci_result_refusal_log`, and the
+eight lanes whose test runs the CLI through `test/dispatch-cli-live.ts`
+(`comment_mention`, `design_gate_advice`, `followers`, `issue_blocker`,
+`moved_approval_advice`, `result_role`, `retired_document_read` and
+`typed_block_insert`). In `BUILD.bazel`, the `bin/dispatch.ts` entry of
+`_RUNTIME_READS` names each test file and test helper in this package that starts
+it under Bazel. Targets in other packages take the CLI through the public
+`:dispatch_cli` filegroup.
+`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
+config subprocess file under its own 60-second limit, so neither file's process starts
+count against the other's deadline or against `:bun_test_dispatch_io`'s.
+The config-shapes target runs the declared `dispatch_cli_bundle` with the same Bun
+executable in each child; config CLI and binary tests still run the source entry.
+`:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
+and historical reads.
+`:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.
 `:bun_test_dispatch_cli` and `:bun_test_dispatch_proxy_process` each run part of
-one test file, `dispatch-cli.test.ts` and `dispatch-proxy-process.test.ts`. The
-targets that `envoy_bun_test_parts` names after them in `BUILD.bazel` run the
+one test file, `dispatch-cli.test.ts` and `dispatch-proxy-process.test.ts`.
+The targets that `envoy_bun_test_parts` names after them in `BUILD.bazel` run the
 file's other rows, so running a whole file takes them all.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
@@ -143,13 +162,17 @@ event type's schema keeps its raw parsed fields under `dispatch.payload`, under 
 never dropped or reduced to prose. A frame from which `readDispatchPayload` reads no event shows
 no `dispatch` block or text, and marks `unrecognised: payload`. A dispatch envelope with no payload at
 all falls back to the same `summary` field every other source gets and marks `unrecognised:
-payload`. On a `notifications.dispatch.*` topic, which carries every event of its owner, the
+payload`. On a `notifications.dispatch.*` owner topic, which carries every event of its owner, the
 renderer skips the events Dispatch marks `quiet` — a delivery receipt, an anchor refresh,
 settings or per-viewer bookkeeping, a targeted message its session already had, an ask edit that
 only moved a version, a version nobody named, or the Legion daemon's own records of its role
 holders, its plans and its step runs — before a host can steer or record them in its inbox, as
-well as events authored by the reader's own session. A Legion controller's renderer skips none of
-them. It does not skip on `notify`,
+well as events authored by the reader's own session. Dispatch's form of one session's agent
+subject, `notifications.dispatch.agent.<project>.<session id>`, is a per-session form
+(`perSessionForm`), not an owner topic: it carries that session's own copies, so the renderer shows
+their quiet events as it does on `notifications.agent.<session id>`; it skips a quiet event on
+another session's Dispatch form as on an owner topic. A Legion controller's
+renderer skips none of them. It does not skip on `notify`,
 which answers whether to wake the owner's route and is false for every event an agent wrote: a
 session that subscribed to an issue's topic subscribed for exactly that activity. A frame with no
 `quiet` was published before Dispatch stated it and is judged by `notify`, so a frame from the 72
@@ -171,9 +194,12 @@ it, and `nak` when the session cannot take it; `progress` goes out every 20 s un
 whose `deliver` throws is answered `nak`, and from its third delivery the delivery ledger's
 `liveFailed` shows its failure notice instead; the frame is answered `done` when that notice
 reached somebody and `nak` when it did not, so a give-up nobody was told of waits on the stream
-for whoever takes the session next. A frame the ledger holds, one on
-a subject no followed topic matches, and one stored before its topic was followed (`setFollowed`)
-are answered `done` and never handed over. A frame delivered
+for whoever takes the session next. A frame on the session's own subjects needs no follow: its
+agent subject in either form, and each per-session form whose `perSessionForm` names
+the session (Dispatch's form, the merge-state form, the broker's wake and the notice). A frame the
+ledger holds, one on a subject no followed topic matches, one on a per-session form that names
+another session or none, whatever the follows cover, and one stored before its topic was
+followed (`setFollowed`) are answered `done` and never handed over. A frame delivered
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
 the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it

@@ -207,7 +207,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "dispatch_token_transition_file", Default: "none: a launch into a pod built before `dispatch_token_broker` was on is refused until its update round replaces the pod", RequiredBy: "no",
-			Description: "The file holding the shared Dispatch token a launch into a pod built before `dispatch_token_broker` was on gets, as every launch got it before, while that pod waits for the update round that replaces it; the daemon never calls Dispatch with it, only `dispatch_token_broker: true` takes it, and a deployment removes it once no live launch holds a Dispatch token.",
+			Description: "The file holding the shared Dispatch token a launch into a pod built before `dispatch_token_broker` was on gets, as every launch got it before. With `envoy_token_file` set too, the pod keeps working until it is next made, and no update round opens for the missing identity alone. There a launch that needs the pod's own identity, a Codex role's or an Oh My Pi role's under `capture_session_evidence`, is still refused, and it waits. Its wait opens an update round only if the pod also has another difference that opens one: one that breaks the pod, as a missing broker enrollment does, or one of a kind that a start waits on, as a missing slot of the issue's plan is. The daemon never calls Dispatch with the token, only `dispatch_token_broker: true` takes the file, and a deployment removes it once no live launch holds a Dispatch token.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenTransitionFile = v }),
 		},
 		{
@@ -1029,8 +1029,18 @@ var nestedKeys = []memberGroup{
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
 			Description: "Whether a non-virtual microVM issue pod's workspace volume outlives the pod. The issue's Sandbox owns the claim through pod ends and the release of a pod no claim of the issue uses; deleting the Sandbox deletes the claim. Virtual and gVisor issue pods do not keep a volume under this setting."},
+		{Name: "block_work", Default: "omitted", RequiredBy: "no",
+			Description: "Use an ext4 workspace and seed the worker image's Lean toolchain on a pod-owned block disk. The change takes effect the next time a selected non-virtual microVM issue pod without a retained workspace starts."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",
 			Description: "Has each microVM pod's launcher serve the metadata server's paths for the pod's own account at `127.0.0.1:8169`, exchanging the pod's projected token at Google's Security Token Service, for a microVM pod that does not reach the node's metadata server."},
+	}},
+	{Path: kubernetesKey + ".sandbox.microvm.block_work", Members: []member{
+		{Name: "image", Default: "none", RequiredBy: "yes",
+			Description: "The approved workdisk helper image, pinned by SHA-256 digest."},
+		{Name: "worker_image", Default: "`runtime.kubernetes.image`", RequiredBy: "no",
+			Description: "The worker image for selected new pods, pinned by SHA-256 digest. It must provide `/usr/local/libexec/legion-seed-lean` and `/usr/local/libexec/legion-workdisk-launcher`. Other pods use the project's worker image."},
+		{Name: "issues", Default: "all non-virtual microVM issues without retained workspaces", RequiredBy: "no",
+			Description: "When present, restrict block work to these exact issue keys."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm.metadata", Members: []member{
 		{Name: "workload_pool", Default: "none: a block that names no pool is refused", RequiredBy: "yes",
@@ -1049,8 +1059,8 @@ var nestedKeys = []memberGroup{
 			Description: "The size of the raw block device each virtual workspace's pod claims, on the `microvm` block's StorageClass, which holds the workspace's record of changes and its object cache."},
 		{Name: "listing", Default: "`" + string(VirtualListingWhole) + "`", RequiredBy: "no",
 			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
-		{Name: "git_cache", Default: "`" + defaultVirtualGitCache + "`", RequiredBy: "no",
-			Description: "The git cache's base URL (INFRA-4651), which serves each repository at `/<owner>/<name>`: each virtual workspace's vws sidecar and workspace-init read the repository from it with stock git, sending the pod's GitHub lease, which the cache checks, and trusting the CA in ConfigMap `git-cache-client`."},
+		{Name: "git_cache", Default: "none", RequiredBy: "when `issues` or `repositories` names a virtual workspace",
+			Description: "The operator's HTTPS Git cache base URL, which serves each repository at `/<owner>/<name>`. The vws sidecar and workspace-init send the pod's GitHub lease to the cache and trust the certificate authority in ConfigMap `git-cache-client`."},
 		{Name: "warm_pool", Default: "`{}`: no warm pod", RequiredBy: "no",
 			Description: "How many pods of each repository, `owner/name: N` for a repository `repositories` names, the daemon keeps started with no issue, in a virtual workspace's shape: a new issue of that repository whose pod mounts a virtual workspace takes one in place of a new pod, its launcher given the issue's secrets over the daemon's connection and its workspace provisioned then; the daemon starts another in its place."},
 	}},

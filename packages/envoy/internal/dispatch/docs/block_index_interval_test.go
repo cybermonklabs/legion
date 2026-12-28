@@ -1,93 +1,55 @@
 package docs
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
+	"context"
 	"testing"
+	"time"
 )
 
-// Every entry point of the block-index reconciliation loop runs it at BlockIndexReconcileInterval:
-// the interval is an argument of runBlockIndexReconciliation, which the pace test drives at 20 ms,
-// so each caller in block_index.go states the pace production runs at. The two exported ones are
-// RunBlockIndexReconciliation and RunBlockIndexReconciliationOnWake, which cmd/dispatch's startup
-// starts. Without this test a caller could pass any interval - an hour, a tick - and no test of
-// this package would read it.
-func TestEveryEntryPointOfTheBlockIndexLoopPassesTheProductionInterval(t *testing.T) {
+// A tick of the block index that left nothing owed asks for the next one BlockIndexReconcileInterval
+// later. Production starts the loop with a zero interval (the server's DISPATCH_TEST_LEASE_INTERVAL
+// is unset), and with a zero interval the loop waits what its tick asks for
+// (runReconcileAfterEachPass), so this wait is production's pace. The pace test drives the loop at
+// an interval of its own, which replaces this wait, so without this test a tick could ask for any
+// wait - an hour, a millisecond - and no test of this package would read it.
+func TestABlockIndexTickThatLeftNothingOwedAsksForTheProductionInterval(t *testing.T) {
 	t.Parallel()
-	const (
-		source    = "block_index.go"
-		loop      = "runBlockIndexReconciliation"
-		parameter = "interval"
-		constant  = "BlockIndexReconcileInterval"
-	)
-	file, err := parser.ParseFile(token.NewFileSet(), source, nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatalf("parse %s: %v", source, err)
+	database, service := blockIndexService(t)
+	if BlockIndexReconcileInterval != 30*time.Second {
+		t.Fatalf("the production interval is %v, want 30s", BlockIndexReconcileInterval)
 	}
-	functions := map[string]*ast.FuncDecl{}
-	for _, declaration := range file.Decls {
-		function, ok := declaration.(*ast.FuncDecl)
-		if ok && function.Body != nil {
-			functions[function.Name.Name] = function
+	document := createOwedDocument(t, database, service, "CORE-1", "", "owed", "# Owed\n\nA paragraph.\n", "")
+	settle(t, database, document)
+
+	ctx := context.Background()
+	var cursors BlockIndexCursors
+	var logged BlockIndexTick
+	liveAhead := liveAheadDocuments{}
+	tick := func() time.Duration {
+		t.Helper()
+		var wait time.Duration
+		wait, cursors = service.blockIndexTick(ctx, cursors, liveAhead, &logged)
+		return wait
+	}
+	const passes = 10
+	wait := tick()
+	for pass := 1; wait == blockIndexStep; pass++ {
+		if pass == passes {
+			t.Fatalf("%d ticks in a row asked for the step of %v, as if a batch were full, with one document owed", passes, blockIndexStep)
 		}
+		wait = tick()
 	}
-	at := -1
-	if declared, ok := functions[loop]; ok {
-		position := 0
-		for _, field := range declared.Type.Params.List {
-			for _, name := range field.Names {
-				if name.Name == parameter {
-					at = position
-				}
-				position++
-			}
-			if len(field.Names) == 0 {
-				position++
-			}
-		}
+	if wait != BlockIndexReconcileInterval {
+		t.Fatalf("the tick that indexed the one owed document asks to wait %v, want the interval %v: no batch was full", wait, BlockIndexReconcileInterval)
 	}
-	if at < 0 {
-		t.Fatalf("%s declares no %s taking an %s, so this test read no caller's interval at all: give the loop back its %s argument, or state the pace another way here",
-			source, loop, parameter, parameter)
+	var version *int
+	if err := database.Pool.QueryRow(ctx, `select version from document_block_versions where artifact_id = $1`, document).Scan(&version); err != nil {
+		t.Fatalf("read the block index of %s: %v", document, err)
 	}
-	type caller struct {
-		name     string
-		interval string
+	if version == nil {
+		t.Fatalf("%s is still owed a block index after the tick that asked for the interval", document)
 	}
-	var callers []caller
-	for name, function := range functions {
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if selected, ok := call.Fun.(*ast.SelectorExpr); !ok || selected.Sel.Name != loop {
-				return true
-			}
-			if at >= len(call.Args) {
-				t.Errorf("%s calls %s with %d arguments, too few to hold its %s: this test reads argument %d",
-					name, loop, len(call.Args), parameter, at)
-				return true
-			}
-			callers = append(callers, caller{name, types.ExprString(call.Args[at])})
-			return true
-		})
-	}
-	if len(callers) == 0 {
-		t.Fatalf("no function of %s calls %s, so this test read nothing: name the loop's callers here again", source, loop)
-	}
-	ran := map[string]string{}
-	for _, called := range callers {
-		if called.interval != constant {
-			t.Errorf("%s runs the block index every %s, want %s: production's pace is that constant's, and only it", called.name, called.interval, constant)
-		}
-		ran[called.name] = called.interval
-	}
-	for _, entry := range []string{"RunBlockIndexReconciliation", "RunBlockIndexReconciliationOnWake"} {
-		if _, ok := ran[entry]; !ok {
-			t.Errorf("%s runs no %s, which this test reads the interval of: the exported entry points are what production starts, so read the pace of this one where it now lives", entry, loop)
-		}
+	if wait := tick(); wait != BlockIndexReconcileInterval {
+		t.Fatalf("a tick that found nothing owed asks to wait %v, want the interval %v", wait, BlockIndexReconcileInterval)
 	}
 }

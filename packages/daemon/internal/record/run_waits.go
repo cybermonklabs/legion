@@ -23,9 +23,21 @@ type RunWait struct {
 	Session       string     `json:"session"`
 	TakenEntry    int64      `json:"takenEntry"`
 	TakenDelivery string     `json:"takenDelivery,omitempty"`
+	Blockers      []string   `json:"blockers,omitempty"`
 	EndedAt       *time.Time `json:"endedAt,omitempty"`
 	EndCause      string     `json:"endCause,omitempty"`
 	EndedBy       string     `json:"endedBy,omitempty"`
+}
+
+const (
+	WaitTimeCame         = "its time came"
+	WaitBlockersFinished = "its blockers finished"
+)
+
+// WaitEndWakes says whether a wait that ended so woke its worker with a task fenced on the wait's
+// id, which the task's delivery checks again.
+func WaitEndWakes(cause string) bool {
+	return cause == WaitTimeCame || cause == WaitBlockersFinished
 }
 
 func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error {
@@ -39,7 +51,8 @@ func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token
 	if err != nil {
 		return fmt.Errorf("encode the wait of %s: %w", ref.describe(), err)
 	}
-	written, err := tx.Exec(ctx, `update step_starts set declared_wait = $8
+	written, err := tx.Exec(ctx, `update step_starts set declared_wait = $8::jsonb ||
+		case when declared_wait ? 'slotReleasedAt' then jsonb_build_object('slotReleasedAt', declared_wait->'slotReleasedAt') else '{}'::jsonb end
 		where `+runKey+` and run = 'open' and claim = $7`, ref.keyArgs(string(token), body)...)
 	if err != nil {
 		return fmt.Errorf("declare the wait of %s: %w", ref.describe(), err)
@@ -67,6 +80,42 @@ func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, c
 	}
 	noteRowsWritten(ctx, written)
 	return written.RowsAffected() == 1, nil
+}
+
+// MarkDeclaredWaitRelease records on the issue's standing declarations that its slot release at at was for them. An earlier
+// release's mark needs no clearing: it names another time.
+func (s *Postgres) MarkDeclaredWaitRelease(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
+	written, err := tx.Exec(ctx, `update step_starts set declared_wait = declared_wait ||
+		jsonb_build_object('slotReleasedAt', $2::timestamptz)
+		where issue = $1 and run = 'open' and declared_wait is not null and not (declared_wait ? 'endedAt')`, issue, at)
+	if err != nil {
+		return fmt.Errorf("mark the waits %s gave its slot back for: %w", issue, err)
+	}
+	noteRowsWritten(ctx, written)
+	return nil
+}
+
+// DeclaredWaitReleases names the issues that last gave their slot back for declared waits. It reads every run of the issue,
+// because new work can start another run of the step that waited.
+func (s *Postgres) DeclaredWaitReleases(ctx context.Context, tx pgx.Tx, issues []string) (map[string]struct{}, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select key from issues where key = any($1) and exists (select 1 from step_starts
+		where step_starts.issue = issues.key and step_starts.generation = issues.generation
+		and (step_starts.declared_wait->>'slotReleasedAt')::timestamptz = issues.released_for_wait_at)`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %v gave their slots back for declared waits: %w", issues, err)
+	}
+	released := make(map[string]struct{}, len(issues))
+	var issue string
+	if _, err := pgx.ForEachRow(rows, []any{&issue}, func() error {
+		released[issue] = struct{}{}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which of %v gave their slots back for declared waits: %w", issues, err)
+	}
+	return released, nil
 }
 
 func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error) {
@@ -198,7 +247,7 @@ var waitStepStandingsSQL = builtSQL(`select w.issue, w.generation, w.claim, w.at
 	stepStandsFence("w.issue", "w.generation", "w.claim", "w.at", "") + `
 	from unnest($1::text[], $2::bigint[], $3::text[], $4::text[]) as w(issue, generation, claim, at)`)
 
-func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, error) {
+func readWaitState(ctx context.Context, tx pgx.Tx, project string, runs []Run) (*waitStateRows, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
@@ -231,7 +280,7 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 	if err != nil {
 		return nil, fmt.Errorf("read the issues and roots of waiting runs: %w", err)
 	}
-	state := waitStateRows{issues: make(map[string]*Issue, len(issues))}
+	state := &waitStateRows{issues: make(map[string]*Issue, len(issues))}
 	for i := range issues {
 		state.issues[issues[i].Key] = &issues[i]
 	}
@@ -279,6 +328,14 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 	}); err != nil {
 		return nil, fmt.Errorf("read the sessions of waiting runs: %w", err)
 	}
+	return state, nil
+}
+
+func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, map[string]*Issue, error) {
+	state, err := readWaitState(ctx, tx, project, runs)
+	if err != nil || state == nil {
+		return nil, nil, err
+	}
 	causes := make(map[StepRef]string)
 	for _, run := range runs {
 		issue := state.issues[run.Ref.Issue()]
@@ -288,13 +345,13 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 		}
 		cause, err := waitEndCause(ctx, state, tx, *issue, run)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if cause != "" {
 			causes[run.Ref] = cause
 		}
 	}
-	return causes, nil
+	return causes, state.issues, nil
 }
 
 func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {

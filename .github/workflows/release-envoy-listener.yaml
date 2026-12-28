@@ -28,6 +28,10 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    concurrency:
+      group: release-production
+      cancel-in-progress: false
+      queue: max
     environment:
       name: release
       deployment: false
@@ -48,10 +52,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
           persist-credentials: false
           sparse-checkout: .github
+      - name: Check the release source before publishing
+        id: source
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v --tag "legion-envoy-v$VERSION")
+          case "$result" in
+            current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: '*-image-oci-*'
@@ -68,34 +83,38 @@ jobs:
           printf 'name=%s\n' "$image" >> "$GITHUB_OUTPUT"
       - name: Publish the Listener index
         id: listener
+        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         env: &registry
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ steps.image.outputs.name }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE" "$RUNNER_TEMP"/oci/envoy-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
       - name: Publish the merge-window index
         id: merge_window
+        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         env: *registry
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-merge-window" "$RUNNER_TEMP"/oci/envoy-merge-window-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
       - name: Publish the intake-receiver index
         id: intake
+        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         env: *registry
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE-intake-receiver" "$RUNNER_TEMP"/oci/envoy-intake-receiver-{amd64,arm64}.oci.tar >> "$GITHUB_OUTPUT"'
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: steps.listener.outputs.signed != 'true'
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.listener.outputs.signed != 'true'
         with:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.listener.outputs.digest }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: steps.merge_window.outputs.signed != 'true'
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.merge_window.outputs.signed != 'true'
         with:
           subject-name: ${{ steps.image.outputs.name }}-merge-window
           subject-digest: ${{ steps.merge_window.outputs.digest }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: steps.intake.outputs.signed != 'true'
+        if: (inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')) && steps.intake.outputs.signed != 'true'
         with:
           subject-name: ${{ steps.image.outputs.name }}-intake-receiver
           subject-digest: ${{ steps.intake.outputs.digest }}
       - name: Tag the attested commit indexes
+        if: inputs.version == '' || (steps.source.outcome == 'success' && steps.source.outputs.current == 'true')
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           LISTENER_DIGEST: ${{ steps.listener.outputs.digest }}
@@ -114,14 +133,13 @@ jobs:
           tag_commit "$IMAGE-merge-window" "$MERGE_WINDOW_DIGEST" "$MERGE_WINDOW_SIGNED"
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
       - name: Tag the verified Listener image
-        if: inputs.version != ''
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.listener.outputs.digest }}
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml "$DIGEST")
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-envoy-v$VERSION"
           if [ -z "$held" ]; then
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           fi
@@ -147,11 +165,11 @@ jobs:
           name: envoy-release-notes
           path: notes
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: inputs.version != ''
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
           subject-path: assets/agent-secrets-*.tar.gz
       - name: Publish the Listener archives and Dispatch grant
-        if: inputs.version != ''
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -160,7 +178,7 @@ jobs:
           touch notes/release-notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*
       - name: Advance the latest Listener image
-        if: inputs.version != ''
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.listener.outputs.digest }}
@@ -190,7 +208,12 @@ jobs:
               exit 1
             fi
           elif [ "$(tail -n 1 "$errors")" != "ERROR: $ref: not found" ]; then
-            cat "$errors" >&2
+            # Keep both markers and the diagnostic on one stream; the runner reads stdout and stderr independently.
+            stop_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || exit 1
+            [[ $stop_token =~ ^[0-9a-f]{32}$ ]] || exit 1
+            printf '::stop-commands::%s\n' "$stop_token" >&2 || exit 1
+            cat -- "$errors" >&2 || :
+            printf '\n::%s::\n' "$stop_token" >&2 || :
             exit 1
           fi
           docker buildx imagetools create --tag "$ref" "$IMAGE@$DIGEST"
@@ -200,7 +223,7 @@ jobs:
             exit 1
           fi
       - name: Advance the previous-release test pin
-        if: inputs.version != ''
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "legion-envoy-v$VERSION"'
