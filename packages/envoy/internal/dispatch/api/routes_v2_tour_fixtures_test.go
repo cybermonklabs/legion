@@ -239,7 +239,7 @@ func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 
 func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 	t.Helper()
-	awaitBackgroundWrites(t, tour.served)
+	awaitQuietDatabase(t, tour.database, false)
 	var count int
 	if err := tour.database.Pool.QueryRow(t.Context(), `
 		select count(*) from events where type not in ('comment.delivery', 'message.delivery')
