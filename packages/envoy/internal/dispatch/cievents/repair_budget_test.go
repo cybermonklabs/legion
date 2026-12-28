@@ -868,7 +868,17 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	}
 	base := githubtest.Server(t, githubtest.Spec{Handle: rig.github.serve})
 	_, key := githubtest.Key(t)
-	options := []githubapp.Option{githubapp.WithRateCounter(githubrate.NewCounter()),
+	// The counter reads the clock the holds read, so a test that moves the holds past a refusal's
+	// wait (budgetHolds.pass) moves past the reset the refusal named to the counter too.
+	counter := githubrate.NewCounter()
+	if holds, ok := setup.limits.(*budgetHolds); ok {
+		counter = githubrate.NewCounterWithClock(func() time.Time {
+			holds.mu.Lock()
+			defer holds.mu.Unlock()
+			return holds.now()
+		})
+	}
+	options := []githubapp.Option{githubapp.WithRateCounter(counter),
 		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if setup.limits != nil {
 		options = append(options, githubapp.WithLimits(setup.limits))
