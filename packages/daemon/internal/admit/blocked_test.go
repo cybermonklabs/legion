@@ -322,7 +322,7 @@ func TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue(t *testing.
 	}
 }
 
-func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
+func TestACandidateThatCarriesARunWaitsForDispatchsEligibility(t *testing.T) {
 	t.Parallel()
 	const recorded, root, child = "LEGION-701", "LEGION-208", "LEGION-209"
 	seedRecorded := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
@@ -385,19 +385,20 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 
 					door.arrive(t, pool, admission)
 
-					if carry.at == phase.Admitted {
-						assertSlots(t, pool, nil)
-						assertWaiting(t, pool, []string{door.candidate})
-						return
+					if holdsSlot(t, pool, door.candidate) {
+						t.Fatalf("%s %s holds a slot while Dispatch reports it not eligible, want it waiting: admission needs current "+
+							"eligibility for every queued root (R48), so a run the candidate carries lets it skip no check; this "+
+							"reverses INFRA-225's exemption", door.candidate, carry.name)
 					}
-					assertSlots(t, pool, []record.Slot{{Issue: door.candidate, Index: 0, AdmittedAt: fixedNow}})
+					assertSlots(t, pool, nil)
+					assertWaiting(t, pool, []string{door.candidate})
 				})
 			}
 		})
 	}
 }
 
-func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T) {
+func TestATreeTakenBackAfterItsLingerWaitsForDispatchsEligibility(t *testing.T) {
 	t.Parallel()
 	const root, blocker = "LEGION-LINGER", "LEGION-BLOCKER"
 	for _, tc := range []struct {
@@ -429,8 +430,13 @@ func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T
 			if got := issue(t, pool, root); got.Generation != 4 || got.Phase != phase.Admitted || !got.TakenBack || got.LingerUntil != nil {
 				t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked as having run, not lingering", got)
 			}
-			assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, nil)
+			if holdsSlot(t, pool, root) {
+				t.Fatalf("%s, taken back, holds a slot while Dispatch reports it not eligible, want it waiting: admission needs "+
+					"current eligibility for every queued root (R48), and a root that ran before skips no check; this reverses "+
+					"INFRA-225's exemption of a root taken back", root)
+			}
+			assertSlots(t, pool, nil)
+			assertWaiting(t, pool, []string{root})
 		})
 	}
 }
@@ -517,7 +523,7 @@ func TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked(t *tes
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *testing.T) {
+func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedEvenWhenItCarriesItsRun(t *testing.T) {
 	t.Parallel()
 	const root, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
 	for _, tc := range []struct {
@@ -553,15 +559,16 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 			if got.Tree != child || got.Generation != 2 {
 				t.Fatalf("the labelled child = %#v, want an orphan root of its own at generation 2", got)
 			}
-			if tc.carries {
-				if got.Phase != tc.at || !got.TakenBack {
-					t.Fatalf("the labelled child = %#v, want it carrying %s and its mark", got, tc.at)
-				}
-				assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
-				return
+			if tc.carries && (got.Phase != tc.at || !got.TakenBack) {
+				t.Fatalf("the labelled child = %#v, want it carrying %s and its mark", got, tc.at)
 			}
-			if got.Phase != phase.Admitted || got.TakenBack {
+			if !tc.carries && (got.Phase != phase.Admitted || got.TakenBack) {
 				t.Fatalf("the labelled child = %#v, want admitted with its old tree's mark cleared", got)
+			}
+			if holdsSlot(t, pool, child) {
+				t.Fatalf("the labelled child %s holds a slot while Dispatch reports it not eligible, want it waiting: admission needs "+
+					"current eligibility for every queued root (R48), so a run it carries lets it skip no check; this reverses "+
+					"INFRA-225's exemption", child)
 			}
 			assertSlots(t, pool, nil)
 			assertWaiting(t, pool, []string{child})
@@ -584,7 +591,7 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 	}
 }
 
-func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T) {
+func TestATreeTakenBackIsHeldAndReportedBlockedUntilDispatchReportsItEligible(t *testing.T) {
 	t.Parallel()
 	const running, root, blocker = "LEGION-208", "LEGION-LINGER", "LEGION-BLOCKER"
 	pool := migratedPool(t)
@@ -607,7 +614,8 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	assertSlots(t, pool, []record.Slot{{Issue: running, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{root})
 	assertControllerNotices(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}},
+		{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice,
+			Blocked: []record.BlockedIssue{{Issue: root}}}},
 	})
 
 	done := issue(t, pool, running)
@@ -615,10 +623,17 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	putIssue(t, pool, done)
 	tick(t, pool, admission, "tick-2")
 
+	if holdsSlot(t, pool, root) {
+		t.Fatalf("%s, taken back, took the freed slot while Dispatch reports it not eligible, want it held and reported blocked: "+
+			"admission needs current eligibility for every queued root (R48), which reverses INFRA-225's exemption of a tree taken back", root)
+	}
+	assertWaiting(t, pool, []string{root})
+
+	eligibility(t, pool, admission, "root-eligible", root, 3, true)
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
+func TestATreeThatRanAndCameBackWaitsForDispatchsEligibilityWithTheMarkItsRunEarned(t *testing.T) {
 	t.Parallel()
 	const root, blocker = "LEGION-208", "LEGION-BLOCKER"
 	pool := migratedPool(t)
@@ -653,6 +668,13 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack || got.Lingers() {
 		t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked, not lingering", got)
 	}
+	if holdsSlot(t, pool, root) {
+		t.Fatalf("the tree taken back holds a slot while Dispatch reports it not eligible, want it waiting: admission needs current " +
+			"eligibility for every queued root (R48), and the mark its run earned skips no check; this reverses INFRA-225's exemption")
+	}
+	assertWaiting(t, pool, []string{root})
+
+	eligibility(t, pool, admission, "root-eligible", root, 4, true)
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
 }

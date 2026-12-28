@@ -11,14 +11,26 @@ import (
 
 type OrderPlace func(key string) (int, bool)
 
+// LineByOrder sorts the whole waiting line by Dispatch's committed order (R58), returned work and
+// new starts alike, since Dispatch's order already puts an eligible active issue before todo at one
+// rank (R48). Where the order does not tell two entries apart, because it places neither, returned
+// work goes first in the order it came, and new starts follow in creation order.
 func LineByOrder(line []LineEntry, place OrderPlace) []LineEntry {
 	ordered := slices.Clone(line)
-	if first := slices.IndexFunc(ordered, func(entry LineEntry) bool { return entry.Part == PartStarting }); first >= 0 {
-		starting := ordered[first:]
-		sort.SliceStable(starting, func(i, j int) bool {
-			return OrderedBefore(starting[i].Issue.Key, starting[j].Issue.Key, place)
-		})
-	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		left, leftPlaced := place(a.Issue.Key)
+		right, rightPlaced := place(b.Issue.Key)
+		switch {
+		case leftPlaced != rightPlaced:
+			return leftPlaced
+		case leftPlaced && left != right:
+			return left < right
+		case a.Part != b.Part:
+			return a.Part == PartReturned
+		}
+		return a.Part == PartStarting && createdBefore(a.Issue.Key, b.Issue.Key)
+	})
 	placed := map[LinePart]int{}
 	for i := range ordered {
 		placed[ordered[i].Part]++

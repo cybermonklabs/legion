@@ -30,7 +30,7 @@ func TestAnAncestorsStartTaskAtAdmissionDoesNotWaitForASeparateRoot(t *testing.T
 	}{
 		{"an ancestor the daemon does not record", func(*testing.T, *pgxpool.Pool) {}, func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			apply(t, pool, admission, "ancestor-todo", intake.DispatchIssue{Key: ancestor, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
-				Status: "todo", Title: "ancestor", Rank: "B", HandedOver: handed}, admission.engine)
+				Status: "todo", Title: "ancestor", Rank: "B", HandedOver: handed, Eligible: new(true)}, admission.engine)
 		}},
 		{"an ancestor on the backlog", parkedRoot, readmitRoot},
 	} {

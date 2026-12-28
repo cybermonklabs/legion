@@ -213,7 +213,7 @@ func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 			act: "Dispatch shows LEGION-100 done", member: true},
 		{name: "the ancestor done, with no tree the daemon records", fact: ancestorAt("done", true), read: shown("done", true),
 			act: "Dispatch shows LEGION-100 done", unrecorded: true},
-		{name: "the ancestor in Dispatch's retro", fact: ancestorAt("retro", true), read: shown("retro", true), act: "Dispatch shows LEGION-100 retro"},
+		{name: "the ancestor in Dispatch's retro", fact: ancestorAt("retro", true), act: "Dispatch shows LEGION-100 retro"},
 		{name: "the ancestor without the legion label", fact: ancestorAt("in_progress", false), read: shown("in_progress", false),
 			act: "LEGION-100 no longer carries the legion label."},
 		{name: "a newer version of the root's own document", fact: intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc,

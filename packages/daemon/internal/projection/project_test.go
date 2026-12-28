@@ -168,6 +168,18 @@ func unmetRow(key string, unmet ...string) record.DispatchIssueRow {
 	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: "todo", Eligible: new(len(unmet) == 0)}
 }
 
+func eligibleRow(key, status string) record.DispatchIssueRow {
+	return record.DispatchIssueRow{Key: key, Project: "LEGION", Status: status, Eligible: new(true)}
+}
+
+func answeredRows(issues []record.Issue) []record.DispatchIssueRow {
+	rows := make([]record.DispatchIssueRow, 0, len(issues))
+	for _, issue := range issues {
+		rows = append(rows, record.DispatchIssueRow{Key: issue.Key, Project: issue.Project, Status: issue.Status, Eligible: new(true)})
+	}
+	return rows
+}
+
 func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
 	children := make(map[string][]record.DispatchIssueRow, len(parents))
 	for _, row := range s.mirror {
@@ -838,6 +850,7 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 		},
 		slots: []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: projectedAt}},
 		mirror: []record.DispatchIssueRow{
+			eligibleRow("LEGION-208", "in_progress"),
 			unmetRow("LEGION-209", "LEGION-301"),
 			unmetRow("LEGION-211", "LEGION-301"),
 			unmetRow("LEGION-212", "LEGION-302"),
@@ -850,11 +863,14 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 	}
 	want := []api.BlockedIssue{
 		{Issue: "LEGION-209"},
+		{Issue: "LEGION-211"},
 		{Issue: "LEGION-212"},
 		{Issue: "LEGION-213"},
 	}
 	if !reflect.DeepEqual(got.Admission.Blocked, want) {
-		t.Fatalf("blocked = %#v, want %#v: Dispatch's unmet blockers, and a wait on blockers Dispatch has not reported", got.Admission.Blocked, want)
+		t.Fatalf("blocked = %#v, want %#v: Dispatch's unmet blockers, and a wait on blockers Dispatch has not reported; LEGION-211, a "+
+			"queued root that carries a run, waits on its unmet blockers as every queued root does (R48, which reverses INFRA-225's "+
+			"exemption)", got.Admission.Blocked, want)
 	}
 	if !reflect.DeepEqual(got.Admission.Waiting, []string{"LEGION-211", "LEGION-212", "LEGION-213"}) {
 		t.Fatalf("waiting = %#v, want the roots' waiting line unchanged", got.Admission.Waiting)
@@ -892,17 +908,18 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 			"LEGION-10": {record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
 			"LEGION-50": {record.DesignStepSpec: {Issue: "LEGION-50", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
 		},
-		owed:   []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
-		mirror: []record.DispatchIssueRow{orderRow("LEGION-20", 0), orderRow("LEGION-11", 1), orderRow("LEGION-30", 2)},
+		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
+		mirror: []record.DispatchIssueRow{orderRow("LEGION-20", 0), orderRow("LEGION-11", 1), orderRow("LEGION-30", 2),
+			eligibleRow("LEGION-10", "in_progress"), eligibleRow("LEGION-12", "in_progress")},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	want := []string{"LEGION-10", "LEGION-12", "LEGION-20", "LEGION-11", "LEGION-30"}
+	want := []string{"LEGION-20", "LEGION-11", "LEGION-30", "LEGION-10", "LEGION-12"}
 	if !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting = %#v, want %#v: the approved root's own first phase and the returning child first, then Dispatch's committed order",
-			got.Admission.Waiting, want)
+		t.Fatalf("admission.waiting = %#v, want %#v: the whole line in Dispatch's committed order (R58), then what that order does not "+
+			"place, the approved root's own first phase and the returning child in the line's own order", got.Admission.Waiting, want)
 	}
 
 	gate := store.gates["LEGION-10"][record.DesignStepSpec]
@@ -912,11 +929,13 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project with the gate opened last: %v", err)
 	}
-	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last = %#v, want the returned keys in the line's own order, then Dispatch's, %#v", got.Admission.Waiting, want)
+	if want := []string{"LEGION-20", "LEGION-11", "LEGION-30", "LEGION-12", "LEGION-10"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
+		t.Fatalf("admission.waiting with the gate opened last = %#v, want Dispatch's order, then the unplaced returned keys in the "+
+			"line's own order, %#v (R58)", got.Admission.Waiting, want)
 	}
-	if slots := got.Admission.Slots; slots == nil || !reflect.DeepEqual(slots.BelowFirstWaiting, &record.BelowFirstWaiting{First: "LEGION-12"}) {
-		t.Fatalf("admission.slots with the gate opened last = %+v, want LEGION-12 first waiting and no holder below it", slots)
+	if slots := got.Admission.Slots; slots == nil || !reflect.DeepEqual(slots.BelowFirstWaiting, &record.BelowFirstWaiting{First: "LEGION-20"}) {
+		t.Fatalf("admission.slots with the gate opened last = %+v, want LEGION-20, first in Dispatch's order, first waiting and no "+
+			"holder below it", slots)
 	}
 }
 
@@ -934,6 +953,7 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 			queuedElsewhere, answeredElsewhere,
 		},
 		mirror: []record.DispatchIssueRow{
+			eligibleRow("LEGION-20", "todo"),
 			{Key: "OTHER-30", Project: "OTHER", Status: "todo", Eligible: new(false)},
 		},
 	}
@@ -1060,6 +1080,8 @@ func TestTheWaitingLinePlaceIsOnEachListedIssue(t *testing.T) {
 				},
 				slots: []record.Slot{{Issue: key(10), Index: 0, AdmittedAt: projectedAt}},
 				mirror: []record.DispatchIssueRow{
+					{Key: key(10), Project: project, Status: "in_progress", Eligible: new(true)},
+					{Key: key(20), Project: project, Status: "todo", Eligible: new(true)},
 					{Key: key(30), Project: project, Status: "todo", Eligible: new(false)},
 				},
 			}

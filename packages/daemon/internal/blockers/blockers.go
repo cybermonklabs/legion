@@ -46,9 +46,7 @@ func Load(ctx context.Context, tx pgx.Tx, store record.Store, project string, ke
 func Judged(issues, waiting []record.Issue) []string {
 	keys := make([]string, 0, len(waiting))
 	for _, issue := range waiting {
-		if !Exempt(issue) {
-			keys = append(keys, issue.Key)
-		}
+		keys = append(keys, issue.Key)
 	}
 	for _, issue := range issues {
 		if Holdable(issue) {
@@ -60,13 +58,13 @@ func Judged(issues, waiting []record.Issue) []string {
 
 func Waits(rows map[string]Row, key string) bool {
 	row, mirrored := rows[key]
-	return mirrored && (!row.Known || !row.Eligible)
+	return !mirrored || !row.Known || !row.Eligible
 }
 
 func LineWaitsOn(rows map[string]Row, entry record.LineEntry) ([]string, bool) {
 	switch entry.Kind {
 	case record.LineQueuedRoot:
-		return WaitsOn(rows, entry.Issue)
+		return nil, Waits(rows, entry.Issue.Key)
 	case record.LineFirstPhase:
 		if Holdable(entry.Issue) {
 			return Holds(rows, entry.Issue)
@@ -129,15 +127,6 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 		}
 	}
 	return append(rows, record.ChildWaitRows(waiting)...)
-}
-
-func Exempt(issue record.Issue) bool { return issue.CarriesRun() || issue.TakenBack }
-
-func WaitsOn(rows map[string]Row, issue record.Issue) ([]string, bool) {
-	if Exempt(issue) {
-		return nil, false
-	}
-	return nil, Waits(rows, issue.Key)
 }
 
 func Holdable(issue record.Issue) bool {
@@ -251,6 +240,7 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	for _, issue := range waiting {
 		keys = append(keys, issue.Key)
 	}
+	keys = append(keys, slices.Sorted(maps.Keys(facts.ChildWaits))...)
 	rows, err = loadMissing(ctx, tx, store, project, keys, rows)
 	if err != nil {
 		return rows, facts, nil, nil, err

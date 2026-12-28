@@ -26,11 +26,13 @@ func TestWaitsIsDispatchsEligibilityAndHoldsAnIssueItHasNotReported(t *testing.T
 		},
 		{name: "an issue Dispatch reports eligible", rows: map[string]Row{"LEGION-900": {Status: "todo", Eligible: true, Known: true}}, key: "LEGION-900"},
 		{name: "a row whose eligibility Dispatch has not reported", rows: map[string]Row{"LEGION-900": {Status: "todo"}}, key: "LEGION-900", waits: true},
-		{name: "a key with no row of its own", rows: map[string]Row{"LEGION-901": {Status: "todo", Known: true}}, key: "LEGION-900"},
+		{name: "a key with no row of its own, which Dispatch has not reported either", rows: map[string]Row{"LEGION-901": {Status: "todo", Known: true}},
+			key: "LEGION-900", waits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if waits := Waits(tc.rows, tc.key); waits != tc.waits {
-				t.Fatalf("Waits(%s) = %t, want %t", tc.key, waits, tc.waits)
+				t.Fatalf("Waits(%s) = %t, want %t: admission needs current eligibility (R48), so only Dispatch's report of it eligible "+
+					"lets an issue start, and an issue with no report, no row or a row without one, waits", tc.key, waits, tc.waits)
 			}
 		})
 	}
@@ -84,16 +86,19 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 		{Issue: issues[6], Kind: record.LineQueuedRoot},
 	}
 
-	want := []record.BlockedIssue{{Issue: "LEGION-209"}, {Issue: "LEGION-211"}, {Issue: "LEGION-213"}, {Issue: "LEGION-216"}}
+	want := []record.BlockedIssue{{Issue: "LEGION-209"}, {Issue: "LEGION-211"}, {Issue: "LEGION-212"}, {Issue: "LEGION-213"}, {Issue: "LEGION-216"}}
 	if got := Blocked(rows, issues, line, record.LineFacts{}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Blocked = %#v, want %#v by issue key, each naming no blocker: the daemon keeps Dispatch's eligibility alone", got, want)
+		t.Fatalf("Blocked = %#v, want %#v by issue key, each naming no blocker: the daemon keeps Dispatch's eligibility alone, and "+
+			"LEGION-212, a queued root that carries a run, waits on it as every queued root does (R48)", got, want)
 	}
 }
 
 func TestBlockedIsEmptyWhenNothingWaitsOnALink(t *testing.T) {
-	got := Blocked(map[string]Row{}, []record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted}}, nil, record.LineFacts{})
+	got := Blocked(map[string]Row{"LEGION-209": {Status: "todo", Eligible: true, Known: true}},
+		[]record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted}}, nil, record.LineFacts{})
 	if len(got) != 0 || got == nil {
-		t.Fatalf("Blocked = %#v, want an empty list", got)
+		t.Fatalf("Blocked = %#v, want an empty list: Dispatch reports the one held child eligible, and an issue with no report "+
+			"of it would wait (R48)", got)
 	}
 }
 

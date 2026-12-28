@@ -91,9 +91,11 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 	want := []api.BlockedIssue{
 		{Issue: "LEGION-209"},
 		{Issue: "LEGION-210"},
+		{Issue: "LEGION-211"},
 	}
 	if !reflect.DeepEqual(state.Admission.Blocked, want) {
-		t.Errorf("the state's blocked = %#v, want %#v: LEGION-211 carries a run and is never judged", state.Admission.Blocked, want)
+		t.Errorf("the state's blocked = %#v, want %#v: LEGION-211 carries a run, and a queued root that carries a run waits on "+
+			"Dispatch's eligibility as every queued root does (R48, which reverses INFRA-225's exemption)", state.Admission.Blocked, want)
 	}
 }
 

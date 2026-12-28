@@ -387,10 +387,17 @@ of the tree's root.
 
 Legion works only the issues handed to it with the Dispatch label **`legion`** (in any case), so it
 can share a Dispatch project with people and other agents. A root issue is admitted when it carries
-the label, is in `todo`, and a slot is free. A slot is one issue the daemon has started, a root or a
+the label, Dispatch reports it eligible, it is in `todo`, and a slot is free; its admission moves it
+to `in_progress` before its first turn. A labelled root that a person or the project's controller
+starts, in `in_progress`, `testing`, `needs_review` or `retro`, before or after Legion queued it, or
+that a reopen of a closed child below it moves back to `in_progress` (it runs again as a new
+generation), is an active entry: that status write reserves nothing and starts nothing; the entry
+waits in the same line and, when a slot frees, takes it by Dispatch's order and starts its architect
+once, with no status write. A start by any other session takes the root out of the workflow: Legion
+runs nothing another owner took. A slot is one issue the daemon has started, a root or a
 child, so a tree of four started issues holds four of them. The number of slots is `admission_cap`
 in the daemon's configuration, four by default; an issue that finds no free slot waits in line, and
-a labelled `todo` root takes its place in that line by its delivery rank, Dispatch's one board order
+a labelled root takes its place in that line by its delivery rank, Dispatch's one board order
 across every project (below), and not by its priority.
 
 A P0 issue, one Dispatch resolves to P0 (its own priority, else the priority of the nearest issue
@@ -438,8 +445,8 @@ The daemon keeps only that answer, not a list of the issue's blockers. It starts
 Dispatch reports it not eligible, or while Dispatch has not yet reported it, and it re-reads no
 blocker of its own.
 A blocker ends the wait when it is `done`; a merge of the blocker's work does not end it.
-An issue that an earlier release took out of its slot for a wait comes back through the line, among
-the issues whose work came back, oldest first, once the wait ends.
+An issue that an earlier release took out of its slot for a wait comes back through the line once
+the wait ends, at its place in Dispatch's committed order.
 
 A wait of a started issue is a wait by design, in any project, when nothing in the issue's own tree moves it:
 an unfinished `blocked_by` dependency in any project, or an open child the daemon has released
@@ -470,12 +477,16 @@ the board, then its creation time, then its key, and no priority orders it.
 An unfinished start prerequisite takes the rank of each issue it blocks, through every unfinished
 `blocked_by` link of a chain, in any project.
 Dispatch publishes the order with a new revision whenever a write changes it (`rank_order` on
-`project.updated`), and the daemon reads it again at boot and after a gap in its event stream
-(`GET /api/v2/projects/{key}/rank-order`); it asks for no decision and re-reads nothing on a timer.
-In the line, the issues whose work came back stand first, oldest first, then the new starts in
-Dispatch's committed order; an issue the order does not name yet stands after the ones it names, in
-creation order: by its issue number within its project, which Dispatch takes from the project's
-counter as it creates the issue, so `LEGION-9` stands before `LEGION-10`.
+`project.updated`), and the daemon reads it again at boot, after a gap in its event stream, after
+it gives up a `project.updated`, and when Dispatch no longer stores the `project.updated` it was
+sent (`GET /api/v2/projects/{key}/rank-order`); it asks for no
+decision and re-reads nothing on a timer. It takes only an order newer than the one it holds, so an
+event delivered again or a read that races an event cannot set an older order back.
+The whole line, the issues whose work came back and the new starts alike, stands in Dispatch's
+committed order, which already puts an eligible active issue before a `todo` one at the same rank.
+Where the order places neither of two issues, the work that came back goes first, oldest first,
+and the new starts follow in creation order: by issue number within the project, which Dispatch
+takes from the project's counter as it creates the issue, so `LEGION-9` stands before `LEGION-10`.
 The daemon takes the order before its boot or a relist admits anything.
 Where Dispatch answers that it cannot read the order (a `blocked_by` cycle, or a dependency closure
 past its bound), the daemon logs the code and reason, keeps the order it took last, and goes on;
@@ -540,7 +551,7 @@ resolution, or reply that hands an open ask back to the agent; so does your appr
 request of the root's spec, and so does the spec's design gate standing open. The wait also ends
 when nothing is asked of you any more: Dispatch retracts the question because its ask block
 left the spec, a session closes it, or a session hands it back to the agent's turn. The answered
-root goes into the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
+root goes into the waiting line at its place in Dispatch's committed order, among the issues whose work came back where that order places neither.
 When the daemon promotes the root, it gives the same architect session a task that says what answered it and what is still with you.
 The root needs no further slot, even when the cap is full or the design gate is closed. Until the
 pass that reads your answer resumes it, the root stands in the admission line as well, where

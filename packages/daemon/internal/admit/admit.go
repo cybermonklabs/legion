@@ -423,8 +423,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			return nil, nil, err
 		}
 	}
+	started, err := a.startedByAuthority(ctx, tx, observation)
+	if err != nil {
+		return nil, nil, err
+	}
 	switch {
-	case observation.Status != "todo":
+	case observation.Status != "todo" && !started:
 		a.refreshHeldSummary(observation)
 		return a.issuePass(ctx, tx, reparents)
 	case !handed:
@@ -1060,7 +1064,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
-		if summary.Status != "todo" {
+		started, err := a.startedByAuthority(ctx, tx, summary)
+		if err != nil {
+			return err
+		}
+		if summary.Status != "todo" && !started {
 			return nil
 		}
 		if summary.Parent != "" {
@@ -1110,13 +1118,29 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return nil
 		}
 		stored, status = refreshed, summary.Status
+		keep, err := a.startedMove(ctx, tx, *stored, summary)
+		if err != nil {
+			return err
+		}
+		if keep && stored.Status == "todo" && claim.IsTreeRoot(stored.Key, stored.Tree) {
+			status = stored.Status
+		}
 	}
 	o := observed{
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
 	}
-	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
-		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
+	if handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
+		again := summary.Status == "todo"
+		if !again {
+			var err error
+			if again, err = a.startedAnew(ctx, tx, *stored, summary); err != nil {
+				return err
+			}
+		}
+		if again {
+			return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
+		}
 	}
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
@@ -1153,6 +1177,38 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 	return true, nil
 }
 
+func (a *Admission) startedByAuthority(ctx context.Context, tx pgx.Tx, observation intake.DispatchIssue) (bool, error) {
+	if !observation.StartedRoot() {
+		return false, nil
+	}
+	if observation.PersonActor != "" {
+		return true, nil
+	}
+	if observation.ActorSession == "" {
+		return false, nil
+	}
+	controller, err := a.store.ControllerSession(ctx, tx, a.project)
+	if err != nil {
+		return false, fmt.Errorf("read the controller of %s for the start of %s: %w", a.project, observation.Key, err)
+	}
+	return controller != "" && controller == observation.ActorSession, nil
+}
+
+func (a *Admission) startedAnew(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) (bool, error) {
+	if !observation.StatusChanged && observation.StatusMoveSeq <= stored.LastDispatchSeq {
+		return false, nil
+	}
+	return a.startedByAuthority(ctx, tx, observation)
+}
+
+func (a *Admission) startedMove(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) (bool, error) {
+	if observation.StartedRoot() && record.ActiveStatus(stored.DispatchStatus) && !observation.StatusChanged &&
+		observation.StatusMoveSeq <= stored.LastDispatchSeq {
+		return true, nil
+	}
+	return a.startedAnew(ctx, tx, stored, observation)
+}
+
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
 	if stored.Outdates(record.EventSeq, observation.Seq) {
 		return nil
@@ -1161,6 +1217,13 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
+	}
+	started, err := a.startedMove(ctx, tx, stored, observation)
+	if err != nil {
+		return err
+	}
+	if started && stored.Status == "todo" && claim.IsTreeRoot(stored.Key, stored.Tree) {
+		o.Status = stored.Status
 	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
 		if handover, err := a.store.Handover(ctx, tx, stored.Key); err != nil || handover == nil {
@@ -1180,8 +1243,16 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			}
 		}
 	}
-	if observation.Status == "todo" && handed && stored.Readmittable() {
-		return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
+	if handed && stored.Readmittable() {
+		again := observation.Status == "todo"
+		if !again {
+			if again, err = a.startedAnew(ctx, tx, stored, observation); err != nil {
+				return err
+			}
+		}
+		if again {
+			return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
+		}
 	}
 	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed)
 	if err != nil {
@@ -1347,6 +1418,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
+	if record.ActiveStatus(o.Shown) {
+		stored.DispatchStatus = o.Shown
+	}
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority
 	stored.Resolved = o.Resolved
@@ -2007,7 +2081,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
+				started := record.ActiveStatus(issue.DispatchStatus)
 				issue.Status = "in_progress"
+				if started {
+					issue.Status = issue.DispatchStatus
+				}
 				issue.Ancestry = nil
 				issue.HandedOverFrom = ""
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
@@ -2016,8 +2094,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 					return admitted, released, err
 				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.AdmissionStatusWrite(issue.Generation), now); err != nil {
-					return admitted, released, err
+				if !started {
+					if err := a.enqueue(ctx, tx, issue.Key, record.AdmissionStatusWrite(issue.Generation), now); err != nil {
+						return admitted, released, err
+					}
 				}
 				a.forgetRefusal(issue.Key)
 				if !record.OnNextChange(issue) {

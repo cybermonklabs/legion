@@ -27,14 +27,19 @@ func (s *Postgres) PutRankOrder(ctx context.Context, tx pgx.Tx, project string, 
 	if keys == nil {
 		keys = []string{}
 	}
-	tag, err := tx.Exec(ctx, `with placed as (
-			insert into dispatch_issues as held (key, project, dispatch_seq, status, order_place, order_revision)
-			select o.key, $1, 0, '', o.place - 1, $2 from unnest($3::text[]) with ordinality as o(key, place)
-			on conflict (key) do update set order_place = excluded.order_place, order_revision = excluded.order_revision
-			where held.order_revision < excluded.order_revision
+	tag, err := tx.Exec(ctx, `with taken as (
+			insert into dispatch_rank_orders as held (project, revision) values ($1, $2)
+			on conflict (project) do update set revision = excluded.revision
+			where held.revision < excluded.revision
+			returning project),
+		placed as (
+			insert into dispatch_issues as held (key, project, dispatch_seq, status, order_place)
+			select o.key, $1, 0, '', o.place - 1 from unnest($3::text[]) with ordinality as o(key, place)
+			where exists (select from taken)
+			on conflict (key) do update set order_place = excluded.order_place
 			returning key)
-		update dispatch_issues set order_place = null, order_revision = $2
-		where project = $1 and order_revision < $2 and key <> all($3::text[])`,
+		update dispatch_issues set order_place = null
+		where project = $1 and order_place is not null and key <> all($3::text[]) and exists (select from taken)`,
 		project, revision, keys)
 	if err != nil {
 		return fmt.Errorf("put Dispatch's committed order of %s at revision %d: %w", project, revision, err)
@@ -45,7 +50,7 @@ func (s *Postgres) PutRankOrder(ctx context.Context, tx pgx.Tx, project string, 
 
 func (s *Postgres) RankOrderRevision(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
 	var revision int64
-	if err := tx.QueryRow(ctx, `select coalesce(max(order_revision), 0) from dispatch_issues where project = $1`,
+	if err := tx.QueryRow(ctx, `select coalesce((select revision from dispatch_rank_orders where project = $1), 0)`,
 		project).Scan(&revision); err != nil {
 		return 0, fmt.Errorf("read the revision of Dispatch's committed order of %s: %w", project, err)
 	}
@@ -77,9 +82,6 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		!reading.Labels.Carried && !reading.Rank.Carried {
 		return fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
 	}
-	if reading.Seq == 0 {
-		return nil
-	}
 	status, rank := carriedOr(reading.Status, ""), carriedOr(reading.Rank, "")
 	eligible, labels := carriedOr(reading.Eligible, false), carriedOr(reading.Labels, nil)
 	if labels == nil {
@@ -108,12 +110,12 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			rank = case when $13 and (held.rank_seq = 0 or held.rank_seq < $3) then excluded.rank else held.rank end,
 			rank_seq = case when $13 and (held.rank_seq = 0 or held.rank_seq < $3) then $3 else held.rank_seq end,
 			applied_seq = greatest(held.applied_seq, excluded.applied_seq)
-		where ($5 and (held.status_seq = 0 or held.status_seq < $3))
+		where $3 > 0 and (($5 and (held.status_seq = 0 or held.status_seq < $3))
 			or ($7 and (held.parent_seq = 0 or held.parent_seq < $3))
 			or ($9 and (held.eligible_seq = 0 or held.eligible_seq < $3))
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
-			or ($14 and held.applied_seq < $3)`,
+			or ($14 and held.applied_seq < $3))`,
 		reading.Key, reading.Project, reading.Seq,
 		status, reading.Status.Carried,
 		parent, reading.Parent.Carried,
@@ -153,7 +155,8 @@ func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project st
 	if tag.RowsAffected() == 0 {
 		return nil, false, nil
 	}
-	rows, err := tx.Query(ctx, `with removed as (delete from dispatch_issues where project = $1 returning key)
+	rows, err := tx.Query(ctx, `with unordered as (delete from dispatch_rank_orders where project = $1),
+		removed as (delete from dispatch_issues where project = $1 returning key)
 		select key from removed order by key`, project)
 	if err != nil {
 		return nil, false, fmt.Errorf("empty the Dispatch copy of %s: %w", project, err)

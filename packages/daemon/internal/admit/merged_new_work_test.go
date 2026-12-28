@@ -753,6 +753,44 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	}
 }
 
+func TestAMergedChildsReopenLeavesItsWorkingParentAsItStoodThroughAReload(t *testing.T) {
+	t.Parallel()
+	const ruling = "the next change does not interrupt current tasks (R22; the owner's rulings of 2026-12-27 19:24:56Z and 19:58:01Z)"
+	index := slices.IndexFunc(mnwPlacements(), func(p mnwPlacement) bool { return p.name == "child, its tree live" })
+	if index < 0 {
+		t.Fatal("no placement named \"child, its tree live\"")
+	}
+	place := mnwPlacements()[index]
+	pool := migratedPool(t)
+	admission := quiet(t, 4)
+	place.seed(t, pool, false)
+	before := mnwState(t, pool, mnwRoot)
+	stands := func(when string) {
+		t.Helper()
+		got := issue(t, pool, mnwRoot)
+		if got.Phase != phase.Implementing || got.ChildrenWait != nil {
+			t.Fatalf("%s %s = phase %s, held start %+v; want implementing and no wait: %s", mnwRoot, when, got.Phase, got.ChildrenWait, ruling)
+		}
+		if after := mnwState(t, pool, mnwRoot); after != before {
+			t.Fatalf("%s %s = %s, want it as it stood: %s; %s", mnwRoot, when, after, before, ruling)
+		}
+	}
+
+	mnwMoves(t, pool, admission, place.move)
+	mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), record.RequesterPerson)
+	spPass(t, pool, admission)
+	stands("after its merged child reopened through requestDoor, RouteRequest and StartNextChange")
+
+	reloaded := quiet(t, 4)
+	tick(t, pool, reloaded, "after-reload")
+	spPass(t, pool, reloaded)
+	if got := issue(t, pool, mnwChild); got.Generation != 2 || got.NextChange != 2 {
+		t.Fatalf("%s after a reload = generation %d, next change %d; want its next change 2 kept: the record carries it", mnwChild,
+			got.Generation, got.NextChange)
+	}
+	stands("after a reload and another admission pass")
+}
+
 func mnwClosedChild(t *testing.T, pool *pgxpool.Pool, partial bool) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })

@@ -190,6 +190,7 @@ func TestALateAncestorDoneEndsNoWaitWhileDispatchShowsItOpen(t *testing.T) {
 
 	t.Run("the read shows the ancestor reopened", func(t *testing.T) {
 		pool, _, apply := registeredPending(t)
+		copyReading(t, pool, basisAncestor, "in_progress", 71)
 
 		cueThenRead(t, pool, apply, "late-done", done, seedRead(requestOpen(), ancestorAtWork))
 

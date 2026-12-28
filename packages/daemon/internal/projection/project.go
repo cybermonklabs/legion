@@ -426,7 +426,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[record.PartReturned])
+		view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, i+1-entry.PartPlace)
 		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view
 	}

@@ -505,8 +505,9 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 
 	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
 		got.ChildrenWait.Start != phase.Implementing || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
-		t.Fatalf("the parent after the mirror showed its child reopened = phase %s, held start %+v; want awaiting_children holding implementing for %s (todo)",
-			got.Phase, got.ChildrenWait, spChild)
+		t.Fatalf("the parent after the mirror showed its bare done child reopened = phase %s, held start %+v; want awaiting_children "+
+			"holding implementing for %s (todo): neither a bare done nor a set of passing attestations proves delivery (the owner's ruling "+
+			"of 2026-12-27 19:58:01Z), so the child is a plain open child and the children-first rule acts on it", got.Phase, got.ChildrenWait, spChild)
 	}
 
 	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
@@ -521,6 +522,120 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		got.ChildrenWait.Start != phase.Implementing || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
 		t.Fatalf("the parent after its child reopened = phase %s, held start %+v; want awaiting_children holding implementing for %s (todo)",
 			got.Phase, got.ChildrenWait, spChild)
+	}
+}
+
+func spMember(t *testing.T, pool *pgxpool.Pool, admission *Admission, delivered bool) {
+	t.Helper()
+	if delivered {
+		child := mnwIssue(spChild, spParent, record.ParentOf(spParent), phase.Done, record.DoneStatus, 1)
+		child.LastDispatchSeq = 1
+		putIssue(t, pool, child)
+		mnwSnapshot(t, pool, spChild)
+		mnwGate(t, pool, spChild)
+		apply(t, pool, admission, "child-next-change", intake.DispatchIssue{Key: spChild, Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: spChild, Parent: spParent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets", PersonActor: "a-person",
+			StatusChanged: true, Eligible: new(true)}, admission.engine)
+		if got := issue(t, pool, spChild); !record.OnNextChange(got) || got.Generation != 2 {
+			t.Fatalf("%s after a person reopened its merged work = generation %d, next change %d; want its next change 2, which "+
+				"StartNextChange opens through requestDoor and RouteRequest", spChild, got.Generation, got.NextChange)
+		}
+		return
+	}
+	child := record.Issue{Key: spChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: spChild, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: spChild, LastDispatchSeq: 1}
+	putIssue(t, pool, child)
+	spMirror(t, pool, spChild, "in_progress", spParent, 2)
+}
+
+func TestAChildsNextChangeLeavesAStartedParentWorkingAndAChildThatNeverFinishedStopsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		delivered bool
+		bareDone  bool
+	}{
+		{name: "a delivered child's next change", delivered: true},
+		{name: "control: a child that never finished, its copy row advanced"},
+		{name: "a bare done child whose copy row shows it reopened before any route", bareDone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			const given = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
+			spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
+			spMember(t, pool, admission, tc.delivered)
+			if tc.bareDone {
+				child := issue(t, pool, spChild)
+				child.Phase, child.Status, child.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
+				putIssue(t, pool, child)
+				spMirror(t, pool, spChild, "todo", spParent, 3)
+			}
+
+			spPass(t, pool, admission)
+
+			got, retired := issue(t, pool, spParent), spRetired(t, pool, spParent)
+			if tc.delivered {
+				if got.Phase != phase.Implementing || got.ChildrenWait != nil || len(retired) != 0 {
+					t.Fatalf("the parent beside its child's next change = phase %s, held start %+v, retirements %+v; want implementing, no wait "+
+						"and its worker at work: the next change does not interrupt current tasks (R22; the owner's ruling of 2026-12-27 19:24:56Z)",
+						got.Phase, got.ChildrenWait, retired)
+				}
+				return
+			}
+			if got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Implementing {
+				t.Fatalf("the parent beside a child that never finished or is only bare done = phase %s, held start %+v; want awaiting_children "+
+					"holding implementing: a later copy row never turns such a child into a next change, since neither a bare done nor a set "+
+					"of passing attestations proves delivery (the owner's ruling of 2026-12-27 19:58:01Z), and the children-first rule acts on it",
+					got.Phase, got.ChildrenWait)
+			}
+			if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
+				Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
+				t.Fatalf("task retirements = %+v, want %+v: the stop for a child that never finished still retires the worker", retired, want)
+			}
+		})
+	}
+}
+
+func TestAnExplicitWaitThatNamesAChildKeepsWaitingOnItsNextChange(t *testing.T) {
+	t.Parallel()
+	const heldTask = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Handoff commit: head. Pull request: #42."
+	for _, tc := range []struct {
+		name  string
+		named []string
+		keeps bool
+	}{
+		{name: "the wait names the child", named: []string{spChild}, keeps: true},
+		{name: "the wait names another child", named: []string{"LEGION-302"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			seedStarted(t, pool, spFiller, phase.Implementing, nil)
+			waited := spWaiting(t, pool, spParent, phase.Implementing, heldTask, "the start of implementing waited on its children",
+				func(issue *record.Issue) { issue.ChildrenWait.Children = tc.named })
+			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 1,
+				EntryTask: heldTask, EntryRaisedAt: waited.Add(-time.Hour)})
+			spMember(t, pool, admission, true)
+
+			spPass(t, pool, admission)
+
+			got := issue(t, pool, spParent)
+			if tc.keeps && (got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Implementing) {
+				t.Fatalf("the parent whose own wait names %s = phase %s, held start %+v; want it still awaiting_children: the task whose own "+
+					"explicit wait named the child waits for it, its dependents with it (R10)", spChild, got.Phase, got.ChildrenWait)
+			}
+			if !tc.keeps && (got.Phase != phase.Implementing || got.ChildrenWait != nil) {
+				t.Fatalf("the parent whose wait names only another child = phase %s, held start %+v; want it back at implementing: %s's next "+
+					"change holds no wait that does not name it (R22, R10)", got.Phase, got.ChildrenWait, spChild)
+			}
+		})
 	}
 }
 
@@ -671,5 +786,55 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 	spPass(t, pool, admission)
 	if got := issue(t, pool, grandparent).Phase; got != phase.Implementing {
 		t.Fatalf("%s once %s closed = %s, want implementing", grandparent, parent, got)
+	}
+}
+
+func TestAChildCancelledAfterAPassingAttestationIsNoDeliveryAndHoldsItsParentWhenItReopens(t *testing.T) {
+	t.Parallel()
+	const ruling = "neither a bare done nor a set of passing attestations proves delivery (the owner's ruling of 2026-12-27 19:58:01Z)"
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	const given = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
+	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
+	spMember(t, pool, admission, false)
+	seedOwnersPlan(t, pool, spChild, spParent, 1, record.PlanTask{State: record.TaskPassed})
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, spChild, 1, "a", "head-a"); err != nil {
+			t.Fatalf("seed the passed head of %s's task: %v", spChild, err)
+		}
+		if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: spChild, Generation: 1, Task: "a", Attester: "a", Position: 2,
+			Entry: 1, Attempt: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass"}); err != nil {
+			t.Fatalf("seed the passing attestation of %s's task: %v", spChild, err)
+		}
+	})
+
+	apply(t, pool, admission, "child-cancelled", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: record.DoneStatus, Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "smoke", StatusChanged: true, Eligible: new(true)},
+		admission.engine)
+	if got := issue(t, pool, spChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
+		t.Fatalf("%s after a person closed it = phase %s, status %s; want done in phase done: the premise that a cancellation ends where a "+
+			"delivery does", spChild, got.Phase, got.Status)
+	}
+	spPass(t, pool, admission)
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing {
+		t.Fatalf("the parent once its child closed = %s, want implementing", got.Phase)
+	}
+
+	confirmNeverMerged(t, pool, spChild)
+	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "smoke", StatusChanged: true, Eligible: new(true)},
+		admission.engine)
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spChild); got.Generation != 2 || got.NextChange != 0 {
+		t.Fatalf("%s reopened after its cancellation = generation %d, next change %d; want generation 2 and no next change: %s",
+			spChild, got.Generation, got.NextChange, ruling)
+	}
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Implementing {
+		t.Fatalf("the parent beside its reopened cancelled child = phase %s, held start %+v; want awaiting_children holding implementing: "+
+			"a child that never delivered is a plain open child, and the children-first rule acts on it; %s", got.Phase, got.ChildrenWait, ruling)
 	}
 }

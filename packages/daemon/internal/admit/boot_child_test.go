@@ -222,7 +222,7 @@ func TestTheBootReadHoldsATodoChildThatWaitsOnUnfinishedWork(t *testing.T) {
 	seedMirror(t, pool, bootChild, "todo", blocker)
 	root := bootRoot
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", LastSeq: 7},
+		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", LastSeq: 7, Eligible: new(false)},
 	}, 10, 10, true)
 
 	got := issue(t, pool, bootChild)

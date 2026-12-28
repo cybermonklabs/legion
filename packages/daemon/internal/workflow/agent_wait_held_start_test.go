@@ -176,7 +176,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		t.Parallel()
 		pool, st := poolBeforeTheLegacyWaitConversion(t)
 		engine, _ := waitEngine()
-		root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
+		root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1, withNoDispatchAnswer)
 		seedKeyed(t, pool, root.Key, root.Generation,
 			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -208,14 +208,14 @@ func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
 	ctx := t.Context()
 	pool, st := poolBeforeTheLegacyWaitConversion(t)
 	engine, _ := waitEngine()
-	root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
+	root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1, withNoDispatchAnswer)
 	owner := stepChildRecord("LEGION-209", phase.Implementing, nil)
-	seedIssue(t, pool, owner)
+	seedIssue(t, pool, owner, withNoDispatchAnswer)
 	seedWakeClaimOf(t, pool, owner.Key, claim.RoleArchitect, "session-owner", 0)
 	architectLive(t, pool, owner.Key)
 	child := stepChildRecord("LEGION-210", phase.Testing, nil)
 	child.Parent = &owner.Key
-	seedIssue(t, pool, child)
+	seedIssue(t, pool, child, withNoDispatchAnswer)
 	seedKeyed(t, pool, child.Key, child.Generation,
 		keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
 		keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},

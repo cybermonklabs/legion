@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,7 +38,8 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
 		slots: []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened},
 			{Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}},
-		mirror:        []record.DispatchIssueRow{orderRow("LEGION-20", 0), orderRow("LEGION-11", 1)},
+		mirror: []record.DispatchIssueRow{orderRow("LEGION-10", 0), orderRow("LEGION-40", 1), orderRow("LEGION-20", 2),
+			orderRow("LEGION-11", 3), orderRow("LEGION-12", 4)},
 		orderRevision: 3,
 	}
 
@@ -45,7 +47,7 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	line := []string{"LEGION-10", "LEGION-12", "LEGION-40", "LEGION-20", "LEGION-11"}
+	line := []string{"LEGION-10", "LEGION-40", "LEGION-20", "LEGION-11", "LEGION-12"}
 	if !reflect.DeepEqual(got.Admission.Waiting, line) {
 		t.Fatalf("admission.waiting = %#v, want %#v: this test reads each member of that line", got.Admission.Waiting, line)
 	}
@@ -60,24 +62,24 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 			Reason: "Its design gate opened at " + opened.UTC().Format(time.RFC3339) + ". " +
 				"It is 1st of 3 issues whose work came back. " +
 				"It already holds its admission slot, so it resumes at the next pass whatever the cap says."},
-		"LEGION-12": {Place: 2, Length: 5, Part: "returned", Kind: "returning", PartPlace: 2, PartLength: 3,
-			HoldsSlot: &waits, Since: &owedAt,
-			Reason: "Its work came back at " + owedAt.UTC().Format(time.RFC3339) + ". " +
-				"It is 2nd of 3 issues whose work came back, " +
-				"and they take the free slots before the issues that have not started."},
-		"LEGION-40": {Place: 3, Length: 5, Part: "returned", Kind: "answered", PartPlace: 3, PartLength: 3,
+		"LEGION-40": {Place: 2, Length: 5, Part: "returned", Kind: "answered", PartPlace: 2, PartLength: 3,
 			HoldsSlot: &holds, Since: &answeredAt,
 			Reason: "A person answered it, and its work came back at " + answeredAt.UTC().Format(time.RFC3339) + ". " +
-				"It is 3rd of 3 issues whose work came back. It already holds its admission slot, " +
+				"It is 2nd of 3 issues whose work came back. It already holds its admission slot, " +
 				"so it resumes at the next pass whatever the cap says."},
-		"LEGION-20": {Place: 4, Length: 5, Part: "starting", Kind: "queued_root", PartPlace: 1, PartLength: 2,
+		"LEGION-20": {Place: 3, Length: 5, Part: "starting", Kind: "queued_root", PartPlace: 1, PartLength: 2,
 			HoldsSlot: &waits, OwnRank: "A", RootKey: "LEGION-20", LegacyRootRank: "A",
 			Reason: "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, " +
-				"and 3 issues whose work came back stand ahead of all of them."},
-		"LEGION-11": {Place: 5, Length: 5, Part: "starting", Kind: "first_phase", PartPlace: 2, PartLength: 2,
+				"and 2 issues whose work came back stand ahead of it."},
+		"LEGION-11": {Place: 4, Length: 5, Part: "starting", Kind: "first_phase", PartPlace: 2, PartLength: 2,
 			HoldsSlot: &waits, OwnRank: "N", RootKey: "LEGION-10", LegacyRootRank: "M",
 			Reason: "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, " +
-				"and 3 issues whose work came back stand ahead of all of them."},
+				"and 2 issues whose work came back stand ahead of it."},
+		"LEGION-12": {Place: 5, Length: 5, Part: "returned", Kind: "returning", PartPlace: 3, PartLength: 3,
+			HoldsSlot: &waits, Since: &owedAt,
+			Reason: "Its work came back at " + owedAt.UTC().Format(time.RFC3339) + ". " +
+				"It is 3rd of 3 issues whose work came back, " +
+				"and 2 issues that have not started stand ahead of it in Dispatch's delivery rank."},
 	}
 	for _, member := range line {
 		view := got.Issues[member].WaitingLine
@@ -89,23 +91,28 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		}
 	}
 
+	returned := []record.DispatchIssueRow{unmetRow("LEGION-10"), unmetRow("LEGION-12"), unmetRow("LEGION-40")}
 	for _, tc := range []struct {
 		name     string
 		mirror   []record.DispatchIssueRow
+		order    []string
 		starting []string
 	}{
-		{"Dispatch's order places LEGION-20 alone, so it stands before the unplaced LEGION-11",
-			[]record.DispatchIssueRow{orderRow("LEGION-20", 0), unmetRow("LEGION-11")}, []string{"LEGION-20", "LEGION-11"}},
-		{"Dispatch's order places neither, so they stand by key",
-			[]record.DispatchIssueRow{unmetRow("LEGION-20"), unmetRow("LEGION-11")}, []string{"LEGION-11", "LEGION-20"}},
+		{"Dispatch's order places LEGION-20 alone, so it stands first, and the rest stand returned first, then by key",
+			[]record.DispatchIssueRow{orderRow("LEGION-20", 0), unmetRow("LEGION-11")},
+			[]string{"LEGION-20", "LEGION-10", "LEGION-12", "LEGION-40", "LEGION-11"}, []string{"LEGION-20", "LEGION-11"}},
+		{"Dispatch's order places none, so the returned stand first and the new starts by key",
+			[]record.DispatchIssueRow{unmetRow("LEGION-20"), unmetRow("LEGION-11")},
+			[]string{"LEGION-10", "LEGION-12", "LEGION-40", "LEGION-11", "LEGION-20"}, []string{"LEGION-11", "LEGION-20"}},
 	} {
-		store.mirror = tc.mirror
+		store.mirror = append(slices.Clone(returned), tc.mirror...)
 		got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 		if err != nil {
 			t.Fatalf("%s: Project: %v", tc.name, err)
 		}
-		if order := append([]string{"LEGION-10", "LEGION-12", "LEGION-40"}, tc.starting...); !reflect.DeepEqual(got.Admission.Waiting, order) {
-			t.Errorf("%s: admission.waiting = %v, want %v", tc.name, got.Admission.Waiting, order)
+		if !reflect.DeepEqual(got.Admission.Waiting, tc.order) {
+			t.Errorf("%s: admission.waiting = %v, want %v: the whole line stands in Dispatch's order (R58), and returned work "+
+				"goes first only where that order places neither", tc.name, got.Admission.Waiting, tc.order)
 		}
 		for place, key := range tc.starting {
 			if view := got.Issues[key].WaitingLine; view == nil || view.PartPlace != place+1 || view.PartLength != 2 {

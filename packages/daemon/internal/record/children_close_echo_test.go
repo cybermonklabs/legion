@@ -3,6 +3,7 @@ package record
 import (
 	"testing"
 
+	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -149,6 +150,83 @@ func TestAnUnrecordedChildStillHoldsItsParentBeforeRelease(t *testing.T) {
 			want := status != "done" && status != "icebox"
 			if got := ChildOpen(row, nil); got != want {
 				t.Fatalf("ChildOpen(%+v, nil) = %t, want %t", row, got, want)
+			}
+		})
+	}
+}
+
+func TestOnlyAFinishedMembersLaterCopyRowIsANextChange(t *testing.T) {
+	t.Parallel()
+	const parent, child, other = "LEGION-780", "LEGION-781", "LEGION-789"
+	for _, tc := range []struct {
+		name     string
+		recorded *Issue
+		row      DispatchIssueRow
+		next     bool
+	}{
+		{name: "a bare done member with a later todo",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}},
+		{name: "a bare done member with a later in_progress",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "in_progress", Seq: 42}},
+		{name: "a member running the next change it opened after delivering",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "todo",
+				Generation: 2, NextChange: 2, LastDispatchSeq: 41},
+			row: DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}, next: true},
+		{name: "a never-finished member whose copy row advances",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 40},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "in_progress", Seq: 42}},
+		{name: "a member whose record says done but stands in no finished phase",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Implementing, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}},
+		{name: "an unrecorded child", row: DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records := map[string]Issue{}
+			if tc.recorded != nil {
+				records[child] = *tc.recorded
+			}
+			working := Issue{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}
+			pass := &passChain{issues: []Issue{working}}
+			waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {tc.row}}, records)
+			open := waits[parent].Open
+			if len(open) != 1 || open[0].Key != child || open[0].NextChange != tc.next {
+				t.Fatalf("the open children of %s = %+v, want %s open with NextChange %t: only a member that runs the next change "+
+					"StartNextChange opened on its merged work is a next change (R22); neither a bare done nor a set of passing attestations "+
+					"proves delivery (the owner's ruling of 2026-12-27 19:58:01Z), so such a child stays a plain open child",
+					parent, open, child, tc.next)
+			}
+			for _, wait := range []struct {
+				name     string
+				wait     *ChildrenWait
+				deciding string
+				holds    bool
+			}{
+				{name: "no wait", deciding: "a", holds: !tc.next},
+				{name: "this task's wait names it", wait: &ChildrenWait{Owner: TaskID{issue: parent, generation: 1, id: "a"}, Children: []string{child}},
+					deciding: "a", holds: true},
+				{name: "another task's wait names it", wait: &ChildrenWait{Owner: TaskID{issue: parent, generation: 1, id: "b"}, Children: []string{child}},
+					deciding: "a", holds: !tc.next},
+				{name: "this task's wait names another child", wait: &ChildrenWait{Owner: TaskID{issue: parent, generation: 1, id: "a"}, Children: []string{other}},
+					deciding: "a", holds: !tc.next},
+			} {
+				deciding := working
+				deciding.ChildrenWait = wait.wait
+				daemon := len(HoldingChildren(deciding, wait.deciding, open)) > 0
+				state := coreflow.State{ChildrenWait: coreflow.ChildrenWait{}}
+				if wait.wait != nil {
+					state.ChildrenWait = coreflow.ChildrenWait{Owner: wait.wait.Owner.String(), Children: wait.wait.Children}
+				}
+				for _, c := range open {
+					state.OpenChildren = append(state.OpenChildren, coreflow.OpenChild{Key: c.Key, Status: c.Status, NextChange: c.NextChange})
+				}
+				pure := len(coreflow.HoldingChildren(state, coreflow.Task{ID: wait.deciding})) > 0
+				if daemon != wait.holds || pure != wait.holds {
+					t.Errorf("%s: %s holds task %s's work in the daemon %t and in the core %t, want %t in both: a child's next change "+
+						"interrupts no current task (R22) and holds only the task whose own explicit wait names it (R10), while a child "+
+						"that never finished holds as it always did", wait.name, child, wait.deciding, daemon, pure, wait.holds)
+				}
 			}
 		})
 	}

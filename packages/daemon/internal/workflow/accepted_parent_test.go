@@ -331,6 +331,34 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 		}
 		assertPhase(t, pool, phase.Admitted)
 	})
+	t.Run("a child's next change, opened by StartNextChange on its merged work, holds the close", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+		seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Done, record.DoneStatus)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			_, err := record.NewStore().PutMergeSnapshot(context.Background(), tx, "LEGION-209", record.Merge{Number: 43, Head: "ghi", SHA: "jkl",
+				Base: "main", Repo: "sjawhar/legion"})
+			return err
+		})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			child := storedIssue(t, pool, "LEGION-209")
+			_, err := engine.StartNextChange(ctx, tx, child, nil, ChangeInPlace(child))
+			return err
+		})
+		if change := storedIssue(t, pool, "LEGION-209"); !record.OnNextChange(change) {
+			t.Fatalf("premise: LEGION-209 stands on no next change after StartNextChange: %+v", change)
+		}
+		mirrorChild(t, pool, "LEGION-209", "LEGION-208", "todo", 2)
+		if result := closeNow(t, pool, "close-next-change"); result.Refusal == nil || !strings.Contains(result.Refusal.Message, "LEGION-209") {
+			t.Fatalf("close_root while a child's next change is open = %+v, want a refusal naming LEGION-209: a next change interrupts "+
+				"no current task (R22), and it gives no permission to close over the open child (the owner's ruling of 2026-12-27 "+
+				"19:58:01Z; R41)", result.Refusal)
+		}
+		assertPhase(t, pool, phase.Admitted)
+	})
 }
 
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {

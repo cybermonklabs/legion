@@ -61,6 +61,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		},
 		mirror: []record.DispatchIssueRow{
 			unmetRow("LEGION-110", "LEGION-900", "LEGION-901"),
+			eligibleRow("LEGION-200", "todo"),
 			unmetRow("LEGION-201", "LEGION-900"),
 			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress", Eligible: new(true)},
 			{Key: "LEGION-301", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Eligible: new(false)},
@@ -70,6 +71,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			{Key: "LEGION-601", Project: "LEGION", Status: "todo", Parent: "LEGION-600", Eligible: new(false)},
 			{Key: "LEGION-602", Project: "LEGION", Status: "todo", Parent: "LEGION-601", Eligible: new(true)},
 			{Key: "LEGION-603", Project: "LEGION", Status: "todo", Parent: "LEGION-601", Eligible: new(true)},
+			eligibleRow("LEGION-500", "in_progress"),
+			eligibleRow("LEGION-501", "in_progress"),
 		},
 	}
 	token := func(issue string, role claim.Role) claim.Token {

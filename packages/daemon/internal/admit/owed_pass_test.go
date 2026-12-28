@@ -726,7 +726,7 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	before := len(admissionEvents(t, pool))
 
 	applyUnsettled(t, pool, "dispatch", "arrive", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
-		Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engineStub{}, admission)
+		Status: "todo", Title: root, Rank: "A", HandedOver: handed, Eligible: new(true)}, engineStub{}, admission)
 	if holdsSlot(t, pool, root) || len(admissionEvents(t, pool)) != before {
 		t.Fatalf("the arriving root's own fact admitted it or wrote the block, want both owed")
 	}
@@ -1249,7 +1249,7 @@ func TestAPassOwedAtAStopIsRunByTheBootsOwnPasses(t *testing.T) {
 	pool := migratedPool(t)
 	stopped := quiet(t, 1)
 	applyUnsettled(t, pool, "dispatch", "arrive", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
-		Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engineStub{}, stopped)
+		Status: "todo", Title: root, Rank: "A", HandedOver: handed, Eligible: new(true)}, engineStub{}, stopped)
 	if owed, paid := owedCounts(stopped); owed != 1 || paid != 0 {
 		t.Fatalf("the arrival left the owed count %d and the count paid %d, want 1 and 0", owed, paid)
 	}

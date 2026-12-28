@@ -23,9 +23,22 @@ type ChildrenWait struct {
 	Children []string
 }
 
+// OpenChild is an open Dispatch child of the issue. NextChange marks a member that finished and that
+// Dispatch shows reopened since: its later work interrupts no current task (R22) and holds only the
+// task whose own children wait names it (R10); the close still waits for it.
 type OpenChild struct {
-	Key    string
-	Status string
+	Key        string
+	Status     string
+	NextChange bool
+}
+
+// HoldingChildren is the open children that hold t's start or sign-off on s: all but a next change
+// that t's own children wait does not name.
+func HoldingChildren(s State, t Task) []OpenChild {
+	wait := s.ChildrenWait
+	return slices.DeleteFunc(slices.Clone(s.OpenChildren), func(child OpenChild) bool {
+		return child.NextChange && (wait.Owner != t.ID || !slices.Contains(wait.Children, child.Key))
+	})
 }
 
 const (
@@ -42,12 +55,12 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason s
 	return true
 }
 
-func acceptanceHoldOf(s State) (code, names string, holds bool) {
-	switch {
-	case len(s.Beneath) > 0:
+func acceptanceHoldOf(s State, t Task) (code, names string, holds bool) {
+	if len(s.Beneath) > 0 {
 		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
-	case len(s.OpenChildren) > 0:
-		return signOffChildOpen, openChildNames(s.OpenChildren), true
+	}
+	if open := HoldingChildren(s, t); len(open) > 0 {
+		return signOffChildOpen, openChildNames(open), true
 	}
 	return "", "", false
 }
@@ -55,7 +68,7 @@ func acceptanceHoldOf(s State) (code, names string, holds bool) {
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
 	merged := s.PullRequest.State == PullRequestMerged
-	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
+	return len(HoldingChildren(s, t)) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
 		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
 }
 
@@ -72,15 +85,16 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 	step := t.Line[t.At-1]
 	from := ended.Phase
 	cause := heldCause(from, ended.Role, movedBack, ended.Why)
+	open := HoldingChildren(s, t)
 	var children []string
-	for _, child := range s.OpenChildren {
+	for _, child := range open {
 		if !slices.Contains(children, child.Key) {
 			children = append(children, child.Key)
 		}
 	}
 	t.State = TaskAwaitingChildren
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, s.OpenChildren),
+	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, open),
 		Since: st.at, Children: children}
 	st.s.ChildrenWaitedAt = st.at
 	if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {
@@ -93,7 +107,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
-		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
+		Why: awaitingChildrenWords(s.Issue, t, cause, open)}})
 }
 
 func childrenReturnPlace(t Task) int64 {

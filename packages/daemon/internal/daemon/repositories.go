@@ -2228,6 +2228,12 @@ func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.Di
 		}
 		issue.ResolvedRepo, issue.ResolvedRepoMissing = shown.ResolvedRepo, false
 	}
+	if issue.StartedRoot() {
+		var err error
+		if issue, err = w.statusMover(ctx, issue); err != nil {
+			return issue, err
+		}
+	}
 	if !issue.AdmissionBound() || issue.ResolvedRepo == "" {
 		return issue, nil
 	}
@@ -2249,6 +2255,32 @@ func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.Di
 		return issue, nil
 	}
 	w.repositories.recordRepository(issue.ResolvedRepo, refreshed)
+	return issue, nil
+}
+
+func (w *workflowRuntime) statusMover(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	events, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
+	if err != nil {
+		return issue, fmt.Errorf("read the event log of %s from Dispatch for who started it: %w", issue.Key, err)
+	}
+	change, err := intake.NewestStatusChange(events, issue.Seq)
+	if err != nil {
+		return issue, fmt.Errorf("read who started %s from its Dispatch event log: %w", issue.Key, err)
+	}
+	if change == nil {
+		if len(events) == 0 {
+			return issue, nil
+		}
+		created, err := intake.StatusChangeOf(events[0])
+		if err != nil {
+			return issue, fmt.Errorf("read who created %s from its Dispatch event log: %w", issue.Key, err)
+		}
+		change = &created
+	}
+	issue.StatusMoveSeq, issue.PersonActor, issue.ActorSession = change.Seq, change.Person(), ""
+	if change.Actor.Kind == "session" && !change.DaemonActor {
+		issue.ActorSession = change.Actor.ID
+	}
 	return issue, nil
 }
 

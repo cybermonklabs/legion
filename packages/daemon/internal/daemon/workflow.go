@@ -500,7 +500,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
-		case records[summary.Key] != nil || fact.Status == "todo":
+		case records[summary.Key] != nil || fact.Status == "todo" || fact.StartedRoot():
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
 				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)

@@ -54,6 +54,7 @@ func TestTheDesignGateWhyGivesAStepOnAnAncestorsApprovalItsOwnWords(t *testing.T
 				slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
 				lifecycles: []string{"LEGION-100"},
 				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": tc.gates},
+				mirror:     []record.DispatchIssueRow{eligibleRow("LEGION-100", "todo"), eligibleRow("LEGION-101", "todo")},
 			}
 			projected, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: tc.steps, Now: projectedAt})
 			if err != nil {

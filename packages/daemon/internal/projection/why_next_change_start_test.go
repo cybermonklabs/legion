@@ -34,6 +34,8 @@ func TestASlotHolderWhoseNextChangeStartWaitsForItsMergedHeadReadsWaiting(t *tes
 			{Issue: "LEGION-802", Index: 2, AdmittedAt: opened},
 			{Issue: "LEGION-803", Index: 3, AdmittedAt: opened},
 		},
+		mirror: []record.DispatchIssueRow{eligibleRow("LEGION-800", "in_progress"), eligibleRow("LEGION-801", "in_progress"),
+			eligibleRow("LEGION-802", "in_progress"), eligibleRow("LEGION-803", "in_progress")},
 	}
 	project := func(store projectionStore) api.State {
 		t.Helper()

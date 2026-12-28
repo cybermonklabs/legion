@@ -103,7 +103,7 @@ func TestASlotHolderKeepsItsSlotThroughEveryWait(t *testing.T) {
 		)
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
-		seedStarted(t, pool, holder, phase.Implementing, nil)
+		seedStarted(t, pool, holder, phase.Implementing, nil, withNoDispatchAnswer())
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: holder, Project: testProject, Seq: 1,
 				Status: record.Carry("in_progress"), Parent: record.Carry("")}); err != nil {
@@ -200,5 +200,10 @@ func TestASlotHolderKeepsItsSlotThroughEveryWait(t *testing.T) {
 			t.Fatalf("%s waits on %+v, want its worker's declared wait %q: the premise of this case", holder, wait, declaredCIWait)
 		}
 		assertRowHolders(t, pool, holder)
+		if writes := statusWrites(t, pool, holder); writes != 0 {
+			t.Fatalf("%s, which waits on its worker's declared wait in the slot it holds, has %d status writes, want none: a "+
+				"status-only waiter keeps its slot and needs no status write or second reservation (the owner's ruling of "+
+				"2026-12-27 17:55:41Z, R58)", holder, writes)
+		}
 	})
 }

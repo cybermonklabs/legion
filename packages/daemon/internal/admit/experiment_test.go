@@ -37,7 +37,7 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	const root = "LEGION-1"
 
 	apply(t, pool, admission, "root-recorded", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1,
-		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
+		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed, Eligible: new(true)}, engine)
 
 	wantIssue := drawnAs("short", string(config.ExperimentOn), &fixedNow)
 	if got := answerFor(t, pool, root, planLength.Name); got != wantIssue {

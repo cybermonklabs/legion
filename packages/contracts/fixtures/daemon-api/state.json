@@ -114,6 +114,9 @@
         "issue": "LEGION-209"
       },
       {
+        "issue": "LEGION-211"
+      },
+      {
         "issue": "LEGION-216"
       }
     ],
@@ -171,10 +174,9 @@
         "count": 0
       },
       "belowFirstWaiting": {
-        "count": 6,
-        "first": "LEGION-211"
+        "count": 0
       },
-      "line": "slots: 8 of 7 in use (1 P0): 6 working (oldest 2126-09-22T08:36Z), 2 stopped (oldest 2126-09-22T08:55Z), 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
+      "line": "slots: 8 of 7 in use (1 P0): 6 working (oldest 2126-09-22T08:36Z), 2 stopped (oldest 2126-09-22T08:55Z), 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot."
     }
   },
   "issues": {
@@ -898,11 +900,11 @@
         "holdsSlot": false,
         "ownRank": "00011",
         "rootKey": "LEGION-211",
-        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them."
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them."
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it. It waits on blockers Dispatch reports unfinished."
       },
       "phaseEntry": 2,
       "givenEntry": 1,
@@ -1110,11 +1112,11 @@
         "holdsSlot": false,
         "ownRank": "00016",
         "rootKey": "LEGION-216",
-        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them."
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on blockers Dispatch reports unfinished."
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it. It waits on blockers Dispatch reports unfinished."
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T08:30:00Z",

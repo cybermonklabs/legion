@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -24,6 +25,7 @@ import (
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()
 	pool = testpg.ForProject(pool)
+	handlers = withTheMirror(handlers)
 	applied, through := asTheDaemon(t, ctx, pool, id, fact, handlers)
 	result, err := intake.ApplyFact(ctx, pool, source, id, applied, through...)
 	if err == nil && !pg.CommitScoped(ctx) {
@@ -39,10 +41,24 @@ func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, sourc
 func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
 	pool = testpg.ForProject(pool)
+	handlers = withTheMirror(handlers)
 	applied, through := asTheDaemon(t, context.Background(), pool, id, fact, handlers)
 	if _, err := intake.ApplyFact(context.Background(), pool, source, id, applied, through...); err != nil {
 		t.Fatalf("apply %s/%s: %v", source, id, err)
 	}
+}
+
+func withTheMirror(handlers []intake.Handler) []intake.Handler {
+	project := testProject
+	for _, h := range handlers {
+		switch h := h.(type) {
+		case *blockers.Mirror:
+			return handlers
+		case *Admission:
+			project = h.project
+		}
+	}
+	return append([]intake.Handler{blockers.NewMirror(record.NewStore(), project)}, handlers...)
 }
 
 func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {

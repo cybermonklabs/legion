@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -86,6 +90,50 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 	}
 	if lines := loggedMessages(t, again.String(), copyRefillLine); len(lines) != 0 {
 		t.Fatalf("the second boot logged the refill line %v, want none", lines)
+	}
+}
+
+func TestTheBootFillsTheEligibilityTheUpgradeLeftUnknownWhateverTheListingsAge(t *testing.T) {
+	t.Parallel()
+	const root = "CAPTURE-7"
+	pool := isolatedOutboxPool(t)
+	w := bootRuntimeOn(t, pool, func(rw http.ResponseWriter, r *http.Request) {
+		if serveFixtureRankOrder(t, rw, r, "CAPTURE", []string{root}) || servedBootCall(t, rw, r, "CAPTURE") {
+			return
+		}
+		var body any
+		switch key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v1/issues/"); {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+			body = []map[string]any{{"key": root, "title": root, "status": "todo", "rank": "A", "labels": []string{"legion"}, "parent": nil,
+				"eligible": true, "last_seq": 4, "claim": nil, "resolved_repo": "acme/widgets"}}
+		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/events"):
+			body = []json.RawMessage{}
+		default:
+			t.Errorf("Dispatch request = %s %s, want none past the boot's listing and order: no event of %s reaches the daemon", r.Method, r.URL.Path, root)
+			http.Error(rw, "not served", http.StatusNotFound)
+			return
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(rw).Encode(body); err != nil {
+			t.Errorf("write %s: %v", r.URL.Path, err)
+		}
+	})
+	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "CAPTURE",
+		Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true,
+		LastDispatchSeq: 5}, withNoDispatchAnswer())
+	if _, err := pool.Exec(context.Background(), `insert into dispatch_issues (key, project, dispatch_seq, status, status_seq, labels, labels_seq)
+		values ($1, 'CAPTURE', 5, 'todo', 5, '{legion}', 5)`, root); err != nil {
+		t.Fatalf("seed the copy of %s as migration 20261225055545 leaves it, its eligibility null and never read: %v", root, err)
+	}
+
+	if err := w.reconcile(context.Background()); err != nil {
+		t.Fatalf("the boot's reconcile: %v", err)
+	}
+
+	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{root}) {
+		t.Fatalf("after the boot the slot is held by %v, want %s: the upgrade left its eligibility unknown, which holds it (R48), and the "+
+			"boot's listing reports it eligible; a value no reading wrote is filled by any reading, even one older than the record's "+
+			"own fence (sequence 4 under 5), so a queued start the upgrade kept is not held until an event of it comes (R20, R53)", holders, root)
 	}
 }
 

@@ -37,6 +37,14 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
+// ActiveStatus says whether Dispatch shows an issue started: a status of its workflow other than
+// todo. It is the set Dispatch's committed order counts as active (deliveryrank's Standing.Active:
+// not todo and not one of its UnorderedStatuses, the same four as OutOfWorkflowStatuses), so the
+// daemon and that order agree on which issues R48 puts first at one rank.
+func ActiveStatus(status string) bool {
+	return status != "" && status != "todo" && !OutOfWorkflow(status)
+}
+
 func LeftWorkflowForGood(status string) bool {
 	return status == DoneStatus || status == "triage" || status == "icebox"
 }
@@ -403,10 +411,14 @@ type ChildWait struct {
 	Open   []OpenChild
 }
 
+// OpenChild is a child that holds its parent. NextChange marks the next change of a member that
+// delivered its work (FinishedMember): that later work interrupts no current task of the parent
+// (R22) and holds only the task whose own explicit wait names it (R10) and the parent's close (R41).
 type OpenChild struct {
-	Key      string
-	Status   string
-	Released bool
+	Key        string
+	Status     string
+	Released   bool
+	NextChange bool
 }
 
 func treeRoots(issues []Issue) []string {

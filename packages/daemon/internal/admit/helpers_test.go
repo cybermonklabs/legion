@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -310,10 +311,10 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	return task
 }
 
-func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
+func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue, opts ...seedOption) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := seedPut(context.Background(), tx, record.NewStore(), issue); err != nil {
+		if err := seedWith(context.Background(), tx, record.NewStore(), issue, issue.Phase, opts); err != nil {
 			t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
 		}
 	})
@@ -340,7 +341,7 @@ func seedSlottedForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank 
 	seedSlottedInPhase(t, pool, project, key, rank, phase.Admitted, nil)
 }
 
-func seedSlottedInPhase(t *testing.T, pool *pgxpool.Pool, project, key, rank string, at phase.Phase, shape func(*record.Issue)) {
+func seedSlottedInPhase(t *testing.T, pool *pgxpool.Pool, project, key, rank string, at phase.Phase, shape func(*record.Issue), opts ...seedOption) {
 	t.Helper()
 	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: project, Title: key, Tree: key, Phase: at, Generation: 1, Status: "in_progress",
@@ -350,7 +351,7 @@ func seedSlottedInPhase(t *testing.T, pool *pgxpool.Pool, project, key, rank str
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := seedIssueAt(context.Background(), tx, records, issue, issue.Phase); err != nil {
+		if err := seedWith(context.Background(), tx, records, issue, issue.Phase, opts); err != nil {
 			t.Fatalf("put active issue: %v", err)
 		}
 		slots, err := records.Slots(context.Background(), tx)
@@ -390,14 +391,14 @@ func seedLifecycleForProject(t *testing.T, pool *pgxpool.Pool, project, key stri
 	inTx(t, pool, func(tx pgx.Tx) { seedLifecycleTxForProject(t, tx, project, key) })
 }
 
-func seedWaiting(t *testing.T, pool *pgxpool.Pool, key, rank string) {
+func seedWaiting(t *testing.T, pool *pgxpool.Pool, key, rank string, opts ...seedOption) {
 	t.Helper()
-	seedWaitingForProject(t, pool, testProject, key, rank)
+	seedWaitingForProject(t, pool, testProject, key, rank, opts...)
 }
 
-func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank string) {
+func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank string, opts ...seedOption) {
 	t.Helper()
-	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Title: key, Tree: key, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: rank, HandedOver: true})
+	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Title: key, Tree: key, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: rank, HandedOver: true}, opts...)
 }
 
 func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
@@ -440,13 +441,20 @@ func reconcile(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries
 func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
-	listed := make([]intake.DispatchIssue, len(summaries))
-	for i, summary := range summaries {
-		listed[i] = intake.ListedIssue(summary)
+	reported := slices.Clone(summaries)
+	listed := make([]intake.DispatchIssue, len(reported))
+	for i := range reported {
+		if reported[i].Eligible == nil {
+			reported[i].Eligible = new(true)
+		}
+		listed[i] = intake.ListedIssue(reported[i])
 	}
 	var refused []string
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		if err := blockers.Reconcile(ctx, tx, record.NewStore(), admission.project, reported, nil); err != nil {
 			return err
 		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)

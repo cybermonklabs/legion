@@ -321,3 +321,42 @@ func TestTheHoldsOnTheAcceptanceHoldNoRetroOrMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestAChildsNextChangeHoldsOnlyTheTaskWhoseOwnWaitNamesIt(t *testing.T) {
+	t.Parallel()
+	nextChange := OpenChild{Key: "LEG-8", Status: "todo", NextChange: true}
+	neverFinished := OpenChild{Key: "LEG-8", Status: "in_progress"}
+	for _, tc := range []struct {
+		name  string
+		child OpenChild
+		wait  ChildrenWait
+		holds bool
+	}{
+		{name: "a finished child's next change", child: nextChange},
+		{name: "the same child named by this task's own wait", child: nextChange, wait: ChildrenWait{Owner: "a", Children: []string{"LEG-8"}}, holds: true},
+		{name: "the same child named by another task's wait", child: nextChange, wait: ChildrenWait{Owner: "z", Children: []string{"LEG-8"}}},
+		{name: "control: a child that never finished", child: neverFinished, holds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			signing := with(accepting(), func(s *State) { s.OpenChildren, s.ChildrenWait = []OpenChild{tc.child}, tc.wait })
+			_, signed := Step(signing, NewSignOff(300, ""))
+			refused := slices.ContainsFunc(signed, func(e Effect) bool { return e.Kind == EffectRefuse && e.Refuse.Code == signOffChildOpen })
+			if refused != tc.holds {
+				t.Errorf("the sign-off of task a refused for the open child %t, want %t: a child's next change interrupts no current task (R22) "+
+					"and holds only the task whose own explicit wait names it (R10); a child that never finished holds as it always did; effects %s",
+					refused, tc.holds, encoded(signed))
+			}
+			if tc.wait.Owner != "" {
+				return
+			}
+			atTest := with(atTesting(), openChildren(tc.child))
+			next, moved := Step(atTest, NewReport(200, testerPass()))
+			awaits := next.ChildrenWait.Start != "" || slices.ContainsFunc(moved, func(e Effect) bool { return e.Kind == EffectAwaitChildren })
+			if awaits != tc.holds {
+				t.Errorf("the start after testing waited on the open child %t, want %t: a child's next change interrupts no current task (R22), "+
+					"while a child that never finished holds the start as it always did; effects %s", awaits, tc.holds, encoded(moved))
+			}
+		})
+	}
+}

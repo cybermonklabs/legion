@@ -107,6 +107,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 			{Key: "LEGION-187", Project: "LEGION", Status: "todo", Parent: "LEGION-186"},
 		},
 	}
+	store.mirror = append(answeredRows(store.issues), store.mirror...)
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {

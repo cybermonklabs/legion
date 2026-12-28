@@ -2225,8 +2225,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   P0: 0 of the 3 issues holding a slot are P0 and hold it outside the cap of 4; P0 bound none in force, none in legion.yaml; none set while the daemon runs
   rank: priority first, read 2026-10-03T10:00:00Z
   waiting line: 2
-    WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back, and it takes the free slots before the issues at P1 that have not started.
-    WIDGETS-15 2 of 2, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank, and 1 issue at P1 whose work came back stands ahead of all of them.
+    WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It is 1st of 1 issue whose work came back, and no issue that has not started stands ahead of it.
+    WIDGETS-15 2 of 2, starting: It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it.
   blocked on Dispatch links: none
   admission.held: none
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
@@ -2416,8 +2416,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `roots waiting on a person` line counts the roots in phase `awaiting_person`, each holding
   the slot it took when the daemon started it, how many of them a person
-  answered and the published line still names — each standing within its band of Dispatch's delivery rank,
-  among the issues whose work came back, oldest first, until the pass that resumes it — and each by key
+  answered and the published line still names — each standing at its place in Dispatch's committed
+  order until the pass that resumes it — and each by key
   with what it waits on (`none` when no root waits). A daemon older than contract 58 serves no
   `waitingLine`, so that count reads 0 against one, which is the true answer for a caller that
   cannot see the line, and a root of another Dispatch project, whose line this daemon does not
