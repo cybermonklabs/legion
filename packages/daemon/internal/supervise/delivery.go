@@ -309,12 +309,12 @@ func MergingTask(task, issue string, comment bool) string {
 		"Leave queued entries in place. If an entry stays `UNMERGEABLE` on a merge group, tell the architect once with its pull request, head, base commit and state. " +
 		"Declare a wait on that entry. If GitHub holds a clean entry `UNMERGEABLE` with no merge group, take it out and enter it again, once for each head. " +
 		"Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
-		"A head that left the queue goes in again only in the cases below, whatever the enqueue steps later in this task say. " +
+		"A head that left the queue goes in again only in the cases below, whatever the enqueue steps later in this task or in a repository role file say. " +
 		"Before you enter it again, read its removals on GitHub and your own `dispatch comment`s on the issue. " +
 		"A clean entry that GitHub held `UNMERGEABLE` with no merge group goes in again once for each head, as above. " +
 		"After a removal for a merge conflict, merge the base forward where `git merge-tree` shows a conflict with its tip. Otherwise make the one further enqueue of that head. " +
-		"After a removal for a failed check that the deciding job's log shows was not the entry's fault, enter the same head again once for that removal. " +
-		"At the third removal of that head with the same deciding job and failure sign, enter nothing and send the three removals to the architect. " +
+		"After a removal for a failed check that the deciding job's log shows was not the entry's fault, enter the same head again once for that removal, and at most twice for the same deciding job and failure sign. " +
+		"At the third such removal, enter nothing, post a `dispatch comment` on the issue that names the three removals' `RemovedFromMergeQueueEvent` ids, the deciding job and the failure sign, and tell the architect once. Later such removals of that head get no entry either. " +
 		"Record each removal you act on in a `dispatch comment` on the issue that names its `RemovedFromMergeQueueEvent` id, so a second notice of that removal enters nothing.\n\n" +
 		"If the base requires `merge-bot`, let Dispatch's merge bot merge it. For a GitHub stack, read the rule on its trunk. " +
 		"Do not merge, enqueue or submit it through another route. Wait for GitHub to report the head merged, not for a `merge-bot` run. " +
