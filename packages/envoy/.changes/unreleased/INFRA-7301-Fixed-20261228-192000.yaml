@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's guides and the README of its store say how search now does its background work: the marks and counts of search upkeep, the queue `embedding_queue`, the pause of the keyword fill on the load of the whole database, and the new connection counts of each role.
+time: 2026-12-28T19:20:00Z
+custom:
+    Issue: INFRA-7301
