@@ -7,7 +7,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, commandKey } from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { createClaudeHostRecords } from "../src/claude-host-records"
+import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
 import {
   type ClaudeRecordRuntime,
   createClaudeRecordDelivery,
@@ -388,12 +388,15 @@ test("Stop during the command reservation save prevents launch and retains start
 })
 
 async function heldMessage(
-  gate: (records: Awaited<ReturnType<typeof fixture>>["records"]) => {
-    readonly read?: Awaited<ReturnType<typeof fixture>>["records"]["read"]
-    readonly append?: Awaited<ReturnType<typeof fixture>>["records"]["append"]
-  },
+  gate: (records: ClaudeHostRecords) => Partial<ClaudeHostRecords>,
+  relay?: { readonly replyOnClose: (reply: () => Promise<"done" | "nak">) => void },
 ) {
   const f = await fixture("held words")
+  if (relay !== undefined) {
+    await f.runtime.append([
+      f.runtime.record("acceptance-attempt", { identity: f.identity, acceptedAt: 90 }),
+    ])
+  }
   const records = { ...f.records, ...gate(f.records) }
   const runtime = createClaudeRecordRuntime({
     binding,
@@ -417,7 +420,7 @@ async function heldMessage(
         )
       },
     },
-    router: () => undefined,
+    router: () => (relay === undefined ? undefined : routerOn(f, runtime)),
     reply: async (_target, result) => {
       told.push(result)
     },
@@ -425,10 +428,11 @@ async function heldMessage(
   })
   return {
     f,
+    runtime,
     delivery,
     shown,
     told,
-    pending: delivery.enqueue({ subject, raw: f.raw }, openDelivery),
+    pending: delivery.enqueue({ subject, raw: f.raw }, { ...openDelivery, ...relay }),
   }
 }
 
@@ -496,6 +500,60 @@ test("a withdrawal that is saved after the Stop's answer gives way to what the p
   expect(told).toEqual([{ error: expect.stringContaining("not known") }])
   expect(await firstAttempt(f)).toBe("stop-not-known")
 })
+
+test.each([
+  { when: "before its turn", saved: true },
+  { when: "before its turn", saved: false },
+  { when: "while its card is made", saved: true },
+  { when: "while its card is made", saved: false },
+] as const)(
+  "a close answers a message that a Stop withdrew $when by whether that was saved ($saved)",
+  async ({ when, saved }) => {
+    const down = { kind: "unavailable", reason: "the store is down" } as const
+    const closes = Promise.withResolvers<{ readonly reply: () => Promise<"done" | "nak"> }>()
+    const reached = Promise.withResolvers<void>()
+    const refused = Promise.withResolvers<void>()
+    let stopped = false
+    let answers = false
+    const { f, runtime, delivery, shown, pending } = await heldMessage(
+      (records) =>
+        when === "before its turn"
+          ? {
+              async read(address) {
+                if (answers) return await records.read(address)
+                reached.resolve()
+                if (stopped) refused.resolve()
+                return down
+              },
+            }
+          : {
+              async prepareCard(identity, content) {
+                reached.resolve()
+                return stopped ? await records.prepareCard(identity, content) : down
+              },
+              async append(address, batch) {
+                if (answers) return await records.append(address, batch)
+                refused.resolve()
+                return down
+              },
+            },
+      { replyOnClose: (reply) => closes.resolve({ reply }) },
+    )
+    const ended = pending.catch(() => undefined)
+    const { reply } = await closes.promise
+    await reached.promise
+    expect(delivery.markWaitingPersonMessages().finish([])).toEqual([messageId])
+    stopped = true
+    await refused.promise
+    const closing = reply()
+    if (saved) answers = true
+    else await runtime.close()
+    expect(await closing).toBe(saved ? "done" : "nak")
+    expect(await firstAttempt(f)).toBe(saved ? "withdrawn" : undefined)
+    await ended
+    expect(shown).toEqual([])
+  },
+)
 
 test("a final command answer and its completion wait for a known-landed Dispatch reply", async () => {
   const f = await fixture("/version")

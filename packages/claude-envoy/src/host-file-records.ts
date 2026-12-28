@@ -124,18 +124,20 @@ export function withHostFileLock<T>(
   path: string,
   operation: (lock: FileHandle) => Promise<T>,
   steps?: HostFileSteps,
+  makeDirectory = true,
 ): Promise<T> {
   return steps === undefined
-    ? lockedStep(path, operation, () => undefined)
-    : steps.run(() => lockedStep(path, operation, steps.check))
+    ? lockedStep(path, operation, () => undefined, makeDirectory)
+    : steps.run(() => lockedStep(path, operation, steps.check, makeDirectory))
 }
 
 async function lockedStep<T>(
   path: string,
   operation: (lock: FileHandle) => Promise<T>,
   check: () => void,
+  makeDirectory: boolean,
 ): Promise<T> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  if (makeDirectory) await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   let created = false
   const lock = await open(
     `${path}.lock`,
@@ -190,6 +192,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
   const binding = { ...options.binding }
   const path = resolve(options.file)
   let cached: FileState | undefined
+  let recordSeen = false
   let confirmedPrefix: DurableReceipt | undefined
   let lane: Promise<unknown> = Promise.resolve()
   const lookupIdentities = new Map<string, HandledIdentity>()
@@ -203,7 +206,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     reason: messageFor(error),
   })
   const locked = <T>(operation: (lock: FileHandle) => Promise<T>) =>
-    withHostFileLock(path, operation, options.steps)
+    withHostFileLock(path, operation, options.steps, !recordSeen)
 
   async function scan(lock: FileHandle, repair: boolean): Promise<HostRead<FileDraft>> {
     const initialized = (await lock.stat()).size !== 0
@@ -213,7 +216,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) throw error
       cached = undefined
-      return initialized
+      return initialized || recordSeen
         ? unavailable(new Error("Initialized host record file is missing"))
         : { kind: "absent" }
     }
@@ -290,6 +293,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
         completeBytes >= 4096
           ? Buffer.from(bytes.subarray(-4096))
           : Buffer.concat([previous?.anchor ?? Buffer.alloc(0), bytes]).subarray(-4096)
+      recordSeen ||= secret !== undefined
       return {
         kind: "found",
         value: {

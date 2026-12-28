@@ -54,6 +54,37 @@ export interface ClaudeKeeper {
   ): Promise<{ readonly kind: "committed" } | ClaudeKeeperFailure>
 }
 
+function namesAnotherOwner(answer: { readonly kind: string }): answer is ClaudeKeeperFailure {
+  return answer.kind === "stale-owner"
+}
+
+/**
+ * Tells once that another process has the session, and asks the keeper nothing after that:
+ * the launcher never takes a replaced process back, so to ask again only delays its end.
+ */
+export function watchKeeperOwner(
+  keeper: ClaudeKeeper,
+  replaced: (reason: string) => void,
+): ClaudeKeeper {
+  let ended: ClaudeKeeperFailure | undefined
+  const watched = async <Answer extends { readonly kind: string }>(
+    ask: () => Promise<Answer | ClaudeKeeperFailure>,
+  ): Promise<Answer | ClaudeKeeperFailure> => {
+    if (ended !== undefined) return ended
+    const answer = await ask()
+    if (namesAnotherOwner(answer) && ended === undefined) {
+      ended = answer
+      replaced(answer.reason)
+    }
+    return answer
+  }
+  return {
+    capability: () => watched(() => keeper.capability()),
+    save: (request) => watched(() => keeper.save(request)),
+    acknowledgeTakeover: (checkpoint) => watched(() => keeper.acknowledgeTakeover(checkpoint)),
+  }
+}
+
 type Fields = Readonly<Record<string, unknown>>
 
 type Answer = { readonly kind: "answered"; readonly reply: Fields } | ClaudeKeeperFailure

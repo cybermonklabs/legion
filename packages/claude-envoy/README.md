@@ -130,7 +130,10 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   appending/syncing `envoy-host-records-<session>.jsonl`, and in a Legion pod by asking the launcher's
   keeper to save the transcript row and host records and confirm them back from the session
   database. While the record store does not answer, the frame stays open with `progress` and is
-  never failed or given up. After a restart, only completed conversation rows and the host-record
+  never failed or given up. When the launcher answers that another process has the session now,
+  the server says so once on stderr and takes no more mail: it closes its relay, stops registering
+  and leaves each open message, the registration and the role to that process. After a restart, only
+  completed conversation rows and the host-record
   file decide whether a message was handled; the mod's `$.store` answers no repeat.
   Within one conversation the mod also remembers what it wrote, and forgets it when the person leaves
   that conversation, since only the stored rows come back with it.

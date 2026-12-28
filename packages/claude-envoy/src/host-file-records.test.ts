@@ -47,6 +47,22 @@ test("new absence differs from initialized missing corrupt and unreadable record
   expect((await store(join(file, "not-a-file")).read(binding)).kind).toBe("unavailable")
 })
 
+test("a store that has read its record starts no second one where both files are gone, and makes no directory again", async () => {
+  const file = join(temp(), "hosts", "records.jsonl")
+  const running = store(file)
+  expect((await running.append(binding, [record("one")])).kind).toBe("committed")
+  await unlink(file)
+  await unlink(`${file}.lock`)
+  expect((await running.append(binding, [record("two")])).kind).toBe("unavailable")
+  await rm(dirname(file), { recursive: true })
+  expect((await running.read(binding)).kind).toBe("unavailable")
+  expect((await running.append(binding, [record("two")])).kind).toBe("unavailable")
+  expect((await running.ensureMetadata()).kind).toBe("unavailable")
+  expect(existsSync(dirname(file))).toBe(false)
+  expect(await store(file).read(binding)).toEqual({ kind: "absent" })
+  expect((await store(file).append(binding, [record("three")])).kind).toBe("committed")
+})
+
 test("metadata is durable before cards and remains identical across instances", async () => {
   const file = join(temp(), "records.jsonl")
   const [first, second] = await Promise.all([

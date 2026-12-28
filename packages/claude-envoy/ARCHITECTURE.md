@@ -29,12 +29,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The completion record is confirmed separately before the relay receives `done`.
   No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
   One record holds the relay's position and every follow time, so a crash cannot save one without the other.
-  An abort during the start closes the session's records at once; after the start only `shutdown` closes them, once it has given the last saves their time.
+  An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   That close waits, within the shutdown's limit, for every store step that takes a file lock, whoever called the store, and no step starts after it: a late step would make the records' directory again.
 
 - Claude's host-record file and transcript retain their original session binding across a restart.
   A session keeps host records only when it is served under its transcript's ID, since they find a message's row by that ID.
   A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
+  The launcher never takes a replaced process back, so its first `stale-owner` answer ends this process's Envoy traffic for good, while a store that is only unavailable is asked again without end.
+  That end answers no open message `done`, and it leaves the registration, the consumer and the role, since they belong to the replacement.
+  Its notice goes straight to the notifier, since the delivery queue can hold a message that waits for a save.
   A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
   A missing initialized file is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
   A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.

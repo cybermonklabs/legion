@@ -850,10 +850,12 @@ export function createClaudeRecordDelivery(
             return error instanceof DispatchWriteLandedError
           }
         }
+        const withdrawalSaved = async (): Promise<"done" | "nak"> =>
+          (await entry?.saved?.catch(() => false)) === true ? "done" : "nak"
         lifetime.replyOnClose(async () => {
-          if (withdrawn()) return "done"
+          if (withdrawn()) return await withdrawalSaved()
           const prepared = await ahead?.catch(() => undefined)
-          if (withdrawn()) return "done"
+          if (withdrawn()) return await withdrawalSaved()
           const kind = target.mode === "btw" ? "side-question" : preparedTurnKind(prepared)
           if (kind === "plain") {
             await movedReply({ body: MOVED_ACCEPTED_SEND_REPLY })
