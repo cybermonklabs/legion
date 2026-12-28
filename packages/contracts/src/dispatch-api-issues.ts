@@ -84,20 +84,7 @@ export const issueFields = {
   rank_revision: z.number().int().nonnegative().optional(),
 };
 
-// The members an issue read and each row of an issue listing carry beside the issue's own fields:
-// the issue sequence of the event that last changed its status, and of the event that last added
-// the legion label with that event's actor kind, each null where Dispatch does not know it. No
-// event payload and no write's answer carries them, so issueFields, which the payload schemas
-// share, does not name them. They are optional, so an answer of an older Dispatch still parses.
-const issueReadHandoverFields = {
-  status_seq: z.number().int().nullable().optional(),
-  legion_label_seq: z.number().int().nullable().optional(),
-  legion_label_by: z.string().nullable().optional(),
-};
-
-export const IssueSchema = z
-  .strictObject({ ...issueFields, ...issueReadHandoverFields })
-  .readonly();
+export const IssueSchema = z.strictObject(issueFields).readonly();
 
 export type IssueRouteStatus = (typeof ISSUE_ROUTE_STATUSES)[number];
 

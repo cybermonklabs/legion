@@ -48,6 +48,9 @@ function summary(key: string, priority = 1, rank = "a", blockedBy: string[] = []
     needs: blockedBy,
     open_asks: 0,
     route_status_reason: null,
+    status_seq: null,
+    legion_label_seq: null,
+    legion_label_by: null,
   };
 }
 

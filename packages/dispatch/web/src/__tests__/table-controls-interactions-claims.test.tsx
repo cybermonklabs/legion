@@ -59,6 +59,9 @@ test("every narrowing that is no column opens from its page's one filter trigger
       route_holder: null,
       route_status: null,
       route_status_reason: null,
+      status_seq: null,
+      legion_label_seq: null,
+      legion_label_by: null,
     };
     answerBoardReads([listed]);
     const reads = [
