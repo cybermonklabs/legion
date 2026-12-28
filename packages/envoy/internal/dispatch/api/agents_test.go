@@ -460,8 +460,13 @@ func requireEnvoyRefilling(t *testing.T, route string, response *httptest.Respon
 		if code, text := refusalOf(t, response); code != want["code"] || text != want["error"] {
 			t.Fatalf("GET %s: refusal %s %q, want %s %q", route, code, text, want["code"], want["error"])
 		}
-	} else if got := decodeBody[map[string]string](t, response); !reflect.DeepEqual(got, want) {
-		t.Fatalf("GET %s: body = %v, want %v", route, got, want)
+	} else {
+		if got := response.Header().Get("Content-Type"); got != "application/json" {
+			t.Fatalf("GET %s: answered under %q, want application/json", route, got)
+		}
+		if got := decodeBody[map[string]string](t, response); !reflect.DeepEqual(got, want) {
+			t.Fatalf("GET %s: body = %v, want %v", route, got, want)
+		}
 	}
 	if got := response.Header().Get("Retry-After"); got != retryAfter {
 		t.Fatalf("Retry-After = %q, want %q", got, retryAfter)
