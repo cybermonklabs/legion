@@ -1,0 +1,11 @@
+7b0b69a51a99d17095caa03d1ef8b4f8ef4e0a35	INFRA-9347-barrier-census-planted-control	/work/src/legion:refs/heads/INFRA-9347-barrier-census-planted-control
+4d236d63b3b33ba79a30c501084e5224b7655e64	INFRA-9347-layout-corpus-small-two-lanes	/work/src/legion:refs/heads/INFRA-9347-layout-corpus-small-two-lanes
+f179cbde4d772111b4236675ec6d02ade1ed8715	INFRA-9347-case-cap-slot-wait	/work/src/legion:refs/heads/INFRA-9347/case-cap-slot-wait
+843738060c7f11bedda6686f770ecb9869b8e31b	INFRA-9347-claude-envoy-build-inputs-dead	/work/src/legion:refs/heads/INFRA-9347/claude-envoy-build-inputs-dead
+375d7a8610db9f31923536e25a19c5d529388bcf	INFRA-9347-delete-pi-legion-4-r2	/work/src/legion:refs/heads/INFRA-9347/delete-pi-legion-4-r2
+aeff1ada8920b9ae36b061287c1b02681a02d9f8	INFRA-9347-ratchet-judges-change	/work/src/legion:refs/heads/INFRA-9347/ratchet-judges-change
+ef3503a350781659d0b2aa6ea7f59e63cbd4c736	chore-infra-9347-telemetry-state-helpers	/work/src/legion:refs/heads/chore/infra-9347-telemetry-state-helpers
+d920f5dbb446591393c2d7914432630b7384ae14	fix-infra-9347-case-cap-parallel-subtests	/work/src/legion:refs/heads/fix/infra-9347-case-cap-parallel-subtests
+e7c6b8ab1d1df2b9f070e8407b9a4596ac3a5cd1	fix-infra9347-pin-file-text-trigger	/work/src/legion:refs/heads/fix/infra9347-pin-file-text-trigger
+81f8f6e670b8567fa8c2460c600078654f01fed2	infra-9347-merge-14037	/work/src/legion:refs/heads/infra-9347-merge-14037
+d34869e567839341c1d89b32762659cf24766875	infra-9347-witness-runner	/work/src/legion:refs/heads/infra-9347/witness-runner

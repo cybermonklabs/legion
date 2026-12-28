@@ -1,0 +1,3 @@
+CONTROL-main	README.md	/work/infra9347/last-copy-sweep/out/controls/main-README.md
+CONTROL-modified	README.md	/work/infra9347/last-copy-sweep/out/controls/modified-README.md
+CONTROL-live-branch	packages/envoy/internal/dispatch/api/search_as_of_reads_test.go	/work/infra9347/last-copy-sweep/out/controls/branch-search_as_of_reads_test.go

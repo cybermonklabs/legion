@@ -1,0 +1,321 @@
+318
+FLAG other /work/.tmp/TestDiskAndPacksStayBoundedthe_base_moves_each_pass3428204887/003/work ign 0 untr 0 NO_TIPS
+FLAG noremote /work/.tmp/TestIsolatedDropsTheProcesssRepositoryWorkspaceAndCredential1148315039/001 ign 0 untr 0 unpushed=2
+NOGIT /work/.tmp/TestReadGitRemotesNamesAnUnreadableLineByItsRemoteAlonea_second1222354726/001 dir fatal: not a git repository (or any parent up to mount point /)
+Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/control_imported_constant_raise.pxfpynv0 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/control_literal_raise.trxiembh ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/control_unchanged.7olf8n8o ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/control_unchanged._0bcmobe ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/mock_in_imported_helper.8jslf3xw ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/mock_in_imported_helper.kz_t_n7e ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/mock_in_imported_helper.mpf3y2dj ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/mock_in_sibling_test_file.6z5iarfk ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/mock_in_sibling_test_file.9eomhmz4 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/mock_in_sibling_test_file.s3lxhcfx ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/plugin_preload_replaces_module.6pu98auq ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/plugin_preload_replaces_module.yklyd4k4 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-control--literal-600-s-row ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g2---conditions-picks-a-condition-the-checker-skips ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g2-eval-rebinds-a-helper ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g2-helper-parameter-written-in-a-const-initializer ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g2-mock-module-call-in-the-test-file ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g2-mock-module-in-another-test-file-of-the-run ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g2-tsconfig-paths-remap-a-workspace-import ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g3-control--wrapper-caller-raises-its-argument ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g3-factory-property-not-named-after-a-Bun-root ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g3-globalThis-test ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g3-rowWaits-default-parameter--caller-omits-the-bound ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g3-wrapper-called-through-a-namespace-beside-a-named-import ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g3-wrapper-default-parameter--caller-omits-the-timeout ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g4-Bun-jest---mock-module ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g4-computed-mock-module-key ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g4-jsconfig-json-paths-remap-a-workspace-import ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g5-computed-destructuring-of-setDefaultTimeout ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g5-computed-destructuring-without-a-cast ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g5-jest-computed-setTimeout ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g5-nested-destructuring-of-jest-setTimeout ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g5-nested-destructuring-of-mock-module ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g5-rest-destructuring-of-the-namespace ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g6-Bun-plugin-onLoad-in-a-bunfig-preload--test-file-unchanged ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g7-default-import-of-bun-test ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g7-default-of-a-dynamic-bun-test-import ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g7-globalThis-Bun-plugin-in-a-bunfig-preload ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g9-control--raise-in-sub-limits-ts ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/repo-g9-object-module-plugin-named-for-another-directory-s-tsconfig-path ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/standing_plugin_blocks_unrelated_edit.eyer3jmm ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/bunrat2.8uJNdk/standing_plugin_blocks_unrelated_edit.t4zrnu8l ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/cap-after-13417.KldEGEq7/first ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-after-13417.KldEGEq7/repeat ign 0 untr 1081 NO_TIPS
+FLAG noremote /work/.tmp/cap-after-13417.KldEGEq7/reviewed ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-after-13417.aCBPxnL5/apply-check ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-after-13417.aCBPxnL5/first ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-after-13417.aCBPxnL5/repeat ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-after-13417.aCBPxnL5/reviewed ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-dispatch.HLROZbl7/main ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/cap-dispatch.HLROZbl7/parallel ign 0 untr 1081 NO_TIPS
+FLAG noremote /work/.tmp/cap-dispatch.HLROZbl7/sources/apply-check ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 4}; unpushed=2
+FLAG noremote /work/.tmp/cap-dispatch.HLROZbl7/sources/generate ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 4}; unpushed=2
+FLAG noremote /work/.tmp/cap-dispatch.HLROZbl7/sources/main ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 4}; unpushed=2
+FLAG noremote /work/.tmp/cap-dispatch.HLROZbl7/sources/parallel ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 4}; unpushed=2
+FLAG noremote /work/.tmp/cap-dispatch.HLROZbl7/sources/red ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 4}; unpushed=2
+FLAG noremote /work/.tmp/cap-dispatch.HLROZbl7/sources/repeat ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 4}; unpushed=2
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/budget-safe ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 2, 'AM': 2}; unpushed=2
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/budget-v2 ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 2, 'AM': 2}; unpushed=2
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/dispatch-framing-fault ign 0 untr 0 tracked=8 {'M ': 3, 'A ': 4, 'MM': 1}; unpushed=2
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/dispatch-no-sibling ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 3, 'AM': 1}; unpushed=2
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/dispatch-no-union ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 3, 'AM': 1}; unpushed=2
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/dispatch-no-wait ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 3, 'AM': 1}; unpushed=2
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/dispatch-old-prefix ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 3, 'AM': 1}; unpushed=2
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/regen-budget-safe.0HpT80xG/apply-check ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/regen-budget-safe.0HpT80xG/first ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/regen-budget-safe.0HpT80xG/repeat ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/regen-budget-v2.7xCmEThQ/apply-check ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/regen-budget-v2.7xCmEThQ/first ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/regen-budget-v2.7xCmEThQ/repeat ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/cap-stack.X6LKC1GY/regen-budget-v2.lRu3cPoN/first ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/capmultirun.CocVsX/rg ign 0 untr 0 tracked=3 {' M': 3}; unpushed=4
+FLAG other /work/.tmp/capslot.QqxoSh/rules_go ign 0 untr 0 tracked=8 {'M ': 4, 'A ': 4}; unpushed=1
+FLAG other /work/.tmp/capslot.QqxoSh/rules_go_base ign 0 untr 0 tracked=2 {' M': 2}; unpushed=1
+FLAG noremote /work/.tmp/ci-leg-retire.pxL2KZ/graph-checks.lTseuGups8/tmp.LAAnYaP1qC/head-tree ign 0 untr 1 unpushed=1
+FLAG noremote /work/.tmp/ci-leg-retire.pxL2KZ/graph-checks.lTseuGups8/tree ign 0 untr 2 tracked=1 {' M': 1}; unpushed=2
+FLAG noremote /work/.tmp/graph-checks.1wHREBJurG/tmp.87AQvuPjI5/head-tree ign 0 untr 4 tracked=1 {' M': 1}; unpushed=1
+FLAG noremote /work/.tmp/graph-checks.1wHREBJurG/tree ign 0 untr 6 tracked=1 {' M': 1}; unpushed=2
+FLAG legion /work/.tmp/infra9347-mp-gomax.buPMvxjM/tree ign 0 untr 0 tracked=43062 {'D ': 43056, ' M': 6}; unpushed=1
+FLAG legion /work/.tmp/infra9347-mp-phases.wEPEMDV3/tree ign 0 untr 0 tracked=43062 {'D ': 43054, ' M': 8}; unpushed=1
+FLAG noremote /work/.tmp/label-features-label-0WsKoZ/label ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/label-features-label-UvJttx/label ign 2 untr 0 unpushed=2
+FLAG noremote /work/.tmp/mergewindow-cost.epV9eRE8/mergewindowtest-origin-2752740414/fixture ign 0 untr 0 unpushed=2
+FLAG other /work/.tmp/mergewindow-cost.epV9eRE8/mergewindowtest-origin-2752740414/work ign 0 untr 0 NO_TIPS
+FLAG noremote /work/.tmp/mergewindow-cost.epV9eRE8/mergewindowtest-origin-2985290479/fixture ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/mergewindow-cost.epV9eRE8/mergewindowtest-origin-534392566/fixture ign 0 untr 0 unpushed=2
+FLAG other /work/.tmp/mergewindow-nine.1eKSZ9ap/TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall3657811056/004/work ign 0 untr 0 NO_TIPS
+FLAG noremote /work/.tmp/mergewindowtest-origin-2193252657/fixture ign 0 untr 0 unpushed=2
+FLAG other /work/.tmp/mergewindowtest-origin-2193252657/work ign 0 untr 0 NO_TIPS
+FLAG noremote /work/.tmp/outside-case-patch.A9HOuXzK ign 0 untr 286 tracked=8 {'AM': 4, ' A': 4}; NO_TIPS
+FLAG noremote /work/.tmp/parallel-clock.HqVWQ9UD/check/rules_go ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/parallel-clock.HqVWQ9UD/first/rules_go ign 0 untr 0 tracked=1085 {'A ': 1077, 'AM': 4, 'AD': 4}; NO_TIPS
+FLAG noremote /work/.tmp/parallel-clock.HqVWQ9UD/run-a/rules_go ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/parallel-clock.HqVWQ9UD/run-b/rules_go ign 0 untr 0 tracked=1085 {'A ': 1085}; NO_TIPS
+FLAG noremote /work/.tmp/parallel-clock.HqVWQ9UD/second/rules_go ign 0 untr 0 tracked=1081 {'A ': 1081}; NO_TIPS
+FLAG noremote /work/.tmp/probe.3gCG/repo-BUN-OPTIONS-in-the-target-env ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-Bun-test-globals--no-import ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-control----timeout-600000-in-the-graph-args ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-control--direct-setDefaultTimeout-600-s ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-control--literal-600-s-row ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-control--raised-constant-in-home-module ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-cross-file-argument-to-an-exported-setDefaultTimeout-helper ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-directory-package-json-main-shadows-index-ts ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-duplicate-function-declaration ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-escaped-bun-test-specifier ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-exports-condition-key-order ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-mock-module-after-a-static-import--same-file ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-mock-module-in-a-new-bunfig-preload--test-file-unchanged ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-mock-module-new-site-under-the-default ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-reassigned-function-declaration ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-registration-passed-as-an-argument ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-sibling-limits-tsx-shadows-limits-ts ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.3gCG/repo-test-apply ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-BUN-OPTIONS-in-the-target-env ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-Bun-test-globals--no-import ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-control----timeout-600000-in-the-graph-args ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-control--direct-setDefaultTimeout-600-s ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-control--literal-600-s-row ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-control--raised-constant-in-home-module ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-cross-file-argument-to-an-exported-setDefaultTimeout-helper ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-directory-package-json-main-shadows-index-ts ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-duplicate-function-declaration ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-escaped-bun-test-specifier ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-exports-condition-key-order ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-mock-module-after-a-static-import--same-file ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-mock-module-in-a-new-bunfig-preload--test-file-unchanged ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-mock-module-new-site-under-the-default ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-reassigned-function-declaration ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-registration-passed-as-an-argument ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-sibling-limits-tsx-shadows-limits-ts ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.IsNo/repo-test-apply ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-BUN-OPTIONS-in-the-target-env ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-Bun-test-globals--no-import ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-control----timeout-600000-in-the-graph-args ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-control--direct-setDefaultTimeout-600-s ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-control--literal-600-s-row ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-control--raised-constant-in-home-module ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-cross-file-argument-to-an-exported-setDefaultTimeout-helper ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-directory-package-json-main-shadows-index-ts ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-duplicate-function-declaration ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-escaped-bun-test-specifier ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-exports-condition-key-order ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-mock-module-after-a-static-import--same-file ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-mock-module-in-a-new-bunfig-preload--test-file-unchanged ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-mock-module-new-site-under-the-default ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-reassigned-function-declaration ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-registration-passed-as-an-argument ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-sibling-limits-tsx-shadows-limits-ts ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/probe.SrJR/repo-test-apply ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/ratchet-controls-60e1ztmi/checkout ign 0 untr 0 tracked=2 {'M ': 2}; unpushed=2
+FLAG noremote /work/.tmp/ratchet-split-budget.reTIog/inventory-probe ign 0 untr 0 tracked=1 {' M': 1}; unpushed=2
+FLAG noremote /work/.tmp/ratchet-split-budget.reTIog/inventory-probe-ep15y8iy ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/ratchet-split-budget.reTIog/inventory-probe-pev3fju7 ign 0 untr 1 unpushed=2
+FLAG noremote /work/.tmp/ratchet-split-budget.reTIog/inventory-probe-ukb8u2x8 ign 0 untr 0 tracked=2 {' M': 2}; unpushed=2
+FLAG noremote /work/.tmp/ratchet-split-budget.reTIog/inventory-probe-v64yqe2_ ign 0 untr 0 tracked=2 {' M': 2}; unpushed=2
+FLAG noremote /work/.tmp/ratchet-split-budget.reTIog/tmp.wlYcwKxu7E/tree ign 0 untr 2 tracked=1 {' M': 1}; unpushed=2
+FLAG noremote /work/.tmp/reach-v3.1sKpsJJ3/platform-smoke.k4pu7i1w/seed ign 0 untr 0 unpushed=2
+FLAG other /work/.tmp/reach-v3.1sKpsJJ3/platform-smoke.k4pu7i1w/src ign 0 untr 1 unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/chain-0a4601dd ign 0 untr 0 tracked=7 {' M': 7}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/chain-e34b3db9 ign 0 untr 0 tracked=7 {' M': 7}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/ctl-green ign 0 untr 0 tracked=1 {' M': 1}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/ctl-v2 ign 0 untr 0 tracked=1 {' M': 1}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/fix2 ign 0 untr 2 tracked=1 {' M': 1}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/green ign 0 untr 1 unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/plant ign 0 untr 1 tracked=1 {' M': 1}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/probe ign 0 untr 2 unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/red ign 0 untr 2 tracked=1 {' M': 1}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/rg ign 0 untr 1 tracked=7 {' M': 7}; unpushed=2
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/trees/base ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/v2 ign 0 untr 1 unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/v2-noreset ign 0 untr 0 tracked=1 {' M': 1}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/v2-red ign 0 untr 0 tracked=1 {' M': 1}; unpushed=1
+FLAG noremote /work/.tmp/rev13379-0a4601dd.hEbWuL/v3 ign 0 untr 3 unpushed=1
+FLAG noremote /work/.tmp/rev13379.74eQbl/rg ign 0 untr 4 tracked=4 {' M': 4}; unpushed=2
+FLAG noremote /work/.tmp/rev13379.74eQbl/rg-f2 ign 0 untr 4 tracked=4 {' M': 4}; unpushed=2
+FLAG noremote /work/.tmp/rev13379.74eQbl/rg3 ign 0 untr 294 NO_TIPS
+FLAG noremote /work/.tmp/rev13417-4595.HQ4sr40k/regen.LSegOU9L/src ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/review-lastseq.iH5rRKPu/ratchet-tree ign 0 untr 313 NO_TIPS
+FLAG noremote /work/.tmp/revprobe.0JqJ/as_const_object_property_in_module_raise.fcfypse1 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/control_imported_constant_raise.kpjrorxx ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/control_literal_raise.9aebanvs ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/control_unchanged.taecoeej ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/cross_file_default_helper_raise.wp3lfhr9 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/cross_file_wrapper_new_slow_row.gp7w22u1 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/cross_file_wrapper_raise.ifuomxvq ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/default_parameter_raise.82ycpf0a ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/global_test_without_import.330cv7jc ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/helper_reassigned_existing_row.15s5h14t ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/helper_redeclared_new_row.dlido060 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/imported_default_parameter_helper_raise.7nb4o9qj ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/mock_module_same_file.5s87d9fq ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/opaque_site_reads_json_module.gey1ntxq ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/reexport_chain_alias_raise.np_mhmqt ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/shadow_module_added_beside_constant.ais1gykt ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/shadow_module_staged_then_winner_deleted.lm8v3ite ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/shorthand_timeout_imported_raise.y4f8bvkl ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/spread_arguments_raise.ceirlppm ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.0JqJ/spread_options_object_raise.b1qtvb86 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/as_const_object_property_in_module_raise.yky3oon9 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/control_imported_constant_raise.8d1e_zhg ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/control_literal_raise.dwn28yvr ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/control_unchanged.jjl8hz2o ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/cross_file_default_helper_raise.7tddaa19 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/cross_file_wrapper_new_slow_row.b2gwc95r ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/cross_file_wrapper_raise.lsuqzoyz ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/default_parameter_raise.087sapdq ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/helper_redeclared_new_row.fxb4iap9 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/imported_default_parameter_helper_raise.ynu11xkp ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/opaque_site_reads_json_module.rzy70x9z ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/reexport_chain_alias_raise.mezqqgv3 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/shadow_module_added_beside_constant.9xml145u ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/shadow_module_staged_then_winner_deleted.2n7m37k4 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/shorthand_timeout_imported_raise.on5979qj ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/spread_arguments_raise.zr6h5bef ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.F7jW/spread_options_object_raise.9hm_ihe5 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/as_const_object_property_in_module_raise.esp25_6y ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/control_imported_constant_raise.hsm8gha1 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/control_literal_raise.x3m2seh9 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/control_unchanged.61lqtyzh ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/cross_file_default_helper_raise.pfa99k3t ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/cross_file_wrapper_new_slow_row.54eowh8g ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/cross_file_wrapper_raise.kncvj2g9 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/default_parameter_raise.cw186q3a ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/global_test_without_import.1z1lzrj4 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/helper_reassigned_existing_row._bpqcyoe ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/helper_redeclared_new_row.yk6uqm_h ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/imported_default_parameter_helper_raise.eoo8i7q3 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/mock_module_same_file.9sf1q_5z ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/opaque_site_reads_json_module.chf8_gc8 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/reexport_chain_alias_raise.ooxeys6j ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/shadow_module_added_beside_constant.4qv8_el6 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/shadow_module_staged_then_winner_deleted.p1xxm4va ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/shorthand_timeout_imported_raise.mbynory_ ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/spread_arguments_raise.bn2vy7b0 ign 1 untr 0 unpushed=2
+FLAG noremote /work/.tmp/revprobe.OE4K/spread_options_object_raise.le0_klkp ign 1 untr 0 unpushed=2
+NOGIT /work/.tmp/search-cut.oaZZRgDC/interrupted-checkout file fatal: not a git repository: /work/src/legion/.git/worktrees/infra9347-search-cut
+FLAG noremote /work/.tmp/search-review.thSWfFgT/ratchet/case/rules_go ign 0 untr 294 NO_TIPS
+FLAG other /work/.tmp/session/bun-test.NoKTyy/legion-stall-NFDnRG/workspace ign 31 untr 0 tracked=1 {' A': 1}; NO_TIPS
+ok   other /work/.tmp/session/bun-test.TZFo8e/legion-stall-WyKcGX/workspace ign 46 untr 0 
+ok   other /work/.tmp/session/bun-test.TZFo8e/legion-stall-zrj5Ia/workspace ign 46 untr 0 
+FLAG other /work/.tmp/session/bun-test.d7HhBR/legion-stall-WoE0hL/workspace ign 43 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/bun-test.nN1p51/legion-stall-3hNIzC/workspace ign 22 untr 0 NO_TIPS
+ok   other /work/.tmp/session/bun-test.nN1p51/legion-stall-jerffI/workspace ign 46 untr 0 
+FLAG noremote /work/.tmp/session/tmp.AIHE3P1exW/clean ign 0 untr 1 tracked=1 {'A ': 1}; NO_TIPS
+FLAG noremote /work/.tmp/session/tmp.AIHE3P1exW/namespace-0 ign 0 untr 1 tracked=1 {'AM': 1}; NO_TIPS
+FLAG noremote /work/.tmp/session/tmp.AIHE3P1exW/namespace-2 ign 0 untr 1 tracked=1 {'AM': 1}; NO_TIPS
+NOGIT /work/.tmp/session/tmp.AIHE3P1exW/namespace-3 dir fatal: not a git repository (or any parent up to mount point /)
+Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).
+FLAG noremote /work/.tmp/session/tmp.AIHE3P1exW/repo ign 0 untr 21 tracked=1 {'A ': 1}; NO_TIPS
+FLAG noremote /work/.tmp/session/tmp0y67khav ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmp1ieecbk1 ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmp3qb5xg56 ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmp4hbr6r41 ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmp78nmkwfv ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmp8j3_dxvf ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmp_v3znewo ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmpcsburvpm ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmpdgun8s4r ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/session/tmptscdbrgx ign 0 untr 1 NO_TIPS
+FLAG other /work/.tmp/slotwait-rebase.1oXKjM/native.QZ69Ir/rules_go_control ign 0 untr 6 tracked=13 {' M': 13}; unpushed=1
+FLAG other /work/.tmp/slotwait-rebase.1oXKjM/native.eXzBfn/rules_go ign 0 untr 4 tracked=6 {' M': 6}; unpushed=1
+FLAG other /work/.tmp/slotwait-rebase.1oXKjM/native.eXzBfn/rules_go_control ign 0 untr 4 tracked=6 {' M': 6}; unpushed=1
+FLAG other /work/.tmp/slotwait-rebase.1oXKjM/rules_go ign 0 untr 0 unpushed=1
+FLAG other /work/.tmp/slotwait-rebase.1oXKjM/rules_go_control ign 0 untr 4 tracked=13 {' M': 13}; unpushed=1
+FLAG noremote /work/.tmp/tester-13417.6eBC1NYI/tmpz6ypywy1 ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/tmp.0U6JGA3aWX/tmpgaryiymq ign 0 untr 0 tracked=13 {'AD': 13}; NO_TIPS
+FLAG noremote /work/.tmp/tmp.dFIQcplHTW/tree ign 0 untr 0 unpushed=2
+FLAG noremote /work/.tmp/tmp.pdk1Ly8sQA/tree ign 0 untr 6 tracked=1 {' M': 1}; unpushed=2
+FLAG noremote /work/.tmp/tmp7ldk7zhm/tmpu7_187qy ign 0 untr 0 tracked=2 {'A ': 2}; NO_TIPS
+FLAG legion /work/src/legion ign 10 untr 3 unpushed=123
+FLAG legion /work/src/legion-controls-edge ign 0 untr 0 unpushed=1
+ok   legion /work/src/legion-sleep-rule-edge ign 0 untr 0 
+FLAG legion /work/src/legion-wt/bun-timeout-helper ign 14 untr 0 unpushed=1
+NOGIT /work/src/legion-wt/ci-leg-retire file fatal: not a git repository: /work/src/legion/.git/worktrees/ci-leg-retire
+NOGIT /work/src/legion-wt/infra-9347-merge-13367 file fatal: not a git repository: /work/src/legion/.git/worktrees/infra-9347-merge-13367
+FLAG legion /work/src/legion-wt/infra-9347-reach-v3-sparse ign 0 untr 0 unpushed=1
+NOGIT /work/src/legion-wt/infra9347-full-margin-index file fatal: not a git repository: /work/src/legion/.git/worktrees/infra9347-full-margin-index
+FLAG legion /work/src/legion-wt/infra9347-replay-ratchet-live ign 5 untr 23285 tracked=44189 {'D ': 44189}
+NOGIT /work/src/legion-wt/infra9347-telemetry-state-helpers file fatal: not a git repository: /work/src/legion/.git/worktrees/infra9347-telemetry-state-helpers
+FLAG legion /work/src/legion-wt/infra9347-tighten-after-replay ign 0 untr 0 tracked=44128 {' D': 44128}; unpushed=1
+FLAG legion /work/src/legion-wt/legionagents-role-warning ign 0 untr 53 unpushed=1
+NOGIT /work/src/legion-wt/repro9347-clickhouse-integration file fatal: not a git repository: /work/src/legion/.git/worktrees/repro9347-clickhouse-integration
+NOGIT /work/src/legion-wt/rig-rpc-jq file fatal: not a git repository: /work/src/legion/.git/worktrees/rig-rpc-jq
+FLAG legion /work/src/legion-wt/rig-rpc-jq-cutover ign 77626 untr 0 unpushed=1
+FLAG legion /work/src/legion-wt/volume-memory-23f5c102 ign 0 untr 0 tracked=24956 {'D ': 24956}
+NOGIT /work/src/legion-wt/volume-memory-9347 file fatal: not a git repository: /work/src/legion/.git/worktrees/volume-memory-9347
+FLAG legion /work/src/legion/infra-9347-issue-slots ign 0 untr 0 tracked=1 {' M': 1}
+FLAG legion /work/src/legion/infra9347-rowguard-45s ign 0 untr 0 unpushed=1
+FLAG legion /work/src/legion/infra9347-wrapper-shards ign 0 untr 0 unpushed=1
+NOGIT /work/worktrees/legion/.agent-workspace-rm.search-cut-2a file fatal: not a git repository: /work/src/legion/.git/worktrees/search-cut-2a
+FLAG legion /work/worktrees/legion/INFRA-9347-envoy-client-14651-fix ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/INFRA-9347-nogo-triggers ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/infra-9347-dispatch-io-split ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/infra-9347-pr13719-medium ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/infra-9347-rm-removal ign 0 untr 0 unpushed=1
+NOGIT /work/worktrees/legion/infra-9347-scanner-codex file fatal: not a git repository: /work/src/legion/.git/worktrees/infra-9347-scanner-codex
+ok   legion /work/worktrees/legion/infra-9347-skip-shard ign 8 untr 0 
+ok   legion /work/worktrees/legion/infra-9347-skip-shard-main ign 3 untr 0 
+FLAG legion /work/worktrees/legion/infra9347-13719-refresh ign 0 untr 0 unpushed=1
+ok   legion /work/worktrees/legion/infra9347-cleanup-hosted ign 4 untr 1 
+FLAG legion /work/worktrees/legion/infra9347-dispatch-io-shared ign 0 untr 3 tracked=7 {' M': 7}
+FLAG legion /work/worktrees/legion/infra9347-dispatch-io-split ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/infra9347-dispatch-io161 ign 49 untr 2 tracked=7 {' M': 7}
+NOGIT /work/worktrees/legion/infra9347-openapi-render-once missing fatal: cannot change to '/work/worktrees/legion/infra9347-openapi-render-once': No such file or directory
+ok   legion /work/worktrees/legion/infra9347-router-caller-parts ign 0 untr 0 
+FLAG legion /work/worktrees/legion/infra9347-temp-cleanup ign 50 untr 2 tracked=4 {' M': 4}
+ok   legion /work/worktrees/legion/kind3-13472 ign 0 untr 0 
+FLAG legion /work/worktrees/legion/kind3-claude-envoy ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/kind3-design ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/kind3-envoy-client ign 0 untr 0 unpushed=1
+ok   legion /work/worktrees/legion/kind3-mainref ign 0 untr 0 
+FLAG legion /work/worktrees/legion/kind3-pi-legion ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/kind3-pi-shared ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/kind3-scripts ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/kind3-test-fixtures ign 0 untr 0 unpushed=1
+FLAG legion /work/worktrees/legion/ratchet-replace-step ign 3 untr 0 unpushed=1
