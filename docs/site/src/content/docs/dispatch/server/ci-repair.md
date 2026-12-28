@@ -36,7 +36,8 @@ It is at most 1,000 requests a pass, and at least 100 where the window leaves 10
 An installation whose window Dispatch has not seen, or whose window has passed its reset, gets 100.
 Reserving the other callers' pace leaves the room under the ceiling to them at the reset under a steady load whenever the allowance is above the floor; the remaining room alone would let the last passes before the reset spend it.
 The ceiling is 60% so that each installation's busiest hour stays under 70% of its limit: the 10 points between are for the requests of other callers that the repair cannot see when it checks, those of other processes and those GitHub has not answered yet.
-The reconcile waits 5 minutes after a pass ends, so passes are further apart than 5 minutes and the allowance spends less of the window than it could.
+The reconcile waits between 4 minutes 30 seconds and 5 minutes after a pass ends, its 5-minute interval less a random part of a tenth of it (`duty.JitteredWithin`), so passes start more than 4 minutes 30 seconds apart.
+Short passes can therefore run more often than the one pass every 5 minutes the allowance spreads the room over, and each request's own check against the 60% ceiling stops what those passes would spend past it.
 
 The allowance is set once a pass, but each request checks the budget again in its turn, just before it goes out.
 It checks the recorded rate-limit holds, so a hold another process recorded while the request waited refuses it, and then the count of the counter the request draws on: the REST core counter, or the GraphQL counter for a commit status, which the repair reads with one GraphQL query.
