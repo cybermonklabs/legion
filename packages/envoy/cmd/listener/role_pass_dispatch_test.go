@@ -570,27 +570,66 @@ func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
 
 func TestAPostHandedOverAgainGoesPastItsWithdrawnForward(t *testing.T) {
 	t.Parallel()
-	rig, _ := newLateForwardRig(t)
-	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 	const a, b, role = "ses_pass_late_a", "ses_pass_late_b", "pass-late"
-	const message = "a post whose late forward was withdrawn"
-	post := passPost(role)
-	post.PayloadSummary = message
-	asDispatch := http.NewServeMux()
-	asDispatch.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		rig.mux.ServeHTTP(w, r.WithContext(withVerifiedPrincipal(r.Context(), rigDispatchPrincipal)))
-	})
-	withdrawn := withdrawLateForwardOf(t, rig, asDispatch, routedBody(t, post, map[string]any{"dispatch_post": deliveredPost}), a, b, role, message)
-	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
+	for _, row := range []struct {
+		name, between string
+		routed        bool
+	}{
+		{name: "the publish route sent it first", between: b, routed: true},
+		{name: "it was handed over first", between: b},
+		{name: "it was handed over first, and nobody held the role in between"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newLateForwardRig(t)
+			useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+			const message = "a post whose late forward was withdrawn"
+			post := passPost(role)
+			post.PayloadSummary = message
+			met := metrics.New()
+			pass := newRolePass(rig.deps, newRolePassGauge(met), newListenerRequests(met), rig.cfg().logger)
+			request := encodedPass(t, passOf(t, passDispatch(), post))
+			handOver := func() *passedAnswer {
+				answer := &passedAnswer{header: http.Header{}}
+				pass.publish(answer, request, rig.deps.clk().Now())
+				return answer
+			}
+			first := http.NewServeMux()
+			first.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				if row.routed {
+					rig.mux.ServeHTTP(w, r.WithContext(withVerifiedPrincipal(r.Context(), rigDispatchPrincipal)))
+					return
+				}
+				answer := handOver()
+				w.WriteHeader(answer.status)
+				_, _ = w.Write(answer.body.Bytes())
+			})
+			withdrawn := withdrawLateForwardOf(t, rig, first, routedBody(t, post, map[string]any{"dispatch_post": deliveredPost}), a, row.between, role, message)
+			if row.between != "" {
+				awaitAcked(t, rig.consumers, b, withdrawn.heard.seq)
+			}
+			back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
+			if row.between == "" {
+				heardOnce(t, back, a+", from the kept copy", message, withdrawn.eventID)
+			}
 
-	met := metrics.New()
-	pass := newRolePass(rig.deps, newRolePassGauge(met), newListenerRequests(met), rig.cfg().logger)
-	answer := &passedAnswer{header: http.Header{}}
-	pass.publish(answer, encodedPass(t, passOf(t, passDispatch(), post)), rig.deps.clk().Now())
-	read, err := readPassed(answer.status, 0, answer.body.Bytes())
-	if err != nil {
-		t.Fatal(err)
+			for _, what := range []string{"the post handed over again", "the post handed over once more"} {
+				answer := handOver()
+				read, err := readPassed(answer.status, 0, answer.body.Bytes())
+				if err != nil {
+					t.Fatal(err)
+				}
+				read.require(t, what, http.StatusOK).requireOwnRepeat(t, what, withdrawn.eventID)
+				rig.idle(rig.cfg(), role)
+				if n := copiesOf(rig.stored(contracts.LegacyAgentSubject(a)), withdrawn.eventID); n != 2 {
+					t.Fatalf("%s: %s's subject holds %d forwards, want the withdrawn one and the one past it", what, a, n)
+				}
+			}
+			if row.between == "" {
+				heardNothingMore(t, back, a, message)
+			} else {
+				heardOnce(t, back, a+", after the hand-over", message, withdrawn.eventID)
+			}
+		})
 	}
-	read.require(t, "the post handed over again", http.StatusOK).requireOwnRepeat(t, "the post handed over again", withdrawn.eventID)
-	heardOnce(t, back, a+", after the hand-over", message, withdrawn.eventID)
 }
