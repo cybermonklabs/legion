@@ -85,9 +85,7 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
-            # The test container shares the server's loopback. Require a password there too,
-            # using the same authentication method and SCRAM iterations as //bazel/postgres:server.
-            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256"}
             - {name: PGDATA, value: /scratch/postgres}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
@@ -117,7 +115,7 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
-            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256"}
             - {name: PGDATA, value: /scratch/postgres-pg-stat}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
