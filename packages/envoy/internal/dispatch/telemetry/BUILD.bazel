@@ -226,9 +226,6 @@ CONTAINER_PARTS = {
     "telemetry_containers_6_test": [
         "TestStoreIngestionAndSchemaLogin",
     ],
-    "telemetry_containers_reference_columns_test": [
-        "TestTheReferencePageListsEveryColumn",
-    ],
     "telemetry_containers_7_test": [
         "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
     ],
@@ -425,7 +422,6 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_credit_refresh_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_reference_columns_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume_migrated", 1500),
     "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,

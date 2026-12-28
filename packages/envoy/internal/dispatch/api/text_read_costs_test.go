@@ -47,8 +47,8 @@ type scopedReadCount struct {
 
 var scopedReadCostsGoldenMu sync.Mutex
 
-// TestScopedReadInventoryAndCostBudgetMatchParts checks without a database that the text-read
-// inventory covers every mounted text-bearing GET route, that every display tree in the committed
+// TestScopedReadInventoryAndCostBudgetMatchParts checks without a database that each read of the
+// text-read inventory names a mounted GET route, that every display tree in the committed
 // OpenAPI schemas maps to an inventory case, holder or exclusion, that the route-group parts
 // partition scopedReadInventory() + scopedCostOnlyReads() exhaustively and disjointly, that each
 // part of each route group has a test function that measures it and selects reads, and that

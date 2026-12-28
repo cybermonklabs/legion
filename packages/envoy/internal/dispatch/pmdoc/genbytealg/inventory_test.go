@@ -3,22 +3,22 @@ package genbytealg
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
-func TestSourceInventoryRefusesExecutableDeclarationsOnlyExemptions(t *testing.T) {
+func TestSourceInventoryFindsFunctionBodies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, source string
-		inert        bool
 		bodies       bool
 	}{
-		{"interfaces and constants", "package fixture\nimport \"io\"\ntype Reader interface { io.Reader }\nconst Limit = 8\n", true, false},
-		{"variable", "package fixture\nvar Limit = 8\n", false, false},
-		{"function", "package fixture\nfunc Walk() {}\n", false, true},
-		{"method", "package fixture\ntype Value int\nfunc (Value) Walk() {}\n", false, true},
-		{"function literal", "package fixture\nvar Walk = func() {}\n", false, true},
-		{"native declaration", "package fixture\nfunc Walk()\n", false, false},
+		{"interfaces and constants", "package fixture\nimport \"io\"\ntype Reader interface { io.Reader }\nconst Limit = 8\n", false},
+		{"variable", "package fixture\nvar Limit = 8\n", false},
+		{"function", "package fixture\nfunc Walk() {}\n", true},
+		{"method", "package fixture\ntype Value int\nfunc (Value) Walk() {}\n", true},
+		{"function literal", "package fixture\nvar Walk = func() {}\n", true},
+		{"native declaration", "package fixture\nfunc Walk()\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -26,8 +26,8 @@ func TestSourceInventoryRefusesExecutableDeclarationsOnlyExemptions(t *testing.T
 				t.Fatal(err)
 			}
 			got, err := inspectStdSources(listedPackage{Dir: dir, GoFiles: []string{"fixture.go"}})
-			if err != nil || got.Inert != tc.inert || got.Bodies != tc.bodies || len(got.Files) != 1 {
-				t.Fatalf("source inventory = %+v, %v; want inert %t, bodies %t and one selected file", got, err, tc.inert, tc.bodies)
+			if err != nil || got.Bodies != tc.bodies || len(got.Files) != 1 {
+				t.Fatalf("source inventory = %+v, %v; want bodies %t and one selected file", got, err, tc.bodies)
 			}
 		})
 	}
@@ -38,7 +38,6 @@ func TestSourceInventoryUsesOnlySelectedBuildFiles(t *testing.T) {
 	dir := t.TempDir()
 	for name, source := range map[string]string{
 		"selected.go": "package fixture\nconst Limit = 8\n",
-		"cgo.go":      "package fixture\nimport \"C\"\nfunc Walk() {}\n",
 		"ignored.go":  "package fixture\nfunc Walk() {}\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0o644); err != nil {
@@ -46,20 +45,10 @@ func TestSourceInventoryUsesOnlySelectedBuildFiles(t *testing.T) {
 		}
 	}
 	got, err := inspectStdSources(listedPackage{Dir: dir, GoFiles: []string{"selected.go"}})
-	if err != nil || !got.Inert || got.Bodies {
+	if err != nil || got.Bodies || !slices.Equal(got.Files, []string{"selected.go"}) {
 		t.Fatalf("ignored build input affected the inventory: %+v, %v", got, err)
 	}
-	for _, input := range []listedPackage{
-		{Dir: dir, GoFiles: []string{"selected.go"}, SFiles: []string{"native.s"}},
-		{Dir: dir, GoFiles: []string{"selected.go"}, CgoFiles: []string{"cgo.go"}},
-		{Dir: dir, GoFiles: []string{"selected.go"}, EmbedFiles: []string{"data.txt"}},
-	} {
-		got, err := inspectStdSources(input)
-		if err != nil || got.Inert {
-			t.Fatalf("executable input accepted as declarations-only: %+v, %v", got, err)
-		}
-	}
 	if _, err := inspectStdSources(listedPackage{Dir: dir, GoFiles: []string{"missing.go"}}); err == nil {
-		t.Fatal("missing selected source accepted as an inert package")
+		t.Fatal("missing selected source accepted")
 	}
 }

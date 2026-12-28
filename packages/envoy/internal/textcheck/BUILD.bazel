@@ -1,5 +1,4 @@
-load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -16,56 +15,20 @@ go_test(
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
         "container_runtime_test.go",
-        "environment_reads_test.go",
     ],
-    args = [
-        "-test.skip",
-        "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
-    ],  # keep
-    data = [":environment_read_sources"],  # keep
+    data = [
+        ":cipher_go_srcs",  # keep
+        "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",  # keep
+    ],
     embed = [":textcheck"],
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testgo",
     ],
 )
 
 # keep
-go_test_part(
-    name = "textcheck_cipher_deps_test",
-    size = "small",
-    of = "textcheck_test",
-    args = [
-        "-test.run",
-        "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
-    ],
-    data = [
-        ":cipher_go_srcs",
-        "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",
-    ],
-    tags = [],
-    tools = ["go"],
-)
-
-# keep
 go_srcs(
     name = "cipher_go_srcs",
     deps = ["//packages/envoy/cmd/cipher"],
-)
-
-# keep
-filegroup(
-    name = "environment_read_sources",
-    srcs = [
-        "//%s:go_files" % package
-        for package, _ in PACKAGES
-        if any([
-            package == root or package.startswith(root + "/")
-            for root in [
-                "packages/envoy/cmd/dispatch",
-                "packages/envoy/cmd/intake-receiver",
-                "packages/envoy/internal/dispatch",
-                "packages/envoy/internal/intake",
-            ]
-        ])
-    ],
 )

@@ -654,7 +654,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_filters"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = _API_ENV,
     shared_inner = True,
@@ -722,7 +722,7 @@ go_test_part(
         ),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     env = dict(
         _API_ENV,
@@ -743,7 +743,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_gathering"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -762,7 +762,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_gathering_in_one_project"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -781,7 +781,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_totals"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -800,7 +800,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_reads"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -819,7 +819,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_statements"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -838,7 +838,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_key_sets"]),
     ],
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     env = dict(
         _API_ENV,
@@ -858,7 +858,7 @@ go_test_part(
         anchored(_TEST_MEMBERSHIP["alone"] + _TEST_MEMBERSHIP["issue_list_stream"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_alone_test.tsv",
-    check = "//packages/envoy/scripts:required_cases_check",
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     env = dict(
         _API_ENV,

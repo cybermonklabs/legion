@@ -824,7 +824,6 @@
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements_test	medium	long	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	medium	long	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	medium	moderate	-
-//packages/envoy/internal/dispatch/eventidtest:eventidtest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/events:events_test	medium	moderate	-
 //packages/envoy/internal/dispatch/files:files_test	medium	moderate	-
 //packages/envoy/internal/dispatch/githubapi:githubapi_test	medium	moderate	-
@@ -1001,7 +1000,6 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_prerequisite_edges_test	medium	moderate	120
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_private_repository_migration_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_project_deploys_test	medium	moderate	120
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_reference_columns_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_review_rounds_read_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_review_rounds_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_stage_segments_test	medium	moderate	300	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_12_test

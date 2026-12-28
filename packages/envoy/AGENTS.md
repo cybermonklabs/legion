@@ -44,6 +44,9 @@ Run each command from `packages/envoy`, unless it names another directory.
   - An insert into `events`: does it go through `events.Broker.QueueAppendWithLogins` (`internal/dispatch/events/broker.go`)?
     Otherwise an open page can miss a comment.
 
+  - A migration, a database function or a statement that takes a number from `events_id_seq`: is it an insert into `events` that leaves the number to the column's default (`internal/dispatch/events/horizon.go`)?
+    Otherwise an open page can miss an update.
+
   - A write of the CI record (the tables of `internal/dispatch/cievents`): does it keep the order of the deliveries, as `ApplyBatch` does (`internal/dispatch/cievents/apply.go`)?
     Otherwise an older result can replace a newer one.
 
@@ -96,6 +99,9 @@ Run each command from `packages/envoy`, unless it names another directory.
   - An edit or a deletion of a comment, a message or an ask: does it take the lock of the item's owner first and read what it changes after that, as `lockedComment` does (`internal/dispatch/api/comment_actions.go`)?
     Otherwise one of two edits made at once is lost.
     A direct message has no owner and needs no lock.
+
+  - A route that writes: is it a row of the API's route table (`internal/dispatch/api/routes_table.go`), whose writes run behind `keyedWrites`?
+    Otherwise a repeat of the request runs it twice, which only a route such as the sign-out (`internal/dispatch/routes`) takes without harm.
 
   - A write of a `POST` or a `PATCH`: does it commit in a transaction of the shared pool, as `begin` opens (`internal/dispatch/api/server.go`), and not as a statement on the pool itself?
     Otherwise a repeat of the request can make it twice.

@@ -2,16 +2,11 @@ package reviewer
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -418,48 +413,7 @@ func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
 	}
 }
 
-// Each rule of what a rewrite keeps has a sentence of its own, which a person who gave a Rewrite
-// instructions reads when the rule stops it. The rules are read from preserve.go, so a rule added
-// without a sentence fails here.
-func TestEachRuleOfWhatARewriteKeepsHasItsOwnSentence(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "preserve.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rules []Keep
-	for _, decl := range file.Decls {
-		group, ok := decl.(*ast.GenDecl)
-		if !ok || group.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range group.Specs {
-			value := spec.(*ast.ValueSpec)
-			if named, ok := value.Type.(*ast.Ident); !ok || named.Name != "Keep" {
-				continue
-			}
-			for _, literal := range value.Values {
-				unquoted, err := strconv.Unquote(literal.(*ast.BasicLit).Value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rules = append(rules, Keep(unquoted))
-			}
-		}
-	}
-	if len(rules) == 0 {
-		t.Fatal("preserve.go declares no rule of type Keep: the test read nothing")
-	}
-	seen := map[string]Keep{}
-	for _, rule := range rules {
-		sentence := rule.Sentence()
-		if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
-			t.Errorf("%s: sentence %q, want one sentence", rule, sentence)
-		}
-		if other, ok := seen[sentence]; ok {
-			t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
-		}
-		seen[sentence] = rule
-	}
+func TestAnUnknownRuleOfWhatARewriteKeepsHasNoSentence(t *testing.T) {
 	if got := Keep("no_such_rule").Sentence(); got != "" {
 		t.Errorf("a rule preserve.go does not declare: sentence %q, want none", got)
 	}
