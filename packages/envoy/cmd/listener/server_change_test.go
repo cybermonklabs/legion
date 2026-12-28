@@ -416,9 +416,6 @@ func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 	}
 }
 
-// consumerDrained takes a reading whose delivered and ack-floor stream sequences are both 0 as no
-// reading: a group member that holds no state from a leader yet, as while the relay creates the
-// consumer again or a restarted server rejoins, answers that default state while messages wait.
 func consumerDrained(info *natsgo.ConsumerInfo) bool {
 	defaultState := info.Delivered.Stream == 0 && info.AckFloor.Stream == 0
 	return !defaultState && info.NumPending == 0 && info.NumAckPending == 0
