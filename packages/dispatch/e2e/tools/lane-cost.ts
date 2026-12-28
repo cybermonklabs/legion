@@ -3,6 +3,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { inflateRawSync } from "node:zlib";
 
+import { logFields, wholeNumber } from "../../scripts/dispatch-log-line";
 import { epochMs, readBep, type TestAttempt } from "./bep";
 import { type PopulationTarget, readPopulation } from "./population-index";
 import { caseOf, type ReportRow, reportRows, rowIdentity, specPath } from "./row-identity";
@@ -36,8 +37,7 @@ const REAL_BUDGET_PROJECTS: readonly string[] = ["chromium", "iphone"];
 const ADDRESS_ID =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[A-Z]{2,6}-\d+\b|\b\d+\b/gu;
 
-const REQUEST_LINE =
-  /^time=(\S+) level=\S+ msg="dispatch: request" method=(\S+) route=(\S+) .*? status=(\d+) elapsed_ms=(\d+)(?: bytes=\d+)?(?: db_ms=(\d+))?/u;
+const REQUEST = "dispatch: request";
 
 type Stack = "real" | "stub";
 
@@ -85,7 +85,7 @@ interface Group {
   readonly rows: readonly Row[];
 }
 
-interface Request {
+export interface Request {
   readonly whenMs: number;
   readonly route: string;
   readonly status: number;
@@ -502,21 +502,32 @@ type ServerLog = Request[] | "missing" | "empty";
 
 function serverLog(path: string): ServerLog {
   if (!existsSync(path)) return "missing";
-  const requests: Request[] = [];
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    const match = REQUEST_LINE.exec(line);
-    if (!match) continue;
-    requests.push({
-      dbMs: Number(match[6] ?? 0),
-      elapsedMs: Number(match[5]),
-      node: line.includes("user_agent=node "),
-      route: match[3] ?? "",
-      status: Number(match[4]),
-      whenMs: epochMs(match[1] ?? ""),
-    });
-  }
+  const requests = readFileSync(path, "utf8")
+    .split("\n")
+    .map(requestOf)
+    .filter((request) => request !== undefined);
   if (requests.length === 0) return "empty";
   return requests.sort((a, b) => a.whenMs - b.whenMs);
+}
+
+export function requestOf(line: string): Request | undefined {
+  const fields = logFields(line);
+  if (fields?.message !== REQUEST) return undefined;
+  const { method, route, time } = fields;
+  const whenMs = epochMs(typeof time === "string" ? time : "");
+  const status = wholeNumber(fields.status);
+  const elapsedMs = wholeNumber(fields.elapsed_ms);
+  if (Number.isNaN(whenMs) || typeof method !== "string" || typeof route !== "string")
+    return undefined;
+  if (status === undefined || elapsedMs === undefined) return undefined;
+  return {
+    dbMs: wholeNumber(fields.db_ms) ?? 0,
+    elapsedMs,
+    node: fields.user_agent === "node",
+    route,
+    status,
+    whenMs,
+  };
 }
 
 function firstAt(requests: readonly Request[], ms: number): number {

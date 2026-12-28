@@ -194,6 +194,92 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		t.Fatal("the capture has no Inbox or references-to line")
 	}
 	for _, tc := range []struct {
+		name string
+		edit func(string) string
+	}{
+		{"repeated spaces", func(line string) string {
+			return strings.Replace(line, " level=", "  level=", 1)
+		}},
+		{"tab after quoted message", func(line string) string {
+			return strings.Replace(line, `msg="dispatch: request" `, "msg=\"dispatch: request\"\t", 1)
+		}},
+		{"tab after bare method", func(line string) string {
+			return strings.Replace(line, "method=GET ", "method=GET\t", 1)
+		}},
+		{"level before time", func(line string) string {
+			return "level=INFO " + strings.Replace(line, " level=INFO", "", 1)
+		}},
+		{"message after attributes", func(line string) string {
+			return strings.TrimSuffix(strings.Replace(line, ` msg="dispatch: request"`, "", 1), "\n") + " msg=\"dispatch: request\"\n"
+		}},
+		{"Unicode whitespace tail", func(line string) string {
+			return strings.TrimSuffix(line, "\n") + " \u00a0\n"
+		}},
+		{"carriage return inside validator bare value", func(line string) string {
+			return strings.TrimSuffix(line, "\n") + " extra=1\rextra=2\n"
+		}},
+		{"CRLF line endings", func(line string) string {
+			return strings.TrimSuffix(line, "\n") + "\r\n"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var changed strings.Builder
+			for line := range strings.SplitAfterSeq(string(raw), "\n") {
+				if line == "" {
+					continue
+				}
+				edited := tc.edit(line)
+				if edited == line {
+					t.Fatalf("the compatibility edit left a captured line unchanged: %s", line)
+				}
+				changed.WriteString(edited)
+			}
+			got, err := routeCost(step(t, meta, []byte(changed.String())))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []routeCostRoute
+			if err := readJSONFile(filepath.Join(fixture, "expected.json"), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Routes, want) {
+				t.Fatalf("compatible text changed the measured rows: %+v\nwant %+v", got.Routes, want)
+			}
+		})
+	}
+	unmeasured := strings.Replace(inbox, "/api/v1/inbox", "/api/v1/whoami", 1)
+	from := strings.Replace(references, routeCostReferencesTo, routeCostReferencesFrom, 1)
+	for _, tc := range []struct {
+		name, line string
+	}{
+		{"unmeasured duplicate", strings.TrimSuffix(unmeasured, "\n") + " status=503\n"},
+		{"unmeasured malformed quoted value", strings.TrimSuffix(unmeasured, "\n") + " extra=\"unfinished\n"},
+		{"unmeasured malformed value before attributes", strings.Replace(unmeasured, " method=", ` extra="bad\q" method=`, 1)},
+		{"unmeasured missing value", strings.TrimSuffix(unmeasured, "\n") + " extra=\n"},
+		{"unmeasured stray word", strings.TrimSuffix(unmeasured, "\n") + " stray\n"},
+		{"last duplicate route is unmeasured", strings.TrimSuffix(inbox, "\n") + " route=/api/v1/whoami\n"},
+		{"last duplicate method is unmeasured", strings.TrimSuffix(inbox, "\n") + " method=POST\n"},
+		{"last duplicate message is not an access line", strings.TrimSuffix(inbox, "\n") + " msg=other\n"},
+		{"references-from duplicate", strings.TrimSuffix(from, "\n") + " status=503\n"},
+		{"references-from malformed value before direction", strings.Replace(from, " user_agent=", ` extra="bad\q" user_agent=`, 1)},
+		{"last duplicate direction is references-from", strings.TrimSuffix(references, "\n") + fmt.Sprintf(" user_agent=%q\n", routeCostReferencesFrom)},
+		{"unterminated message retains newline", strings.Replace(inbox[:strings.Index(inbox, " method=")], `msg="dispatch: request"`, `msg="dispatch: request`, 1) + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := routeCost(step(t, meta, appended(tc.line)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []routeCostRoute
+			if err := readJSONFile(filepath.Join(fixture, "expected.json"), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Routes, want) {
+				t.Fatalf("an excluded line changed the measured rows: %+v\nwant %+v", got.Routes, want)
+			}
+		})
+	}
+	for _, tc := range []struct {
 		name, line, want string
 	}{
 		{"cut mid-line", string(read(t, "cut-mid-line.log")), "cut mid-line"},
@@ -203,6 +289,18 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		{"unparseable status", strings.Replace(inbox, "status=", "status=bad", 1), "status"},
 		{"broken quoted user agent", strings.Replace(inbox, "user_agent=Go-http-client/1.1 ", `user_agent="unfinished `, 1), "user_agent"},
 		{"untagged references", strings.Replace(references, `"`+routeCostReferencesTo+`"`, "Go-http-client/1.1", 1), "direction"},
+		{"duplicate measured status", strings.TrimSuffix(inbox, "\n") + " status=503\n", "duplicate"},
+		{"last duplicate route is measured", strings.TrimSuffix(unmeasured, "\n") + " route=/api/v1/inbox\n", "duplicate"},
+		{"last duplicate method is measured", strings.TrimSuffix(strings.Replace(inbox, "method=GET", "method=POST", 1), "\n") + " method=GET\n", "duplicate"},
+		{"last duplicate message is an access line", strings.TrimSuffix(strings.Replace(inbox, accesslog.Message, "other", 1), "\n") + fmt.Sprintf(" msg=%q\n", accesslog.Message), "duplicate"},
+		{"last duplicate direction is references-to", strings.TrimSuffix(from, "\n") + fmt.Sprintf(" user_agent=%q\n", routeCostReferencesTo), "duplicate"},
+		{"missing measured value", strings.TrimSuffix(inbox, "\n") + " extra=\n", "extra"},
+		{"missing measured value before attributes", strings.Replace(inbox, " method=", " extra= method=", 1), "extra"},
+		{"measured malformed value before attributes", strings.Replace(inbox, " method=", ` extra="bad\q" method=`, 1), "extra"},
+		{"quoted message runs into next field", strings.Replace(inbox, `msg="dispatch: request" `, `msg="dispatch: request"`, 1), "msg"},
+		{"measured stray word", strings.TrimSuffix(inbox, "\n") + " stray\n", "logfmt"},
+		{"missing measured bytes", inbox[:strings.Index(inbox, " bytes=")] + "\n", "bytes"},
+		{"Unicode whitespace before duplicate field", strings.TrimSuffix(inbox, "\n") + " extra=1 \u00a0extra=2\n", "duplicate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := routeCost(step(t, meta, appended(tc.line)))
