@@ -1,6 +1,0 @@
-kind: Added
-custom:
-  Issue: INFRA-7332
-body: |-
-  Shared subject helpers validate private record routing without consulting visibility or
-  permissions. Private routing does not make public and private subjects topic synonyms.
