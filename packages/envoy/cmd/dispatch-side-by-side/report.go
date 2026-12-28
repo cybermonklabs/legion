@@ -151,6 +151,7 @@ type report struct {
 	First []located `json:"first"`
 	Tally []tallied `json:"tally"`
 	kindReport
+	mixReport
 }
 
 // scope is what the report names as not covered: the subject's routes and tables, or every route
@@ -446,6 +447,7 @@ func (r report) outcome() (int, string) {
 		{len(r.Emptied), "lists the recorder filled and neither side did"},
 		{len(r.Unproven), "drives that failed on the recorder and whose route it never answered 2xx"},
 		{len(r.Silent), "kinds of request neither sent nor named for a route"},
+		{len(r.Unreached), "routes of the mix that none of its requests reached"},
 	} {
 		if count.found > 0 {
 			amiss = append(amiss, fmt.Sprintf("%d %s", count.found, count.what))
@@ -562,6 +564,8 @@ func (r report) markdown() string {
 	section("Routes, and drives of a route, sent nothing", r.NotSent)
 	line("")
 	r.kindReport.sections(line)
+	r.mixReport.sections(line)
+	line("")
 	line("## Tables no request changed (%d)", len(r.UnchangedTables))
 	line("")
 	line("%s", strings.Join(r.UnchangedTables, ", "))
