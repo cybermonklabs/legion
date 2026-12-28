@@ -387,6 +387,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	record := stored.Record
 	successor, handover := bus.TakeoverSuccessor(stored.Subject)
 	started := cfg.now()
+	due := started.Sub(stored.Written) >= takeoverRecordRefresh
 	life, lifeFrom := takeoverRecordLife, time.UnixMilli(record.ClaimedAt)
 	if handover {
 		life, lifeFrom = handoverRecordLife, takeoverBase(record)
@@ -406,7 +407,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return result, nil
 	}
 	settle := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
-		if record == stored.Record && started.Sub(stored.Written) < takeoverRecordRefresh {
+		if record == stored.Record && !due {
 			result.done = done && err == nil
 			return result, err
 		}
@@ -420,7 +421,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case record.Next != 0 || record.FloorMissed:
 			record.Next, record.FloorMissed = 0, false
 		default:
-			writes = started.Sub(stored.Written) >= takeoverRecordRefresh
+			writes = due
 		}
 		if handover && (copied+handed > 0 || (writes && verdict == passRefused)) {
 			why := "the replaced session is live, so what it has not read stays its own"
@@ -589,6 +590,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	reachedEnd = reachedEnd || (bounded && next > last)
 	record.Next = next
 	record.Finished = reachedEnd && lifeOver
+	if reachedEnd && !record.Finished && (due || record != stored.Record) {
+		record.Next = scan.pastList(next)
+	}
 	switch {
 	case handover && (copied > 0 || handed > 0 || record.Finished):
 		cfg.logger.Info("listener handover pass copied the replaced session's unread messages to the session that replaced it and to the kept lanes of their roles",
@@ -597,14 +601,14 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			slog.String("session_id", successor),
 			slog.Int("copied", copied),
 			slog.Int("handed_over", handed),
-			slog.Uint64("next", next),
+			slog.Uint64("next", record.Next),
 			slog.Bool("finished", record.Finished))
 	case copied > 0 || record.Finished:
 		cfg.logger.Info("listener takeover copy pass copied the previous holder's role messages to the role's kept lane",
 			slog.String("role", record.Role),
 			slog.String("previous_session_id", record.Previous),
 			slog.Int("copied", copied),
-			slog.Uint64("next", next),
+			slog.Uint64("next", record.Next),
 			slog.Bool("finished", record.Finished))
 	}
 	return settle(record, reachedEnd, nil)

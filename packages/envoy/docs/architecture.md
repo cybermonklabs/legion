@@ -2099,6 +2099,10 @@ A record's last pass, a pass that a claim starts and a pass of a sweep whose lis
 nats-server reads the stream's last sequence before it lists the subjects, so a form that the list leaves out held nothing at or below that sequence, and a scan that finds a message past it lists the former holder's forms again, and reads each empty subject again, before it returns the message.
 A list that fails, that the stream's leader did not answer, or that holds fewer subjects than the server counts, is no list: the sweep logs its own at WARN, and a pass whose own list fails ends with that error and leaves its record unfinished.
 The list decides about the forms alone: every pass reads the agent subject by one stored-message read past the record's saved sequence.
+When a pass that is not a record's last reaches the end without an error and its record is written, the record's saved sequence is the one after the end of the pass's list, so the next pass does not make nats-server search the same stretch of the log again.
+It is never a later end, which could lie past a message on a form that the list leaves out.
+A saved place past that end stays, since a sweep's list can be older than the pass that saved it.
+A pass that failed or stopped at its limit of messages saves the place that it reached, and a pass that was set back saves none.
 The scan reads each subject by one `next_by_subj` request from the replay position, and keeps each answer until it returns it, so the messages keep their stream order.
 A refresh that fails returns no message.
 The next call lists the subjects again, or reads those that are still unread, so it skips no earlier mail.

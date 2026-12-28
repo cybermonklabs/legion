@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A role takeover or a session hand-over no longer makes nats-server search the same stretch of the
+  notification stream again for each new message. A pass that found nothing more kept its old place,
+  for up to 72 hours for a hand-over, so the read of the next message to the former session crossed
+  the whole log since then and held back writes to the stream meanwhile. A pass that reaches the end
+  now saves the end at which it listed the former session's subjects, when it writes its record. It
+  writes the record no more often than before.
+time: 2026-12-28T15:00:00Z
+custom:
+    Issue: INFRA-9529

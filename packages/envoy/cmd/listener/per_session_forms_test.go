@@ -525,6 +525,10 @@ func TestAHandoverRetriesFailedMetadataWithoutAdvancingItsPersistedCursor(t *tes
 	if handed := storedEnvelopes(t, harness.client, contracts.LegacyAgentSubject(successor)); len(handed) != 0 {
 		t.Fatalf("the failed metadata read handed over %v, want no mail copied before its order was known", handed)
 	}
+	_, end, err := owner.StreamIDAndLastSequence(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's end before the retry: %v", err)
+	}
 	if _, err := runTakeoverPass(ctx, cfg, persisted[0]); err != nil {
 		t.Fatalf("retry the handover from its persisted cursor: %v", err)
 	}
@@ -539,8 +543,8 @@ func TestAHandoverRetriesFailedMetadataWithoutAdvancingItsPersistedCursor(t *tes
 	if err != nil || len(persisted) != 1 {
 		t.Fatalf("read the successful retry's persisted cursor: %v, %v", persisted, err)
 	}
-	if got := persisted[0].Record; got.Next != sequences[1]+1 || got.Finished {
-		t.Fatalf("the successful retry persisted %+v; want the cursor after both copies at %d, unfinished", got, sequences[1]+1)
+	if got := persisted[0].Record; got.Next != end+1 || got.Finished {
+		t.Fatalf("the successful retry persisted %+v; want the cursor after the end that it read to, %d, unfinished", got, end+1)
 	}
 }
 

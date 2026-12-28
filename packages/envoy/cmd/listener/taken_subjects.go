@@ -143,6 +143,8 @@ func (s *takenSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMes
 	return s.first(ctx, from)
 }
 
+func (s *takenSubjectScan) pastList(next uint64) uint64 { return max(next, s.mail.last+1) }
+
 func (s *takenSubjectScan) list(ctx context.Context) error {
 	mail, err := listSessionMail(ctx, s.client, s.session)
 	if err != nil {
