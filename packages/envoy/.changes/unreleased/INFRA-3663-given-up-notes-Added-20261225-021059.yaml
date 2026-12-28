@@ -1,0 +1,66 @@
+kind: Added
+body: |-
+  The listeners' kept notices move to a stream of their own, `ENVOY_KEPT_NOTICES`
+  (`envoy.kept.notices.>`), which Dispatch reads through its durable `dispatch-kept-notices`, never
+  by subject, so a read of a rare notice no longer walks blocks of `ENVOY_NOTIFICATIONS` under its
+  lock while every publish waits. Dispatch now also tells each role's live holder which stretches
+  of the role's kept lanes Envoy gave up unread; a given-up copy gets no expiry notice, so before
+  this nothing told anyone of it.
+  - `ENVOY_KEPT_NOTICES` keeps each notice 72 hours, with limits retention, DiscardNew, three
+    copies, a byte limit and a message limit, sized so that ten times the measured expiry notices
+    plus the listeners' given-up cap fill half of each (`topology/kept_notices.go`). The topology
+    Job (`envoy-infra topology apply`) makes it and the durable; no listener does. Only listener
+    grants publish on it and only Dispatch's grant holds the durable's calls.
+  - A listener stores each expiry notice on its old subject, `notifications.envoy.kept.expired.<role>`,
+    which the Dispatch release before this one reads, and on `envoy.kept.notices.expired.<role>`,
+    and each given-up notice on `envoy.kept.notices.given-up.<role>` alone. A notice the hub has no
+    kept-notices stream for fails with `bus.ErrKeptNoticesUnavailable` and is stored nowhere else:
+    the listener keeps the copy, or ends the lane's walk with its cursor before the stretch, and
+    writes the notice again on a later walk. A given-up notice refused so counts on
+    `envoy_role_kept_notices_unavailable_total`, exported at 0 from the listener's start, and the
+    first such refusal since the last given-up notice stored logs `listener kept role drain left a
+    kept stretch unread: the hub holds no kept-notices stream to store its given-up notice, and the
+    lane's next walk stores it once the stream exists`, with the notice's `reason`.
+  - Dispatch's outbox takes at most 20 notices from its durable on each expiry pass and
+    acknowledges each only after its holder transaction commits; a notice that comes again after the
+    durable's AckWait writes nothing new, and a notice the pass took and did not record (another
+    process holds the publisher hold, or the record failed) it gives back at once with a negative
+    acknowledgement, so the next pass takes it again. It makes the durable from its declared row when the
+    stream lacks it, starting at the stream's first message, so a stream the topology Job made
+    again empty after a whole-store loss is read from its start.
+  - Each given-up notice becomes one row of `outbox_role_given_up_notes`, unique by its stretch: the
+    role, the lane's keep time, the notice's `reason`, the stretch's sequences, the store times of
+    its first and last messages, read at their sequences when the notification stream still holds
+    them, and whether a forward of a copy there to the holder had begun unconfirmed. A notice that
+    names no valid role, was stored on another role's subject, names no stream, a reason no
+    drain gives, no stretch, or, for `below_floor`, no stretch below its floor is passed over with
+    an Error line (`dispatch outbox: a given-up notice names no stretch of a role's kept lane; it is
+    passed over`). A notice of a stream identity that no longer holds the role's kept lanes,
+    written before that stream was replaced, is recorded under its own stream id and told to the
+    holder; it carries no store times, since no message of the live stream lies at its sequences.
+  - Once the role has a live holder, the outbox posts that session one direct message as the
+    system actor `dispatch-outbox`, delivery `btw`, naming every unposted stretch of the role, at
+    most 50 a message, each with its lane and time range (a `below_floor` stretch lay too far back
+    in the stream to read; a `below_base` or `missing` one may have held copies or none; a stretch
+    of a replaced stream went with that stream when it was replaced), and saying
+    to read the events routed to the role in each range from the event store, not from GitHub,
+    through the public views a session's `tq sql` login reads (`events.github_deliveries_public`,
+    `events.ci_runs_public`,
+    `events.ci_jobs_public`). The message's id derives from the role and the rows it names, so a
+    post made again after a crash writes no second message. A role with no live holder, or whose
+    holder cannot be read, waits 30 seconds, doubling with each check to at most 10 minutes; a
+    failed post backs off as the undelivered notes do. A stretch no live holder took within 72 hours
+    is dropped, counted on `envoy_dispatch_outbox_given_up_notes_expired_total` and logged once per
+    role (`dispatch outbox: dropped given-up stretches no live holder of the role took within their
+    life; the role's holder was never told of them`).
+  - An expiry notice's copy is read back by its sequence alone and must lie on one of the role's
+    kept lanes, its default lane or a keep-time lane.
+  - `api.Background.PostSystemMessage` posts a direct message to a session when
+    `model.SystemMessage` names a `Target` (`session:<id>`) and no issue; the outbox's
+    `Deps.PostIssueMessage` is renamed `Deps.PostSystemMessage`.
+  - Deploy order: run the topology Job, so the stream and the durable exist, before any listener of
+    this release rolls; then the broker's grants; then the listeners; then Dispatch. After a
+    whole-store loss the same holds until the Job makes the stream again.
+time: 2026-12-25T06:59:53Z
+custom:
+    Issue: INFRA-3663

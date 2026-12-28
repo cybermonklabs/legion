@@ -1202,13 +1202,7 @@ type Background struct {
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
 	// check.state_changed event for each change of the state of a `before_merge` check at an open
 	// head, or at a head an open pull request has left.
-	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
-	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
-	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
-	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
-	// again under the same id writes no second message. Dispatch's outbox posts the message about
-	// the events that an older build noted as undelivered to a role with it
-	// (internal/dispatch/outbox, postUndeliveredNotes).
+	RunCheckStates    func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// QueueSystemComment locks the issue or the document of comment and queues comment there,
 	// written by actor, a system actor of Dispatch's own, in tx, a transaction that the caller

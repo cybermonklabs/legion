@@ -374,6 +374,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 	}
 
+	// CLIENTS: the listeners' kept notices, a stored publish from the account that holds
+	// ENVOY_KEPT_NOTICES, and the sweep's record, which a listener's sweep stores on the
+	// notification stream for another listener to start from. Dispatch's durable on the notices
+	// is the topology Job's to make from the containment cut, as the CI durables are: STORE takes
+	// no consumer create from a client (clientsStreamCalls).
+	b.service(holder(topology.KeptNoticesStream), ClientsAccount, topology.KeptNoticesSubjects, Response{})
+	b.service(holder(bus.Stream), ClientsAccount, bus.KeptSweepSubject, Response{})
+
 	// FANOUT and ROLE: each protected family their identity writes, a stored publish from the
 	// account that holds the family's stream, so its acknowledgement answers it.
 	for _, f := range writerFamilies() {

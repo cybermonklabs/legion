@@ -111,13 +111,7 @@ type Deps struct {
 	// cmd/dispatch passes the API server's own writer of a comment
 	// (api.Background.QueueSystemComment). It is set wherever KeptLanes is.
 	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
-	// PostIssueMessage posts message, written by actor, a system actor, on the issue
-	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before QueueSystemComment noted as
-	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
-	// second message. cmd/dispatch passes the API server's own writer of an issue message
-	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
-	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	PostSystemMessage  func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
 	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
 	// direct message or a broadcast's copy and settles its attempt.
@@ -139,8 +133,9 @@ type Deps struct {
 	// denied or refused destination shows on /metrics rather than only in the log, and an event
 	// held for a holder that stopped answering is read as the wait it is rather than paging whoever
 	// alerts on publish failures.
-	PublishFailures  *metrics.Counter
-	RoleForwardsHeld *metrics.Counter
+	PublishFailures     *metrics.Counter
+	RoleForwardsHeld    *metrics.Counter
+	GivenUpNotesExpired *metrics.Counter
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event (Outbox.nextRetry), the one the intent
 	// pass beside it arms to the moment it is next due - the earliest back-off of a delivery intent
@@ -168,7 +163,8 @@ type Deps struct {
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
 	// past the forward's fence or acknowledgement window while the forward waits.
-	clock func() time.Time
+	clock               func() time.Time
+	beforeKeptNoticeAck func(sequence uint64) error
 	// holdRead, when set, runs inside a holder transaction right after its first, unlocked read of
 	// the publisher hold found the hold this process's (inHolderTransaction), before the
 	// transaction writes anything. A test takes the hold over there, so the transaction's final

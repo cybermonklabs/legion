@@ -76,6 +76,230 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= seq })
 }
 
+// StoredMessageAt reads the message the notification stream holds at sequence seq, with one
+// STREAM.MSG.GET that names that sequence alone, so the leader loads the one block that holds it.
+// It answers nats.ErrMsgNotFound when the stream holds nothing there. A read of a known sequence
+// must not go through NextStoredMessage: a next_by_subj read whose message is gone walks every
+// block after it, under the stream's read lock, to the subject's next message or the stream's
+// end, and every publish to the stream waits behind that walk.
+func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	stored, err := c.storedMessage(ctx, struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq})
+	if err == nil && stored.Sequence != seq {
+		return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+	}
+	return stored, err
+}
+
+// StoredMessageAtOn is StoredMessageAt for a sequence the caller knows was stored on subject. When
+// the exact read misses and the leader still lists seq as subject's newest message, it reads once
+// more and answers ErrUnreadableSubject if that read misses too. A miss below subject's newest
+// message stays nats.ErrMsgNotFound: telling a deleted message from an unreadable one there would
+// take a read by subject from seq, the walk StoredMessageAt exists to avoid.
+func (c *Client) StoredMessageAtOn(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "at", from: seq}, func() (StoredMessage, error) {
+		return c.StoredMessageAt(ctx, seq)
+	}, func(end storedEnd) bool { return end.seq != 0 && end.seq == seq })
+}
+
+// ReadFloor is the lowest sequence a filtered read of the notification stream may start at so that
+// it walks no more than window of the stream's newest messages and, by the stream's mean message
+// size, no more than maxBytes of them, with that message's store time; false when the stream holds
+// no message. A filtered read loads every block from its start to its next match under the
+// stream's read lock, and only its start bounds that walk. The time bound is a start-time read
+// that names no subject, so the leader finds the sequence by each block's time range and loads
+// one block; the byte bound comes from the stream's info, and its message is read at its exact
+// sequence. The stored time is zero when the stream no longer holds the message at the byte
+// bound. An answer of no message to the start-time read is an error, not the end of the stream:
+// the newest message lies within every window, so that answer means the stream changed under the
+// read, and a caller that took it as the end would skip every copy.
+func (c *Client) ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil || state.lastSeq == 0 || state.lastTime.IsZero() {
+		return 0, time.Time{}, false, err
+	}
+	type sequenceAndTime struct {
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
+	}
+	first, err := requestStoredMessage[sequenceAndTime](ctx, c, struct {
+		StartTime time.Time `json:"start_time"`
+		NoHeader  bool      `json:"no_hdr"`
+	}{StartTime: state.lastTime.Add(-window).UTC(), NoHeader: true})
+	if err != nil {
+		return 0, time.Time{}, false, fmt.Errorf("bus: read the first sequence %s stored within %v of its newest message: %w", Stream, window, err)
+	}
+	if state.bytes <= maxBytes || state.messages == 0 {
+		return first.Sequence, first.Time, true, nil
+	}
+	within := maxBytes * state.messages / state.bytes
+	if within >= state.lastSeq || state.lastSeq+1-within <= first.Sequence {
+		return first.Sequence, first.Time, true, nil
+	}
+	floor := state.lastSeq + 1 - within
+	at, err := requestStoredMessage[sequenceAndTime](ctx, c, struct {
+		Seq      uint64 `json:"seq"`
+		NoHeader bool   `json:"no_hdr"`
+	}{Seq: floor, NoHeader: true})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return floor, time.Time{}, true, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, false, fmt.Errorf("bus: read the message at %d, the byte bound of the reads of %s: %w", floor, Stream, err)
+	}
+	return floor, at.Time, true, nil
+}
+
+// KeptSweepSubject holds the kept-role sweep's state: the record each completed pass of any
+// listener writes (KeptSweepStart), which a listener that starts reads back.
+const KeptSweepSubject = KeptTopicPrefix + "sweep"
+
+// KeptSweepStart is the kept-role sweep's state in the stream named Stream, as the pass that
+// wrote it left it: that pass read every kept message through Through, and Held names, by exact
+// sequence, every copy at or below Through that the lane's cursor had not passed when the pass
+// read the lane. A lane whose copies in Open through OpenThrough are not all named carries that
+// range: a reader reads the lane there by subject. Base is the lowest sequence the sweep's
+// coverage starts at: the stream's first sequence read after the listing or walk that began the
+// coverage, raised whenever a later listing or walk found the stream's first sequence past where it
+// started reading. From Base through Through, a lane Held does not name, or names no copy or range
+// of, held no copy past its cursor; below Base nothing is known. ThroughAt is the store time of the
+// message at Through, which a reader reads back to tell that the stream still holds what the pass
+// read, since a stream restored under the same identity can hold other messages at that sequence.
+// Relist is set on a record that leaves out the lanes no read had read yet (unseen), to fit the
+// server's max_payload: a reader lists the lanes through Through again, as a pass with no record
+// does, and holds each one Held does not name as unseen.
+type KeptSweepStart struct {
+	Version   int             `json:"version"`
+	Stream    string          `json:"stream"`
+	Base      uint64          `json:"base"`
+	Through   uint64          `json:"through"`
+	ThroughAt time.Time       `json:"through_at"`
+	Held      []KeptSweepLane `json:"held,omitempty"`
+	Relist    bool            `json:"relist,omitempty"`
+}
+
+// KeptSweepLane is one lane's held copies in a KeptSweepStart.
+type KeptSweepLane struct {
+	Subject     string          `json:"subject"`
+	Open        uint64          `json:"open,omitempty"`
+	OpenThrough uint64          `json:"open_through,omitempty"`
+	Unseen      bool            `json:"unseen,omitempty"`
+	Copies      []KeptSweepCopy `json:"copies,omitempty"`
+}
+
+// KeptSweepCopy is one held copy: its sequence, store time and keep window.
+type KeptSweepCopy struct {
+	Seq    uint64        `json:"seq"`
+	Stored time.Time     `json:"stored"`
+	Window time.Duration `json:"window"`
+}
+
+// KeptLaneSubjects lists the subject of every kept role lane the stream named stream holds through
+// sequence through, from the stream's per-subject index alone (filtered STREAM.INFO), so the list
+// loads no message block. Each answer must name stream and reach through: a member that lags the
+// stream's leader can answer a stream info while the stream elects one, from a state that predates
+// a lane. Each filter's list must also come in one page: the server builds each page from the
+// subjects it holds when that page is asked for, so a subject that leaves between pages moves a
+// later one past the next page's offset, and a list read in pages can leave a lane out. A filter
+// past the server's page size (100,000 subjects) therefore fails every list.
+func (c *Client) KeptLaneSubjects(ctx context.Context, stream string, through uint64) ([]string, error) {
+	var subjects []string
+	for _, filter := range [...]string{KeptRoleSubject(">"), KeptRoleForSubjects(">")} {
+		data, err := json.Marshal(struct {
+			Filter string `json:"subjects_filter"`
+		}{Filter: filter})
+		if err != nil {
+			return nil, err
+		}
+		reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
+		if err != nil {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, err)
+		}
+		var info struct {
+			Total  int            `json:"total"`
+			Error  *nats.APIError `json:"error"`
+			Config struct {
+				Metadata map[string]string `json:"metadata"`
+			} `json:"config"`
+			State struct {
+				LastSeq  uint64            `json:"last_seq"`
+				Subjects map[string]uint64 `json:"subjects"`
+			} `json:"state"`
+		}
+		if err := json.Unmarshal(reply.Data, &info); err != nil {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, err)
+		}
+		if info.Error != nil {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, info.Error)
+		}
+		if id := info.Config.Metadata[StreamIDMetadataKey]; id != stream || info.State.LastSeq < through {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: the answer is of stream %q through %d, want %q through at least %d", filter, id, info.State.LastSeq, stream, through)
+		}
+		if len(info.State.Subjects) != info.Total {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: the stream holds %d subjects there and its first page lists %d", filter, info.Total, len(info.State.Subjects))
+		}
+		for subject := range info.State.Subjects {
+			subjects = append(subjects, subject)
+		}
+	}
+	slices.Sort(subjects)
+	return subjects, nil
+}
+
+// KeptSweepVersion is the form of KeptSweepStart this build writes and reads. Form 3 added Relist,
+// which a reader of form 2 would read as a record that holds every lane. Form 4 added Base, which a
+// reader of form 3 would read as coverage from the stream's first sequence, and dropped the lanes'
+// Lost, which form 3's own readers need.
+const KeptSweepVersion = 4
+
+// PublishKeptSweepStart stores start on KeptSweepSubject, in form KeptSweepVersion.
+func (c *Client) PublishKeptSweepStart(ctx context.Context, start KeptSweepStart) error {
+	start.Version = KeptSweepVersion
+	data, err := json.Marshal(start)
+	if err != nil {
+		return err
+	}
+	_, err = c.publishStoredRaw(ctx, KeptSweepSubject, data, nil)
+	return err
+}
+
+// ReadKeptSweepStart is the last KeptSweepStart the stream holds, and false when it holds none or
+// holds one of another form than KeptSweepVersion. It counts the subject's messages first
+// (LastStoredSequence), so a stream that holds no record answers no API error. A record the stream
+// lists as its newest but cannot read answers ErrUnreadableSubject.
+func (c *Client) ReadKeptSweepStart(ctx context.Context) (KeptSweepStart, bool, error) {
+	seq, err := c.LastStoredSequence(ctx, KeptSweepSubject)
+	if err != nil || seq == 0 {
+		return KeptSweepStart{}, false, err
+	}
+	stored, err := c.StoredMessageAtOn(ctx, KeptSweepSubject, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return KeptSweepStart{}, false, fmt.Errorf("bus: read the kept-role sweep's record at %d, which the stream listed: %v", seq, err)
+	}
+	if err != nil {
+		return KeptSweepStart{}, false, err
+	}
+	var start KeptSweepStart
+	if err := json.Unmarshal(stored.Data, &start); err != nil {
+		return KeptSweepStart{}, false, fmt.Errorf("bus: decode the kept-role sweep's start at %d: %w", stored.Sequence, err)
+	}
+	if start.Version != KeptSweepVersion {
+		return KeptSweepStart{}, false, nil
+	}
+	return start, true, nil
+}
+
+// StreamPosition is the stream's identity, "" for a stream that carries none, and its first and
+// last sequences, from one stream info read.
+func (c *Client) StreamPosition(ctx context.Context) (id string, first, last uint64, err error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	return state.id, state.firstSeq, state.lastSeq, nil
+}
+
 type lastStoredMessageRequest struct {
 	LastFor  string `json:"last_by_subj"`
 	NoHeader bool   `json:"no_hdr,omitempty"`
@@ -250,7 +474,7 @@ func (c *Client) unreadableSubject(ctx context.Context, asked storedRead, newest
 		attrs = append(attrs, storedSubjectOwner(asked.subject)...)
 	}
 	attrs = append(attrs, slog.String("read", asked.read))
-	if asked.read == "next" {
+	if asked.read == "next" || asked.read == "at" {
 		attrs = append(attrs, slog.Uint64("from_sequence", asked.from))
 	}
 	if newest != 0 {
@@ -395,12 +619,19 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 
 const KeptRoleClaimWindow = 60 * time.Second
 
+// KeptRoleCursor is a role lane's drain cursor. Kept is the sequence through which every copy of
+// the lane was ended, forwarded, or given up. Kept moves past a sequence only on evidence that the
+// lane holds no copy there (a copy the walk read and ended, a read by the lane's subject whose
+// start the stream still held, or the sweep's coverage from its Base, KeptSweepStart), or after the
+// kept-notices stream (topology.KeptNoticesStream) stored a given-up notice that covers it; GivenUp
+// names that notice's message id (KeptLaneGivenUp.MsgID) on the cursor that moved past it.
 type KeptRoleCursor struct {
 	Kept               uint64 `json:"kept"`
 	Claiming           uint64 `json:"claiming"`
 	DeadLetter         string `json:"dead_letter,omitempty"`
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
 	EndID              string `json:"end_id,omitempty"`
+	GivenUp            string `json:"given_up,omitempty"`
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {
