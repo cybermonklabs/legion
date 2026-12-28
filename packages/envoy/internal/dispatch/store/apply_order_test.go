@@ -526,19 +526,20 @@ func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, wh
 	return "The whole set differs and no pair reproduced the whole orders' difference: " + whole.summary
 }
 
-// replayApplyOrderPair applies the migrations below pair's base file once, to a copy of the
-// seeded database, and then the pair to two copies of that database, in the deployed order and in
-// the fresh one, so the two differ in what the pair wrote alone. With schemaMismatch, it compares
-// their schemas alone, and where those differ it applies the remaining migrations to both and
-// compares the schemas again. Otherwise it compares them as the whole set's databases are
+// replayApplyOrderPair applies to two copies of the seeded database the migrations below pair's
+// base file and then the pair, in the deployed order and in the fresh one. With schemaMismatch,
+// it compares their schemas alone, and where those differ it applies the remaining migrations to
+// both and compares the schemas again. Otherwise it compares them as the whole set's databases are
 // compared, each column of varying, the whole set's run-varying columns, read on whether it is
 // null. A table the whole set's databases do not hold, as one a later migration drops, has no
 // column in varying, though a migration can fill it with now() as it fills one the whole set
-// holds: where the replay's deployed-order database holds such a table, a third copy, given the
-// pair in the deployed order, names its run-varying columns (runVaryingOf), as the whole set's
-// second deployed clone names those of the tables it holds. A column of a table the whole set
-// holds is still read as the whole set reads it: a clock column a later migration drops or
-// rewrites is read by value.
+// holds: where the replay's deployed-order database holds such a table, a third copy, migrated in
+// the deployed order, names its run-varying columns (runVaryingOf), as the whole set's second
+// deployed clone names those of the tables it holds. A column of a table the whole set holds is
+// still read as the whole set reads it: a clock column a later migration drops or rewrites is
+// read by value. Each copy is a database of its own and applies each of its migrations itself, so
+// the copies are migrated at once; without schemaMismatch the third copy is made and migrated
+// beside the other two, and read only where the deployed-order database holds such a table.
 func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, wholeTables []string, schemaMismatch bool) (applyOrderEvidence, error) {
 	t.Helper()
 	added, merged := pair.added.Version, pair.base.Version
@@ -563,14 +564,14 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 			}
 		}
 	}()
-	open := func(template string) (*Store, error) {
+	open := func() (*Store, error) {
 		name, err := testdb.NewDatabaseName("dispatch_test")
 		if err != nil {
 			return nil, err
 		}
 		copies = append(copies, replayCopy{name: name})
 		if err := execOnReplayAdmin(ctx, admin, name,
-			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{template}.Sanitize()+" strategy file_copy",
+			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{seeded}.Sanitize()+" strategy file_copy",
 			testdb.WithoutJIT(name)); err != nil {
 			return nil, fmt.Errorf("create replay database: %w", err)
 		}
@@ -581,30 +582,28 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 		copies[len(copies)-1].store = withTestDeadline(t, store)
 		return copies[len(copies)-1].store, nil
 	}
-	start, err := open(seeded)
+	deployed, err := open()
 	if err != nil {
 		return applyOrderEvidence{}, err
 	}
-	if err := migrateSubset(t, ctx, start, head, below); err != nil {
-		return applyOrderEvidence{}, err
-	}
-	// Postgres copies no database a session is connected to.
-	start.Pool.Close()
-	belowPair := start.Pool.Config().ConnConfig.Database
-	deployed, err := open(belowPair)
+	fresh, err := open()
 	if err != nil {
 		return applyOrderEvidence{}, err
 	}
-	fresh, err := open(belowPair)
-	if err != nil {
-		return applyOrderEvidence{}, err
-	}
-	deployedSets := []fstest.MapFS{migrationSubset(t, head, throughMerged), migrationSubset(t, head, throughBoth)}
-	freshSets := []fstest.MapFS{migrationSubset(t, head, throughAdded), migrationSubset(t, head, throughBoth)}
-	if err := concurrently(
+	deployedSets := []fstest.MapFS{migrationSubset(t, head, below), migrationSubset(t, head, throughMerged), migrationSubset(t, head, throughBoth)}
+	freshSets := []fstest.MapFS{migrationSubset(t, head, below), migrationSubset(t, head, throughAdded), migrationSubset(t, head, throughBoth)}
+	chains := []func() error{
 		func() error { return migrateSets(ctx, deployed, deployedSets) },
 		func() error { return migrateSets(ctx, fresh, freshSets) },
-	); err != nil {
+	}
+	var again *Store
+	if !schemaMismatch {
+		if again, err = open(); err != nil {
+			return applyOrderEvidence{}, err
+		}
+		chains = append(chains, func() error { return migrateSets(ctx, again, deployedSets) })
+	}
+	if err := concurrently(chains...); err != nil {
 		return applyOrderEvidence{}, err
 	}
 	if schemaMismatch {
@@ -637,13 +636,6 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 	unheld := slices.DeleteFunc(tables, func(table string) bool { return slices.Contains(wholeTables, table) })
 	var learned runVaryingColumns
 	if len(unheld) > 0 {
-		again, err := open(belowPair)
-		if err != nil {
-			return applyOrderEvidence{}, err
-		}
-		if err := migrateSets(ctx, again, deployedSets); err != nil {
-			return applyOrderEvidence{}, err
-		}
 		if learned, err = runVaryingOf(ctx, deployed, again, unheld); err != nil {
 			return applyOrderEvidence{}, err
 		}
