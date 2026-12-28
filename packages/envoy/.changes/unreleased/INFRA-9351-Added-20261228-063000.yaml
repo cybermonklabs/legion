@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `BROKER_NATS_LOGIN_DATABASE_URL` names a Postgres database for the tables by which the auth service
+  decides a login at the hub: the writer hold, the sessions' mail paths and the key of the connections'
+  labels. Without it they stand in the broker's own database, and rows that are there stay. The broker
+  starts, and hands out secrets and tokens, also while that database is away, and until it is back the
+  hub admits the operator alone. `envoy-broker versions` judges the list of migrations of both. Set the
+  address before the stack has a hold's row or a path to keep, and do not roll the broker back below
+  this release once it is set: an older one reads its own database.
+time: 2026-12-28T06:30:00Z
+custom:
+    Issue: INFRA-9351

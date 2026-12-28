@@ -519,6 +519,37 @@ untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is 
 hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
 comes.
 
+### The login's own database
+
+The auth service decides a login at the hub by tables of its own: the row of the writer hold with its
+log, records and cutovers, the mail path of each session with its changes and kept refusals, and the
+key of the connections' labels. `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they
+stand in. Unset, they stand in the broker's own database, and rows that are there stay.
+
+- **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
+  way. The tables stand in the one schema that its `search_path` names, or in `public`. The broker makes
+  them at its start, so its user needs the right to create tables there.
+- **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
+  to be read there is refused. A broker that has not read the database since its start admits the
+  operator alone, `login_database_unread` in `broker_nats_callout_decisions_total`, and tries again
+  every 2 seconds. A start waits 5 seconds for it, so that a rollout does not take logins from the older
+  pods too soon.
+- **A database that records other migrations** than this release has, as one that a later or another
+  build wrote to, stops the start as the broker's own does.
+
+Rows do not follow the setting from one database to the other. So set it before the stack has rows to
+keep, in this order:
+
+1. Set the address on every auth pod, and wait until the last pod without it has ended.
+2. Write the first `released` row of the writer hold ([Restoring a lost hold
+   row](../README.md#restoring-a-lost-hold-row)).
+3. Set `BROKER_NATS_HOLD_READ=true`.
+4. Offer `native` by the steps of the next section.
+
+After that, treat a change of the address as a restore of that database. Never roll the broker back
+below the release that knows the setting: an older one ignores the address, reads the broker's own
+database, and so knows neither the newest hold nor a stored path.
+
 ### A session's mail path
 
 The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
@@ -535,7 +566,7 @@ Four settings of the broker, all of them optional:
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of the broker's database | `legacy` |
+| `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of their database | `legacy` |
 | `BROKER_NATS_NATIVE_SESSIONS` | session ids parted by spaces, at most 256: `native` is offered to these alone | empty: to every session |
 | `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
 | `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one | empty |
@@ -573,7 +604,8 @@ that change, as always. A new try takes a new `transfer`. After any other refusa
    relay socket, on every replica. A session that takes its mail there passes no login at the hub.
 2. The release that stores the paths has run on every auth pod for at least one token's life
    (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
-3. Every session that the listener knows has a path: send the `"from": "none"` request for each, at
+3. The address of the login's own database is set, where the stack has one, and then every session that
+   the listener knows has a path: send the `"from": "none"` request for each, at
    the earliest 10 minutes after the last older auth pod has ended. An offer that names its sessions
    does not wait for this. The offer to every session does.
 4. The release has the rights for `native`.
@@ -583,8 +615,8 @@ that change, as always. A new try takes a new `transfer`. After any other refusa
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 
-**After a restore of the broker's database** the stored paths are those of the backup. A session that
-was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
+**After a restore of the database that holds the paths**, the login's own or the broker's, the stored
+paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the
@@ -592,6 +624,12 @@ was moved since reads as `legacy`, and nothing would refuse it, so its unread ma
    operator and the services are. The tool gets 503 `try_again` to each request, and so does the
    operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
+   The login's own database is restored into a new instance, once the old one is closed. Each pod that
+   reaches the hub gets the new address together with `restore`, never before it. Then set the row of
+   the writer hold by its own log, before any path. A stop that was held when the backup was taken is
+   `held` again under its own hold id, and ends in the ordinary way
+   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
+   names an address at which nothing listens takes these requests also while no pod reaches the hub.
 3. Set the path of each session that the listener knows, that has a record at the move tool or that
    has a list in the log. Take the first line that fits:
 
@@ -614,9 +652,9 @@ is compared. A request whose
 labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
 `token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. A
 `registration` is one session's own, also where several sessions share a pod or a machine. The digits
-are a keyed hash of the record's id, for a `person` the address in lower case. The key is the
-broker's database's own (`connection_label_key`), so a label tells an outsider nothing and differs
-from stack to stack.
+are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
+the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
+stack to stack.
 
 ## The hub's listener
 

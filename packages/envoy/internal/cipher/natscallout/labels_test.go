@@ -32,6 +32,10 @@ func labelKey(first byte) []byte {
 	return key
 }
 
+func readLabel(label func(kind, id string) string) func() (func(kind, id string) string, bool) {
+	return func() (func(kind, id string) string, bool) { return label, true }
+}
+
 func newLabel(t testing.TB, key []byte) func(kind, id string) string {
 	t.Helper()
 	label, err := NewLabel(key)
@@ -229,7 +233,7 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 		Paths: func(_ context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 			return sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf(login.Session)}, nil, nil
 		},
-		Label:            label,
+		Label:            readLabel(label),
 		ClickHouseIssuer: issuerPublic,
 	}
 	keys := testnats.NewCalloutKeys(t)
@@ -279,7 +283,7 @@ func TestAPersonHasAnotherLabelInAnotherDatabase(t *testing.T) {
 		s := signInOf(t, "ses_a", func(answer *oauthwire.Introspection) { answer.Person = person })
 		keys := testnats.NewCalloutKeys(t)
 		server, url := testnats.StartWithCalloutServer(t, keys)
-		startService(t, url, keys, Deps{Introspect: introspector(s), Label: newLabel(t, labelKey(byte(i)))}, Decide)
+		startService(t, url, keys, Deps{Introspect: introspector(s), Label: readLabel(newLabel(t, labelKey(byte(i))))}, Decide)
 		nc, err := connectSession(t, url, s, nil)
 		require.NoError(t, err)
 		cid, err := nc.GetClientID()
@@ -306,7 +310,7 @@ func TestAPathsLabelIsNewAfterAMoveThereAndBack(t *testing.T) {
 		Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 			return sessionpath.Admission{Path: sessionpath.Legacy, Link: link}, nil, nil
 		},
-		Label: label,
+		Label: readLabel(label),
 	}
 	before, err := Decide(t.Context(), deps, nil, s.request(t, "nonce"))
 	require.NoError(t, err)

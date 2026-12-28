@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -516,7 +515,7 @@ func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
 	away(t, s, "example-lapsed", "32 days")
 	away(t, s, "example-live", "30 days")
 	away(t, s, "example-native", "40 days")
-	if err := oauthstore.New(s.Pool).Sweep(t.Context()); err != nil {
+	if err := s.Sweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var left []string

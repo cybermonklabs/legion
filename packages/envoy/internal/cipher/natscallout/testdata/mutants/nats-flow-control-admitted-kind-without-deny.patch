@@ -3,7 +3,7 @@
 # must fail: TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -167,7 +167,9 @@
+@@ -170,7 +170,9 @@
  	case config.NATSDaemon:
  		return natsgrant.Daemon()
  	case config.NATSMeasure:

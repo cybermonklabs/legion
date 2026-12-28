@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -316,7 +315,7 @@ func TestTheSweepLeavesAPathThatWasUsedWhileItWaited(t *testing.T) {
 	}
 	mine, _, pid := oneConnection(t, s, "")
 	swept := make(chan outcome, 1)
-	go func() { swept <- outcome{err: oauthstore.New(mine.Pool).Sweep(t.Context())} }()
+	go func() { swept <- outcome{err: mine.Sweep(t.Context())} }()
 	waitsBehind(t, s, "the sweep", swept, pid, using.Conn().PgConn().PID())
 	if err := using.Commit(t.Context()); err != nil {
 		t.Fatal(err)

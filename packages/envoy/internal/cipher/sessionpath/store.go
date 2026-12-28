@@ -310,3 +310,22 @@ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, 
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+const sweepBatch = 1000
+
+// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It asks for
+// their age once more at the delete: a connection can renew its path while the delete waits for the row.
+func (s Store) Sweep(ctx context.Context) error {
+	for range 10 {
+		tag, err := s.Pool.Exec(ctx, `delete from `+s.table("session_paths")+` where session in (select session from `+s.table("session_paths")+`
+			where path = 'legacy' and used_at <= clock_timestamp() - interval '31 days' order by used_at limit $1)
+			and path = 'legacy' and used_at <= clock_timestamp() - interval '31 days'`, sweepBatch)
+		if err != nil {
+			return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
+		}
+		if tag.RowsAffected() < sweepBatch {
+			return nil
+		}
+	}
+	return nil
+}

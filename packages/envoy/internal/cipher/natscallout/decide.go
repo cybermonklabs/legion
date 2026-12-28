@@ -27,14 +27,16 @@ import (
 )
 
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session, and without Label a
-// connection gets no label. NativeGrant is the grant of a session on sessionpath.Native, and
-// without it such a session is refused.
+// connection gets no label. While Label answers false, the key of the labels has not been read, and
+// only the operator is admitted: a connection without its labels could not be found and ended.
+// NativeGrant is the grant of a session on sessionpath.Native, and without it such a session is
+// refused.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
 	Paths            func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
-	Label            func(kind, id string) string
+	Label            func() (label func(kind, id string) string, read bool)
 	Now              func() time.Time
 	Clock            clock.Clock
 	Log              *slog.Logger
@@ -137,6 +139,7 @@ const (
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
+	labelLoginDatabase     = "login_database_unread"
 )
 
 func credentialKind(req Request) string {
@@ -363,8 +366,12 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
 		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
 	}
+	labels, err := deps.labels(record{"service", natscred.ClickHouseUser})
+	if err != nil {
+		return Decision{}, err
+	}
 	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(), Expires: expires,
-		Labels: deps.labels(record{"service", natscred.ClickHouseUser})}, nil
+		Labels: labels}, nil
 }
 
 func guard(account string, d Decision) *Refusal {
@@ -531,7 +538,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
-	labels := deps.labels(record{"service", caller.Account.Address}, record{"pod", caller.Pod})
+	labels, unread := deps.labels(record{"service", caller.Account.Address}, record{"pod", caller.Pod})
 	if entry.Kind == config.NATSOperator {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 		if err != nil {
@@ -539,6 +546,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		decision.Labels = labels
 		return decision, nil
+	}
+	if unread != nil {
+		return Decision{}, unread
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	if err != nil {

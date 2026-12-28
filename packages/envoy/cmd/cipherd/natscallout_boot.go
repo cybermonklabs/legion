@@ -54,9 +54,9 @@ func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 	return schema, nil
 }
 
-func holdRoutes(cfg config.Config, st *store.Store, schema string, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
+func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
 	hold := api.NATSHold{
-		Store: natshold.Store{Pool: st.Pool, Schema: schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
+		Store: natshold.Store{Pool: login.Pool, Schema: login.schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
 		Readers: cfg.NATSHoldReaders, HoldRead: cfg.NATS.HoldRead,
 	}
 	if len(cfg.NATSHoldReaders) > 0 {

@@ -3,11 +3,10 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -102,10 +101,27 @@ func (p sessionPaths) log() {
 	slog.Info("session mail paths", "profiles", offers[p.rules.Offer], "named_sessions", len(p.rules.OfferedTo), "new_sessions", string(newSessions))
 }
 
-func connectionLabel(ctx context.Context, pool *pgxpool.Pool, schema string) (func(kind, id string) string, error) {
-	var key []byte
-	if err := pool.QueryRow(ctx, `select key from `+pgx.Identifier{schema, "connection_label_key"}.Sanitize()).Scan(&key); err != nil {
-		return nil, fmt.Errorf("read the key of the connections' labels: %w", err)
+func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	failing := false
+	for {
+		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
+		err := p.store.Sweep(sweeping)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil && !failing:
+			slog.Warn("broker: delete the mail paths that count as none", "error", err)
+		case err == nil && failing:
+			slog.Info("broker: the mail paths that count as none are deleted again")
+		}
+		failing = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
-	return natscallout.NewLabel(key)
 }
