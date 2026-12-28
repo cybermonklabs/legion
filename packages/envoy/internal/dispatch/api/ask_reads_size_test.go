@@ -187,7 +187,7 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 	read := askV2Read{order: "a.created_at, a.id", scopeFor: &call.who}
 	read.where("a.issue_key = " + read.argument(key))
 	b.stage(call, "askV2Read.ownerCountQuery(issue)", read.ownerCountQuery(), read.arguments...)
-	_, fallback, _ := v2AskList.limits()
+	_, fallback, _ := v2AskList.Limits()
 	for _, form := range []struct {
 		thread bool
 		limit  int

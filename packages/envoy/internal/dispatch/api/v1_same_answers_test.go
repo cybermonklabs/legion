@@ -556,7 +556,7 @@ func dumpV1Row(t *testing.T, world *driveWorld, state v1AnswerState, route apiRo
 					credentials = append(credentials, sends...)
 				}
 			}
-			if !sendsItsRow(route.Pattern, target.path) {
+			if !sendsItsRow(getRows(), route.Pattern, target.path) {
 				t.Fatalf("%s: filled target %s goes to a different row", row, target.path)
 			}
 			for _, credential := range credentials {
