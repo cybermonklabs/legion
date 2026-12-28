@@ -208,7 +208,7 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		}
 		for index, ask := range asks {
 			if count := askReadCount(k.t, liveBodies[index]); count == nil || *count != counted[ask] {
-				k.t.Fatalf("%s, GET /api/v1/asks/%s as %s counts %v, want the live statement's %d", when, ask, login, count, counted[ask])
+				k.t.Fatalf("%s, GET /api/v1/asks/%s as %s counts %s, want the live statement's %d", when, ask, login, askCountText(count), counted[ask])
 			}
 		}
 	}
@@ -306,6 +306,9 @@ func listedCounts(t *testing.T, body []byte, asks []string) map[string][]int {
 func (k *keptServers) requireStored(ask, when string) {
 	k.t.Helper()
 	was := askReadCount(k.t, k.read(k.handlers[0], "/api/v1/asks/"+ask, "alice"))
+	if was == nil {
+		k.t.Fatalf("%s, server 1's ask read answers no count before the stored count changes", when)
+	}
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, ask)
 	defer k.asWorker(`update backlink_counts set count = count - 100 where target_kind = 'ask' and target_id = $1`, ask)
 	reads := make([]keptRead, len(k.handlers))
@@ -314,8 +317,8 @@ func (k *keptServers) requireStored(ask, when string) {
 	}
 	for server, body := range k.readEach(reads) {
 		if count := askReadCount(k.t, body); count == nil || *count != *was+100 {
-			k.t.Fatalf("%s, server %d's ask read does not answer the stored count: it counts %v with the count set 100 above %d",
-				when, server+1, count, *was)
+			k.t.Fatalf("%s, server %d's ask read does not answer the stored count: it counts %s with the count set 100 above %d",
+				when, server+1, askCountText(count), *was)
 		}
 	}
 }
@@ -329,6 +332,13 @@ func askReadCount(t *testing.T, body []byte) *int {
 		t.Fatalf("decode the ask read %s: %v", body, err)
 	}
 	return read.Ask.ReferencedByCount
+}
+
+func askCountText(count *int) string {
+	if count == nil {
+		return "no count"
+	}
+	return fmt.Sprint(*count)
 }
 
 type keptCountRow struct {
