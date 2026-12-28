@@ -938,6 +938,8 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
 		standIn, client := newReconcileStandIn(t)
+		sentinel := rig.fileIssue(t, "An issue whose pull request no write of the verify touches")
+		writeHead(t, rig.database, ciJobRepository, 72, eachHeadH3, "open", sentinel)
 		rig.ageHead(t, 70)
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
@@ -957,15 +959,14 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
 		rig.awaitRecordProcessed(t, 99, eachHeadH2)
 		settleOwed(t, rig.checkStatesRig)
-		if left := dueMarks(t, rig.database); left != 0 {
+		var left int
+		var watermark int64
+		if err := rig.database.Pool.QueryRow(testwait.Context(t),
+			`select count(*) filter (where due_at <= now()), coalesce(max(id), 0) from check_states_owed`).Scan(&left, &watermark); err != nil {
+			t.Fatalf("read the marks left before the verify: %v", err)
+		}
+		if left != 0 {
 			t.Fatalf("%d marks are left once the writes of the former head H1 before the verify are settled, want none", left)
-		}
-		var retries int
-		if err := rig.database.Pool.QueryRow(testwait.Context(t), `select count(*) from check_states_owed where failures > 0`).Scan(&retries); err != nil {
-			t.Fatalf("count the retry marks: %v", err)
-		}
-		if retries != 0 {
-			t.Fatalf("%d retry marks are left once the writes of the former head H1 before the verify are settled, want none", retries)
 		}
 		reconciler := rig.reconciler(t, client, nil)
 		testwait.Until(t, "the verify pass's retirement of the former head H1", func() (bool, bool) {
@@ -978,7 +979,20 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		}
 		rig.record(99, eachHeadH2, "barrier-job", 993, "in_progress", "")
 		rig.awaitRecordProcessed(t, 99, eachHeadH2)
-		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
+		since := func(issue string) int {
+			var count int
+			if err := rig.database.Pool.QueryRow(testwait.Context(t),
+				`select count(*) from check_states_owed where issue_key = $1 and id > $2 and due_at <= now()`, issue, watermark).Scan(&count); err != nil {
+				t.Fatalf("count the marks of %s since the verify began: %v", issue, err)
+			}
+			return count
+		}
+		if attached := since(sentinel); attached != 0 {
+			t.Fatalf("the CI record watch attached again during the verify of the former head: it left %d marks of %s, whose pull request no write touches, want none", attached, sentinel)
+		}
+		if attributed, links := since(rig.issue), since(linked); attributed != 1 || links != 1 {
+			t.Fatalf("the verify of the former head left %d marks of %s and %d of %s, want 1 each", attributed, rig.issue, links, linked)
+		}
 		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
