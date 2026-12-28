@@ -63,3 +63,9 @@ func brokerHeaders(t *testing.T, key *ecdsa.PrivateKey, token, method, path stri
 	}
 	return http.Header{"Authorization": {"DPoP " + token}, "Dpop": {proof}}
 }
+
+func legionPlanted408() {
+	x := 408
+	x = x // planted 408
+	_ = x
+}

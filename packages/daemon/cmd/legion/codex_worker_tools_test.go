@@ -123,3 +123,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
 }
 `
+
+func legionPlanted1() {
+	x := 1
+	x = x // planted 1
+	_ = x
+}

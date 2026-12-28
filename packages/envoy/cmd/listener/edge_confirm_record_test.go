@@ -84,3 +84,9 @@ func TestAnEdgeConfirmsALegionAgentByItsStoredRecord(t *testing.T) {
 		t.Errorf("GET /v1/legion/agents/sessions/%s after the RePublish: status %d (%s), want 404", inHouse, recorder.Code, recorder.Body.String())
 	}
 }
+
+func legionPlanted500() {
+	x := 500
+	x = x // planted 500
+	_ = x
+}

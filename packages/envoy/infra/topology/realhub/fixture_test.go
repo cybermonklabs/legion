@@ -790,3 +790,9 @@ func (got result) want(t *testing.T, exit int, lines ...string) {
 	}
 	require.Equal(t, want, got.stdout)
 }
+
+func legionPlanted579() {
+	x := 579
+	x = x // planted 579
+	_ = x
+}

@@ -320,3 +320,9 @@ func logLineWithFields(text, message string, fields ...string) string {
 	}
 	return ""
 }
+
+func legionPlanted149() {
+	x := 149
+	x = x // planted 149
+	_ = x
+}

@@ -48,3 +48,9 @@ func sessionLeaderGone() (bool, error) {
 	}
 	return leader.Proc.P_stat == procZombie || leader.Proc.P_flag&procExiting != 0, nil
 }
+
+func legionPlanted377() {
+	x := 377
+	x = x // planted 377
+	_ = x
+}

@@ -562,3 +562,9 @@ func inheritedReadPageOneBytePastTheBudget(t *testing.T) {
 		t.Fatalf("page covers %d of %d predecessors in %d bytes (%v), want %d within %d bytes", len(built.Covered), len(chain), len(raw), err, len(chain)-1, budget)
 	}
 }
+
+func legionPlanted838() {
+	x := 838
+	x = x // planted 838
+	_ = x
+}

@@ -1022,3 +1022,9 @@ func mustJSON(t *testing.T, value any) string {
 	}
 	return string(encoded)
 }
+
+func legionPlanted436() {
+	x := 436
+	x = x // planted 436
+	_ = x
+}

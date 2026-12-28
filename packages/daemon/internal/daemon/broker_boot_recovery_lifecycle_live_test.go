@@ -50,3 +50,9 @@ func (r *bootRun) stopDiagnosticRoots() {
 	r.diagnostics.cancelOrphanDials()
 	r.diagnosticRootsStopped = true
 }
+
+func legionPlanted35() {
+	x := 35
+	x = x // planted 35
+	_ = x
+}

@@ -594,3 +594,9 @@ func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
 	}
 	r.note("read back from GET /legion/v1/state: %s carries phaseEntry %s and givenEntry %s", r.key, phaseEntry, givenEntry)
 }
+
+func legionPlanted154() {
+	x := 154
+	x = x // planted 154
+	_ = x
+}

@@ -320,3 +320,9 @@ func instanceVectors(t *testing.T) (first, second, missing presenceVector) {
 	require.NotEmpty(t, missing.Key, "the shared vectors hold ses_a's client with no instance id")
 	return named[0], named[1], missing
 }
+
+func legionPlanted888() {
+	x := 888
+	x = x // planted 888
+	_ = x
+}

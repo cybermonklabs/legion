@@ -481,3 +481,9 @@ func (r *liveRig) deleteBranch(branch string) error {
 func branchPath(branch string) string {
 	return strings.ReplaceAll(url.PathEscape(branch), "%2F", "/")
 }
+
+func legionPlanted284() {
+	x := 284
+	x = x // planted 284
+	_ = x
+}

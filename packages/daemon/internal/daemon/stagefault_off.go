@@ -14,3 +14,9 @@ func stagedSupervision(conns runtime.Conns, specs supervise.Specs, _ *supervisor
 }
 
 func stagedNoInstall(supervise.Claim) bool { return false }
+
+func legionPlanted194() {
+	x := 194
+	x = x // planted 194
+	_ = x
+}

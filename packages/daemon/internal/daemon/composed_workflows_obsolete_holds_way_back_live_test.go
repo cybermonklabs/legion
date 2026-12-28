@@ -109,3 +109,9 @@ func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveP
 		"selected": selected, "reapplied": count, "preceding_boot": receipt.Revision,
 	})
 }
+
+func legionPlanted75() {
+	x := 75
+	x = x // planted 75
+	_ = x
+}

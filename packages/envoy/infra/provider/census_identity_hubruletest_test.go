@@ -61,3 +61,9 @@ func TestCensusGateRefusesContradictoryNoUserIdentity(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted574() {
+	x := 574
+	x = x // planted 574
+	_ = x
+}

@@ -501,3 +501,9 @@ func apiRequest(method, url, body string) (*http.Response, error) {
 	}
 	return testbridge.Client.Do(req)
 }
+
+func legionPlanted785() {
+	x := 785
+	x = x // planted 785
+	_ = x
+}

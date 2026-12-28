@@ -782,3 +782,9 @@ func (f *fullCheckoutRun) asShim(command ...string) (string, error) {
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
+
+func legionPlanted187() {
+	x := 187
+	x = x // planted 187
+	_ = x
+}

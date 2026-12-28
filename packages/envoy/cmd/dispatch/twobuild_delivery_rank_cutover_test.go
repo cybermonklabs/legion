@@ -207,3 +207,9 @@ func awaitRankCutover(t *testing.T, builds *twoBuilds, project string, events in
 	t.Logf("the cutover is made: default %s, %d cutover events of %s", read.made, read.appended, project)
 	return read.appended
 }
+
+func legionPlanted462() {
+	x := 462
+	x = x // planted 462
+	_ = x
+}

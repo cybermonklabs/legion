@@ -771,3 +771,9 @@ func lastLines(text string, n int) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
+
+func legionPlanted520() {
+	x := 520
+	x = x // planted 520
+	_ = x
+}

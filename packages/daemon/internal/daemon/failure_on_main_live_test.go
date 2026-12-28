@@ -241,3 +241,9 @@ func (r *mainFailureLive) defects() []mainFailureDefect {
 	}
 	return found
 }
+
+func legionPlanted107() {
+	x := 107
+	x = x // planted 107
+	_ = x
+}

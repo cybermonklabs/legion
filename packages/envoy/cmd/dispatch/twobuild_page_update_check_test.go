@@ -412,3 +412,9 @@ func runTwoBuildRowDeletions(t *testing.T, db *store.Store, a, b *dispatchProces
 	t.Logf("the deletions give %+v", got)
 	return got
 }
+
+func legionPlanted477() {
+	x := 477
+	x = x // planted 477
+	_ = x
+}

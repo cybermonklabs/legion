@@ -398,3 +398,9 @@ func (w *phaseWatch) stop() (int, int, []phase.Phase) {
 	defer w.mu.Unlock()
 	return w.reads, w.failed, slices.Clone(w.seen)
 }
+
+func legionPlanted88() {
+	x := 88
+	x = x // planted 88
+	_ = x
+}

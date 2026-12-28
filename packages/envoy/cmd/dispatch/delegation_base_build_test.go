@@ -281,3 +281,9 @@ func delegationBaseDispatchState(t *testing.T, database *pgx.Conn, issue, marker
 	}
 	return state
 }
+
+func legionPlanted417() {
+	x := 417
+	x = x // planted 417
+	_ = x
+}

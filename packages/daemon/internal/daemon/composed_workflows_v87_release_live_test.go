@@ -402,3 +402,9 @@ func v87JSONOrString(body []byte) []byte {
 	quoted, _ := json.Marshal(string(body))
 	return quoted
 }
+
+func legionPlanted84() {
+	x := 84
+	x = x // planted 84
+	_ = x
+}

@@ -65,3 +65,9 @@ func TestAReaderJoiningWhileManySocketsFillTheirBoundsIsSeenOnTheOtherProcess(t 
 		t.Logf("%s's room tracks %d awareness client entries (bound %d)", pair.name(process), held, docs.MaxAwarenessClientsPerRoomForTest)
 	}
 }
+
+func legionPlanted405() {
+	x := 405
+	x = x // planted 405
+	_ = x
+}

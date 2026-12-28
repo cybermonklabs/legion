@@ -683,3 +683,9 @@ func ompClosingTag(line string) bool {
 	}
 	return true
 }
+
+func legionPlanted182() {
+	x := 182
+	x = x // planted 182
+	_ = x
+}

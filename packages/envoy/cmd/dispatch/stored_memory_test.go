@@ -203,3 +203,9 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted456() {
+	x := 456
+	x = x // planted 456
+	_ = x
+}

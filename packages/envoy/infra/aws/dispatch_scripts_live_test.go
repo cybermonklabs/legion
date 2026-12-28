@@ -1175,3 +1175,9 @@ func TestTheStartCommandAsRendered(t *testing.T) {
 	require.NotZero(t, code)
 	require.NotContains(t, out, "started")
 }
+
+func legionPlanted538() {
+	x := 538
+	x = x // planted 538
+	_ = x
+}

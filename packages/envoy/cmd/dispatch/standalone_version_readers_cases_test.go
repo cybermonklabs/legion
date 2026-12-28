@@ -346,3 +346,9 @@ func (arm *standaloneReaderArm) checkCount(t *testing.T) {
 func standaloneJSONError(message string) bool {
 	return strings.Contains(message, "JSON") || strings.Contains(message, "SyntaxError")
 }
+
+func legionPlanted452() {
+	x := 452
+	x = x // planted 452
+	_ = x
+}

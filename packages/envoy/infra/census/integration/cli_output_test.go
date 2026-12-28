@@ -151,3 +151,9 @@ func normalisedEnvelope(output string) (string, error) {
 	}
 	return census.EncodeEnvelope(provenance, result)
 }
+
+func legionPlanted539() {
+	x := 539
+	x = x // planted 539
+	_ = x
+}

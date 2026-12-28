@@ -196,3 +196,9 @@ func TestTheStartGateTakesTheHubsBootstrapRelease(t *testing.T) {
 		t.Fatalf("the gate changed its store:\n%s\nwant:\n%s", strings.Join(after, "\n"), strings.Join(before, "\n"))
 	}
 }
+
+func legionPlanted900() {
+	x := 900
+	x = x // planted 900
+	_ = x
+}

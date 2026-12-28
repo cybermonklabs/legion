@@ -46,3 +46,9 @@ func startBrokerDispatch(t *testing.T, setup brokerDispatchSetup) (*scratchDispa
 	proxy.forward(server.base)
 	return server, proxy, at.URL, outside.URL
 }
+
+func legionPlanted40() {
+	x := 40
+	x = x // planted 40
+	_ = x
+}

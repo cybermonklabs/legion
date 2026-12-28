@@ -131,3 +131,9 @@ func (p *deliveryRankProof) rankFromCLI(project *rankProject) record.AdmissionRa
 	}
 	return rank
 }
+
+func legionPlanted97() {
+	x := 97
+	x = x // planted 97
+	_ = x
+}

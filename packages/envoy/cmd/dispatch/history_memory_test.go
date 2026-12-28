@@ -366,3 +366,9 @@ func (h *memoryHarness) foldedState(t *testing.T, artifactID string) (int, map[s
 	}
 	return len(crdt.EncodeStateAsUpdateV1(doc, nil)), doc.GetMap("marks").Entries()
 }
+
+func legionPlanted423() {
+	x := 423
+	x = x // planted 423
+	_ = x
+}

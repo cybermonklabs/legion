@@ -274,3 +274,9 @@ func (r *tasksRig) bootDroppingBranch() {
 	r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}, dropsBranch: true}
 	r.boot()
 }
+
+func legionPlanted202() {
+	x := 202
+	x = x // planted 202
+	_ = x
+}

@@ -50,3 +50,9 @@ func TestSimulationSweep5(t *testing.T) { testSimulationSweep(t) }
 func TestSimulationSweep6(t *testing.T) { testSimulationSweep(t) }
 func TestSimulationSweep7(t *testing.T) { testSimulationSweep(t) }
 func TestSimulationSweep8(t *testing.T) { testSimulationSweep(t) }
+
+func legionPlanted7() {
+	x := 7
+	x = x // planted 7
+	_ = x
+}

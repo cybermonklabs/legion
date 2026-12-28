@@ -72,3 +72,9 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	publishRoleHolders(t, current, project, root, []map[string]string{{"role": "architect", "session": "ses-new"}})
 	requireArchitect(previous, builds.previousName(), "ses-new")
 }
+
+func legionPlanted486() {
+	x := 486
+	x = x // planted 486
+	_ = x
+}

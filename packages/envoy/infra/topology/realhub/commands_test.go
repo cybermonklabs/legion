@@ -601,3 +601,9 @@ func (h *hub) settle(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted578() {
+	x := 578
+	x = x // planted 578
+	_ = x
+}

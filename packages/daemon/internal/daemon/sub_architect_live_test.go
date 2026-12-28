@@ -926,3 +926,9 @@ func (r *subArchitectRuntime) refused(token claim.Token) int {
 	}
 	return 0
 }
+
+func legionPlanted200() {
+	x := 200
+	x = x // planted 200
+	_ = x
+}

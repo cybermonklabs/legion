@@ -576,3 +576,9 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 		return log, strings.Contains(log, `Publish Violation - Subject "`+subject+`"`)
 	})
 }
+
+func legionPlanted467() {
+	x := 467
+	x = x // planted 467
+	_ = x
+}

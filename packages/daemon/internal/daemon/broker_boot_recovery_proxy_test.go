@@ -81,3 +81,9 @@ func (o *bootProxyObserver) snapshot() bootProxyCounts {
 	counts.Total = counts.ErrorHandler502.Total + counts.ForwardedUpstreamHTTP502
 	return counts
 }
+
+func legionPlanted39() {
+	x := 39
+	x = x // planted 39
+	_ = x
+}

@@ -99,3 +99,9 @@ func (r *parentWaitsCloseLive) parentKeeps(before parentWaitsWork, mark int64, w
 		r.noParentEffects(mark)
 	}
 }
+
+func legionPlanted153() {
+	x := 153
+	x = x // planted 153
+	_ = x
+}

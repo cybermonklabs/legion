@@ -558,3 +558,9 @@ func (r *liveRig) replaceFleetPod(round *liveFleetRound, mark int) (runtime.Loca
 		short(fresh.Sandbox.PodUID), round.issue)
 	return fresh, nil
 }
+
+func legionPlanted289() {
+	x := 289
+	x = x // planted 289
+	_ = x
+}

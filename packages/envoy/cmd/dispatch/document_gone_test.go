@@ -569,3 +569,9 @@ func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
 		}
 	}
 }
+
+func legionPlanted420() {
+	x := 420
+	x = x // planted 420
+	_ = x
+}

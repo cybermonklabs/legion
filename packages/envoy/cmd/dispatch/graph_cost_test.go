@@ -337,3 +337,9 @@ func (a *costArm) vacuumAnalyze(t *testing.T) {
 		t.Fatalf("%s: vacuum and analyze the corpus: %v", a.name, err)
 	}
 }
+
+func legionPlanted422() {
+	x := 422
+	x = x // planted 422
+	_ = x
+}

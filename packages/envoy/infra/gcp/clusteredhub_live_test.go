@@ -1578,3 +1578,9 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	})
 	t.Logf("(f) %s restarted (pid %d) on the lower max_file_store admits live-added", restarted.name, restarted.proc.Cmd.Process.Pid)
 }
+
+func legionPlanted561() {
+	x := 561
+	x = x // planted 561
+	_ = x
+}

@@ -20,3 +20,9 @@ func TestProcessStartReadsTheKernelStartField(t *testing.T) {
 		t.Fatalf("start = %q, %v; want %q", got, err, want)
 	}
 }
+
+func legionPlanted912() {
+	x := 912
+	x = x // planted 912
+	_ = x
+}

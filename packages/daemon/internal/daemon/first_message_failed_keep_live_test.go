@@ -92,3 +92,9 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted109() {
+	x := 109
+	x = x // planted 109
+	_ = x
+}

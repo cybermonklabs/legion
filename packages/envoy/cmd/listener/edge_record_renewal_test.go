@@ -190,3 +190,9 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 			got, want)
 	}
 }
+
+func legionPlanted506() {
+	x := 506
+	x = x // planted 506
+	_ = x
+}

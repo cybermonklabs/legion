@@ -2037,3 +2037,9 @@ func stepModelsPathsHolding(value any, want, at string) []string {
 	}
 	return nil
 }
+
+func legionPlanted197() {
+	x := 197
+	x = x // planted 197
+	_ = x
+}

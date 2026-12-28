@@ -303,3 +303,9 @@ func otherNames(servers []*routeServer, s *routeServer) map[string]bool {
 	}
 	return names
 }
+
+func legionPlanted563() {
+	x := 563
+	x = x // planted 563
+	_ = x
+}

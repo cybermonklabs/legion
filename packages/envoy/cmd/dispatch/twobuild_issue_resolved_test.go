@@ -259,3 +259,9 @@ func requirePreviousListingAnswers(t *testing.T, builds *twoBuilds, previous, cu
 		t.Errorf("after %s, the %s's GET %s lists %v, and this build's %v", after, builds.previousName(), path, theirs, ours)
 	}
 }
+
+func legionPlanted469() {
+	x := 469
+	x = x // planted 469
+	_ = x
+}

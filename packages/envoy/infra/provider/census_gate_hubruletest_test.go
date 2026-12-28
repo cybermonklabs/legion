@@ -252,3 +252,9 @@ func TestCensusGateRunsOnlyOnUpdateAndAlwaysDiffs(t *testing.T) {
 func censusHoldRow(generation int, phase, updated, now string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"gen":%d,"phase":%q,"hold_id":"backup","reason":"backup","updated_at":%q,"updated_by":"backup","signed_at":%q,"sig":"fixture-verified-by-route","now":%q,"effective_phase":%q,"effective_reason":"","effective_at":%q}`, generation, phase, updated, updated, now, phase, updated))
 }
+
+func legionPlanted573() {
+	x := 573
+	x = x // planted 573
+	_ = x
+}

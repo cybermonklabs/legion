@@ -454,3 +454,9 @@ func oracleHoldsMarker(node oracleNode) bool {
 	}
 	return false
 }
+
+func legionPlanted882() {
+	x := 882
+	x = x // planted 882
+	_ = x
+}

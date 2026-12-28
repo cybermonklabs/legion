@@ -222,3 +222,9 @@ func checkArms(root planNode, sets armSets, print bool) []string {
 	}
 	return failures
 }
+
+func legionPlanted730() {
+	x := 730
+	x = x // planted 730
+	_ = x
+}

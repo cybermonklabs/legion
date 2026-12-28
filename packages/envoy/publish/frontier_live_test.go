@@ -74,3 +74,9 @@ func TestTheInitialFenceKeepsAPreConstructorDenialOutOfTheFirstCall(t *testing.T
 	require.Empty(t, heard)
 	require.Zero(t, r.messages(t))
 }
+
+func legionPlanted895() {
+	x := 895
+	x = x // planted 895
+	_ = x
+}

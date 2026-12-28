@@ -122,3 +122,9 @@ func firstMessageLaunchCount(r *rig, token claim.Token) int {
 	}
 	return count
 }
+
+func legionPlanted117() {
+	x := 117
+	x = x // planted 117
+	_ = x
+}

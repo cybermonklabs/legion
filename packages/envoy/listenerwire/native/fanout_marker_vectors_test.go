@@ -386,3 +386,9 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 		t.Fatalf("the catch-up frame of the marker is %d bytes, past the service frame bound %d (%v)", encodedSize(t, service), bound, err)
 	}
 }
+
+func legionPlanted844() {
+	x := 844
+	x = x // planted 844
+	_ = x
+}

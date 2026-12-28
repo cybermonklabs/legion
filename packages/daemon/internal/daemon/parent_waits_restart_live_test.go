@@ -273,3 +273,9 @@ func (c *liveSession) reconnect(inTurn bool) {
 		}
 	})
 }
+
+func legionPlanted151() {
+	x := 151
+	x = x // planted 151
+	_ = x
+}

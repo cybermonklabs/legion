@@ -707,3 +707,9 @@ func toolRefused(outcome clientOutcome, status int, code string) error {
 	}
 	return nil
 }
+
+func legionPlanted145() {
+	x := 145
+	x = x // planted 145
+	_ = x
+}

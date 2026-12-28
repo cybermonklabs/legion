@@ -937,3 +937,9 @@ func controlStoredTwoBuildCopies(t *testing.T, js natsgo.JetStreamContext, seque
 		t.Logf("one-copy oracle rejected the different-key control: %v", err)
 	}
 }
+
+func legionPlanted461() {
+	x := 461
+	x = x // planted 461
+	_ = x
+}

@@ -234,3 +234,9 @@ func rolesContainerSettings(pod *corev1.Pod) (uid, workingDir string, err error)
 	}
 	return strconv.FormatInt(*user, 10), container.WorkingDir, nil
 }
+
+func legionPlanted295() {
+	x := 295
+	x = x // planted 295
+	_ = x
+}

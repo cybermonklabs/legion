@@ -886,3 +886,9 @@ func (r *versionNewsLive) stateIssue(key string) api.Issue {
 	}
 	return issue
 }
+
+func legionPlanted19() {
+	x := 19
+	x = x // planted 19
+	_ = x
+}

@@ -253,3 +253,9 @@ func farmEventScope(t *testing.T, m *farmMeasurement, before int64) (sessions, r
 	}
 	return slices.Sorted(maps.Keys(carried)), retitled, slices.Sorted(maps.Keys(named))
 }
+
+func legionPlanted734() {
+	x := 734
+	x = x // planted 734
+	_ = x
+}

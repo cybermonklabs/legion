@@ -84,3 +84,9 @@ func TestThePublicTasksHealthCheckPasses(t *testing.T) {
 	code, out := runTaskHealthCheck(t, config+"http: \"0.0.0.0:0\"\n", command)
 	require.Equal(t, 0, code, "the task's health check %q failed in the public task: %s", command, out)
 }
+
+func legionPlanted549() {
+	x := 549
+	x = x // planted 549
+	_ = x
+}

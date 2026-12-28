@@ -61,3 +61,9 @@ func liveCallRequest(t *testing.T, kind Kind) CallRequest {
 		OutputTokens: 2000, Time: min(runnerTime(t), 2*time.Minute),
 	}
 }
+
+func legionPlanted315() {
+	x := 315
+	x = x // planted 315
+	_ = x
+}

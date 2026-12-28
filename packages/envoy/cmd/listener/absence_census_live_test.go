@@ -99,3 +99,9 @@ func TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart(t *testing.T)
 		return fmt.Sprintf("survivor %g restarted %g", aOwner, bOwner), aOwner == 1 && bOwner == 0 && !duplicate
 	})
 }
+
+func legionPlanted498() {
+	x := 498
+	x = x // planted 498
+	_ = x
+}

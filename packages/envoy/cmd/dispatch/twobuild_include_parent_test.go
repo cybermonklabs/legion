@@ -152,3 +152,9 @@ func killIncludeParentWrite(t *testing.T, database *store.Store, first *dispatch
 		t.Fatalf("lapse the committed PATCH with no stored answer: %v (%d rows)", err, tag.RowsAffected())
 	}
 }
+
+func legionPlanted468() {
+	x := 468
+	x = x // planted 468
+	_ = x
+}

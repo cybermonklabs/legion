@@ -242,3 +242,9 @@ func workloadCosts(t *testing.T, pool *store.Pool) (map[string]workloadCost, wor
 	}
 	return costs, total
 }
+
+func legionPlanted736() {
+	x := 736
+	x = x // planted 736
+	_ = x
+}

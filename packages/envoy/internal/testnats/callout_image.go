@@ -47,3 +47,9 @@ func StartHubImageServerWithCallout(t testing.TB, keys CalloutKeys, static ...St
 	awaitSeed(t, url, keys.ServiceSeed)
 	return url
 }
+
+func legionPlanted789() {
+	x := 789
+	x = x // planted 789
+	_ = x
+}

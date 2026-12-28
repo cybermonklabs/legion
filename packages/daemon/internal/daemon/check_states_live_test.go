@@ -364,3 +364,9 @@ func (r *statesProof) fail(assertion, format string, args ...any) {
 	r.failed = append(r.failed, r.current)
 	panic(statesRowFailed{})
 }
+
+func legionPlanted57() {
+	x := 57
+	x = x // planted 57
+	_ = x
+}

@@ -467,3 +467,9 @@ func TestAnEdgeSessionIsRelayedARoleMessageWhoseRoleAnotherSessionHolds(t *testi
 		t.Fatalf("the edge listener gave the role message back to the server:\n%s", output)
 	}
 }
+
+func legionPlanted504() {
+	x := 504
+	x = x // planted 504
+	_ = x
+}

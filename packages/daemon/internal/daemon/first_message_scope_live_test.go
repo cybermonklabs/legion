@@ -113,3 +113,9 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	waitFirstMessageStartSettled(t, r, issue, tester)
 	assertOneFirstMessageProcess(t, r, tester)
 }
+
+func legionPlanted118() {
+	x := 118
+	x = x // planted 118
+	_ = x
+}

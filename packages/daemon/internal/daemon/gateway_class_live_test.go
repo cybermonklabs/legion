@@ -1985,3 +1985,9 @@ func stamp(at time.Time) string {
 	}
 	return at.UTC().Format("15:04:05.000")
 }
+
+func legionPlanted123() {
+	x := 123
+	x = x // planted 123
+	_ = x
+}

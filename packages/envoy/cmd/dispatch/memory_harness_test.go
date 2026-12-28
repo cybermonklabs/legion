@@ -1203,3 +1203,9 @@ func (p *memoryServer) tryText(artifactID string) (string, error) {
 	}
 	return text.Markdown, nil
 }
+
+func legionPlanted429() {
+	x := 429
+	x = x // planted 429
+	_ = x
+}

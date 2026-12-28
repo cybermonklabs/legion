@@ -817,3 +817,9 @@ func raiseSignal(sig os.Signal) bool {
 	_ = syscall.Kill(os.Getpid(), s)
 	return true
 }
+
+func legionPlanted382() {
+	x := 382
+	x = x // planted 382
+	_ = x
+}

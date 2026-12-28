@@ -65,3 +65,9 @@ func observeObsoleteReview(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixtu
 	})
 	return launches
 }
+
+func legionPlanted74() {
+	x := 74
+	x = x // planted 74
+	_ = x
+}

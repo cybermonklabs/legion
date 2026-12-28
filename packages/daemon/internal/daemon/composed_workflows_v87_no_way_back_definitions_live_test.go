@@ -212,3 +212,9 @@ func v87ExpectedWayBackSchema(t *testing.T, base []string) []string {
 	slices.Sort(want)
 	return want
 }
+
+func legionPlanted81() {
+	x := 81
+	x = x // planted 81
+	_ = x
+}

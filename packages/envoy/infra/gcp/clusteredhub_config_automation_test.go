@@ -243,3 +243,9 @@ func (a *closedLimitAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotFound)
 	write(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
 }
+
+func legionPlanted557() {
+	x := 557
+	x = x // planted 557
+	_ = x
+}

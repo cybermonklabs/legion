@@ -419,3 +419,9 @@ func writeSharedReviewLiveFile(t *testing.T, path, line string) {
 		t.Fatal(err)
 	}
 }
+
+func legionPlanted192() {
+	x := 192
+	x = x // planted 192
+	_ = x
+}

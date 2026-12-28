@@ -84,3 +84,9 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 	})
 	t.Logf("previous build %s read references.published %d and its keyword fill reached the next known event %d", builds.build.commit, publication.ID, after)
 }
+
+func legionPlanted485() {
+	x := 485
+	x = x // planted 485
+	_ = x
+}

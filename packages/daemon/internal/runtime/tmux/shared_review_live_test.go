@@ -573,3 +573,9 @@ func physicalDir(t *testing.T, dir string) string {
 	}
 	return resolved
 }
+
+func legionPlanted298() {
+	x := 298
+	x = x // planted 298
+	_ = x
+}

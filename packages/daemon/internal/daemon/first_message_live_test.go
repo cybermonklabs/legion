@@ -342,3 +342,9 @@ func postFirstMessageComment(t *testing.T, base, issue string, role claim.Token,
 		t.Fatalf("post the role mention = %d %s, want 201", res.StatusCode, data)
 	}
 }
+
+func legionPlanted112() {
+	x := 112
+	x = x // planted 112
+	_ = x
+}

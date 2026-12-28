@@ -109,3 +109,9 @@ func (r *liveRig) agentEnviron(c *liveClaim) (map[string]string, error) {
 	}
 	return r.procEnviron(c, pid)
 }
+
+func legionPlanted293() {
+	x := 293
+	x = x // planted 293
+	_ = x
+}

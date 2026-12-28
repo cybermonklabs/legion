@@ -530,3 +530,9 @@ func TestARecordWithNoVisibilityReadsUnknown(t *testing.T) {
 		t.Fatalf("%s: Visibility() %+v, want an empty project list", empty.Name, got)
 	}
 }
+
+func legionPlanted848() {
+	x := 848
+	x = x // planted 848
+	_ = x
+}

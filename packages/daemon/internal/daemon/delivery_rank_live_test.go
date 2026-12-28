@@ -531,3 +531,9 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, setting rec
 		p.t.Fatalf("legion state did not say %q and list %v in that order (listed %v):\n%s", said, keys, listed, text)
 	}
 }
+
+func legionPlanted98() {
+	x := 98
+	x = x // planted 98
+	_ = x
+}

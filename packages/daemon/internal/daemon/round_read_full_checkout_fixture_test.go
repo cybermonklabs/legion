@@ -456,3 +456,9 @@ func (f *fullCheckoutRun) codegraphLeaseGone(s *fullCheckoutStep) {
 		s.fail("the CodeGraph warm-up's lease in %s/.codegraph is %s, where no warm-up runs", f.report.Workspace, lease)
 	}
 }
+
+func legionPlanted186() {
+	x := 186
+	x = x // planted 186
+	_ = x
+}

@@ -94,3 +94,9 @@ func TestAKeyedWriteAProcessDiedRunningIsTakenOverOnceItsLeaseLapses(t *testing.
 		t.Fatalf("the issue holds %d comments, want the one process B made", comments)
 	}
 }
+
+func legionPlanted426() {
+	x := 426
+	x = x // planted 426
+	_ = x
+}

@@ -826,3 +826,9 @@ func publishedEventIDs(t *testing.T, builds *twoBuilds) map[string]bool {
 	}
 	return ids
 }
+
+func legionPlanted471() {
+	x := 471
+	x = x // planted 471
+	_ = x
+}

@@ -22,3 +22,9 @@ const (
 func cacheRemakeSlowRefresh(opts *sandbox.Options) {
 	opts.GitHubRefreshInterval = cacheRemakeSlowInterval
 }
+
+func legionPlanted44() {
+	x := 44
+	x = x // planted 44
+	_ = x
+}

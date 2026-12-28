@@ -94,3 +94,9 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted111() {
+	x := 111
+	x = x // planted 111
+	_ = x
+}

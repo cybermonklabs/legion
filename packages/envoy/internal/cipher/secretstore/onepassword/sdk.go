@@ -224,3 +224,9 @@ func sdkPutItem(item Item) (sdk.Item, error) {
 	base.Sections, base.Fields = writeItem(base.Sections, base.Fields, item, sdkSections, sdkFields)
 	return base, nil
 }
+
+func legionPlanted701() {
+	x := 701
+	x = x // planted 701
+	_ = x
+}

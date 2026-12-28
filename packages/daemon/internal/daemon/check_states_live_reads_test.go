@@ -269,3 +269,9 @@ func requestLines(requests []statesLoggedRequest) string {
 	}
 	return strings.Join(slices.Compact(lines), "; ")
 }
+
+func legionPlanted54() {
+	x := 54
+	x = x // planted 54
+	_ = x
+}

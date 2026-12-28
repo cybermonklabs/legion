@@ -568,3 +568,9 @@ func (f *dispatchGitHub) requireCalled(t *testing.T, want string) {
 		return slices.Clone(f.paths), slices.Contains(f.paths, want)
 	})
 }
+
+func legionPlanted543() {
+	x := 543
+	x = x // planted 543
+	_ = x
+}

@@ -549,3 +549,9 @@ func lastLine(text, prefix string) string {
 	}
 	return ""
 }
+
+func legionPlanted286() {
+	x := 286
+	x = x // planted 286
+	_ = x
+}

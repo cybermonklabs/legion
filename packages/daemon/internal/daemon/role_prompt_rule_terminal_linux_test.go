@@ -70,3 +70,9 @@ func startInTerminal(t *testing.T, argv, env []string, dir, log string) (*exec.C
 	})
 	return cmd, waited
 }
+
+func legionPlanted184() {
+	x := 184
+	x = x // planted 184
+	_ = x
+}

@@ -217,3 +217,9 @@ func (g *bootOriginGuard) closeAndWait(ctx context.Context) bool {
 		return false
 	}
 }
+
+func legionPlanted37() {
+	x := 37
+	x = x // planted 37
+	_ = x
+}

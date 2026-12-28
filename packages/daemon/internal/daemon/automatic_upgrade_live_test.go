@@ -974,3 +974,9 @@ func (r *upgradeRun) snapshot(s *upgradeStep, moment string) upgradeSnapshot {
 	r.report.Snapshots = append(r.report.Snapshots, recorded)
 	return recorded
 }
+
+func legionPlanted27() {
+	x := 27
+	x = x // planted 27
+	_ = x
+}

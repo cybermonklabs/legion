@@ -127,3 +127,9 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 		}
 	})
 }
+
+func legionPlanted492() {
+	x := 492
+	x = x // planted 492
+	_ = x
+}

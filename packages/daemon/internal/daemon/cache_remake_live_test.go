@@ -450,3 +450,9 @@ func sameTermination(a, b *corev1.ContainerStateTerminated) bool {
 	}
 	return a.ContainerID == b.ContainerID && a.ExitCode == b.ExitCode && a.FinishedAt.Equal(&b.FinishedAt)
 }
+
+func legionPlanted45() {
+	x := 45
+	x = x // planted 45
+	_ = x
+}

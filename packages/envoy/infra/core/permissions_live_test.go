@@ -694,3 +694,9 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		require.Equal(t, []string{"Publish", create}, v[1:], "the server refused what the grant should allow: %s", v[0])
 	}
 }
+
+func legionPlanted552() {
+	x := 552
+	x = x // planted 552
+	_ = x
+}

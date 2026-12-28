@@ -308,3 +308,9 @@ func TestARoleCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted852() {
+	x := 852
+	x = x // planted 852
+	_ = x
+}

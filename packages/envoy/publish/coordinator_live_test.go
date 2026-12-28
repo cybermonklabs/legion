@@ -201,3 +201,9 @@ func TestARefusalKnownAtTheWaitsEndIsTheAnswer(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted893() {
+	x := 893
+	x = x // planted 893
+	_ = x
+}

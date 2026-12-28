@@ -393,3 +393,9 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	}
 	requireBindings("", rollback.session)
 }
+
+func legionPlanted104() {
+	x := 104
+	x = x // planted 104
+	_ = x
+}

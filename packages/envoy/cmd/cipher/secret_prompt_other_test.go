@@ -15,3 +15,9 @@ func TestUnsupportedValuePromptRefusesWithoutReading(t *testing.T) {
 		t.Fatalf("unsupported prompt returned %q, %v; want %v", line, err, errNoValuePrompt)
 	}
 }
+
+func legionPlanted380() {
+	x := 380
+	x = x // planted 380
+	_ = x
+}

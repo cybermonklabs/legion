@@ -103,3 +103,9 @@ func init() {
 		sleep(d)
 	}
 }
+
+func legionPlanted330() {
+	x := 330
+	x = x // planted 330
+	_ = x
+}

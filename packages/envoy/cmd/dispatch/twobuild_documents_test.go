@@ -1727,3 +1727,9 @@ func uploadedDocument(body []byte) (id string, version int, err error) {
 	}
 	return answer.Artifact.ID, answer.Version.Number, nil
 }
+
+func legionPlanted465() {
+	x := 465
+	x = x // planted 465
+	_ = x
+}

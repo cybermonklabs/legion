@@ -92,3 +92,9 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 		require.Error(t, err, "a value one byte past TransferMaxBytes")
 	})
 }
+
+func legionPlanted857() {
+	x := 857
+	x = x // planted 857
+	_ = x
+}

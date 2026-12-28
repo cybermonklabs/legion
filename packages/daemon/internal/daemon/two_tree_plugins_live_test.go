@@ -422,3 +422,9 @@ func (r *lateCompletionLive) releaseOldTurn(before *twoTreeOldTurn) {
 		"callID": before.call.id, "heldBeforeRelease": true})
 	before.call.release()
 }
+
+func legionPlanted209() {
+	x := 209
+	x = x // planted 209
+	_ = x
+}

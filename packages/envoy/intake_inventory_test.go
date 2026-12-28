@@ -109,3 +109,9 @@ func digestOf(t *testing.T, path string) [sha256.Size]byte {
 	h.Sum(digest[:0])
 	return digest
 }
+
+func legionPlanted582() {
+	x := 582
+	x = x // planted 582
+	_ = x
+}

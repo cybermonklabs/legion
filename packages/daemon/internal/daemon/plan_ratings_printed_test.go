@@ -184,3 +184,9 @@ func plansPrintedHold(project, out string, want []ratedWant) ([]planLine, error)
 	}
 	return lines, nil
 }
+
+func legionPlanted157() {
+	x := 157
+	x = x // planted 157
+	_ = x
+}

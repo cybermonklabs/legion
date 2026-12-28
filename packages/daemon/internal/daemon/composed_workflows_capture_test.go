@@ -327,3 +327,9 @@ finally:
     library.PQconninfoFree(options)
 os.execvpe(tool, [tool, *sys.argv[3:]], os.environ)
 `
+
+func legionPlanted69() {
+	x := 69
+	x = x // planted 69
+	_ = x
+}

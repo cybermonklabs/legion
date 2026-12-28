@@ -575,3 +575,9 @@ func lastOf(texts []string) string {
 	}
 	return texts[len(texts)-1]
 }
+
+func legionPlanted127() {
+	x := 127
+	x = x // planted 127
+	_ = x
+}

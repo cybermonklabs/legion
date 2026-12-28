@@ -247,3 +247,9 @@ func seedV87PrePlanRoot(r *stepRecordsRig, rank string, seq int64, spec string) 
 	}
 	writePrompt(t, r.cfg, architect)
 }
+
+func legionPlanted83() {
+	x := 83
+	x = x // planted 83
+	_ = x
+}

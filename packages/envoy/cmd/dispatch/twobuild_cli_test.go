@@ -687,3 +687,9 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	t.Logf("rollback %s: %d intents retained exact 204/array bytes; old-to-new, new-to-old, preference changes, existing/concurrent envelopes and old-only rollback; each side effect once",
 		build.commit, len(intents))
 }
+
+func legionPlanted459() {
+	x := 459
+	x = x // planted 459
+	_ = x
+}

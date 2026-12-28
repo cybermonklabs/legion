@@ -257,3 +257,9 @@ func (r *delegationBaseReceiver) requireNoFrame(t *testing.T) {
 	default:
 	}
 }
+
+func legionPlanted419() {
+	x := 419
+	x = x // planted 419
+	_ = x
+}

@@ -97,3 +97,9 @@ func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 		t.Error(failure)
 	}
 }
+
+func legionPlanted731() {
+	x := 731
+	x = x // planted 731
+	_ = x
+}

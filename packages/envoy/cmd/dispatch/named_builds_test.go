@@ -701,3 +701,9 @@ func (c sourceCheckout) archiveSHA256(commit string) (string, error) {
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
+
+func legionPlanted435() {
+	x := 435
+	x = x // planted 435
+	_ = x
+}

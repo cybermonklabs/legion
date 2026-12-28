@@ -250,3 +250,9 @@ func TestTheSDKsRefusalOfAStaleWriteIsTagsChanged(t *testing.T) {
 		t.Errorf("the stale write's refusal is worded %q; want the refusal's words, not 1Password's", words)
 	}
 }
+
+func legionPlanted699() {
+	x := 699
+	x = x // planted 699
+	_ = x
+}

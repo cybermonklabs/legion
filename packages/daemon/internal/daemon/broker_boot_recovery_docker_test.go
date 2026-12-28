@@ -294,3 +294,9 @@ func (o *bootDockerOwner) close() error {
 	}
 	return nil
 }
+
+func legionPlanted32() {
+	x := 32
+	x = x // planted 32
+	_ = x
+}

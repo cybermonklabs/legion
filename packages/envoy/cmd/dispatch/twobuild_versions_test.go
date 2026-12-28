@@ -1144,3 +1144,9 @@ func schemaVersionText(recorded *int) string {
 	}
 	return strconv.Itoa(*recorded)
 }
+
+func legionPlanted495() {
+	x := 495
+	x = x // planted 495
+	_ = x
+}

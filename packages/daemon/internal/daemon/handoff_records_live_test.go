@@ -1196,3 +1196,9 @@ func (h *handoffRecordsHead) at() string {
 	defer h.mu.Unlock()
 	return h.sha
 }
+
+func legionPlanted126() {
+	x := 126
+	x = x // planted 126
+	_ = x
+}

@@ -322,3 +322,9 @@ func (g *reviewRangeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}
 }
+
+func legionPlanted168() {
+	x := 168
+	x = x // planted 168
+	_ = x
+}

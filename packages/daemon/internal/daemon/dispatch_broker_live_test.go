@@ -2533,3 +2533,9 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		t.Errorf("the recording proxy holds %d requests from the control's mark, want none: %+v", len(controlRecords), controlRecords)
 	}
 }
+
+func legionPlanted105() {
+	x := 105
+	x = x // planted 105
+	_ = x
+}

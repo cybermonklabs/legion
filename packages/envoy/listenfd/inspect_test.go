@@ -268,3 +268,9 @@ func TestAdoptRefusesTheZeroSocket(t *testing.T) {
 		t.Fatalf("standard input after Adopt(Socket{}): %v; want still open", err)
 	}
 }
+
+func legionPlanted860() {
+	x := 860
+	x = x // planted 860
+	_ = x
+}

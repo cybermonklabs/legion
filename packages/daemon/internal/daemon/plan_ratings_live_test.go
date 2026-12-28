@@ -273,3 +273,9 @@ func lastLine(out string) string {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	return lines[len(lines)-1]
 }
+
+func legionPlanted156() {
+	x := 156
+	x = x // planted 156
+	_ = x
+}

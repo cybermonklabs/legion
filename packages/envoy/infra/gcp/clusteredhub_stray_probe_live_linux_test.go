@@ -73,3 +73,9 @@ func TestAStrayAddressProbeIdentifiesAPulumiMonitor(t *testing.T) {
 	require.NoError(t, err)
 	requireNoStrayReaches(t, name, host, port)
 }
+
+func legionPlanted566() {
+	x := 566
+	x = x // planted 566
+	_ = x
+}

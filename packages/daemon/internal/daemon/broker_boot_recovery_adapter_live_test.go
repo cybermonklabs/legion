@@ -23,3 +23,9 @@ func bootRecoveryKeep(ctx context.Context, client *cipher.Client, in bootRecover
 		Token: in.token, After: in.after, Now: in.now, Bound: in.bound,
 	})
 }
+
+func legionPlanted30() {
+	x := 30
+	x = x // planted 30
+	_ = x
+}

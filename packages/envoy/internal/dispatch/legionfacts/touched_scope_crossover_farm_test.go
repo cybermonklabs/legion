@@ -91,3 +91,9 @@ func TestTheScopeWalkCrossesTheWholeReads(t *testing.T) {
 	t.Logf("crossover | the walk first costs as much as the whole reads %s; the consumer reads whole from max(%d, rows/%d) = %d keys",
 		at, wholeReadFloor, wholeReadShare, max(int64(wholeReadFloor), (size.rows+wholeReadShare-1)/wholeReadShare))
 }
+
+func legionPlanted735() {
+	x := 735
+	x = x // planted 735
+	_ = x
+}

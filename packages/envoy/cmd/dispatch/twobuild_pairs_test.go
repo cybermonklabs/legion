@@ -71,3 +71,9 @@ func previousOnlyDatabase(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
 	return soloDatabase(t, build.executable())
 }
+
+func legionPlanted478() {
+	x := 478
+	x = x // planted 478
+	_ = x
+}

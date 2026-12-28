@@ -74,3 +74,9 @@ func (r *rig) holdWithoutLeader(t *testing.T, subjects []string) (kept int) {
 	})
 	return kept
 }
+
+func legionPlanted896() {
+	x := 896
+	x = x // planted 896
+	_ = x
+}

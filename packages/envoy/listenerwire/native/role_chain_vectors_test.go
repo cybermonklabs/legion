@@ -522,3 +522,9 @@ func TestRoleChainVectorClasses(t *testing.T) {
 		}
 	})
 }
+
+func legionPlanted853() {
+	x := 853
+	x = x // planted 853
+	_ = x
+}

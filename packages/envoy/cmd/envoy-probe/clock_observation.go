@@ -173,3 +173,9 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 func writeError(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
+
+func legionPlanted497() {
+	x := 497
+	x = x // planted 497
+	_ = x
+}

@@ -225,3 +225,9 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 		})
 	}
 }
+
+func legionPlanted449() {
+	x := 449
+	x = x // planted 449
+	_ = x
+}

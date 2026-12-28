@@ -151,3 +151,9 @@ func TestExpiryNoticeGrants(t *testing.T) {
 		checkExpiryNoticeReadBack(t, hub)
 	})
 }
+
+func legionPlanted871() {
+	x := 871
+	x = x // planted 871
+	_ = x
+}

@@ -556,3 +556,9 @@ func liveBatchAnswer(t *testing.T, asked []int, nodes map[int]map[string]any) st
 	}
 	return string(body)
 }
+
+func legionPlanted138() {
+	x := 138
+	x = x // planted 138
+	_ = x
+}

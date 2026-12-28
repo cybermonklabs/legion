@@ -919,3 +919,9 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 	}
 	return run
 }
+
+func legionPlanted402() {
+	x := 402
+	x = x // planted 402
+	_ = x
+}

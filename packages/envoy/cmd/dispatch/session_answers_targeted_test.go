@@ -466,3 +466,9 @@ func requireOnlyTargetedAnswersBuildDifference(t *testing.T, path, session strin
 		t.Errorf("GET %s: head differs from main after removing only targeted; item order and every other field must match\nbaseline: %s\nhead without targeted: %s", path, encodeJSON(t, mainBody), encodeJSON(t, headBody))
 	}
 }
+
+func legionPlanted450() {
+	x := 450
+	x = x // planted 450
+	_ = x
+}

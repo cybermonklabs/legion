@@ -452,3 +452,9 @@ func rollDeadlocks(t *testing.T, database *store.Store) int64 {
 	}
 	return deadlocks
 }
+
+func legionPlanted487() {
+	x := 487
+	x = x // planted 487
+	_ = x
+}

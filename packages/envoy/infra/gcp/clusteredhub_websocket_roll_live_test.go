@@ -716,3 +716,9 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		len(measurements.acked), duplicates, ambiguous,
 		measurements.replyFailures, publisherReconnects.Load(), distribution, maxReconnects, len(cluster.Servers), longestDown, worstGap, longestPostRestartInterDoneGap)
 }
+
+func legionPlanted568() {
+	x := 568
+	x = x // planted 568
+	_ = x
+}

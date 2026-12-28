@@ -684,3 +684,9 @@ func (r *roleProfileRun) noDeploymentPointer(c *roleProfileCheck, legs []*rolePr
 	}
 	c.note("searched %d files and settings for %s, and a planted copy of the instructions that names it is reported: %s", len(sources), roleProfileRoleFiles, strings.Join(names, "; "))
 }
+
+func legionPlanted181() {
+	x := 181
+	x = x // planted 181
+	_ = x
+}

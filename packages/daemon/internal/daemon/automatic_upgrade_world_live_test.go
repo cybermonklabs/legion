@@ -607,3 +607,9 @@ func (a *answerStatus) WriteHeader(code int) {
 	a.status = code
 	a.ResponseWriter.WriteHeader(code)
 }
+
+func legionPlanted28() {
+	x := 28
+	x = x // planted 28
+	_ = x
+}

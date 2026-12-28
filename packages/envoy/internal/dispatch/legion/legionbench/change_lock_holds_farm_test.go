@@ -813,3 +813,9 @@ func oneLineQuery(query string) string {
 	}
 	return text
 }
+
+func legionPlanted729() {
+	x := 729
+	x = x // planted 729
+	_ = x
+}

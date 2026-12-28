@@ -43,3 +43,9 @@ func TestFiveReadersPlacingCursorsAtOnceAreAllSeenOnTheOtherProcess(t *testing.T
 		t.Fatalf("five readers on A placed their cursors at once: carol on A saw all five, bob on B did not: %v", err)
 	}
 }
+
+func legionPlanted406() {
+	x := 406
+	x = x // planted 406
+	_ = x
+}

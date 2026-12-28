@@ -527,3 +527,9 @@ func (r *rigRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(c
 func (r *rigRuntime) CleanupTree(ctx context.Context, tree string) error {
 	return errors.Join(r.first.CleanupTree(ctx, tree), r.second.CleanupTree(ctx, tree))
 }
+
+func legionPlanted170() {
+	x := 170
+	x = x // planted 170
+	_ = x
+}

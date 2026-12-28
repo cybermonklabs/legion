@@ -378,3 +378,9 @@ func portIn(t *testing.T, pattern *regexp.Regexp, text, log string) int {
 	}
 	return port
 }
+
+func legionPlanted173() {
+	x := 173
+	x = x // planted 173
+	_ = x
+}

@@ -73,3 +73,9 @@ func inventedState(first uint64) func(client uint64) string {
 		return fmt.Sprintf(`{"user":{"name":"invented %d"}}`, client-first)
 	}
 }
+
+func legionPlanted404() {
+	x := 404
+	x = x // planted 404
+	_ = x
+}

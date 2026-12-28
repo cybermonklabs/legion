@@ -719,3 +719,9 @@ func bootReadsBackfillLine(t *testing.T, label, output string, requests []github
 		}
 	})
 }
+
+func legionPlanted411() {
+	x := 411
+	x = x // planted 411
+	_ = x
+}

@@ -5,6 +5,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "natsversion",
     srcs = [
+        "planted_off.go",
+        "planted_on.go",
         "hubbuild.go",
         "hubrule_testbuild.go",
         "natsversion.go",

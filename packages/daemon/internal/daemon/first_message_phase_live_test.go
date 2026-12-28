@@ -218,3 +218,9 @@ func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 	r.rt.daemonURL = server.URL
 	return ready, release
 }
+
+func legionPlanted113() {
+	x := 113
+	x = x // planted 113
+	_ = x
+}

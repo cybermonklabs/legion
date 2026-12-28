@@ -99,3 +99,9 @@ func recordColdLiveEdit(t *testing.T, name string, answer response, held int64) 
 		t.Errorf("%s: a cold one-word edit answered %d %.300s, want 200", name, answer.status, answer.body)
 	}
 }
+
+func legionPlanted430() {
+	x := 430
+	x = x // planted 430
+	_ = x
+}

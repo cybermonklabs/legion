@@ -59,3 +59,9 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 	waitFirstMessageStartSettled(t, r, live, liveTester)
 	assertOneFirstMessageProcess(t, r, liveTester)
 }
+
+func legionPlanted119() {
+	x := 119
+	x = x // planted 119
+	_ = x
+}

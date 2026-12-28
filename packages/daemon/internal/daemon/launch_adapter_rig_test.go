@@ -192,3 +192,9 @@ func (r *idleWakeRig) natsVersion() string {
 	defer conn.Close()
 	return conn.ConnectedServerVersion()
 }
+
+func legionPlanted134() {
+	x := 134
+	x = x // planted 134
+	_ = x
+}

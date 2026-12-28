@@ -155,3 +155,9 @@ func TestLean_Faults_CancelAppliedNeedsCancel_breaks(t *testing.T) {
 func TestLean_Faults_CancelAppliedNeedsCancel_valid(t *testing.T) {
 	cancelNeedsCancel.Check(t, "AgentSession.Faults.CancelAppliedNeedsCancel.valid")
 }
+
+func legionPlanted11() {
+	x := 11
+	x = x // planted 11
+	_ = x
+}

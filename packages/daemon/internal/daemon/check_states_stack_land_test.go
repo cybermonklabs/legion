@@ -52,3 +52,9 @@ func (r *statesProof) appStartLand() time.Time {
 	})
 	return started
 }
+
+func legionPlanted59() {
+	x := 59
+	x = x // planted 59
+	_ = x
+}

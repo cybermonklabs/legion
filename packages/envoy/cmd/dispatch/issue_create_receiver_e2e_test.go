@@ -685,3 +685,9 @@ func issueCreateBroker(t *testing.T, binary, private string, env []string, front
 	t.Cleanup(func() { receiverStop(t, broker) })
 	return broker
 }
+
+func legionPlanted425() {
+	x := 425
+	x = x // planted 425
+	_ = x
+}

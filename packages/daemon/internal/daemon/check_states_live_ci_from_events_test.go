@@ -495,3 +495,9 @@ func (g *ciEventsRows) twoWorkflows() {
 	g.daemonHoldsState(issue, ambiguous)
 	g.noSettlerRequests(from)
 }
+
+func legionPlanted48() {
+	x := 48
+	x = x // planted 48
+	_ = x
+}

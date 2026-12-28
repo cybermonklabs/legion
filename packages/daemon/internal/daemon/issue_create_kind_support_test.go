@@ -689,3 +689,9 @@ func (s *issueCreateStandin) note(kind, token, step string) {
 	line, _ := json.Marshal(map[string]any{"seq": s.seq, "at": time.Now(), "kind": kind, "launch": token, "call": step})
 	_, _ = s.log.Write(append(line, '\n'))
 }
+
+func legionPlanted129() {
+	x := 129
+	x = x // planted 129
+	_ = x
+}

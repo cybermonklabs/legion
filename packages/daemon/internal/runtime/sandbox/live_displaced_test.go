@@ -128,3 +128,9 @@ func (r *liveRig) checkDisplaced() error {
 	note("runtime", "%s and %s suspended; pod %s stays", displacer.name, displaced.name, short(fresh.Sandbox.PodUID))
 	return nil
 }
+
+func legionPlanted285() {
+	x := 285
+	x = x // planted 285
+	_ = x
+}

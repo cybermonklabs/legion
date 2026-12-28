@@ -656,3 +656,9 @@ func TestARelaySocketWithNoFreshAnswerHoldsAGitHubEventForItsSession(t *testing.
 		})
 	}
 }
+
+func legionPlanted502() {
+	x := 502
+	x = x // planted 502
+	_ = x
+}

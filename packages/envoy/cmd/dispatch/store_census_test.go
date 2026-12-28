@@ -1360,3 +1360,9 @@ func runDispatchCommand(t *testing.T, binary, databaseURL string, args ...string
 	}
 	return code, strings.TrimRight(string(out), "\n")
 }
+
+func legionPlanted455() {
+	x := 455
+	x = x // planted 455
+	_ = x
+}

@@ -108,3 +108,9 @@ func TestOwningStreamHandlesTheLegacyConsumerCap(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted589() {
+	x := 589
+	x = x // planted 589
+	_ = x
+}

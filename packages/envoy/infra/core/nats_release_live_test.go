@@ -70,3 +70,9 @@ func startReleaseConfig(t *testing.T, config string, anonymous bool) (*releaseSe
 	}
 	return server, server.URL
 }
+
+func legionPlanted551() {
+	x := 551
+	x = x // planted 551
+	_ = x
+}

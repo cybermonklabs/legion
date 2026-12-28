@@ -444,3 +444,9 @@ func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.
 	}
 	requirePublishRefusal(t, legacy.executable().start(t, url, previousOptions))
 }
+
+func legionPlanted475() {
+	x := 475
+	x = x // planted 475
+	_ = x
+}

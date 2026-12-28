@@ -149,3 +149,9 @@ func TestComposedWorkflowsCaptureReviewHold(t *testing.T) {
 	composedCapture(t, form+"-review.json", readback)
 	finishObsoleteHoldsCapture(t, f, r.cfg.PostgresDSN, board.database)
 }
+
+func legionPlanted68() {
+	x := 68
+	x = x // planted 68
+	_ = x
+}

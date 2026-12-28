@@ -359,3 +359,9 @@ func TestCopyHeaderBound(t *testing.T) {
 		t.Errorf("the page budget takes %d sources of the largest admitted size, want 1", taken)
 	}
 }
+
+func legionPlanted837() {
+	x := 837
+	x = x // planted 837
+	_ = x
+}

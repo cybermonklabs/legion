@@ -733,3 +733,9 @@ func (c *ladderClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
 	}
 	return c.RealClock.AfterFunc(d, f)
 }
+
+func legionPlanted164() {
+	x := 164
+	x = x // planted 164
+	_ = x
+}

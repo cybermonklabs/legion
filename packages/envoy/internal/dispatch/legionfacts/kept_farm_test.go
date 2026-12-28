@@ -45,3 +45,9 @@ func TestTheKeptInputsOfTheSeedsLargestTree(t *testing.T) {
 		t.Error("the cold pass kept no row, so it measured nothing")
 	}
 }
+
+func legionPlanted732() {
+	x := 732
+	x = x // planted 732
+	_ = x
+}

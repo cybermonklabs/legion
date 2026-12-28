@@ -1414,3 +1414,9 @@ func TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe(t *testin
 		t.Errorf("A's replacement adopted %v with B's replacement gone; want it still waiting", adoptions)
 	}
 }
+
+func legionPlanted394() {
+	x := 394
+	x = x // planted 394
+	_ = x
+}

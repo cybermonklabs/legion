@@ -44,3 +44,9 @@ func TestEachErrorAnswerOfTheStreamHasItsReason(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted892() {
+	x := 892
+	x = x // planted 892
+	_ = x
+}

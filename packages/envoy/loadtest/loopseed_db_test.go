@@ -427,3 +427,9 @@ func TestLoopSeedWriteLiveResumesAPartWrittenProposal(t *testing.T) {
 	}
 	assertLoopSeedDBMap(t, otherPool, all)
 }
+
+func legionPlanted862() {
+	x := 862
+	x = x // planted 862
+	_ = x
+}

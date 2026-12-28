@@ -531,3 +531,9 @@ func (d *statesDoneRun) includeChildren() {
 		}
 	}
 }
+
+func legionPlanted50() {
+	x := 50
+	x = x // planted 50
+	_ = x
+}

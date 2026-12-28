@@ -198,3 +198,9 @@ projects:
 	}
 	return observed + ": " + want, nil
 }
+
+func legionPlanted155() {
+	x := 155
+	x = x // planted 155
+	_ = x
+}

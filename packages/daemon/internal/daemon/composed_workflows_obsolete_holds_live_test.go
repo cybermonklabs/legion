@@ -821,3 +821,9 @@ func obsoleteHoldsExecutableDigest(t *testing.T, executable string) string {
 	}
 	return digest
 }
+
+func legionPlanted72() {
+	x := 72
+	x = x // planted 72
+	_ = x
+}

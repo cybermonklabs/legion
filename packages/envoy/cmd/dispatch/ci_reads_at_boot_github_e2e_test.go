@@ -816,3 +816,9 @@ func bootReadsInstallationCalls(samples []gitHubSample, caller string) float64 {
 	}
 	return total
 }
+
+func legionPlanted413() {
+	x := 413
+	x = x // planted 413
+	_ = x
+}

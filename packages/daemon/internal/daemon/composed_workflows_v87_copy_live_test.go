@@ -598,3 +598,9 @@ func v87CopyBoundaries(t *testing.T, out earlyV87Databases) (map[string]string, 
 	}
 	return present, states
 }
+
+func legionPlanted80() {
+	x := 80
+	x = x // planted 80
+	_ = x
+}

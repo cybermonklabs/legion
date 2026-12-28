@@ -174,3 +174,9 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		require.ErrorIs(t, err, natsgo.ErrNoResponders)
 	})
 }
+
+func legionPlanted890() {
+	x := 890
+	x = x // planted 890
+	_ = x
+}

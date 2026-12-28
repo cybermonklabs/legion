@@ -386,3 +386,9 @@ func standaloneAfter(t *testing.T, ctx context.Context, database *store.Store, b
 		return now, now.After(before)
 	})
 }
+
+func legionPlanted453() {
+	x := 453
+	x = x // planted 453
+	_ = x
+}

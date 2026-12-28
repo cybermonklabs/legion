@@ -42,3 +42,9 @@ func withSentinelWord(t *testing.T, markdown string) string {
 	}
 	return markdown[:at] + "\n\n" + sentinelWord + " " + markdown[at+len("\n\nword "):]
 }
+
+func legionPlanted421() {
+	x := 421
+	x = x // planted 421
+	_ = x
+}

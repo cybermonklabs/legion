@@ -603,3 +603,9 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	require.Zero(t, otherNames.Load(), "the client dialed another name than the one it was given")
 	require.NoError(t, conn.FlushTimeout(testwait.UntilGiveUp(t)), "the flush through the second backend")
 }
+
+func legionPlanted567() {
+	x := 567
+	x = x // planted 567
+	_ = x
+}

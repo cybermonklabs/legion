@@ -656,3 +656,9 @@ func v87Launches(rt interface{ Calls() []fake.Call }) []map[string]string {
 	}
 	return launches
 }
+
+func legionPlanted77() {
+	x := 77
+	x = x // planted 77
+	_ = x
+}

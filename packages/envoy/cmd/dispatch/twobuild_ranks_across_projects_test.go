@@ -653,3 +653,9 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: "", b.moved: "", b.x: b.moved})
 	releaseRankAcrossHolder(t, ctx, registry)
 }
+
+func legionPlanted483() {
+	x := 483
+	x = x // planted 483
+	_ = x
+}

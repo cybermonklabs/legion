@@ -321,3 +321,9 @@ func recordLegacyActionsRun(ctx context.Context, legacy *cistore.Store, number, 
 		SuiteID: suite, Status: "completed", Conclusion: "success", ObservedAt: observed, SuiteLatestRuns: 1,
 	})
 }
+
+func legionPlanted415() {
+	x := 415
+	x = x // planted 415
+	_ = x
+}

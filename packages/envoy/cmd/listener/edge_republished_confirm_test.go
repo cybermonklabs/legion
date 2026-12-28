@@ -382,3 +382,9 @@ func TestPruneEdgeInterestsSkipsAnUnadmittedSession(t *testing.T) {
 		t.Errorf("the prune removed %s's GitHub topic %q, though this replica admitted no registration of it: it judged the stored record's projects, not the admitted token (%v)", unadmitted, githubTopic, row.Topics)
 	}
 }
+
+func legionPlanted507() {
+	x := 507
+	x = x // planted 507
+	_ = x
+}

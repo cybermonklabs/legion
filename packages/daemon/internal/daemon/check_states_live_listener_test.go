@@ -203,3 +203,9 @@ func checkRunHook(action string, pull statesPull, head string, run statesRun) ma
 		"sender":     map[string]any{"login": "github-actions[bot]", "type": "Bot"},
 	}
 }
+
+func legionPlanted53() {
+	x := 53
+	x = x // planted 53
+	_ = x
+}

@@ -138,3 +138,9 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted556() {
+	x := 556
+	x = x // planted 556
+	_ = x
+}

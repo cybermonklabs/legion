@@ -245,3 +245,9 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		requireAuthSeriesBuckets(t, header, "the header server")
 	})
 }
+
+func legionPlanted403() {
+	x := 403
+	x = x // planted 403
+	_ = x
+}

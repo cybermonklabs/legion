@@ -397,3 +397,9 @@ func (m *farmMeasurement) filedFarmPlans(t *testing.T, page tracedPage) {
 		})
 	}
 }
+
+func legionPlanted733() {
+	x := 733
+	x = x // planted 733
+	_ = x
+}

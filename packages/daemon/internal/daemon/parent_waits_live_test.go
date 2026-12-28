@@ -332,3 +332,9 @@ func (r *parentWaitsLive) publishChildPullRequest(action string) {
 	r.note("drove GitHub's %s envelope of %s's pull request #%d, %s into %s at %s", action, r.child, r.childPR,
 		claim.IssueBranch(r.child), parentWaitsBase, parentWaitsChildHead)
 }
+
+func legionPlanted150() {
+	x := 150
+	x = x // planted 150
+	_ = x
+}

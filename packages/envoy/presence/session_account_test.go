@@ -205,3 +205,9 @@ func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
 	require.Equal(t, string(encoded), string(last.Data), "the key holds A after A, B and A")
 	require.Empty(t, carried, "the writes carry a publication id")
 }
+
+func legionPlanted889() {
+	x := 889
+	x = x // planted 889
+	_ = x
+}

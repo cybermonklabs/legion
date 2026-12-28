@@ -390,3 +390,9 @@ func writeObservationJSON(w http.ResponseWriter, status int, body any) {
 func writeObservationError(w http.ResponseWriter, status int, err error) {
 	writeObservationJSON(w, status, map[string]string{"error": err.Error()})
 }
+
+func legionPlanted517() {
+	x := 517
+	x = x // planted 517
+	_ = x
+}

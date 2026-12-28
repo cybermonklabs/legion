@@ -549,3 +549,9 @@ func readCostMeasure(t *testing.T, state string, head, base *costArm, shapes map
 }
 
 func readCostShapePhrase(shape string) string { return readCostPhrase + shape }
+
+func legionPlanted443() {
+	x := 443
+	x = x // planted 443
+	_ = x
+}

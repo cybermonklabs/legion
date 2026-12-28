@@ -268,3 +268,9 @@ func awaitLiveFile(ctx context.Context, t *testing.T, path string, limit time.Du
 		}
 	}
 }
+
+func legionPlanted132() {
+	x := 132
+	x = x // planted 132
+	_ = x
+}

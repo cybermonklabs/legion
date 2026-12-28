@@ -152,3 +152,9 @@ func TestPresenceAgeIsTheEntryStoredTime(t *testing.T) {
 		require.LessOrEqual(t, age, 300*time.Second+w.after.Sub(w.before), "instance %s", entry.ClientInstanceID)
 	}
 }
+
+func legionPlanted891() {
+	x := 891
+	x = x // planted 891
+	_ = x
+}

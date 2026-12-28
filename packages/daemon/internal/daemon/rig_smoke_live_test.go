@@ -658,3 +658,9 @@ func rigReplies(body []byte) []rigReply {
 	}
 	return replies
 }
+
+func legionPlanted176() {
+	x := 176
+	x = x // planted 176
+	_ = x
+}

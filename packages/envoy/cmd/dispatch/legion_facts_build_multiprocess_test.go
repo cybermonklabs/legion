@@ -99,3 +99,9 @@ func storedFactRows(t *testing.T, database *store.Store, project string) int {
 	}
 	return rows
 }
+
+func legionPlanted427() {
+	x := 427
+	x = x // planted 427
+	_ = x
+}

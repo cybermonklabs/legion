@@ -62,3 +62,9 @@ func TestHubListenerServesItsTailnetName(t *testing.T) {
 		"the listener without the list refused loopback too, so its refusal of %s proves nothing: %s\n%s",
 		own, body, bug.Output.String())
 }
+
+func legionPlanted544() {
+	x := 544
+	x = x // planted 544
+	_ = x
+}

@@ -12,3 +12,9 @@ func TestSimulation(t *testing.T) {
 	t.Run("sweep", testSimulationSweep)
 	t.Run("random", testSimulationRandom)
 }
+
+func legionPlanted6() {
+	x := 6
+	x = x // planted 6
+	_ = x
+}

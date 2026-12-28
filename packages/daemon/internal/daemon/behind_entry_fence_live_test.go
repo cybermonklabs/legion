@@ -302,3 +302,9 @@ func (r *behindEntryFenceLive) heldOn() {
 	r.note("read back: the tester is %s in a turn of its own holding %s while its row stands on entry %d; the last task it took is %s, of entry %d",
 		held.State, waiting, r.entry, r.delivery, r.served)
 }
+
+func legionPlanted29() {
+	x := 29
+	x = x // planted 29
+	_ = x
+}

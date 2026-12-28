@@ -730,3 +730,9 @@ func writeCostAbsoluteBound(before costReading) (time.Duration, string) {
 		"3.8 times slower than the machine the stated bound was read on",
 		costMilliseconds(before.p50()), writeCostAbsolute)
 }
+
+func legionPlanted496() {
+	x := 496
+	x = x // planted 496
+	_ = x
+}

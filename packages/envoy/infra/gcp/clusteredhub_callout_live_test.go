@@ -415,3 +415,9 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		require.Zero(t, stub.admitted.Load()+stub.refused.Load()+stub.failed.Load(), "the server asked the auth service about a client with no credential")
 	})
 }
+
+func legionPlanted555() {
+	x := 555
+	x = x // planted 555
+	_ = x
+}

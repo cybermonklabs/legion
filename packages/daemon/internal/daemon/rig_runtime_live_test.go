@@ -669,3 +669,9 @@ func TestRoleClaimSurvivesLostAnswers(t *testing.T) {
 	}
 	t.Logf("session %s held %s after two lost answers; shim %d and Oh My Pi %d remained running", first.session, token, pane.pid, ompPID)
 }
+
+func legionPlanted175() {
+	x := 175
+	x = x // planted 175
+	_ = x
+}

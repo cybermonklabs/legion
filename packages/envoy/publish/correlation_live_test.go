@@ -183,3 +183,9 @@ func TestPublishersShareSubjectTurnsButKeepTheirOwnClocks(t *testing.T) {
 	requireRefused(t, testwait.Receive(t, "the second publisher's answer", two), publish.ReasonOutsideGrant)
 	require.Equal(t, uint64(2), r.messages(t))
 }
+
+func legionPlanted894() {
+	x := 894
+	x = x // planted 894
+	_ = x
+}

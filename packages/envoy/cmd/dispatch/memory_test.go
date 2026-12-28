@@ -1073,3 +1073,9 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted433() {
+	x := 433
+	x = x // planted 433
+	_ = x
+}

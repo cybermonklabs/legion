@@ -355,3 +355,9 @@ func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
 	}
 	require.Equal(t, edgeOwnLanes, accepted, "the edge's accepted publishes, in order")
 }
+
+func legionPlanted876() {
+	x := 876
+	x = x // planted 876
+	_ = x
+}

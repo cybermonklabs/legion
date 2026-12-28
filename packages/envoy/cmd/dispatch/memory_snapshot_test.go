@@ -231,3 +231,9 @@ var memorySnapshotRuns atomic.Int64
 func memorySnapshotRunKey(t *testing.T) string {
 	return fmt.Sprintf("%s #%d", t.Name(), memorySnapshotRuns.Add(1))
 }
+
+func legionPlanted432() {
+	x := 432
+	x = x // planted 432
+	_ = x
+}

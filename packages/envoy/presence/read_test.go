@@ -360,3 +360,9 @@ func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
 	require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
 	require.Equal(t, revision, session.Entries[0].Revision)
 }
+
+func legionPlanted887() {
+	x := 887
+	x = x // planted 887
+	_ = x
+}

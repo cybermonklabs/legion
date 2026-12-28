@@ -1120,3 +1120,9 @@ func describeCerts(evidence []record.Attestation) string {
 	}
 	return strings.Join(lines, "; ")
 }
+
+func legionPlanted203() {
+	x := 203
+	x = x // planted 203
+	_ = x
+}

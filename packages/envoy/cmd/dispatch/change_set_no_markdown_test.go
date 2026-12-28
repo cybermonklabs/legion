@@ -306,3 +306,9 @@ func quotedMarkdown(markdown *string) string {
 	}
 	return fmt.Sprintf("%q", *markdown)
 }
+
+func legionPlanted409() {
+	x := 409
+	x = x // planted 409
+	_ = x
+}

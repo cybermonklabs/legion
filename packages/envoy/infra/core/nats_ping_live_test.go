@@ -278,3 +278,9 @@ func TestAClientWithTwoUnansweredPingsIsClosed(t *testing.T) {
 	}
 	awaitStaleConnection(t, testwait.Context(t), server.MonitorURL, stalledClient)
 }
+
+func legionPlanted550() {
+	x := 550
+	x = x // planted 550
+	_ = x
+}

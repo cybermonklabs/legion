@@ -143,3 +143,9 @@ func assertReleaseConnectionName(t *testing.T, monitorURL, commit string) {
 		t.Errorf("the release image connected to NATS as %q, want %q", name, want)
 	}
 }
+
+func legionPlanted784() {
+	x := 784
+	x = x // planted 784
+	_ = x
+}

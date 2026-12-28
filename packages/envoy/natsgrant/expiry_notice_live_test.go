@@ -28,3 +28,9 @@ func checkExpiryNoticeReadBack(t *testing.T, hub expiryGrantHub) {
 	require.Equal(t, notice, read)
 	require.Equal(t, bus.KeptExpiryMsgID(role, 3), stored.MsgID)
 }
+
+func legionPlanted872() {
+	x := 872
+	x = x // planted 872
+	_ = x
+}

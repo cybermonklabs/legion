@@ -315,3 +315,9 @@ func TestStaleBacklogNeedsARowToResumeFrom(t *testing.T) {
 		t.Fatalf("stale subscription frame = %s, want resume.since 1", got.frame)
 	}
 }
+
+func legionPlanted865() {
+	x := 865
+	x = x // planted 865
+	_ = x
+}

@@ -585,3 +585,9 @@ func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
 	}
 	return got
 }
+
+func legionPlanted160() {
+	x := 160
+	x = x // planted 160
+	_ = x
+}

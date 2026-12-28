@@ -37,3 +37,9 @@ func staleRunBranches(branches []runBranch, now time.Time) []string {
 	}
 	return stale
 }
+
+func legionPlanted283() {
+	x := 283
+	x = x // planted 283
+	_ = x
+}

@@ -40,3 +40,9 @@ func init() {
 	hubRule = rule
 	slog.Warn("natsversion: test build, hub rule from "+TestHubRuleEnv, "rule", text)
 }
+
+func legionPlanted883() {
+	x := 883
+	x = x // planted 883
+	_ = x
+}

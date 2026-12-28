@@ -369,3 +369,9 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }
+
+func legionPlanted559() {
+	x := 559
+	x = x // planted 559
+	_ = x
+}

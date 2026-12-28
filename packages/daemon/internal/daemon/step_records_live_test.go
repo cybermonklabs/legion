@@ -386,3 +386,9 @@ func (l *stepRecordsLive) holdsID(read stepRecordsRead, id string) bool {
 	}
 	return false
 }
+
+func legionPlanted198() {
+	x := 198
+	x = x // planted 198
+	_ = x
+}

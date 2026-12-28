@@ -98,3 +98,9 @@ func firstMessageQueuedStart(t *testing.T, r *rig, issue string, token claim.Tok
 	})
 	return id
 }
+
+func legionPlanted116() {
+	x := 116
+	x = x // planted 116
+	_ = x
+}

@@ -126,3 +126,9 @@ func requireBodyNamesNone(t *testing.T, asked, body string, names ...string) {
 		}
 	}
 }
+
+func legionPlanted501() {
+	x := 501
+	x = x // planted 501
+	_ = x
+}

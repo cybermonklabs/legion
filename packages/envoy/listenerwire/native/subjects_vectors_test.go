@@ -766,3 +766,9 @@ func TestRoleChainSubjectVectors(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted856() {
+	x := 856
+	x = x // planted 856
+	_ = x
+}

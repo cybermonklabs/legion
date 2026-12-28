@@ -2750,3 +2750,9 @@ func (l *roleProfileLeg) keepPromptFile(w *roleProfileClaim) string {
 	}
 	return string(text)
 }
+
+func legionPlanted180() {
+	x := 180
+	x = x // planted 180
+	_ = x
+}

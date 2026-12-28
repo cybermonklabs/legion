@@ -365,3 +365,9 @@ func TestARefusedCreationOfPgTextsearchTakesTheBuiltinPathAndSaysWhy(t *testing.
 		})
 	}
 }
+
+func legionPlanted448() {
+	x := 448
+	x = x // planted 448
+	_ = x
+}

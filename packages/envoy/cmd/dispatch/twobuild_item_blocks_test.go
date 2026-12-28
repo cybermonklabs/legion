@@ -329,3 +329,9 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 		requireBothBuildsReadTheBlocks(t, builds, ofCurrent, currentRows)
 	}
 }
+
+func legionPlanted470() {
+	x := 470
+	x = x // planted 470
+	_ = x
+}

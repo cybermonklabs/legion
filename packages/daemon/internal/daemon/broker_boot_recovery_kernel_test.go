@@ -235,3 +235,9 @@ func bootSidecarListenData(start time.Time, sidecars [][]bootNetRead) bootListen
 	}
 	return data
 }
+
+func legionPlanted34() {
+	x := 34
+	x = x // planted 34
+	_ = x
+}

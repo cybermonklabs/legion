@@ -604,3 +604,9 @@ func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *logge
 	}
 	return nil
 }
+
+func legionPlanted137() {
+	x := 137
+	x = x // planted 137
+	_ = x
+}

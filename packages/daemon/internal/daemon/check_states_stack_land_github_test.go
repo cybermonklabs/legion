@@ -424,3 +424,9 @@ func (g *statesLandGitHub) merge(repo string, number int, req *http.Request, bod
 	g.proof.appLandedEvent(repo, merge)
 	return http.StatusOK, map[string]any{"sha": commit, "merged": true, "message": "Pull Request successfully merged"}, true
 }
+
+func legionPlanted58() {
+	x := 58
+	x = x // planted 58
+	_ = x
+}

@@ -51,3 +51,9 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	}
 	previous.documentText(t, document)
 }
+
+func legionPlanted481() {
+	x := 481
+	x = x // planted 481
+	_ = x
+}

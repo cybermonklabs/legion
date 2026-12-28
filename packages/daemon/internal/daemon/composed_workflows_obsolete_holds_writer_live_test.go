@@ -634,3 +634,9 @@ func validateObsoleteHoldsFixture(t *testing.T, f obsoleteHoldsFixture) {
 		t.Fatalf("obsolete-holds fixture has unobserved form %q", f.Form)
 	}
 }
+
+func legionPlanted76() {
+	x := 76
+	x = x // planted 76
+	_ = x
+}

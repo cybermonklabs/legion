@@ -122,3 +122,9 @@ func rankClientPrinted(output string) string {
 	}
 	return strings.Join(strings.Fields(output), " ")
 }
+
+func legionPlanted95() {
+	x := 95
+	x = x // planted 95
+	_ = x
+}

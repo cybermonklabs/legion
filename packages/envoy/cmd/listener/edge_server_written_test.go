@@ -149,3 +149,9 @@ func TestAnEdgeRoleClaimWritesNoForgedProjectsBack(t *testing.T) {
 		t.Errorf("StoredByWriter(O) after the claim = %t, %v; want true (the refresh wrote a writer's record)", own, err)
 	}
 }
+
+func legionPlanted509() {
+	x := 509
+	x = x // planted 509
+	_ = x
+}

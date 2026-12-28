@@ -307,3 +307,9 @@ func writeEvidenceJSON(t *testing.T, path string, value any) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+func legionPlanted130() {
+	x := 130
+	x = x // planted 130
+	_ = x
+}

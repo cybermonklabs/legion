@@ -209,3 +209,9 @@ func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
 	}
 	return *pr
 }
+
+func legionPlanted87() {
+	x := 87
+	x = x // planted 87
+	_ = x
+}
