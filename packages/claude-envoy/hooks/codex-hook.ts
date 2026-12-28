@@ -1,6 +1,12 @@
-import { rm } from "node:fs/promises"
+import { mkdir, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import {
+  CODEX_REFUSAL,
+  codexDispatchAdmission,
+  codexThreadAdmitted,
+  nearestCodexLaunch,
+} from "@legion/envoy-client/codex-dispatch"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
 import { registeredCodexSession } from "@legion/envoy-client/dispatch-session-directory"
 import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
@@ -71,11 +77,17 @@ async function sessionEnd(raw: unknown): Promise<void> {
   if (pluginData === undefined) return
   const pid = codexProcessId()
   const deadline = hookDeadline(SESSION_END_HOOK_TIMEOUT_MS)
+  const sharedFile = threadIdShape(input.session_id)
+    ? sharedCodexRecordFile(pluginData, pid, input.session_id)
+    : undefined
+  const launch = nearestCodexLaunch(process.env)?.launch
+  if (sharedFile && launch?.pid === pid && codexThreadAdmitted(launch, input.session_id)) {
+    await mkdir(dirname(sharedFile), { mode: 0o700, recursive: true })
+    await markSharedCodexThreadEnded(sharedFile, launch.marker)
+  }
   const files = [
     { file: codexSessionRecordFile(pluginData, pid), shared: false },
-    ...(threadIdShape(input.session_id)
-      ? [{ file: sharedCodexRecordFile(pluginData, pid, input.session_id), shared: true }]
-      : []),
+    ...(sharedFile === undefined ? [] : [{ file: sharedFile, shared: true }]),
   ]
   const records: { file: string; shared: boolean; record: CodexSessionRecord }[] = []
   for (const { file, shared } of files) {
@@ -104,12 +116,18 @@ async function sessionEnd(raw: unknown): Promise<void> {
 
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
+  const origin = nearestCodexLaunch(process.env)
+  const launch = origin?.launch
+  if (codexDispatchAdmission(origin, input.session_id) !== "admitted") {
+    process.stdout.write(`${CODEX_REFUSAL}\n`)
+    return
+  }
   const deadline = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS)
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) {
     process.stderr.write("envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n")
   } else {
-    const pid = codexProcessId()
+    const pid = origin?.pid ?? codexProcessId()
     try {
       await pruneCodexSessionRecords(pluginData)
     } catch (error) {
@@ -153,6 +171,7 @@ async function sessionStart(raw: unknown): Promise<void> {
               sharedCodexRecordFile(pluginData, pid, input.session_id),
               { ...record, generation: crypto.randomUUID() },
               signal,
+              launch?.marker,
             )
             recorded = true
           } catch (error) {

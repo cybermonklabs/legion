@@ -25,6 +25,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Claude Code holds a message that waits for the running turn in memory alone, so its frame stays open and `turns/<session>.json` keeps the text that `acceptUserTurn` returned, until the message has its row or a Stop withdraws it.
   A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
 
+- Dispatch admits a native Legion worker only after the bridge verifies the effective Codex question settings and filtered catalog over the worker's private app-server connection.
+  The bridge checks before opening the thread and before registration, then writes the thread's proof with the socket peer's process identity and launch generation.
+  The Envoy plugin and its CLI child match that proof to the native process, generation and calling thread.
+  The side-question server uses the same filtered catalog and rechecks its effective settings before starting a turn.
+
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
   The role process keeps the issued secret in the bridge's private temporary directory before requesting readiness.
@@ -79,6 +84,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
+
+- A Codex thread gets Dispatch only through a recognised `dispatch codex` process and an admitted thread.
+  Its MCP server, CLI and hooks check the nearest Codex ancestor.
+  A detached standby checks the recorded app server and the thread instead, so replacing the MCP server does not lose admitted deliveries.
+  The relay hands messages to the private queue only while the thread is loaded, idle and admitted.
 
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.

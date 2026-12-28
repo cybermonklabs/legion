@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch codex` starts a private Codex session without the native question tools or the
+  asynchronous message tool. The agent uses `dispatch ask` for questions. Side questions use
+  the same settings and model catalogue.
+time: 2026-12-25T09:58:30Z
+custom:
+    Issue: LINUX-2501

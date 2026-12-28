@@ -8,6 +8,9 @@ go_library(
         "plugin.go",
         "server.go",
         "thread.go",
+        "worker_dispatch.go",
+        "worker_peer_linux.go",
+        "worker_peer_other.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/codexbridge",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -22,7 +25,10 @@ go_test(
     name = "codexbridge_test",
     size = "small",
     timeout = "short",
-    srcs = ["bridge_test.go"],
+    srcs = [
+        "bridge_test.go",
+        "worker_dispatch_test.go",
+    ],
     data = [
         "//packages/contracts:fixtures/codex-phase/hook-context.json",
         "//packages/contracts:fixtures/codex-phase/observed-wait-7",

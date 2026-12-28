@@ -899,4 +899,61 @@ describe("createCodexDelivery", () => {
     expect(new Set(looked)).toEqual(new Set([line.name]))
     await delivery.stop()
   })
+
+  test.each([
+    ["refusal", "never", "Start Codex with `dispatch codex` to use Dispatch."],
+    ["refusal", "before settlement", "taken"],
+    ["refusal", "during retention", "taken"],
+    ["stop", "during retention", "taken"],
+  ])(
+    "settles a reserved managed hook on %s with durable confirmation %s",
+    async (closing, confirmation, expected) => {
+      const directory = inbox()
+      const sessionId = "session/1"
+      const messageId = "managed-dispatch-message"
+      let admission: "admitted" | "refused" = "admitted"
+      let confirmed = false
+      const queue = mock(async () => undefined)
+      const delivery = createCodexDelivery({
+        admission: () => admission,
+        sessionId: () => sessionId,
+        inboxDirectory: () => directory,
+        prepareManagedHandoff: async (handoff, item) => ({ ...handoff, item, stage: true }),
+        managedHandoffTaken: async () => confirmed,
+        keepManagedHandoff: async () => {
+          if (confirmation === "during retention") confirmed = true
+          return true
+        },
+        queue,
+        warn: () => undefined,
+      })
+      try {
+        delivery.turnStarted()
+        const outcome = delivery.deliver({
+          content: "message reserved by the hook",
+          dispatchMessageId: messageId,
+          take: { sessionId, messageId },
+        }).then(
+          () => "taken",
+          (error: Error) => error.message,
+        )
+        await untilWaiting(directory)
+        const [reserved] = await takeInbox(directory, "hook")
+        if (reserved === undefined) throw new Error("the managed hook did not reserve the item")
+        expect(await takenBy(directory, reserved.name)).toBe("hook")
+        confirmed = confirmation === "before settlement"
+        if (closing === "stop") {
+          await delivery.stop()
+        } else {
+          admission = "refused"
+          await delivery.turnEnded()
+        }
+        expect(await settledBeforeDeadline("the managed worker to settle the delivery", outcome))
+          .toBe(expected)
+        expect(queue).not.toHaveBeenCalled()
+      } finally {
+        await delivery.stop()
+      }
+    },
+  )
 })

@@ -12,6 +12,7 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
   A host keeps only how it shows a card, warns and persists.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
+  On Linux, `dispatch codex` also starts a private Codex app server and a relay for the terminal.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
@@ -50,6 +51,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
   A new field or one-word command is a contracts change, not an edit here; multiword names come from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
+  `dispatch codex` is local to the client, like its terminal login command.
+  Its relay admits a thread only after checking the configuration before and after its load.
+  The relay owns the only connection to the app server and holds messages until the thread can take them.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.

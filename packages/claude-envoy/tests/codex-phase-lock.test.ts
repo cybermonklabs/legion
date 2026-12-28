@@ -44,6 +44,7 @@ import {
   sourceIn,
   startLifecycle,
 } from "./codex-lifecycle-fixture"
+import { writeWorkerPolicyFixture } from "./codex-launch-fixture"
 import { codexRoleFixture, registration, threadId } from "./codex-role-fixture"
 import { codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 import { recordedTakes } from "./recorded-takes"
@@ -607,6 +608,8 @@ test("a hook that meets a locked phase database leaves the message waiting and e
       process.execPath,
       "--preload",
       refused.preload,
+      "--preload",
+      writeWorkerPolicyFixture(join(home, "hook-policy.ts"), threadId),
       resolve(import.meta.dir, "../hooks/codex-tool-hook.ts"),
     ],
     {

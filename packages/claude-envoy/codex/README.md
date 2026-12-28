@@ -1,10 +1,9 @@
 # Envoy for the Codex CLI
 
 `@sjawhar/codex-envoy` is Legion's Envoy and Dispatch plugin for the Codex CLI.
-A Codex session that loads it shows on Dispatch's Agents page with a live view of its conversation.
-Messages sent to it from the Agents page (Aside, BTW and Steer) and messages on Dispatch issues
-routed to it arrive in its conversation, and its `dispatch` tool runs the `dispatch` command as
-the session.
+Start Codex with `dispatch codex` on Linux to use the plugin's Dispatch and Envoy tools.
+A thread with a transcript registers when its trusted session-start hook runs and shows on Dispatch's Agents page with a live view.
+Messages routed to it through Dispatch arrive in its conversation.
 It ships the Dispatch skills.
 
 ## Envoy tool approvals
@@ -16,31 +15,23 @@ before it reached Envoy. No message was sent. If the operator changed permission
 turn, check the effective permissions on the next turn before retrying. A fresh Full Access
 turn normally needs no extra approval setting.
 
-An operator can allow direct messages without a prompt for a single invocation of Codex.
-For the `legion-plugins` marketplace, the option applies to `envoy_send` alone.
-
-```bash
-codex -c 'plugins.codex-envoy@legion-plugins.mcp_servers.envoy.tools.envoy_send.approval_mode="approve"'
-```
-
-To apply the same choice to **every session using a configuration**, including sandboxed
-sessions, an operator can put the following entry in that configuration's `config.toml`.
+To allow direct messages without a prompt in sessions using a configuration, put this entry in its `config.toml`.
 
 ```toml
 [plugins."codex-envoy@legion-plugins".mcp_servers.envoy.tools.envoy_send]
 approval_mode = "approve"
 ```
 
-Either setting permits sends to any session the listener accepts. It does not grant topic
+This setting permits sends to any session the listener accepts. It does not grant topic
 publishing or role changes. Leave it out where sends need review. To require a prompt for
 identity checks under ordinary sandboxed operation, set `approval_mode = "prompt"` for
 `tools.envoy_whoami` on this server.
 
 ## Dispatch tool
 
-The tool runs only the explicitly allowed Dispatch subcommands and requires Codex to name the calling thread in `_meta.threadId`.
-Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
-Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
+The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
+Envoy tools also require `_meta.threadId`.
+Unknown commands, `codex`, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
 Its target and credential come from the server's own configuration, never a checkout's `.envoy/envoy.json`, `.env` or `bunfig.toml`.
 Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
 Where the machine's identity is a device login, an allowed command's routine refresh of that existing sign-in rewrites its one shared file, `AGENT_SECRETS_DEVICE_LOGIN_FILE` or `~/.config/legion/device-login.json`, keeping the same sign-in.
@@ -53,16 +44,23 @@ Ordinary commands can still start these fixed helpers, with no argv, working dir
 
 ## Installation and session registration
 
-Trust the plugin's hooks when Codex asks.
-Outside a registered pod, Envoy and Dispatch use the thread's own id after its first prompt.
-Each shared thread gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same id when resumed.
-Outside a pod, sessions in their own process, such as `codex --no-daemon` or `codex exec`, also register.
-In a registered pod only the app server of the Codex whose process ID the launcher puts in `CODEX_ENVOY_POD_REGISTRATION_PID` registers with Envoy and takes messages from the NATS hub, even when the app server runs inside the Codex terminal process.
-It uses `AGENT_SESSION_OMP_ID` to sign in through Cipher, as do the Codex hooks and the `dispatch` tool, including in a second Codex process.
-One loaded thread receives the pod's messages at a time; its Codex id still selects its transcript, inbox and delivery into Codex.
-Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
-the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
-tools, but Codex runs none of its hooks again, so restart that session.
+Run `codex login` first if you are signed out of Codex.
+Use `dispatch codex resume <thread-id>` or `dispatch codex fork <thread-id>` to reopen a thread.
+You can also use `/resume` and `/fork` inside the terminal.
+The launcher starts a private app server and removes Codex's native question tools and `send_message_to_user_async`.
+The agent asks a person with `dispatch ask`.
+Plain `codex`, `codex resume` and `codex exec` keep their native tools and have no Dispatch access.
+If managed configuration sets a protected tool option, the model catalogue or the SQLite directory, the affected thread loses Dispatch access for its lifetime.
+
+Trust the plugin's hooks when Codex asks so its threads can register and receive messages.
+The Dispatch tool works before hook trust in an admitted thread.
+Codex asks again for each new plugin version.
+An already running plugin server retains its tools when Codex replaces its installed files, and the new hooks run after you restart and trust them.
+
+Legion's native Codex worker uses its own private app server and queue.
+The bridge checks the effective question settings and filtered model catalog before opening the worker's thread.
+The Envoy plugin checks the bridge's admission for that native process, thread and generation, including after plugin or receiver restart.
+A worker side question keeps the worker's read-only permissions and checks its own effective configuration before prompting.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion
@@ -70,7 +68,9 @@ codex plugin add codex-envoy@legion-plugins
 ```
 
 The package's `bin/dispatch` is the `dispatch` command for a terminal, and its npm `bin`.
-The plugin's `dispatch` tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and refuses `dispatch proxy` and `dispatch login`, so those run there, such as the device login of a machine with no identity of its own:
+Run `dispatch codex`, `dispatch proxy` and `dispatch login` from a terminal.
+The plugin's `dispatch` tool allows up to 13 min 20 s for a command, including time for a Dispatch write to settle.
+Use `dispatch login --device` to sign in a machine that has no identity of its own.
 
 ```bash
 "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/legion-plugins/codex-envoy/<version>/bin/dispatch login --device --person <address>
@@ -79,17 +79,20 @@ npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 
 The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
 until this session has taken them, including on resume before their frames arrive.
-During a turn, PostToolUse records a take only after its hook output has flushed to Codex.
-Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
-A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
-The inbox's `taken/` rename is only a reservation.
-Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
-not consumed.
-A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn. One longer than a hook context is cut in its middle.
-Before each run, the server keeps the fitted queue argument, with the message's take and its original recipient, in the thread's inbox under `codex-inbox/<encoded-thread>/sent/`.
-It records a take only when a transcript user row holds that argument and a version-7 client id that `codex queue` made during that run.
-A row of the same words typed at the terminal, or written before the run, takes nothing.
-Where two queued messages hold the same words, each row takes the message of the run that made its client id.
+During a turn, only an admitted root's PostToolUse can take a staged message.
+Codex must name no `agent_id`, and the rollout filename in `transcript_path` must name the `session_id`.
+A subagent, review delegate or hosted worker leaves staged messages for the root or the turn-end sweep.
+A status line waits for the next eligible tool call and never starts a turn.
+
+The terminal launcher holds messages until the thread is loaded, idle and admitted, then submits them over its one app-server connection.
+It withdraws untaken queue entries before a cold resume or fork and keeps them out of a plain Codex resume with a private SQLite directory.
+Its plugin records a queue take only from the matching transcript user row and exact version-7 submission ID.
+A historical row or a line with the same words typed at the terminal cannot settle that take.
+
+The native Legion worker retains the accepted body and wait binding in its private journal before queue submission.
+Its private queue records admission separately from consumption and retries only an add known to have been refused before insertion.
+The worker commits a take from an exact parent input or successful PostToolUse context that matches the protected receipt.
+An inbox rename reserves the item until that confirmation arrives.
 A person's Send and a card are taken alike.
 Each later read of the transcript, after a server restart too, records the same takes, and a take keeps its original recipient across `/new`; reading the inbox at startup alone records no take.
 Cards carry a separate take id, not the id that describes a person's own user turn.

@@ -35,6 +35,7 @@ import {
   readPreparedCodexHandoffs,
   releaseCodexHookTake,
 } from "../src/legion/codex-phase-news"
+import { writeWorkerPolicyFixture } from "./codex-launch-fixture"
 import { neverEnds } from "./codex-role-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
@@ -650,12 +651,13 @@ async function checkManagedLifecycle(
   }
 
   async function startEnvoy(preload?: string) {
+    const proof = writeWorkerPolicyFixture(join(root, `policy-${generation}.ts`), threadId)
     const since = registrations
     const priorConnects = hub.connects.length
     const parent = Bun.spawn([
       "/bin/sh", "-c",
       'exec 3<&0; "$@" <&3 >/dev/null & child=$!; printf "%s\n" "$child"; wait "$child"',
-      "codex-exec-fixture", process.execPath, ...(preload ? ["--preload", preload] : []),
+      "codex-exec-fixture", process.execPath, "--preload", proof, ...(preload ? ["--preload", preload] : []),
       channelEntry, "--host", "codex",
     ], { cwd: state, env: environment, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     const stdout = collected(parent.stdout)
@@ -1670,7 +1672,8 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         })
         if (hookWait) await declareWait("the hook's captured check")
       }
-      const hook = Bun.spawn([process.execPath, hookEntry], {
+      const proof = writeWorkerPolicyFixture(join(root, `hook-policy-${generation}.ts`), threadId)
+      const hook = Bun.spawn([process.execPath, "--preload", proof, hookEntry], {
         cwd: workspace, env: environment, stdin: new TextEncoder().encode(JSON.stringify({
           session_id: threadId, turn_id: earlierTurn, transcript_path: transcript, hook_event_name: "PostToolUse", tool_name: "Bash",
         })), stdout: "pipe", stderr: "pipe",

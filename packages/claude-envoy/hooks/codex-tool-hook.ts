@@ -1,4 +1,5 @@
 import { basename } from "node:path"
+import { codexDispatchAdmission, nearestCodexLaunch } from "@legion/envoy-client/codex-dispatch"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   type CodexInboxItem,
@@ -92,7 +93,10 @@ async function postToolUse(text: string): Promise<void> {
   )
     return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
-  const parent = await managedParent(sessionId)
+  const origin = nearestCodexLaunch(process.env)
+  if (codexDispatchAdmission(origin, sessionId) !== "admitted") return
+  const parent = origin?.worker === undefined ? undefined : await managedParent(sessionId)
+  if (origin?.worker !== undefined && parent === undefined) return
   const inbox = codexInboxDirectory(pluginData, sessionId)
   const reservation = crypto.randomUUID()
   const taken = await takeInbox(

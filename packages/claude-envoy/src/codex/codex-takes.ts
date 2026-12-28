@@ -1,5 +1,6 @@
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { type CodexLaunch, codexRelayCall } from "@legion/envoy-client/codex-dispatch"
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordTakenMessage } from "../taken-messages"
 import {
@@ -14,6 +15,12 @@ import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 export interface CodexTakes {
+  queueInLaunch(
+    launch: CodexLaunch,
+    thread: string,
+    item: CodexInboxItem,
+    transcriptPath: string | null,
+  ): Promise<void>
   queue(
     command: CodexCommand,
     thread: string,
@@ -31,16 +38,27 @@ export interface CodexTakes {
 
 export function codexTakes(stateDirectory: string, warn: (text: string) => void): CodexTakes {
   return {
+    async queueInLaunch(launch, thread, item, transcriptPath) {
+      const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
+      const messageId = Bun.randomUUIDv7()
+      recordQueued(codexInboxDirectory(stateDirectory, thread), argument, item, Date.now(), messageId)
+      if (item.take !== undefined && transcriptPath === null) {
+        warn("the Codex queue has no transcript path; no take can be recorded")
+      }
+      await codexRelayCall(launch, "queue", { thread, text: argument, messageId })
+    },
     async queue(command, thread, item, transcriptPath, relay) {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
+      const admission = relay?.admission
+      const { take, ...placement } = item
       recordQueued(
         codexInboxDirectory(stateDirectory, thread),
         argument,
-        item,
+        admission === undefined ? item : placement,
         undefined,
-        relay?.admission?.clientId,
+        admission?.clientId,
       )
-      if (item.take !== undefined && transcriptPath === null) {
+      if (take !== undefined && transcriptPath === null) {
         warn("the Codex queue has no transcript path; no take can be recorded")
       }
       try {
