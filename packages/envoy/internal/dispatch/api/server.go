@@ -265,7 +265,7 @@ type Deps struct {
 	DeployRecorderRows  DeployRecorderRows
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
-	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses
+	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; callerKindFacts.services). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
 	// SessionMoveConsumers are the service accounts that may consume or record a session move
@@ -1624,7 +1624,7 @@ func (s *server) startRefusals(routes []apiRoute) []string {
 	refuse("api.Register: the route table holds a row with no request and response shape: ", shapelessRoutes(routes))
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", undecodableRoutes(routes))
-	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no create under an issue, or names an ask, a thread or a mark: ", s.misplacedIssueTargets(routes))
+	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", misplacedIssueTargets(routes))
 	return refused
 }
 

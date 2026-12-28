@@ -94,7 +94,7 @@ func TestAStatedIssueTargetLeavesADerivedOneHeld(t *testing.T) {
 		if ran {
 			t.Errorf("%s %s, which states TargetsPathIssue, is held to an issue and not to what its path or IDs name", route.Method, route.Pattern)
 		}
-		if refused := (&server{}).misplacedIssueTargets([]apiRoute{route}); len(refused) != 1 {
+		if refused := misplacedIssueTargets([]apiRoute{route}); len(refused) != 1 {
 			t.Errorf("%s %s, which states TargetsPathIssue beside a target its path or IDs name, is refused at start as %q, want one refusal", route.Method, route.Pattern, refused)
 		}
 	}

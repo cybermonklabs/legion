@@ -3,9 +3,9 @@ body: |-
   No layer of an API route's request chain that admits, hides or refuses a request chooses by the
   route's name any more. The hidden-target layer holds each route to the ask, the thread or the mark
   that its path or IDs name, and a comment create, which states so (`TargetsPathIssue`), to the
-  issue in its path. The server refuses at start a route that states this and is no create under an
-  issue. The service-token admission reads the service-account setting from the route's caller kind
-  in place of four lists of route names, and the server refuses at start a caller kind that refuses
+  issue in its path. The server refuses at start a route that states this and is no comment create.
+  The service-token admission reads the service-account setting from the route's caller kind in
+  place of four lists of route names, and the server refuses at start a caller kind that refuses
   accounts by a setting it does not name. The privacy stores' reach is held to the read of the
   privacy state and the write of an acknowledgement, on a route whose caller kind is the privacy
   store's. The four `/agents/{session_id}/artifacts` routes, two reads and two writes, state the

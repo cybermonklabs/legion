@@ -552,7 +552,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 		case route.AccessAccountsReach && !slices.Contains(accessAccountsReachRows, reachPath(route)):
 			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
-		case route.PrivacyStoresReach && (route.Caller.Kind != callerPrivacyStore || privacyStoresReachRows[reachPath(route)] != route.Method):
+		case route.PrivacyStoresReach && (route.Caller.Kind != callerPrivacyStore || !rowHeld(privacyStoresReachRows, route.Method, reachPath(route))):
 			refused = append(refused, name+": PrivacyStoresReach is permitted only on the read of a project's privacy state and the write of an acknowledgement "+
 				"(privacyStoresReachRows) whose caller kind is callerPrivacyStore")
 		}
@@ -565,6 +565,11 @@ var (
 	accessAccountsReachRows = []string{"/projects/{key}/membership"}
 	privacyStoresReachRows  = map[string]string{projectPrivacyStatePattern: http.MethodGet, projectPrivacyAckPattern: http.MethodPut}
 )
+
+func rowHeld(rows map[string]string, method, path string) bool {
+	held, named := rows[path]
+	return named && held == method
+}
 
 func reachPath(route apiRoute) string {
 	path, ok := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))

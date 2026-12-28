@@ -457,6 +457,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			privacyReach(http.MethodGet, projectPrivacyStatePattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
 		{"a privacy store reads no acknowledgement", privacyReach(http.MethodGet, projectPrivacyAckPattern, callerPrivacyStore),
 			privacyReach(http.MethodPut, projectPrivacyAckPattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a row with no method and another path reaches nothing", privacyReach("", "/projects/{key}/issues", callerPrivacyStore),
+			privacyReach(http.MethodPut, projectPrivacyAckPattern, callerPrivacyStore), "PrivacyStoresReach is permitted only"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)

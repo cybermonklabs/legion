@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -88,16 +89,13 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
-func (s *server) misplacedIssueTargets(routes []apiRoute) []string {
+var issueTargetRows = map[string]string{"/issues/{key}/comments": http.MethodPost}
+
+func misplacedIssueTargets(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if !route.TargetsPathIssue {
-			continue
-		}
-		name := route.Method + " " + route.Pattern
-		route.TargetsPathIssue = false
-		if s.heldByTheHiddenTargetCheck(route) || route.Method != http.MethodPost || route.ProjectOf != projectPathIssue {
-			refused = append(refused, name)
+		if route.TargetsPathIssue && !rowHeld(issueTargetRows, route.Method, strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))) {
+			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
 	return refused

@@ -65,6 +65,6 @@ var (
 	// row served at /api/v2 alone whose answer names a private project's repositories, to an
 	// authenticated caller other than a verified service-account token whose subject
 	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
-	// listsServiceAccount (project_repositories.go).
+	// callerKindFacts.services (route_callers.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
 )

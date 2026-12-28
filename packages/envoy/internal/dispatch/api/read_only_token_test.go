@@ -477,15 +477,17 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	})
 }
 
-// TestRegisterRefusesTargetsPathIssueOnARouteThatCreatesNothingUnderAnIssue: a route that states
-// TargetsPathIssue is refused at start, by name, where its path or IDs name an ask or a thread,
-// where it is no POST, and where its path names no issue, a project's {key} among them: the lookup
-// of an issue finds none there, and the sight gate leaves the row its path names to that lookup.
-func TestRegisterRefusesTargetsPathIssueOnARouteThatCreatesNothingUnderAnIssue(t *testing.T) {
+// TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate: a route that states
+// TargetsPathIssue and is no comment create (issueTargetRows) is refused at start, by name. The sight
+// gate leaves the issue of such a route to its handler, and only a comment create asks there whether
+// its caller sees it: a claim that stated the fact would claim a private project's issue for a caller
+// that does not see it.
+func TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{
+		"POST /api/v1/issues/{key}/claim", "GET /api/v1/issues/{key}/comments", "GET /api/v1/issues/{key}",
+		"POST /api/v1/projects/{key}/artifacts", "POST /api/v1/priorities",
 		"GET /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
-		"GET /api/v1/issues/{key}", "POST /api/v1/priorities", "POST /api/v1/projects/{key}/artifacts",
 	} {
 		refusal := plantedRefusal(t, routeChange{route, func(declaration *routeDecl) { declaration.TargetsPathIssue = true }})
 		if !strings.Contains(refusal, "states TargetsPathIssue") || !strings.Contains(refusal, route) {
