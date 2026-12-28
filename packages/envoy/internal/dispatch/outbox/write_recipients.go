@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -91,14 +89,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			failures = append(failures, selectErr)
 		}
 		for _, dest := range selected.list {
-			if destinationKey(dest.subject) == ownerTopicKey {
-				answer.Subjects = append(answer.Subjects, dest.subject)
-				continue
-			}
 			if dest.role == "" {
-				if id, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok {
-					answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
-				}
+				routedTo(&answer, dest.subject)
 				continue
 			}
 			resolution, ok := resolved[dest.role]
@@ -107,7 +99,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				resolution.at = time.Now()
 				resolved[dest.role] = resolution
 			}
-			forward := forwardOf(dest.role, item.item, resolution.resolution, resolution.err, resolution.at)
+			forward := eventRoleForward(item.event.Type, dest.role, item.item, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)
@@ -128,4 +120,15 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		result = append(result, answer)
 	}
 	return result, errors.Join(failures...)
+}
+
+func routedTo(answer *model.WriteEventDestinations, subject string) {
+	if destinationKey(subject) == ownerTopicKey {
+		answer.Subjects = append(answer.Subjects, subject)
+		return
+	}
+	id, ok := sessionOfSubject(subject)
+	if ok {
+		answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+	}
 }

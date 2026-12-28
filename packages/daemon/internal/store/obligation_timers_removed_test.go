@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const obligationTimersRemovedVersion = 20261224144359
+const obligationTimersRemovedVersion = 20261228073801
 
 func TestTheTimersRemovedMigrationKeepsEachObligationAndEndsTheOpenOutage(t *testing.T) {
 	t.Parallel()
