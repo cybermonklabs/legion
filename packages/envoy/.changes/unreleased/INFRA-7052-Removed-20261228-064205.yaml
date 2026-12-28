@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The Go package `github.com/sjawhar/envoy/startgate`, which held the shell script
+  of a start gate for a NATS hub server, is gone. No program used it.
+time: 2026-12-28T06:42:05Z
+custom:
+  Issue: INFRA-7052
