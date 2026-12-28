@@ -15,12 +15,8 @@ import (
 
 const pastIssues = "select key from issues order by key"
 
-// PUB-1 and PRIV-1 stand at the cut, and PUB-2 came after it. An outsider sees no private issue at the
-// cut with or without a viewer on its connection, since the request role starts with no project, so the
-// row of the named member is the one that fails where a read at a cut loses its reader.
-func TestARequestReadsThePastAsItsReader(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
+func seedPastIssues(t *testing.T, database *store.Store) {
+	t.Helper()
 	for _, seed := range []string{
 		`insert into projects (key, name, default_assignee, visibility)
 			values ('PUB', 'Public', 'alice@example.com', 'public'), ('PRIV', 'Private', 'alice@example.com', 'private')`,
@@ -28,11 +24,23 @@ func TestARequestReadsThePastAsItsReader(t *testing.T) {
 			('PUB-1', 'PUB', 1, 'Visible', '{"kind":"user","id":"alice"}', '00000001', '2026-11-01T00:00:00Z'),
 			('PRIV-1', 'PRIV', 1, 'Hidden', '{"kind":"user","id":"alice"}', '00000002', '2026-11-01T00:00:00Z'),
 			('PUB-2', 'PUB', 2, 'Later', '{"kind":"user","id":"alice"}', '00000003', '2026-11-20T00:00:00Z')`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select key, 1, 'issue.created', created_by, jsonb_build_object('title', title, 'status', status, 'rank', rank), false, created_at
+			from issues`,
 	} {
 		if _, err := database.Pool.Exec(t.Context(), seed); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// PUB-1 and PRIV-1 stand at the cut, and PUB-2 came after it. An outsider sees no private issue at the
+// cut with or without a viewer on its connection, since the request role starts with no project, so the
+// row of the named member is the one that fails where a read at a cut loses its reader.
+func TestARequestReadsThePastAsItsReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPastIssues(t, database)
 	request := storetest.Request(t, database).Pool
 	past := asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z"))
 	as := func(sees ...string) context.Context {
@@ -97,17 +105,7 @@ func TestARequestReadsThePastAsItsReader(t *testing.T) {
 func TestATransactionAtACutKeepsItsReaderAndItsOwnerReads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	for _, seed := range []string{
-		`insert into projects (key, name, default_assignee, visibility)
-			values ('PUB', 'Public', 'alice@example.com', 'public'), ('PRIV', 'Private', 'alice@example.com', 'private')`,
-		`insert into issues (key, project_key, number, title, created_by, rank, created_at) values
-			('PUB-1', 'PUB', 1, 'Visible', '{"kind":"user","id":"alice"}', '00000001', '2026-11-01T00:00:00Z'),
-			('PRIV-1', 'PRIV', 1, 'Hidden', '{"kind":"user","id":"alice"}', '00000002', '2026-11-01T00:00:00Z')`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), seed); err != nil {
-			t.Fatal(err)
-		}
-	}
+	seedPastIssues(t, database)
 	request := storetest.Request(t, database).Pool
 	type resolvedKey struct{}
 	ctx := store.WithOwnerRules(asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z")), "GET /past", []store.OwnerRule{store.OwnerReadsAccess})
