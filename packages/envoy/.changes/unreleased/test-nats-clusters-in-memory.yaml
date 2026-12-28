@@ -1,5 +1,5 @@
 kind: Changed
 body: |-
-  Every test NATS cluster keeps its stores in memory, in `/dev/shm`, where at least 16 MiB are free there, so a slow disk no longer uses up a cluster test's time. `testnats.StartClusterOnDisk` keeps a cluster on the disk. A test NATS server's file store limit no longer depends on the free room of its file system, except on nats-server 2.10.29. A cluster in memory that holds more than 16 MiB at its stop fails its test, and a later test process removes what a killed one left in memory.
+  Every test NATS cluster keeps its stores in memory, in `/dev/shm`, where at least 16 MiB are free there, so a slow disk no longer uses up a cluster test's time. A test NATS server's file store limit no longer depends on the free room of its file system, except on nats-server 2.10.29. A cluster in memory that holds more than 16 MiB at its stop fails its test: a test that writes more starts one server, which keeps its store on the disk. A later test process removes what a killed one left in memory.
 custom:
   Issue: test-nats-clusters-in-memory

@@ -38,19 +38,6 @@ func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	return cluster
 }
 
-// StartClusterOnDisk starts an n-member cluster that keeps its stores on the disk, for a test about
-// the disk or one that writes more than a cluster in memory may hold. Every other start keeps a
-// cluster's stores in memory where there is room. At least one cluster test has to use
-// StartClusterOnDisk: production's clusters keep their stores on a disk, and no other testnats
-// cluster runs that path.
-func StartClusterOnDisk(t testing.TB, n int, config string) *Cluster {
-	t.Helper()
-	t.Logf("testnats: the cluster's stores are on the disk, as its test asks")
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
-	cluster.awaitInitial(t)
-	return cluster
-}
-
 func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Cluster {
 	t.Helper()
 	if seed == "" {
