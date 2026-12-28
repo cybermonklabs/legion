@@ -1334,6 +1334,7 @@ The listener, Dispatch, the daemon and the intake receiver each write their line
 A write waits for no output, so a line written under a lock or in an ordered or timed step holds none of them up: the `Log` gives each line its number and its time in one step when the program makes it, before the queue, and each census record takes its number from the process's record sequence (`metrics.ProcessIdentity.Issue`) and its time when the listener makes it, also before the queue; the `Log` puts each, with a copy of each of its strings, in a queue of at most 4096 entries and 4 MiB of those strings, and one goroutine writes the queue to standard error in the order the entries came.
 An entry that finds the queue full, by its count of entries or by their bytes, because standard error takes nothing, is lost, and its number is a gap in its sequence.
 Dispatch, the intake receiver and the daemon stop their `Log` right before each exit after its start but those listed below (`eventline.StopWindow.StopLog`), and the listener right before the exit of its ordered stop (`eventline.StopBy`): the stop ends the marks and writes what is queued until a deadline, and returns by that deadline, so a clean stop loses no line unless standard error takes nothing until then.
+The listener has one more exception: its stop does not wait for a handler of a subscription that it has replaced (`registerSubscription`, `internal/bus/nats.go`), so a line that such a handler has yet to write can be lost.
 A line written after the stop is still numbered, queued and written in its turn.
 A stop's first cause sets its deadline (`eventline.StopWindow`): a stop that no signal of a runtime's kill began, a failure or another exit, ends the write 5 seconds after that stop began (`Begin`), and a signal that a runtime's kill follows ends it half a second before that kill (`Watch`).
 A stop that begins after such a signal waits for the signal's kill to be in the window before it opens it (`Begin`), so the signal stays the first cause however near the two came.
@@ -1513,7 +1514,8 @@ Each role send has one `envoy.role_send` line, written once where the send enter
 - `outbox`: Dispatch's outbox (`internal/dispatch/outbox`), for each role route it works out for an event.
 
 The line names the role, the caller class and the caller.
-On the publish route and the core lane, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the topic's text after `notifications.role.`, less the default project's `_.`, which a role's own name leaves out too.
+On the publish route and the core lane, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the claim key of the topic's text after `notifications.role.`.
+That key leaves out the default project's `_.` before a single token, as a role's own name does, so `_.*` is `*`, and keeps it before more than one, as in `_.foo.bar`.
 The listener takes the class from the credential (`roleSendCaller`): a Legion daemon's broker token is `daemon` and any other broker token `session`, each naming its session; Dispatch's verified principal is `dispatch` and any other verified principal `service`, each naming itself; the shared token is `shared_token`; any other credential is `other`; and a send on the core lane, which proves no caller, is `core_unverified`.
 Where the class is `shared_token`, `core_unverified` or `other`, the caller is the envelope's unverified source session.
 A request that the route refuses before it reads a topic, such as an unreadable body or a wrong method, is no role send, and neither is a marked send to the role's holder, which goes on as an ordinary send.
@@ -1630,7 +1632,8 @@ A missing `client_instance_id_empty` is no evidence of an empty instance id.
 
 An edge listener writes a `relay_socket_opened` record right after each successful WebSocket upgrade, and a `relay_socket_closed` record at every end of such a socket.
 Both hold `session_id` and `pairing`, a number the process mints at the open only to pair the two, from one counter across every session.
-A closed record also holds `ended_by`: `listener`, with the close frame's `code` and `reason`, the `1009` that gorilla/websocket writes for a frame past the read limit among them; or `client_or_connection` for a client's close frame, a lost connection or a write that failed.
+A closed record also holds `ended_by`: `listener`, with the close frame's `code` and `reason`, the `1009` that gorilla/websocket writes for a frame past the read limit among them; or `client_or_connection` for a client's close frame, a frame that breaks the WebSocket protocol, a lost connection or a write that failed.
+gorilla/websocket answers a frame that breaks the protocol with its own `1002`, but its error has no type that tells the listener so.
 A socket upgraded while the listener stops, before it is attached, records the listener's `1012` `stopping` close before that close frame is written.
 
 ### Process and stopping records
@@ -1639,7 +1642,8 @@ A `process` record is written every 60 seconds while the process runs, from a ti
 Its `record_seq` is the latest the process has used, so a gap between kept records shows even when no registration comes, and the record bounds a tail after the last kept record while the process runs.
 
 On a graceful shutdown, the process writes a `stopping` record after the shutdown's existing steps, which keep their order and timing: the relay sockets' stop, the relays' stop, the HTTP server's `Shutdown`, the consumer deletes still in flight, the delivery drain, and the drains of the role lane, the caches' watchers and the NATS client after them.
-The lines and records add two bounded waits.
+The lines and records add three bounded waits.
+With its other background loops, and within the HTTP server's shutdown grace (`listenerStopHTTPGrace`), the stop waits for the `listener-ci-repairs` reader to end, so that an answer the reader has sent has its line.
 Before the stopping record, the stop waits for the process-record ticker's goroutine to end, so that a record write in progress has finished; that write only hands a record to the `Log`'s queue, which drops an entry it has no room for and never blocks, so this wait is short.
 After the stopping record, the listener writes the lines and records its `Log` still queues for at most the rest of the stop's budget (`stopBudget`, 28 seconds from the stop's start), then exits.
 Every other exit that the listener makes itself after the `Log` starts goes through `exitListener`: a fatal error at start-up, a fixed-mode reconnect that finds the store converted, which can come after `/v1` serves, and the `raise-holder-epochs` command, which writes no census record.
