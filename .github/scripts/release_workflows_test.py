@@ -1689,7 +1689,7 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             "release-envoy-listener.yaml": {
                 "Publish the Listener index": "publish_indexes", "Publish the merge-window index": "publish_indexes",
                 "Publish the intake-receiver index": "publish_indexes", "Tag the attested commit indexes": "publish_indexes",
-                "Tag the verified Listener image": "publish_indexes",
+                "Tag the verified Listener image": "publish",
                 "Publish the Listener archives and Dispatch grant": "publish", "Advance the latest Listener image": "publish",
                 "Advance the previous-release test pin": "publish",
             },
@@ -1699,7 +1699,9 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             found = {step["name"]: name for name, job in jobs.items() for step in job.get("steps", []) if step.get("name") in steps}
             self.assertEqual(found, steps, filename)
         self.assertEqual(load_workflow("worker-image.yaml")["jobs"]["publish_worker"]["needs"], "publish")
-        self.assertEqual(load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["needs"], "publish_indexes")
+        listener = load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]
+        self.assertEqual(listener["needs"], "publish_indexes")
+        self.assertIn("needs.publish_indexes.outputs.digest != ''", listener["if"])
         worker = load_workflow("worker-image.yaml")["jobs"]["publish_worker"]["steps"]
         order = [step.get("id") for step in worker]
         self.assertLess(order.index("worker"), order.index("legion_source"))
@@ -1719,6 +1721,19 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         run = WorkflowRun("worker-after-lock", world, on_before_job={"publish/publish_worker": cover})
         run.assert_published(*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
         self.assertEqual(run.job_results["publish/publish_worker"]["result"], "success")
+
+    def test_a_release_made_public_after_the_listener_indexes_stops_the_listener_version(self):
+        world = self.world("listener-after-indexes")
+        newer = world.commit()
+        def cover(_run):
+            prefix, version, *_ = FAMILIES["legion_envoy"]
+            tag = prefix + version.rsplit(".", 1)[0] + ".99"
+            world.tag(tag, newer)
+            world.set_release(tag)
+        run = WorkflowRun("listener-after-indexes", world, on_before_job={"envoy_publish/publish": cover})
+        run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "listener", "infra", "nats", "postgres")
+        self.assertEqual(run.job_results["envoy_publish/publish_indexes"]["result"], "success")
+        self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "success")
 
     def test_exact_tag_failure_and_guard_failure_precede_all_dependent_writes(self):
         for kind in ("missing", "moved", "guard-failed"):

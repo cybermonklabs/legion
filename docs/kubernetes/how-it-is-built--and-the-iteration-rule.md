@@ -21,9 +21,10 @@ If tag creation returns 403 and authenticated reads prove that difference, the f
 The next eligible push includes its unreleased changes.
 An unproved 403, a read failure or another reservation failure stops the job.
 An existing lightweight or annotated tag at the same source is accepted unchanged; a different source is refused.
-Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener` or `release-publish-infra`) with the same settings before its first versioned write.
-The worker image's commit and version tags, the Legion release, the Listener's commit indexes and version tag, and the PostgreSQL fixture are written once per commit or per version, so their jobs hold no queue.
+Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener` or `release-publish-infra`) with the same settings, and checks the source before each versioned write it makes.
+The worker image's commit and version tags, the Legion release, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, so their jobs hold no queue.
 The worker and Listener jobs among them run the same source check first, and the worker job runs it again just before the Legion version tag.
+A newer Legion release can still become public between that second check and the Legion release; the older release then appears after it, which no reader depends on, since readers find a release by its tag.
 The check rereads the exact remote tag and refuses a missing or moved tag.
 For an automatic-version family, a higher public release or a public release containing this source also stops publication.
 The fixed-version AWS provider checks only its exact tag.

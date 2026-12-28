@@ -523,7 +523,8 @@ A rerun uses its original workflow and source; the versioned publisher rechecks 
 Before planning, an automatic run inside `release-production` ends without reserving anything if a non-completed main-push run of the same workflow is at a strict descendant.
 An unreadable run list or commit comparison fails that run.
 Each signer publishes in a queue of its own, so a slow publisher holds up neither planning nor the other signers.
-A publisher whose source a newer public release supersedes skips its writes, succeeds, and names that release in the run summary.
+A publishing job whose source a newer public release supersedes skips its versioned writes, and the run succeeds and names that release in the run summary; images tagged only with their commit may already be pushed.
+The Legion release is made outside every queue, so it can appear after a newer Legion release; readers find a release by its tag, not by its order.
 Manual chosen-commit builds use neither production planning nor the production lock.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.

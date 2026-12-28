@@ -24,8 +24,9 @@ on:
 permissions: {}
 
 jobs:
-  # The commit indexes and the version tag are content-addressed or written once per version,
-  # so this job holds no queue.
+  # The commit indexes and their commit tags belong to one commit, so this job holds no queue.
+  # The version tag waits for the queued job, so a run that a newer release supersedes writes no
+  # version name.
   publish_indexes:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
@@ -133,25 +134,14 @@ jobs:
           tag_commit "$IMAGE" "$LISTENER_DIGEST" "$LISTENER_SIGNED"
           tag_commit "$IMAGE-merge-window" "$MERGE_WINDOW_DIGEST" "$MERGE_WINDOW_SIGNED"
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
-      - name: Tag the verified Listener image
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IMAGE: ${{ steps.image.outputs.name }}
-          DIGEST: ${{ steps.listener.outputs.digest }}
-        run: |
-          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml "$DIGEST")
-          if [ -z "$held" ]; then
-            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          fi
 
-  # The release, the latest image and the release pin move shared names, so the guard and these
-  # writes run in the Listener's own queue.
+  # The version tag, the release, the latest image and the release pin run after the guard in the
+  # Listener's own queue, so a run that a newer release supersedes writes none of them.
   publish:
     needs: publish_indexes
     if: >-
       always() && !cancelled() && github.event_name == 'push' && inputs.version != '' &&
-      needs.publish_indexes.result == 'success'
+      needs.publish_indexes.result == 'success' && needs.publish_indexes.outputs.digest != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
@@ -197,6 +187,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - name: Tag the verified Listener image
+        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.publish_indexes.outputs.image }}
+          DIGEST: ${{ needs.publish_indexes.outputs.digest }}
+        run: |
+          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml "$DIGEST")
+          if [ -z "$held" ]; then
+            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          fi
       - uses: ./.github/actions/private-names-release-notes
         if: inputs.notes
         with:

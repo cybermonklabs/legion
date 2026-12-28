@@ -41,8 +41,11 @@
 #    (release-publish-worker, release-publish-listener, release-publish-infra) for its exact-tag
 #    guard and the writes that move a shared name: npm's latest, the release pin and the Listener's
 #    latest image. The worker's publish_worker and the Listener's publish_indexes hold no queue:
-#    they move no shared name, run their own exact-tag guard before each public write, and come
-#    after (worker) or before (Listener) the queued job. No other job holds a signer's queue.
+#    they move no shared name, run their own exact-tag guard before each public write, require
+#    any later read of that guard in each write after it, and come after (worker) or before
+#    (Listener) the queued job. The worker's runs even when a plugin publication failed; the
+#    Listener's queued job runs only on the digest its indexes job pushed. No other job holds a
+#    signer's queue.
 #    Manual test builds run outside every queue. Their publisher reads archives without checking
 #    out their source.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
@@ -1152,23 +1155,29 @@ def signer_queue(path: Path) -> dict:
 
 def shared_write(step: Mapping) -> bool:
     """A write that moves a name every run shares: npm's latest (an npm publish), the release pin
-    (release-push.sh push-pin, release or add-asset), or an image's latest tag."""
+    (release-push.sh push-pin), the files of a release that is already public (release-push.sh
+    add-asset), or an image's latest tag, in a command or in an action's inputs."""
     run = str(step.get("run", ""))
     for words in commands_of(run):
         command = words[0].rsplit("/", 1)[-1]
         if command == "release-publish-npm.sh" or words[:2] == ["npm", "publish"]:
             return True
-        if command == "release-push.sh" and len(words) > 1 and words[1] in {"release", "push-pin", "add-asset"}:
+        if command == "release-push.sh" and len(words) > 1 and words[1] in {"push-pin", "add-asset"}:
             return True
-    return ":latest" in run
+    inputs = step.get("with") if isinstance(step.get("with"), Mapping) else {}
+    return ":latest" in run or any(":latest" in str(value) for value in inputs.values())
 
 
-def condition_has(job: Mapping, term: str) -> bool:
+def requires_term(raw, term: str) -> bool:
     try:
-        conjuncts = top_level_conjuncts(job.get("if"))
+        conjuncts = top_level_conjuncts(raw)
     except ConditionError:
         return False
     return conjuncts is not None and term in conjuncts
+
+
+def condition_has(job: Mapping, term: str) -> bool:
+    return requires_term(job.get("if"), term)
 
 
 def check_signer(path: Path) -> None:
@@ -1196,12 +1205,16 @@ def check_signer(path: Path) -> None:
             problem(path, line_of(step, line), f"job '{name}' {describe(step, index)} moves a shared name, which only the queued job 'publish' may write")
     check_guarded_writes(path, name, job, line, prefixes)
     jobs = loaded[path][1]
-    if path == WORKER and (needs_of(job) != ["publish"] or not condition_has(job, "needs.publish.outputs.worker == 'true'")):
-        problem(path, job.lines.get("needs", line), f"job '{name}' must need job 'publish' and require its output worker == 'true'")
+    if path == WORKER and (needs_of(job) != ["publish"] or not all(
+            condition_has(job, term) for term in ("!cancelled()", "needs.publish.outputs.worker == 'true'"))):
+        problem(path, job.lines.get("needs", line),
+                f"job '{name}' must need job 'publish', run after its failed steps (!cancelled()) and require its output worker == 'true'")
     publish = jobs.get("publish")
     if path == LISTENER and isinstance(publish, Mapping) and (
-            name not in needs_of(publish) or not condition_has(publish, f"needs.{name}.result == 'success'")):
-        problem(path, publish.lines.get("needs", jobs.lines.get("publish", 1)), f"job 'publish' must need job '{name}' and require its success")
+            name not in needs_of(publish) or not all(
+                condition_has(publish, term) for term in (f"needs.{name}.result == 'success'", f"needs.{name}.outputs.digest != ''"))):
+        problem(path, publish.lines.get("needs", jobs.lines.get("publish", 1)),
+                f"job 'publish' must need job '{name}' and require its success and its digest")
 
 
 def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixes: tuple[str, ...]) -> None:
@@ -1224,6 +1237,14 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
         problem(path, line_of(guard, line), f"job '{name}' step 'source' must run the checkout's read-only exact-tag guard for its version families without dependency code or release secrets")
     if not any(isinstance(step, Mapping) and is_checkout(step) for step in steps[:guard_index]):
         problem(path, line_of(guard, line), f"job '{name}' step 'source' needs a credential-free checkout before its exact-tag guard")
+    # A later read of the same guard (the worker's check before the Legion version tag) binds
+    # every public write after it.
+    rechecks = [(index, step) for index, step in enumerate(steps)
+                if index > guard_index and isinstance(step, Mapping) and not public_write(step)
+                and any(words[0].endswith("/release-current-source.sh") for words in commands_of(str(step.get("run", ""))))]
+    for index, step in rechecks:
+        if not step.get("id"):
+            problem(path, line_of(step, line), f"job '{name}' {describe(step, index)} reads the source guard again and needs an id its later writes require")
     for index, step in enumerate(steps):
         if not isinstance(step, Mapping) or not public_write(step):
             continue
@@ -1246,6 +1267,11 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
                 path, step.lines.get("if", line_of(step, line)),
                 f"job '{name}' {describe(step, index)} must follow the source guard and require its successful outcome and {output}=true before a public write",
             )
+        for recheck_index, recheck in rechecks:
+            term = f"steps.{recheck.get('id')}.outputs.current == 'true'"
+            if recheck_index < index and recheck.get("id") and not requires_term(step.get("if"), term):
+                problem(path, step.lines.get("if", line_of(step, line)),
+                        f"job '{name}' {describe(step, index)} must require {term}: the source guard read again before it")
 
 
 def check_release_calls() -> None:

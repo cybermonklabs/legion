@@ -489,7 +489,7 @@ jobs:
         run: skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
   publish:
     needs: [docker_push, publish_indexes]
-    if: always() && github.event_name == 'push' && needs.docker_push.result == 'success' && needs.publish_indexes.result == 'success'
+    if: always() && github.event_name == 'push' && needs.docker_push.result == 'success' && needs.publish_indexes.result == 'success' && needs.publish_indexes.outputs.digest != ''
     runs-on: ubuntu-24.04
     concurrency: {group: release-publish-listener, cancel-in-progress: false, queue: max}
     permissions:
@@ -706,6 +706,13 @@ jobs:
       - name: Push the worker commit tag
         if: steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         run: skopeo copy --all --preserve-digests oci:worker "docker://$WORKER_IMAGE:sha-${GITHUB_SHA::12}"
+      - id: legion_source
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "legion-v$LEGION"
+          printf 'current=true\n' >> "$GITHUB_OUTPUT"
+      - name: Publish Legion
+        if: steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.legion_source.outputs.current == 'true'
+        run: gh release create "legion-v$LEGION"
 YAML
   cat > "$dir/dispatch-grant-backfill.yaml" <<'YAML'
 name: Backfill the Dispatch grant
@@ -2475,6 +2482,18 @@ refuses "$WORKER" worker-unqueued-first $'    needs: publish\n' '' \
   "job 'publish_worker' must need job 'publish'"
 refuses "$LISTENER" listener-queued-first 'needs: [docker_push, publish_indexes]' 'needs: docker_push' \
   "job 'publish' must need job 'publish_indexes'"
+refuses "$LISTENER" listener-queued-no-digest " && needs.publish_indexes.outputs.digest != ''" '' \
+  "job 'publish' must need job 'publish_indexes' and require its success and its digest"
+refuses "$WORKER" worker-unqueued-cancelled '!cancelled() && needs.publish.outputs.worker' 'needs.publish.outputs.worker' \
+  "job 'publish_worker' must need job 'publish', run after its failed steps"
+refuses "$WORKER" worker-unqueued-recheck " && steps.legion_source.outputs.current == 'true'" '' \
+  "job 'publish_worker' step 'Publish Legion' must require steps.legion_source.outputs.current"
+refuses "$WORKER" worker-unqueued-recheck-id $'      - id: legion_source\n' $'      - name: Check the source again\n' \
+  "job 'publish_worker' step 'Check the source again' reads the source guard again and needs an id"
+refuses "$LISTENER" listener-unqueued-latest-input \
+  $'        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE" amd64.oci.tar arm64.oci.tar >> "$GITHUB_OUTPUT"\'' \
+  $'        uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          push: true\n          tags: ghcr.io/example/listener:latest' \
+  "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
 
 echo "case: only atomic planning may gate its checkout, dependency steps and tripwire on admission"
 admitted_fixture() {
