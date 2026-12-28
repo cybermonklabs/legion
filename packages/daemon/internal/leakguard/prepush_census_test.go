@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type prepushProcess struct {
@@ -61,29 +63,30 @@ func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 
 func leftWhere(t *testing.T, dir string, deadline time.Time, keep func(prepushProcess) bool) []string {
 	t.Helper()
-	empty := 0
-	for ; ; time.Sleep(100 * time.Millisecond) {
+	const pause = 100 * time.Millisecond
+	var left []string
+	none := func() bool {
 		processes, err := processesOf(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var left []string
+		left = nil
 		for _, process := range processes {
 			if keep(process) {
 				left = append(left, strconv.Itoa(process.pid)+": "+strings.Join(process.argv, " "))
 			}
 		}
-		switch {
-		case len(left) == 0:
-			if empty++; empty == 2 {
-				return nil
-			}
-		case time.Now().After(deadline):
-			return left
-		default:
-			empty = 0
+		return len(left) == 0
+	}
+	for testwait.Holds(time.Until(deadline), pause, none) {
+		if !testwait.Holds(pause, pause, func() bool { return !none() }) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			break
 		}
 	}
+	return left
 }
 
 func killMarked(t testing.TB, dir string) {

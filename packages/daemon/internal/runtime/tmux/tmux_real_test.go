@@ -492,6 +492,8 @@ type rig struct {
 	argvs        [][]string
 }
 
+const rigShell = "/bin/sh"
+
 func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 	t.Helper()
 	r := &rig{t: t, clock: clocktest.New(time.Now()), tmuxPath: requireTmux(t)}
@@ -518,11 +520,11 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 		t.Fatal(err)
 	}
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "TMUX_TMPDIR=") && !strings.HasPrefix(entry, "HOME=") {
+		if !strings.HasPrefix(entry, "TMUX_TMPDIR=") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "SHELL=") {
 			r.environ = append(r.environ, entry)
 		}
 	}
-	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
+	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "SHELL="+rigShell, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
 	watchdog := armOrphanWatchdog(t, r.tmuxPath, "legion-"+r.project, r.environ)
 	r.daemon = newFakeDaemon()
 	r.stream = newStreamStub(t, filepath.Join(dir, "stream.sock"), r.daemon)
@@ -1502,7 +1504,7 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 		}
 	})
 	forked := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
+		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir, "SHELL=" + rigShell,
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
 	}
 	session := rt.Socket()

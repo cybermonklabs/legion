@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -520,7 +522,7 @@ func (r *controllerLiveRun) startGeneration() string {
 	}
 	r.shim = conn.latest.Child.PID
 	r.frames = &controllerLiveFrames{out: r.out, notify: make(chan struct{}, 1)}
-	go r.frames.read(conn)
+	go r.frames.read(conn.conn, conn.raw())
 	return ""
 }
 
@@ -1644,11 +1646,11 @@ type controllerLiveFrames struct {
 	err     error
 }
 
-func (f *controllerLiveFrames) read(conn *roleConn) {
-	err := conn.conn.SetReadDeadline(time.Time{})
+func (f *controllerLiveFrames) read(conn net.Conn, reader *bufio.Reader) {
+	err := conn.SetReadDeadline(time.Time{})
 	for err == nil {
 		var line []byte
-		if line, err = conn.reader.ReadBytes('\n'); err != nil {
+		if line, err = reader.ReadBytes('\n'); err != nil {
 			break
 		}
 		var frame shimwire.Frame
@@ -2173,7 +2175,7 @@ const (
 	issueLiveSandbox             = "legion-legion-legion-208"
 )
 
-//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process, and it changes the process's working directory (t.Chdir).
+//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
@@ -2499,7 +2501,7 @@ func (r *issueLiveRun) startPod() string {
 		}
 		r.inits[role] = conn.latest.Child.PID
 		r.frames[role] = &controllerLiveFrames{out: r.out, notify: r.notify}
-		go r.frames[role].read(conn)
+		go r.frames[role].read(conn.conn, conn.raw())
 	}
 	return ""
 }
@@ -3482,6 +3484,10 @@ func issueLiveWarmUp() error {
 
 func issueLiveWarmUpChild() error {
 	dir := os.Getenv(issueLiveDirEnv)
+	release, err := heldFIFO(filepath.Join(dir, "warmupchild.go"))
+	if err != nil {
+		return err
+	}
 	if err := issueLiveOwnPID(dir, "warmupchild"); err != nil {
 		return err
 	}
@@ -3493,8 +3499,7 @@ func issueLiveWarmUpChild() error {
 	if err := controllerLiveWrite(filepath.Join(dir, "warmupchild.held"), fmt.Sprintf("%d\n", len(held))); err != nil {
 		return err
 	}
-	time.Sleep(controllerLiveKillBound + controllerLiveStartBound)
-	return nil
+	return awaitFIFO(release)
 }
 
 func issueLiveWarmUpAgent() error {

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -175,19 +176,22 @@ func pgDiskSpace(free uint64) func(string) (uint64, uint64, error) {
 	return func(string) (uint64, uint64, error) { return free, pgDiskSize, nil }
 }
 
-func (r *pgDiskRig) check(free uint64) {
+func (r *pgDiskRig) check(free uint64) { r.checkUntil(context.Background(), free) }
+
+func (r *pgDiskRig) checkUntil(ctx context.Context, free uint64) {
 	cfg := r.cfg
 	cfg.testPG.space = pgDiskSpace(free)
-	checkTestPGDisk(context.Background(), cfg, r.roleLog(), &pidGuard{})
+	checkTestPGDisk(ctx, cfg, r.roleLog(), &pidGuard{})
 }
 
 func (r *pgDiskRig) checkInBackground(t *testing.T, free uint64) <-chan struct{} {
+	ctx, cancel := context.WithCancel(context.Background())
 	checked := make(chan struct{})
 	go func() {
 		defer close(checked)
-		r.check(free)
+		r.checkUntil(ctx, free)
 	}()
-	t.Cleanup(func() { testwait.Receive(t, "the disk check to return", checked) })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "the disk check to return", checked) })
 	return checked
 }
 
@@ -780,17 +784,43 @@ func TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyClu
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	r.script(t, "stop")
-	const bound = 5 * time.Second
-	r.cfg.testPG.resetBound = bound
-	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 600 ]; do sleep 1; i=$((i + 1)); done\n"))
-	started := time.Now()
-	r.check(pgDiskUnder)
-	took := time.Since(started)
-	if cut := fmt.Sprintf("%s reset did not finish within %s", testPGProgram, bound); !strings.Contains(r.log.String(), cut) {
-		t.Fatalf("the check returned after %s and its log does not say %q\n%s", took, cut, r.log)
+	initdbStarted := filepath.Join(t.TempDir(), "initdb-started")
+	initdb := "#!/bin/sh\n: > '" + initdbStarted + "'\ni=0\nwhile [ \"$i\" -lt 600 ]; do sleep 1; i=$((i + 1)); done\n"
+	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, initdb))
+	clock := clocktest.New(time.Now())
+	bound := clock.Now().Add(testPGResetBound)
+	r.cfg.testPG.clock = clock
+	checked := r.checkInBackground(t, pgDiskUnder)
+	returned := func() bool {
+		select {
+		case <-checked:
+			return true
+		default:
+			return false
+		}
 	}
-	if took > bound+10*time.Second {
-		t.Errorf("the check returned %s after it started, want it at the reset's bound of %s", took, bound)
+	testwait.Eventually(t, "the reset to start initdb, which comes after its rename", func() bool {
+		if returned() {
+			t.Fatalf("the check returned before its reset started initdb\n%s", r.log)
+		}
+		return pgDiskExists(t, initdbStarted)
+	})
+	clock.Set(bound.Add(-time.Nanosecond))
+	if armed := clock.Armed(); !slices.ContainsFunc(armed, bound.Equal) {
+		t.Fatalf("just before the reset's bound of %s, at %s, the check waits for the deadlines %v, want that one among them\n%s", testPGResetBound, bound, armed, r.log)
+	}
+	if testwait.Holds(2*time.Second, 100*time.Millisecond, returned) {
+		t.Fatalf("the check returned before its reset's bound of %s had passed\n%s", testPGResetBound, r.log)
+	}
+	passed := time.Now()
+	clock.Set(bound)
+	testwait.Receive(t, "the check to return once its reset's bound has passed", checked)
+	if took := time.Since(passed); took > 10*time.Second {
+		t.Errorf("the check returned %s after its reset's bound of %s had passed, want it within 10s", took, testPGResetBound)
+	}
+	r.cfg.testPG.clock = nil
+	if cut := fmt.Sprintf("%s reset did not finish within %s", testPGProgram, testPGResetBound); !strings.Contains(r.log.String(), cut) {
+		t.Fatalf("the check's log does not say %q\n%s", cut, r.log)
 	}
 	var left map[int]string
 	if !testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {

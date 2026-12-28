@@ -16,6 +16,7 @@ import {
   type Json,
   note,
   psql,
+  psqlTarget,
   publishPullRequestEnvelope,
   publishRoleHolders,
   reportCase,
@@ -535,6 +536,10 @@ A default-branch result is compared with the default branch alone.
       surface: "api",
     });
   }
+  await awaitSQL(
+    `select count(*) from pull_request_heads where repo = ${sqlText(repo)} and number between 21 and 24`,
+    (stored) => stored === "4"
+  );
   const atOwnHead = await awaitCommitStands(
     basesIssue,
     "before",
@@ -1088,8 +1093,12 @@ async function awaitSQL(statement: string, holds: (value: string) => boolean): P
   return value;
 }
 
+const takeDeliveryLease = "pg_advisory_lock(1280266064, hashtext('delivery-reconcile'))";
+
 async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void> {
-  const child = Bun.spawn(["psql", databaseUrl, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
+  const { url, env } = psqlTarget(databaseUrl);
+  const child = Bun.spawn(["psql", url, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
+    env,
     stderr: "pipe",
     stdin: "pipe",
     stdout: "pipe",
@@ -1099,7 +1108,7 @@ async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void
   const reader = child.stdout.getReader();
   try {
     child.stdin.write(
-      `set statement_timeout = '30s'; select pg_advisory_lock(1280266064, hashtext('delivery-reconcile')); select 'proof-lease-held';\n`
+      `set statement_timeout = '30s'; select ${takeDeliveryLease}; select 'proof-lease-held';\n`
     );
     let answer = "";
     while (!answer.includes("proof-lease-held")) {
@@ -1428,12 +1437,14 @@ async function deliveryProof(
     }
   };
   await observe(MERGED_ENVELOPE_PATH, async () => {
-    await deliverProof(number, merged, `proof-${number}-merge`, "closed");
-    await awaitSQL(
-      `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
-      (value) => value === "1"
-    );
-    await assertDelivery();
+    await withoutDeliveryReconcile(async () => {
+      await deliverProof(number, merged, `proof-${number}-merge`, "closed");
+      await awaitSQL(
+        `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
+        (value) => value === "1"
+      );
+      await assertDelivery();
+    });
   });
   for (const path of [
     "partial completion",
@@ -1450,7 +1461,8 @@ async function deliveryProof(
             `${column} = ${path === "bulk stored inputs" ? sqlTexts(values) : "null"}`
         )
         .join(", ");
-      await sql(`update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
+      await sql(`select ${takeDeliveryLease};
+        update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
         ${assignments}, partial = ${path === "partial completion"}, attribution_inputs_stale = false,
         attribution_checked_at = null
         where repo = ${sqlText(repo)} and number = ${number}`);
