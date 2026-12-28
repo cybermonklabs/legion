@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/sight_tables_test.go
++++ b/packages/envoy/internal/dispatch/api/sight_tables_test.go
+@@ -247,6 +247,9 @@
+ 		hiddenTableWords.run, hiddenTableWords.reason, hiddenTableWords.note}
+ 	texts := slices.Concat(words, []string{sightHidden}, hiddenItemTexts(t, f))
+ 	stored := seedHiddenRepositoryRows(t, tour.database)
++	if _, err := tour.database.Pool.Exec(t.Context(), `alter policy dispatch_row_security on commit_holds using (true)`); err != nil {
++		t.Fatal(err)
++	}
+ 	return hiddenTableWorld{f: f, database: tour.database, words: words, texts: append(texts, stored...), stored: stored, kinds: hiddenTableKinds()}
+ }
+ 
