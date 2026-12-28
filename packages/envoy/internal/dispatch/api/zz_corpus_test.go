@@ -225,6 +225,10 @@ func newZZWorld(t *testing.T) *zzWorld {
 	w.stage("payloads sized")
 	deriveAsOfCorpusWith(t, database, asOfCorpusDerivation(t))
 	w.exec(`do $$ begin execute format($q$alter role current_user in database %I set statement_timeout = '20min'$q$, current_database()); end $$`)
+	for _, held := range database.Pool.AcquireAllIdle(ctx) {
+		_ = held.Conn().Close(ctx)
+		held.Release()
+	}
 	w.exec(zzAttemptRows)
 	var early, half, newest time.Time
 	if err := database.Pool.QueryRow(ctx, `select max(created_at), (select created_at from public.events order by id offset (select count(*) / 2 from public.events) limit 1),
