@@ -4,10 +4,13 @@ bun_toolchain: the Bun binary for the host, of the version .bun-version pins, he
   of its row of .github/ci-tools.yaml, as .github/actions/setup-bun holds the Bun a CI job runs.
 bun_install: the node_modules of a project, from `bun install --frozen-lockfile --ignore-scripts`
   over the bun.lock and package.json of the manifest's directory, every workspace manifest it
-  lists, each file: tarball a manifest installs, and that directory's patches/ where it has one:
+  lists, each file: tarball a manifest installs, and each patch its patchedDependencies names:
   the whole workspace at the root, or a project of its own, such as the worker image's CodeGraph
-  plugin or CLI. After installation, missing bins of resolved dependencies in isolated-store
-  dependency cycles are finalized without changing existing links.
+  plugin or CLI. Bun leaves out an optional package that it could not download and still exits 0,
+  so an install that lacks one for this machine fails. After installation, missing bins of
+  resolved dependencies in isolated-store dependency cycles are finalized without changing
+  existing links. Each run writes a new install.id: the tree changes only when this rule runs, so
+  a rule that reads the tree watches that file.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -95,7 +98,7 @@ def _copy(rctx, base, path, prefix):
     rctx.file(prefix + path, rctx.read(base.get_child(path)), executable = False, legacy_utf8 = False)
 
 def copy_bun_install_inputs(rctx, package_json, prefix = ""):
-    """Copy the install's manifests, lockfile, file dependencies and patches."""
+    """Copy the install's manifests, lockfile, file dependencies and the patches it names."""
     base = rctx.path(package_json).dirname
     manifest = json.decode(rctx.read(package_json))
     inputs = ["bun.lock", "package.json"]
@@ -107,17 +110,22 @@ def copy_bun_install_inputs(rctx, package_json, prefix = ""):
             for spec in json.decode(rctx.read(base.get_child(path))).get(field, {}).values():
                 if spec.startswith("file:"):
                     inputs.append(_normalize(workspace + "/" + spec[len("file:"):]))
+
+    # Bun applies only the patches that patchedDependencies names, so only those files are
+    # inputs, and reading each one watches it. Watching the patches directory instead fails the
+    # build in Bazel 8.9.0 once a checkout deletes that directory (bazelbuild/bazel#30883, fixed
+    # in Bazel 9.3.0 only).
+    for patch in manifest.get("patchedDependencies", {}).values():
+        inputs.append(_normalize(patch))
     for path in inputs:
         _copy(rctx, base, path, prefix)
-    patches = base.get_child("patches")
-    if patches.exists:
-        rctx.watch_tree(patches)
-        for patch in patches.readdir():
-            _copy(rctx, base, "patches/" + patch.basename, prefix)
     return workspaces
 
 def _bun_install_impl(rctx):
     workspaces = copy_bun_install_inputs(rctx, rctx.attr.package_json)
+    rctx.watch(rctx.attr.bun)
+    rctx.watch(rctx.attr._cyclic_bin_finalizer)
+    rctx.watch(rctx.attr._optional_check)
 
     shared_cache = rctx.getenv("BUN_INSTALL_CACHE_DIR")
     home = rctx.path(".home")
@@ -136,6 +144,15 @@ def _bun_install_impl(rctx):
         fail("bun install failed:\n" + result.stdout + result.stderr)
 
     result = rctx.execute(
+        [rctx.path(rctx.attr.bun), rctx.path(rctx.attr._optional_check), str(rctx.path("."))],
+        timeout = 180,
+        quiet = False,
+        environment = environment,
+    )
+    if result.return_code != 0:
+        fail("bun install left out an optional package:\n" + result.stdout + result.stderr)
+
+    result = rctx.execute(
         [rctx.path(rctx.attr.bun), rctx.path(rctx.attr._cyclic_bin_finalizer), str(rctx.path("."))],
         timeout = 180,
         quiet = False,
@@ -148,6 +165,7 @@ def _bun_install_impl(rctx):
     rctx.delete(home)
 
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
+    rctx.file("install.id", rctx.read("/proc/sys/kernel/random/uuid", watch = "no"), executable = False)
     exported = ["package.json", "workspaces.txt"]
     for file in rctx.attr.export_files:
         if not rctx.path(file).exists:
@@ -171,6 +189,7 @@ bun_install = repository_rule(
         "export_files": attr.string_list(doc = "Specific installed files that a separate Bazel action reads."),
         "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest: //:package.json for the workspace."),
         "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
+        "_optional_check": attr.label(default = "//bazel/bun:check-optional-packages.mjs", allow_single_file = True),
     },
     environ = ["BUN_INSTALL_CACHE_DIR"],
     doc = "A project's frozen, script-free install, with missing cyclic dependency bins finalized.",

@@ -8,9 +8,7 @@ const memoryRoot = "/dev/shm"
 
 func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 	t.Helper()
-	requireMemoryFilesystem(t, memoryRoot)
-	server := startIn(t, memoryRoot, "", []string{"-js"}, nil)
-	return server, server.URL()
+	return startOnMemoryFilesystem(t, "")
 }
 
 // StartOnMemoryFilesystem starts one server whose store is in memory and whose file store limit is l.
@@ -19,25 +17,21 @@ func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 func (l FileStoreLimit) StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 	t.Helper()
 	l.require(t)
+	return startOnMemoryFilesystem(t, hostOnlyConfig+l.jetStreamConfig()+"\n")
+}
+
+func startOnMemoryFilesystem(t testing.TB, config string) (*Server, string) {
+	t.Helper()
 	requireMemoryFilesystem(t, memoryRoot)
-	server := startIn(t, memoryRoot, hostOnlyConfig+l.jetStreamConfig()+"\n", []string{"-js"}, nil)
+	parent := memoryDirectoryOrDisk(t)
+	server := startIn(t, parent, config, []string{"-js"}, nil)
+	if parent != "" {
+		t.Cleanup(func() { reportFullMemory(t, []*Server{server}) })
+	}
 	return server, server.URL()
 }
 
-func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
-	t.Helper()
-	requireMemoryFilesystem(t, memoryRoot)
-	cluster := noFileStoreLimit.startCluster(t, memoryRoot, n, "")
-	cluster.awaitInitial(t)
-	return cluster
-}
-
-func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
-	t.Helper()
-	l.require(t)
-	requireMemoryFilesystem(t, memoryRoot)
-	return l.startClusterWithCallout(t, memoryRoot, n, keys, static...)
-}
+const memoryStoreRoom = 16 << 20
 
 func requireMemoryFilesystem(t testing.TB, path string) {
 	t.Helper()

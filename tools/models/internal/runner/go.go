@@ -179,7 +179,7 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 			return row, nil
 		}
 		if prebuilt != nil {
-			return s.runDeclaredGoTest(ctx, m, test, depth, row, prebuilt)
+			return s.runDeclaredGoTest(ctx, m, test, exe, depth, row, prebuilt)
 		}
 	}
 	tree := *shared
@@ -218,7 +218,7 @@ type declaredGoTest struct {
 func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*declaredGoTest, error) {
 	const key = "MODELS_GO_TEST_BINARY"
 	raw := s.env[key]
-	if raw == "" || m.Kind != "quint" || len(test.Tags) != 0 || test.Fuzz != "" {
+	if raw == "" || m.Lean.Cgo || len(test.Tags) != 0 || test.Fuzz != "" {
 		return nil, nil
 	}
 	match := literalRun.FindStringSubmatch(test.Run)
@@ -245,8 +245,8 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 	return &declared, nil
 }
 
-func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest) (report.Row, error) {
-	env := s.goEnv(m, s.Root, "", depth)
+func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, row report.Row, declared *declaredGoTest) (report.Row, error) {
+	env := s.goEnv(m, s.Root, exe, depth)
 	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath}
 	if runner := env["LEGION_MODELS_GO_EXEC"]; runner != "" {
 		root := env["TEST_SRCDIR"]
@@ -255,6 +255,10 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 			return row, nil
 		}
 		delete(env, "LEGION_MODELS_GO_EXEC")
+		delete(env, "LEGION_GO_CASE_ADAPTER")
+		row.Cases = filepath.Join(s.work, m.ID+"."+test.Name+".xml")
+		env["XML_OUTPUT_FILE"] = row.Cases
+		env["TEST_UNDECLARED_OUTPUTS_DIR"] = filepath.Join(env["TEST_UNDECLARED_OUTPUTS_DIR"], m.ID+"."+test.Name)
 		argv = append(argv, filepath.Join(root, runner))
 	}
 	argv = append(argv, declared.Binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run="+test.Run)

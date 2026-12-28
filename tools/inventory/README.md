@@ -4,6 +4,7 @@ The inventory gives the expected tests of each public Bazel test target, and com
 
 It makes the expected list without the test selector, without a changed runner and without a job's target selection, so a check of what ran is judged against a list that the thing under test did not write.
 The expected tests of a Go target are the names that `-test.list` gives for its unchanged test binary and the subtests that an unchanged, uncached run reports, mapped to the arguments, tags and shards of the public target.
+A formal model's target gives its test binary no argument of its own, since the model manifest selects the tests: the inventory expects the ones that the target's `MODELS_GO_TEST_BINARY` names as `run`, and every test of the binary where it names none, so a run that differs from that is incomplete.
 The expected tests of a Bun test file are those that an unchanged, uncached `bun test` reports, and each literal test name in the file.
 The mapping from a public target to its test binary and its variant is `bazel/casecap`, which the inventory reuses rather than writing a second one.
 
@@ -134,7 +135,7 @@ Every word of that line is judged by one rule: it is an option this reader knows
 The value of a `--test_env` is dropped, since the name is what selects and a value is where a credential would sit, and no UNKNOWN ever shows a value.
 The count of words the line held is recorded beside the options: a list of no option says nothing unless a reader knows how many words it is out of. The count is of both lines together, the parsed one and the words the canonical one adds to it, so it is at least as large as either.
 Where the events hold neither line, the run says nothing about whether it left tests out by name, and that is UNKNOWN; where they hold one of the two, the options are read from it and the line that is missing is named.
-An option this repository starts to pass, in `.bazelrc`, `.github/actions/setup-bazel` or `bazel/full-suite.sh`, makes every inventory and every observation UNKNOWN until `evidence.py` classifies it; `tools/testkeys/ci.go` reads the same line by the same rule.
+An option this repository starts to pass, in `.bazelrc`, `.github/actions/setup-bazel` or `bazel/full-suite.sh`, makes every inventory and every observation UNKNOWN until `evidence.py` classifies it.
 
 ### `compare`
 

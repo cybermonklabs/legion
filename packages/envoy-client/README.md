@@ -4,9 +4,7 @@ Shared HTTP transport, tool contract, inbound delivery renderer, and consumer de
 hosts. pi-envoy and claude-envoy consume these modules rather than maintaining host-specific
 envelope parsers.
 
-This package has no release of its own, so nothing renders its changelog entries: each stays
-readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
-history before that and stops where the fragments begin.
+This package has no release of its own, so it takes no changelog entries. `CHANGELOG.md` is history.
 
 ## Session answers
 
@@ -64,11 +62,19 @@ For the whole local suite, run `bun run test`.
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
 API over HTTP and the subprocess cases of `dispatch-bin.test.ts`,
 `dispatch-delivery-rank.test.ts` and `dispatch-next-issue.test.ts`.
-Other targets start `bin/dispatch.ts` too: `:bun_test_dispatch_proxy`
+`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
+config subprocess file under its own 60-second limit, so neither file's process starts
+count against the other's deadline or against `:bun_test_dispatch_io`'s.
+These three targets start the declared `dispatch_cli_bundle` (`test/dispatch-entry.ts`),
+which Bazel builds once from `bin/dispatch.ts`, with the same Bun executable in each child.
+One case of `dispatch-delivery-rank.test.ts` starts the source entry, as
+`bun packages/envoy-client/bin/dispatch.ts` runs from a checkout. Apart from that case,
+no child transpiles the client's sources again.
+Other targets start `bin/dispatch.ts`: `:bun_test_dispatch_proxy`
 (`dispatch-job-result.test.ts`), `:bun_test_dispatch_subcommands`
 (`results-reading-one-line.test.ts`), the three `entry_` parts of
-`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, the two
-config targets below, and 15 stack lanes: the three `:bun_test_ci_report*` targets,
+`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, and
+15 stack lanes: the three `:bun_test_ci_report*` targets,
 the three `:bun_test_ci_results*` targets, `:bun_test_ci_result_refusal_log`, and the
 eight lanes whose test runs the CLI through `test/dispatch-cli-live.ts`
 (`comment_mention`, `design_gate_advice`, `followers`, `issue_blocker`,
@@ -77,11 +83,6 @@ eight lanes whose test runs the CLI through `test/dispatch-cli-live.ts`
 `_RUNTIME_READS` names each test file and test helper in this package that starts
 it under Bazel. Targets in other packages take the CLI through the public
 `:dispatch_cli` filegroup.
-`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
-config subprocess file under its own 60-second limit, so neither file's process starts
-count against the other's deadline or against `:bun_test_dispatch_io`'s.
-The config-shapes target runs the declared `dispatch_cli_bundle` with the same Bun
-executable in each child; config CLI and binary tests still run the source entry.
 `:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
 and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.
@@ -180,6 +181,10 @@ which answers whether to wake the owner's route and is false for every event an 
 session that subscribed to an issue's topic subscribed for exactly that activity. A frame with no
 `quiet` was published before Dispatch stated it and is judged by `notify`, so a frame from the 72
 hours the stream still holds shows no receipts.
+
+`lostAnswerNotice` (`@legion/envoy-client/lost-answer`) writes what a host tells its session when no
+try of an answer to a direct post is stored: the post, the answer's text and the command on the
+post's card. After a write that may have landed, it says to read the conversation first.
 
 ## Consumer delivery
 
@@ -522,7 +527,8 @@ refuses before it makes its database. Among the tests that run on it,
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
+`--mention`, a bare `--reply-to` and `dispatch read --comment`,
+`src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
 recorded result stores the role its session holds on the issue,
 and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` proves that
 `dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
@@ -639,8 +645,8 @@ listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown
 `EnvoyApiError`, and the sender's own fallback must run. A sender that
 keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
 attempt, the answer's body included), a 408 and 5xx responses retry once after a uniform random
-wait of 125–250 ms, under the same idempotency key; a 4xx whose body does not arrive is still a
-refusal. A send any attempt of
+wait of half to all of `retryDelayMs` (125–250 ms by default), under the same idempotency key;
+a 4xx whose body does not arrive is still a refusal. A send any attempt of
 which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
 when a later attempt was refused: the message may or may not have arrived. The listener writes no
 408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
@@ -842,8 +848,9 @@ independent request still goes when a queued short retry is dropped. It checks a
 request's fence and drops it unsent with the fence's error when the fence has ended. A host whose
 send waits, or sends again inside one registration, checks its fence again at each send. The
 registration in flight holds the lane until it ends, however long the host's send takes; the
-transport bounds each listener call in it (`LISTENER_CALL_ATTEMPTS` ×
-`LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s). Within one visit a state-only
+transport bounds each listener call in it (by default `LISTENER_CALL_ATTEMPTS` ×
+`LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s; the client's `timeoutMs`,
+`retry` and `retryDelayMs` change it). Within one visit a state-only
 request waits for at most the registration in flight, and an own-input request for that one and
 each own-input request ahead of it; a host's chain adds its preceding steps. A state-only rider
 whose carrying visit ends waits again for a registration of the new visit. Each registration hands
@@ -2420,11 +2427,11 @@ Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
-which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp` or
-`claude`) and the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
-QA override `ENVOY_SESSION_ID` wins as it does on the
-session's claim; `DISPATCH_SESSION_ID` elsewhere); with either missing the command exits 2
-naming it, unless it also runs with no host (above), and an empty variable counts as unset.
+which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp`,
+`claude` or `codex`) and the session id. For Claude Code, `ENVOY_SESSION_ID` takes precedence over
+`CLAUDE_CODE_SESSION_ID`. Codex uses the pod's registered `AGENT_SESSION_OMP_ID` when present,
+otherwise `CODEX_THREAD_ID`; Oh My Pi uses `DISPATCH_SESSION_ID`. With the host or session missing,
+the command exits 2 unless it also runs with no host (above). An empty variable counts as unset.
 `DISPATCH_SESSION_TITLE`, or the session
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
 envoy.json its session's plugin chose (above): with Dispatch off it prints `dispatch: <notice>` for
@@ -2525,11 +2532,11 @@ At a cut the first line of the output is always `Left out at <cut>: …`, except
 where the line goes to stderr and stdout is the JSON alone (`withLeftOut`). It names each part
 that the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in
 words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each
-member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
-test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
-for no member.
+member that a Dispatch route's declaration names in its `AbsentFields`, and a test of
+`dispatch-as-of.test.ts` reads those lists in `packages/envoy/internal/dispatch/asof/testdata/absent-fields.json`
+and fails on a member with no words and on words for no member.
 It also holds words for members that a later server leaves out, so that the readers already deployed can read that server's answers.
-The test's reader-first list names those keys, and the test fails once `AbsentFields` names one of them, until that key leaves the list.
+The test's reader-first list names those keys, and the test fails once a declaration names one of them, until that key leaves the list.
 The matcher also supports a pointer that names an array element by its index, such as
 `/open_asks/0/options/1/id`.
 It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
@@ -2557,6 +2564,23 @@ So at a cut such a read's `Left out at` line names only the fields Dispatch left
 It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
 It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
 It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
+Live project-list reads use every page of `GET /api/v2/projects/{key}/artifacts?issue=none` (`listProjectDocuments`, `src/dispatch-http.ts`).
+The `total` of the first page plans the others, which the client reads together, at most four at a time.
+Each page after the first starts at the last row of the page before it, and only a page of fewer than 200 rows ends the read.
+The list changed when a page does not start with that row, when two pages give different totals, or when a page before the last is short.
+The repeated row shows a change because Dispatch answers the pages in one fixed order, by creation time and then by id.
+The client then reads the list again from its first row.
+When three readings each meet a change, the command fails with that reason: it reports no document as absent and uploads nothing.
+Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
+An older Dispatch refuses that key with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
+The client then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true`, which every older Dispatch answers in one read, and keeps the rows whose id, slug or file name equals the text.
+It adds `include_deleted=true` only for the deleted-document lookup, so the lookup of a live document reads no deleted one, and it reads each of the two lists at most once per command.
+A not-found refusal takes its count and nearest-name hints from the first of them.
+On a Dispatch that takes `reference=`, a not-found refusal reads every ordinary page for them, and no lookup scans the full inclusive list.
+The upload name check filters by the stored name and preserves slug-before-name matching.
+A named read prints `version_count` from a summary.
+Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id, when neither the route nor the v1 list of an older Dispatch has already supplied it.
+A project-list read of `read` or `doc-read` at a cut stays on `/api/v1`.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
