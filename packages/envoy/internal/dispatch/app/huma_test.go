@@ -17,11 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
+var scratchHooks = routing.Hooks{
+	Project: func(_ context.Context, r *http.Request) (string, bool, error) { return r.PathValue("key"), false, nil },
+}
+
 func scratchModule() app.Module {
 	return app.Module{Name: "scratch", Build: func(api.Deps) app.Built {
-		return app.Built{Operations: scratchhandlers.Bindings(routing.Hooks{
-			Project: func(_ context.Context, r *http.Request) (string, bool, error) { return r.PathValue("key"), false, nil },
-		})}
+		return app.Built{Operations: scratchhandlers.Bindings(scratchHooks)}
 	}}
 }
 

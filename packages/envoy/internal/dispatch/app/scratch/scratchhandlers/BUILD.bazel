@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "scratchhandlers",
-    srcs = ["scratchhandlers.go"],
+    srcs = [
+        "answers.go",
+        "scratchhandlers.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -11,5 +14,6 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humago",
     ],
 )

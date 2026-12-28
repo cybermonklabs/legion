@@ -80,6 +80,17 @@ func OperationRoutes(binding routing.Binding) []Route {
 	return routes
 }
 
+// TestRow is the operation of binding as a row of package api's table, for a test that compares the
+// two forms: the server mounts it with its rows, behind the layers of a row, and handler writes the
+// answer that Huma writes for the operation. A module serves it among its Built.Rows.
+func TestRow(binding routing.Binding, handler http.HandlerFunc) []Route {
+	routes := OperationRoutes(binding)
+	for index := range routes {
+		routes[index].route.Handler = handler
+	}
+	return routes
+}
+
 func operationRoute(binding routing.Binding, version apiVersion) (apiRoute, bool) {
 	facts := binding.Facts()
 	registered, served := facts.Registration(int(version))

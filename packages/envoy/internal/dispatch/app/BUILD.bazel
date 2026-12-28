@@ -33,6 +33,7 @@ go_test(
         "openapi_served_test.go",
         "openapi_test.go",
         "refusal_headers_test.go",
+        "scratch_forms_test.go",
         "sets_test.go",
     ],
     data = [
