@@ -28,6 +28,7 @@ func mintFrom(t *testing.T, draws []byte, prefix string) string {
 	return drawn
 }
 
+//nolint:paralleltest // its mint-draws subtest replaces crypto/rand.Reader
 func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T) {
 	prefix := placeholder.MintedPrefix("result")
 	body := placeholder.Alphabet[:placeholder.Length]
@@ -38,14 +39,8 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 		}
 	}
 
-	// Mint reduces each character's own 64-bit draw modulo 62. The draws below put every residue
-	// at every position, and the reduction's edges at every position, under each kind of prefix
-	// (a minted word of 1, 6, 7 and 16 letters among them), and the test writes the output each
-	// must give, so a Mint wrong at any one of these values fails every time. Mint redraws no
-	// value, so no draw is refused. This subtest replaces crypto/rand.Reader, so it runs alone.
 	t.Run("accepts/mint-draws", func(t *testing.T) {
 		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-		// 2^64 leaves 16 over a whole number of blocks of 62, so 2^64-17 ends the last whole block.
 		edges := []struct {
 			draw    uint64
 			residue int
@@ -70,6 +65,7 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 			}
 			plans = append(plans, p)
 		}
+		plans = append(plans, plan{})
 		longest := "abcdefghijklmnopqrstuvwxyz"[:placeholder.MaxMintedWord]
 		for _, under := range []string{placeholder.Prefix, prefix, placeholder.MintedPrefix("a"), placeholder.MintedPrefix("approve"), placeholder.MintedPrefix(longest)} {
 			for _, p := range plans {
@@ -79,8 +75,12 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 					binary.BigEndian.PutUint64(draws[8*i:], p.draws[i])
 					want = append(want, alphabet[p.residues[i]])
 				}
-				if drawn := mintFrom(t, draws, under); drawn != string(want) {
+				drawn := mintFrom(t, draws, under)
+				if drawn != string(want) {
 					t.Fatalf("Mint(%q) from the draws %d = %q; want %q", under, p.draws, drawn, want)
+				}
+				if !placeholder.Whole(drawn, under) {
+					t.Fatalf("Whole(%q, %q) = false for what Mint made", drawn, under)
 				}
 			}
 		}
