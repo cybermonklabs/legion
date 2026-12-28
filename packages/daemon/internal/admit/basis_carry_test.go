@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -249,13 +248,13 @@ func (s carryState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, nil, err
 }
 
-func (s carryState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return s.State(ctx, tx)
+func (s carryState) Record(ctx context.Context, tx pgx.Tx, _ string) (api.State, error) {
+	state, _, err := s.State(ctx, tx)
+	return state, err
 }
 
-func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: testProject, Steps: s.steps, Now: fixedNow})
-	return observed, nil, err
+func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, error) {
+	return projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: testProject, Steps: s.steps, Now: fixedNow})
 }
 
 func (carryState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {

@@ -131,10 +131,15 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   server answers each frame `received` as it decodes and `done` once the session has it: in a
   Legion pane once the bridge reports that Claude Code took the delivery, and in a terminal
   session once the mod reports the write: a row stored in the turn running
-  (`$.session.append`), or, while the session is idle, a prompt the engine took
-  (`$.prompt.submit`). Envoy sends a frame the mod reported no write for again, and the mod
-  writes each Envoy event once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the
-  repeat is answered from the first write's record.
+  (`$.session.append`), or the prompt of a turn that an idle session starts (`$.prompt.submit`). A
+  person's message that waits to enter the running turn (below, "How a message reaches the model")
+  is answered `done` only with its row, or with the Stop that withdraws it. The server hands on later
+  frames meanwhile, up to the number that Envoy leaves unanswered for one session: 16 at an edge
+  listener (`relayEdgeInFlight`), else 1,024. Envoy sends a frame the mod reported no write for again, and the mod writes each Envoy event
+  once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the repeat is answered from the
+  first write's record. Claude Code holds a waiting prompt in memory alone, so
+  `turns/<encoded-session>.json` keeps its text until then: where the session ends first, the frame
+  comes again when it resumes, and the message enters as the person's own words.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
@@ -453,8 +458,14 @@ and does not register.
   approval; no path in `hooks/hooks.json` changes either.
 - At the first prompt, the trusted `SessionStart` hook records the thread id. One plugin server
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
-  Each shared thread shows on the Agents page with its directory name and short id. It leaves
-  when Codex unloads it and registers again under the same id when resumed.
+  Outside a registered pod each shared thread shows on the Agents page with its directory name and short id.
+  It leaves when Codex unloads it and registers again under the same id when resumed.
+  A pod's watch registers one session for the pod, so `AGENT_SESSION_OMP_ID` names the one session the listener, the hub and Dispatch can authenticate through Cipher.
+  The pod's launcher puts the process ID of the Codex it starts in `CODEX_ENVOY_POD_REGISTRATION_PID`, and only that Codex's app server can register the session; where `AGENT_SESSION_OMP_ID` is set and that variable names no Codex, none registers.
+  Only one loaded thread at a time receives the session's messages.
+  When that thread unloads, another loaded thread can take over.
+  Envoy tools called by a loaded thread that does not hold the registration return `the calling Codex thread has no active session`; its `dispatch` tool remains available.
+  The thread keeps its own Codex id for the transcript, inbox and delivery into Codex.
   SessionStart limits its shared-record gate acquisition to three seconds, before Codex's 20-second hook timeout.
   The hook says why the thread was not recorded and never publishes that timed-out record later.
   Other record-write failures keep their original diagnostic, even if the acquisition signal expires before the write fails.
@@ -465,10 +476,10 @@ and does not register.
   a first prompt arrives with no MCP process. The standby exits when the last thread unloads
   or Codex stops the app server.
   This also applies when an ephemeral first thread started the MCP process: unloading that
-  thread leaves every recorded, loaded thread registered and receiving messages.
+  thread leaves the other loaded threads able to receive messages.
   The owner keeps a separate standby process while threads are loaded, also when another thread's plugin server stands by.
   A thread's own plugin server stops with the app server, so only the separate standby deregisters the threads after a stop.
-  When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it, but only once it reads that the app server exited.
+  When Codex stops the app server, the standby removes its saved registrations, including those an owner handed it, but only once it reads that the app server exited.
   A standby that cannot read whether the app server exited leaves those registrations and writes a warning.
   A separate standby that starts after its app server has exited also deletes that app server's recorded registrations, as it does after an exit it watched.
   Failed standby starts retry after one second, doubling the delay up to one minute.
@@ -504,11 +515,14 @@ and does not register.
   concurrent resume survives and a crash cannot make an ended record appear live.
   Markers for older generations can be removed while the current generation remains loaded;
   its record, its own marker and every registration file remain untouched.
-- In a process of its own, `/new` moves the registration at the new thread's first prompt.
-  The new thread can receive messages and call `dispatch` while its MCP server waits for ownership.
-  Its Envoy tools become available when its MCP server takes over.
-- The `dispatch` tool acts only as the thread Codex names in `_meta.threadId`; a call that names none is refused.
-  Its child gets that thread as `CODEX_THREAD_ID` and none of the other variables a `dispatch` command reads a session from (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`).
+- In a process of its own, `/new` switches to the new thread's transcript and inbox at its first prompt.
+  Outside a registered pod it also moves the Envoy registration to the new thread's id.
+  The new thread can receive messages while its MCP server waits for ownership; its Envoy tools become available when its MCP server takes over.
+  In a pod, a Codex process other than the one `CODEX_ENVOY_POD_REGISTRATION_PID` names does not register with Envoy, and neither does a standby for it.
+  Its Envoy tools answer `Envoy is off in this Codex`, with the process that variable names; its `dispatch` tool still acts as the recorded session.
+- The `dispatch` tool requires `_meta.threadId` to identify the calling thread; a call that names none is refused.
+  Its child gets that thread as `CODEX_THREAD_ID`; when the launcher supplies `AGENT_SESSION_OMP_ID`, Dispatch uses that registered id instead for authentication and its session state.
+  The child does not inherit `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `DISPATCH_SESSION_ID` from the server.
   With a pinned Dispatch server, the child uses the thread's latest turn directory, then its own record's directory, then the current same-process record's directory, then the user's home.
   Before starting it, the server pins `DISPATCH_URL` from its own environment or chosen envoy.json, so a checkout's `.envoy/envoy.json` cannot select a server or credential.
   Relative credential-file and sign-in-directory settings resolve against the server's directory (the copy of its build, for a build Codex installed in its plugin cache), not the checkout's.
@@ -520,6 +534,16 @@ and does not register.
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
+  Codex runs that hook with the root's `session_id` for every thread it hosts: the root, a
+  spawned sub-agent (which also gets an `agent_id`), the inline `/review` delegate and, from
+  Codex source analysis (`codex-rs/core/src/hook_runtime.rs`; no run has tested one), a hosted
+  worker. Only the root takes from the inbox. The hook takes when Codex names no `agent_id` and
+  the thread ID in the `transcript_path` file name, parsed as Codex names rollouts
+  (`rollout-<time>-<thread>[_<rollout>].jsonl`, optionally `.zst`), is the `session_id`. Any
+  other thread, and a call with no transcript path or one Codex would not parse, takes nothing,
+  so the message waits for the root's next tool call or for the turn-end queue.
+  The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
+  Codex session. While the session's transcript is unread it is tried again each second.
   A status line (an Envoy inbound outage, or its end) is never queued: it waits in the inbox for
   the hook's next tool call, idle or not, so it starts no turn.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
@@ -538,8 +562,13 @@ and does not register.
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
-  network. The manifest pre-approves that one tool, since Codex asks before every call of a
-  plugin's tool; the Envoy tools are asked about as usual. The `dispatch` command itself takes host
+  network. Only `dispatch` has a manifest approval. The server marks `envoy_whoami` read-only
+  because it reads the calling session's local identity. Direct messages remain writes.
+  [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
+  selected sessions and what a refusal under `approval_policy = "never"` means.
+  A Legion worker has nobody to ask, so the configuration Legion writes for it approves the Envoy
+  tools its role uses (`docs/deployment.md`, "Implementer on Codex").
+  The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
   `DISPATCH_TOOL_COMMANDS` in `src/codex/codex-server.ts` names, each classed by whether it starts
@@ -1062,11 +1091,30 @@ A tmux Stop whose three seconds pass before that event cancels the armed withdra
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
-recording that this session accepted that attempt, whose stored body is what is injected. During
-a turn it is a row of the conversation the model reads at the turn's next request; while the
-session is idle it is the prompt of a new turn, in the person's own words. A `/` message runs as
-the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
-name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
+recording that this session accepted that attempt, whose stored body is what is injected. While
+the session is idle it is the prompt of a new turn, in the person's own words. During a turn it
+reaches the model at the turn's next request, by the Claude Code that runs:
+
+- From 2.1.333 on it is a prompt that enters the turn (`$.prompt.submit` with `wait: false`), which
+  the model reads as Claude Code words a line typed during a turn. Where the turn sends no further
+  request, the prompt starts the next one. A Stop takes it out of Claude Code's queue. Where anything
+  else drops it, such as an Escape or a `UserPromptSubmit` hook that blocks it, the mod writes it as
+  a row, half a second later while the turn goes on. A row that Claude Code refuses is written again
+  at the next turn's end.
+  A card that the turn ended without reading gets no prompt of its own while such a message waits:
+  the turn that the message starts reads its row.
+- Before 2.1.333 the option is ignored and such a prompt waits until the session is idle, so the
+  message is a row (`$.session.append`). From 2.1.326 on Claude Code heads each row of a plugin with
+  "Note from the claude-envoy plugin, not from the user", so the row says that the user wrote it.
+
+Claude Code takes no picture from a plugin, in a prompt or a row, so either is the message's text
+alone. A card of another agent's message is a row on every version, under Claude Code's own heading.
+A `/` message runs as the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
+name; a BTW is answered off to the side and adds nothing to the conversation. When a direct post
+reached the session as a comment and Dispatch stored no try of such an answer or outcome, the session
+gets a row with its text and the command that sends it again, and the row starts no turn. A pane with
+no link to the mod gets it as a queued card instead, which starts a turn in an idle session. For a
+direct message only the log says so. Every other frame
 arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
 Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
 its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the
