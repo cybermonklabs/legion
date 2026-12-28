@@ -257,3 +257,33 @@ func TestZZAsks(t *testing.T) {
 	asof.ZZSet(asof.ZZReceipts | asof.ZZMessages)
 	r.compare("both receipts", false, single, otherSingle)
 }
+
+func TestZZNow(t *testing.T) {
+	zzNow = true
+	w := newZZWorld(t)
+	r := newZZReader(w)
+	project := url.QueryEscape(w.project)
+	fmt.Printf("ZZCORPUS shape: %s\n", w.texts(`select format('%s events; %s issues, %s in the largest project %s; %s asks, %s in it, %s of them open', (select count(*) from public.events),
+		(select count(*) from public.issues), (select count(*) from public.issues where project_key = $1), $1::text, (select count(*) from public.asks),
+		(select count(*) from public.asks a join public.issues i on i.key = a.issue_key where i.project_key = $1),
+		(select count(*) from public.asks a join public.issues i on i.key = a.issue_key where i.project_key = $1 and a.state = 'open'))`, w.project)[0])
+	lists := []zzRoute{
+		{"open issues by a label", "/api/v1/issues?label=person-request&open=true&project=" + project},
+		{"in progress, page of 50", "/api/v1/issues?status=in_progress&limit=50&project=" + project},
+		{"its page of 50", "/api/v1/issues?limit=50&project=" + project},
+		{"every project, page of 50", "/api/v1/issues?limit=50"},
+	}
+	asks := []zzRoute{{"open asks of one project", "/api/v1/asks/open?project=" + project}}
+	projects := w.texts(`select key from public.projects order by key`)
+	otherAsks := zzEach("/api/v1/asks/open?project=", projects, "&since="+url.QueryEscape(w.times[1].at.UTC().Format(time.RFC3339)))
+	otherLists := slices.Concat(zzEach("/api/v1/issues?limit=50&project=", projects, ""), zzEach("/api/v1/issues?open=true&limit=50&offset=50&project=", projects, ""))
+	asof.ZZSet(0)
+	r.compare("today", true, slices.Concat(lists, asks), slices.Concat(otherLists, otherAsks))
+	zzAskBlocks(w, w.texts(`select a.id::text from public.artifacts a where a.kind = 'doc' and a.created_at < $1 order by md5(a.id::text) limit 1`, w.times[2].at))
+	asof.ZZSet(asof.ZZList)
+	r.compare("children by the parent index", false, lists, otherLists)
+	asof.ZZSet(asof.ZZListGrouped)
+	r.compare("children grouped, that index", false, lists, otherLists)
+	asof.ZZSet(asof.ZZAsks)
+	r.compare("found first, then built", false, asks, otherAsks)
+}

@@ -155,9 +155,13 @@ func newZZWorld(t *testing.T) *zzWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
+	counts := asOfProductionCounts
+	if zzNow {
+		counts = zzCountsNow
+	}
 	database := storetest.Open(t)
 	w := &zzWorld{t: t, database: database, started: time.Now()}
-	corpus := newAsOfSyntheticCorpus(t, asOfProductionCounts.scaled(scale))
+	corpus := newAsOfSyntheticCorpus(t, counts.scaled(scale))
 	held := map[int]int{}
 	for _, post := range corpus.comments {
 		if post.issue >= 0 {

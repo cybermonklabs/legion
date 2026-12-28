@@ -554,7 +554,36 @@ func (c *asOfSyntheticCorpus) skewed(n int) int {
 
 func (c *asOfSyntheticCorpus) busyIssue() int { return c.issueOrder[c.skewed(len(c.issueOrder))] }
 
-func (c *asOfSyntheticCorpus) busyProject() int { return c.projectOrder[c.skewed(len(c.projectOrder))] }
+func (c *asOfSyntheticCorpus) busyProject() int {
+	if zzNow && len(c.projectOrder) > 1 {
+		if c.random.Float64() < 0.34 {
+			return c.projectOrder[0]
+		}
+		return c.projectOrder[1+c.skewed(len(c.projectOrder)-1)]
+	}
+	return c.projectOrder[c.skewed(len(c.projectOrder))]
+}
+
+var zzNow bool
+
+var zzCountsNow = func() asOfSyntheticCounts {
+	counts := asOfProductionCounts
+	counts.issues, counts.issueUpdates, counts.issueCloses, counts.issueClaims, counts.issueReleases = 30_241, 259_000, 28_000, 42_300, 14_600
+	counts.asks, counts.askAnswers, counts.askEdits, counts.askResolutions = 32_000, 23_700, 14_600, 8_150
+	return counts
+}()
+
+func (c *asOfSyntheticCorpus) zzIssueFor(share float64) int {
+	if !zzNow || len(c.projectOrder) < 2 {
+		return c.busyIssue()
+	}
+	inside := c.random.Float64() < share
+	for {
+		if issue := c.busyIssue(); (c.issues[issue].project == c.projectOrder[0]) == inside {
+			return issue
+		}
+	}
+}
 
 func (c *asOfSyntheticCorpus) add(at int64, kind asOfSyntheticKind, item int) {
 	c.events = append(c.events, asOfSyntheticEvent{at: at, kind: kind, item: int32(item)})
@@ -678,7 +707,7 @@ func (c *asOfSyntheticCorpus) documentsOfKindDoc() []int {
 
 func (c *asOfSyntheticCorpus) makeAsks() {
 	for range c.counts.asks {
-		issue := c.busyIssue()
+		issue := c.zzIssueFor(0.55)
 		created := c.after(c.issues[issue].created)
 		c.add(created, asOfAskOpened, len(c.asks))
 		c.asks = append(c.asks, asOfSyntheticAsk{
@@ -755,7 +784,7 @@ func (c *asOfSyntheticCorpus) makePosts() {
 
 func (c *asOfSyntheticCorpus) makeIssueEvents() {
 	for range c.counts.issueUpdates {
-		index := c.busyIssue()
+		index := c.zzIssueFor(0.57)
 		at := c.after(c.issues[index].created)
 		kind := asOfIssueUpdated
 		if c.random.IntN(asOfSyntheticRetitleShare) == 0 {
