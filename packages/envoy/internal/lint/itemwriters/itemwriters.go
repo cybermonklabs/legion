@@ -69,10 +69,6 @@ var ItemRowWriters = map[string]map[string]string{
 		"PutRecord":    holdTableException,
 		"Restore":      holdTableException,
 	},
-	"internal/dispatch/api/artifact_removal.go": {
-		"removeArtifact": "the document's owner lock (openArtifactWrite); its tables are the document's " +
-			"owed compaction and owed search terms, no item row",
-	},
 	"internal/dispatch/api/ask_asked_of.go": {
 		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
 			"(requireOpenOwner, store.LockOwnerAndRead)",

@@ -280,16 +280,17 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 		resolved := replayReader(t, ctx, database.Pool, author)
 		readCtx := store.WithViewer(ctx, store.Viewer{Person: resolved.Viewer.Person,
 			Sees: resolved.Viewer.Sees, Open: resolved.Viewer.Open})
+		if _, err := Nodes(readCtx, requests.Pool, author, []Target{target}); !errors.Is(err, ErrNoViewer) {
+			t.Fatalf("a reader without a viewer reads with the error %v, want ErrNoViewer", err)
+		}
 		for _, test := range []struct {
 			name string
 			q    store.Queryer
-			who  model.Actor
 		}{
-			{"request role without attached viewer", requests.Pool, author},
-			{"request role with attached viewer", requests.Pool, resolved},
-			{"owner transport with attached viewer", database.Pool, resolved},
+			{"request role", requests.Pool},
+			{"owner transport", database.Pool},
 		} {
-			nodes, err := Nodes(readCtx, test.q, test.who, []Target{target})
+			nodes, err := Nodes(readCtx, test.q, resolved, []Target{target})
 			if err != nil {
 				t.Fatalf("%s: %v", test.name, err)
 			}

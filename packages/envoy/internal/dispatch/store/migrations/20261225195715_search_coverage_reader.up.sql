@@ -2,9 +2,6 @@
 -- them could count an item that the caller may not read: a project is private or is being made private, or
 -- the caller is a limited member or does not see every project. It is stable, so its checks and its counts
 -- read the calling statement's one snapshot.
---
--- The filtered count needs a fact that row security hides: how many listed sessions the caller sees. The number
--- discloses no item identity.
 create function public.dispatch_search_coverage(identity text)
 returns table (delta_rows bigint, kind text, indexed boolean, items bigint, current bigint, failed bigint, oldest bigint)
 language plpgsql stable security definer
@@ -61,21 +58,3 @@ end
 $$;
 revoke all on function public.dispatch_search_coverage(text) from public;
 grant execute on function public.dispatch_search_coverage(text) to dispatch_app;
-
--- "offset 0" keeps the viewer a row of its own: PostgreSQL would otherwise ask for it again for each listed session.
-create function public.dispatch_search_coverage_facts()
-returns table (sessions bigint)
-language sql stable security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select (select count(*)
-       from public.route_roster r cross join lateral jsonb_array_elements(r.sessions) listed
-      where (viewer.open and not viewer.private)
-         or public.session_clause_visible(listed.value ->> 'session_id', viewer.argument, true))
-    from (select public.dispatch_viewer_open() as open,
-                 public.dispatch_privacy_active() as private,
-                 jsonb_build_object('open', public.dispatch_viewer_open(), 'person', public.dispatch_viewer_person(),
-                   'sees', to_jsonb(public.dispatch_viewer_projects())) as argument offset 0) viewer
-$$;
-revoke all on function public.dispatch_search_coverage_facts() from public;
-grant execute on function public.dispatch_search_coverage_facts() to dispatch_app;

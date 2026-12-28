@@ -450,6 +450,44 @@ func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 	}
 }
 
+// TestAPreparationOfTheKeyFillThatTakesTooLongKeepsItsConnection holds the table's lock, which the server takes to parse
+// a statement, so the preparation alone outlasts the transaction.
+func TestAPreparationOfTheKeyFillThatTakesTooLongKeepsItsConnection(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `create table slow_to_parse (id int)`)
+	hold, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(context.Background())
+	if _, err := hold.Exec(t.Context(), `lock table slow_to_parse in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(t.Context(), keyFillSettings+`; set local lock_timeout = 0; set local transaction_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareBounded(t.Context(), tx, `select id from slow_to_parse`); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the preparation ended with %v, want the server to cancel it before the transaction ends", err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(t.Context(), `select 1`).Scan(new(int)); err != nil {
+		t.Errorf("after the cancelled preparation the connection answers %v, want it open for the next try", err)
+	}
+}
+
 func TestAStatementOfTheKeyFillIsBoundedByWhatItsTransactionHasLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

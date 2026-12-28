@@ -132,6 +132,26 @@ func withTopic(t *testing.T, frame []byte, topic string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+func TestTheEdgeRequiresEachProjectOfAnUndeliveredEvent(t *testing.T) {
+	t.Parallel()
+	subject := contracts.DispatchIssueSubject("PRIV", "PRIV-1", model.RoleUndeliveredEventType)
+	for name, row := range map[string]struct {
+		event, projects []string
+		want            frameVerdict
+	}{
+		"only the notice's own":        {[]string{"OTHER", "PRIV"}, []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
+		"both":                         {[]string{"OTHER", "PRIV"}, []string{"PRIV", "OTHER"}, framePasses()},
+		"an event of the notice's own": {[]string{"PRIV"}, []string{"PRIV"}, framePasses()},
+		"a condition of no project":    {[]string{"", "PRIV"}, []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
+		"no projects told":             {nil, []string{"PRIV"}, framePasses()},
+	} {
+		data := routed(t, issueEvent("PRIV", model.RoleUndeliveredEventType, model.RoleUndeliveredEventPayload{EventID: 7, EventProjects: row.event}), subject, "")
+		if got := edgeFrameVerdict(nil, row.projects, storedScope(payloadSession, subject, data)); got != row.want {
+			t.Errorf("%s: verdict %+v, want %+v", name, got, row.want)
+		}
+	}
+}
+
 func TestTheEdgeRequiresBothProjectsOfAChildEvent(t *testing.T) {
 	t.Parallel()
 	for kind, field := range map[string]string{

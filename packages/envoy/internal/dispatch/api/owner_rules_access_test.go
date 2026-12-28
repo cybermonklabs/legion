@@ -141,6 +141,7 @@ func TestOwnerSearchRecordRuleStillCountsHiddenProjects(t *testing.T) {
 	seedExec(t, database, "the searched projects", `
 		insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', $1), ('HIDDEN', 'Hidden', $1)
 	`, accessOwner)
+	seen := asOfIssue(t, handler, map[string]any{"project": "SEEN", "title": "Seen"})
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	ids := seedSearchRecords(t, database,
 		seededSearchRecord{at: now.Add(-time.Minute), callerID: accessOwner, filters: `{"projects":["SEEN"],"project_count":1}`},
@@ -148,8 +149,8 @@ func TestOwnerSearchRecordRuleStillCountsHiddenProjects(t *testing.T) {
 		seededSearchRecord{at: now.Add(time.Minute), callerID: accessOwner, filters: `{"projects":["SEEN"],"project_count":2}`},
 	)
 	seedExec(t, database, "an opened hit of the visible record", `
-		insert into search_opened_hits (search_id, rank, kind, item_id) values ($1::uuid, 1, 'issue', 'SEEN-1')
-	`, ids[0])
+		insert into search_opened_hits (search_id, rank, kind, item_id) values ($1::uuid, 1, 'issue', $2)
+	`, ids[0], seen.Key)
 	holdAccessOwnerTables(t, database)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
