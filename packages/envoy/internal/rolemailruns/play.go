@@ -173,20 +173,17 @@ func (w *world) step(s Step) {
 		}
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
 	case "host_release":
-		w.of[l].wanted, w.of[l].gaveUp = false, now
-		w.of[l].told = ""
+		w.givesUp(l, false)
 		after = func() { client.Release(w.Named(l)) }
 	case "host_hand_back":
-		w.moves(l)
 		w.of[l].asks++
 		w.of[l].barred = false
-		w.of[l].wanted, w.of[l].gaveUp = false, now
-		w.of[l].told = ""
+		w.givesUp(l, true)
 		after = func() { client.HandBack(w.Named(l)) }
 	case "stop":
 		w.stopping = true
 		after = func() { client.Stop(s.Within.d()) }
-		if s.Within > 0 {
+		if s.Within > 0 && running {
 			w.goneAfter(s.Within.d())
 		}
 	case "break":
