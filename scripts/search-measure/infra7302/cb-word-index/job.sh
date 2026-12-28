@@ -17,6 +17,10 @@
 # rounds wait as production's do (speed_delays.py). Each judge has a verdict and an exit of its own,
 # and a control that must fail for the Job to pass, a smoke's too: the head's times 2 s longer, and
 # the list's answers of the head with its vector arms on in place of those with them off.
+# Before the head migrates the database, a speed mode gives it production's small projects
+# (seed/small-projects.sql). The seed holds 10 projects and production 29, and the head's vector arms
+# read each small project's vectors with a statement of their own. The step project-slices then
+# prints how many projects such a read serves, and how many are larger.
 # With INFRA7302_WI_SPEED=off, which the launcher's --speed-off sets, it takes an early reading of
 # main and the head with its vector arms off alone, the head that production serves first, which
 # decides nothing: with the arms off it sends main's statement, so the Job fills, builds and warms
@@ -191,6 +195,14 @@ speed_arms=(main head head-two-draws head-arms-off) speed_list_arms=(main head-a
 # speed_untimed is how many texts a form sends before its timed requests, every one where empty.
 speed_untimed=""
 
+# speed_slices counts the projects whose vectors a search reads exactly. An early reading fills no
+# meaning vectors, so there it counts the vectors that a fill would copy.
+speed_slices() {
+	local source=meaning_vectors
+	[[ $speed != off ]] || source=embeddings
+	speed_psql -v source="$source" -f "$seed_dir/project-slices.sql"
+}
+
 speed_delays() {
 	if [[ -n $smoke ]]; then
 		cp "$here/speed-smoke-delays.txt" "$DISPATCH_SPEED_DELAYS" && python3 -B "$here/speed_delays.py" show "$DISPATCH_SPEED_DELAYS"
@@ -324,6 +336,7 @@ speed_measure() {
 		step fill with_seed_progress speed_test head TestSearchSpeedFillsTheMeaningVectors || exit "$first"
 		step graphs with_seed_progress speed_test head TestSearchSpeedBuildsTheMeaningGraphs || exit "$first"
 	fi
+	step project-slices speed_slices || exit "$first"
 	# The arms choose between an exact read and a walk by the partitions' statistics.
 	step vacuum with_seed_progress speed_psql -c 'set statement_timeout = 0' -c 'vacuum (analyze)' || exit "$first"
 	if [[ $speed != off ]]; then
@@ -375,6 +388,7 @@ check_step place-base place_measurement /work/tmp/base || exit "$first"
 step build-head build_test "$head_root" api /work/tmp/bin/api-head.test "${speed:+speed,speedhead}" || exit "$first"
 check_step build-base build_test /work/tmp/base api /work/tmp/bin/api-base.test "${speed:+speed}" || exit "$first"
 step restore restore_seed || exit "$first"
+[[ -z $speed ]] || step small-projects small_projects || exit "$first"
 
 DISPATCH_BENCH_DATABASE_URL=$(admin_url "$seed_database")
 export DISPATCH_BENCH_DATABASE_URL DISPATCH_BENCH_TIMING=1 DISPATCH_PRESENT_OUT=$out DISPATCH_PRESENT_SUBJECTS=$out/subjects.json
