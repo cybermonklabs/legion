@@ -17,7 +17,7 @@ export function TitleEditButton({
     <button
       aria-describedby={heading}
       aria-label={CONTROL_LABELS.edit_title}
-      className={`ds-control static! [grid-area:1/1] ${issueControlHeight} w-full cursor-text self-start outline-none after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-focus`}
+      className={`ds-control static! [grid-area:1/1] ${issueControlHeight} w-full cursor-text self-start outline-none after:absolute after:inset-0 after:rounded-md after:content-[''] any-pointer-coarse:after:-top-2 any-pointer-coarse:pointer-coarse:after:-top-1 focus-visible:after:ring-2 focus-visible:after:ring-focus`}
       ref={ref}
       type="button"
     />
