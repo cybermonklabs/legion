@@ -123,7 +123,9 @@ function renderPage(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ProjectPage />
+          <main>
+            <ProjectPage />
+          </main>
           <LocationProbe />
           {entries.length > 1 ? <GoBack /> : null}
         </KeymapProvider>
@@ -679,7 +681,7 @@ test("/architecture renders nothing while the source lookup is pending, like the
     );
     expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(1);
     expect(page.view.container.innerHTML).toBe(
-      '<output data-testid="location">/projects/CORE/architecture</output>'
+      '<main></main><output data-testid="location">/projects/CORE/architecture</output>'
     );
   } finally {
     page.restore();

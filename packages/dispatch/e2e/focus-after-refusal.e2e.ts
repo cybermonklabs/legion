@@ -243,6 +243,7 @@ test("a priority's title, sent with Enter, hands the focus to the error's Retry 
   });
 });
 
+// SLOW(>=2s): Open the priorities, then wait for the real write and the refused read.
 test("New priority, sent with Enter, hands the focus to the error's Retry when Dispatch refuses the read after it", async ({
   page,
 }) => {

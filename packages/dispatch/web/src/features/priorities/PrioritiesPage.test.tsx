@@ -13,6 +13,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
@@ -166,8 +167,16 @@ function page(
   {
     at = "/priorities",
     box,
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     history = "memory",
-  }: { at?: string; box?: number; history?: "memory" | "window" } = {}
+    inMain = false,
+  }: {
+    at?: string;
+    box?: number;
+    client?: QueryClient;
+    history?: "memory" | "window";
+    inMain?: boolean;
+  } = {}
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
@@ -200,14 +209,19 @@ function page(
             ? new DOMRect(0, 0, box, 600)
             : measured.call(this);
         });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], whoami);
   const editors = recordedEditors();
   const tree = (
     <QueryClientProvider client={client}>
       <DocumentRuntime.Provider value={editors.runtime}>
         <KeymapProvider>
-          <PrioritiesPage />
+          {inMain ? (
+            <main>
+              <PrioritiesPage />
+            </main>
+          ) : (
+            <PrioritiesPage />
+          )}
           <Address />
         </KeymapProvider>
       </DocumentRuntime.Provider>
@@ -1298,6 +1312,107 @@ test("the order handle keeps the focus, and the page, when the read after it get
   await afterFrameAndTasks();
   expectKept("the priorities", handle, name);
 });
+
+const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+
+async function openRow(user: UserEvent, view: ReturnType<typeof page>) {
+  const opener = screen.getByRole("button", { name: "Open #2 Linkage closure eval" });
+  act(() => opener.focus());
+  await user.keyboard("{Enter}");
+  return view.editors.named("Description of #2");
+}
+
+async function keepMine(user: UserEvent, view: ReturnType<typeof page>): Promise<void> {
+  const { handle } = await openRow(user, view);
+  act(() => {
+    handle.view.focus();
+    writeAtEnd(handle, "Mine.");
+  });
+  view.writtenElsewhere("linkage-closure", { description: "Written elsewhere." });
+  const kept = await screen.findByRole("alert", {
+    name: "Description of #2, changed by another person",
+  });
+  act(() => within(kept).getByRole("button", { name: "Use my text" }).focus());
+}
+
+const ROW_PRESSES = {
+  Move: async (user: UserEvent) => {
+    const first = "Move #1 Legion works reliably first: drag it, or press the up and down arrows";
+    act(() => screen.getByRole("button", { name: first }).focus());
+    return () => user.keyboard("{ArrowDown}");
+  },
+  "a row's description, its typing at rest,": async (
+    user: UserEvent,
+    view: ReturnType<typeof page>
+  ) => {
+    const { handle } = await openRow(user, view);
+    return async () => {
+      act(() => {
+        handle.view.focus();
+        writeAtEnd(handle, "Mine.");
+      });
+    };
+  },
+  "Use my text over a row's description": async (
+    user: UserEvent,
+    view: ReturnType<typeof page>
+  ) => {
+    await keepMine(user, view);
+    return () => user.keyboard("{Enter}");
+  },
+  "Use my text over the description of a row the search hides": async (
+    user: UserEvent,
+    view: ReturnType<typeof page>
+  ) => {
+    await keepMine(user, view);
+    act(() => screen.getByRole("searchbox", { name: "Search priorities" }).focus());
+    await user.keyboard("OSS");
+    await waitFor(() =>
+      expect(screen.queryByRole("row", { name: "#2 Linkage closure eval" })).toBeNull()
+    );
+    act(() => screen.getByRole("button", { name: "Use my text" }).focus());
+    return () => user.keyboard("{Enter}");
+  },
+} as const;
+
+test.each([
+  ["Move", 403, "saved now"],
+  ["Move", 404, "saved before"],
+  ["a row's description, its typing at rest,", 403, "saved now"],
+  ["Use my text over a row's description", 404, "saved now"],
+  ["Use my text over the description of a row the search hides", 403, "saved now"],
+] as const)(
+  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s",
+  async (name, status, answer) => {
+    const user = userEvent.setup();
+    restores.push(emulateChromiumFocusFixup());
+    const view = page(FIFTEEN, [], true, { client: appQueryClient(), inMain: true });
+    const written = Promise.withResolvers<Priority>();
+    view.patch.mockReturnValue(written.promise);
+    await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+    const press = await ROW_PRESSES[name](user, view);
+    const read = Promise.withResolvers<Priorities>();
+    view.priorities.mockClear();
+    view.priorities.mockReturnValue(read.promise);
+    await press();
+    await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => {
+      if (answer === "saved before") written.reject(savedBefore);
+      else written.resolve(saved("linkage-closure"));
+    });
+    await waitFor(() => expect(view.priorities).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).not.toBe(document.body);
+    await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+    await screen.findByText("Could not load the priorities.");
+    await screen.findByRole("button", { name: "Retry" });
+    await afterFrameAndTasks();
+    expectReplaced("Could not load the priorities.");
+  }
+);
 
 test("j, k and Enter act on the priorities and x is no key of theirs, a row opened or not", async () => {
   const user = userEvent.setup();

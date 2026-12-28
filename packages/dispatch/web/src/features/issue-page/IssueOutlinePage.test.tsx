@@ -397,7 +397,7 @@ test("the page goes when Dispatch refuses the issue's short read after its own g
     await readOwn();
     expect(drawn()).toBe(false);
     page.getIssue.mockImplementation(async (_key, query) => {
-      if (query !== undefined) throw noAnswer();
+      if (query?.versions !== undefined) throw noAnswer();
       return issue;
     });
     await readOwn();

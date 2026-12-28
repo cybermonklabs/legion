@@ -23,6 +23,7 @@ import {
   ARM_ON_PRESS,
   armHandOff,
   focusedOutOfSight,
+  takeFocusOfReplaced,
   useFocusPlace,
 } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -841,6 +842,7 @@ export function IssuesTable({
               void userState.refetch();
               if (missingParents.length) void ancestry.refetch();
             }}
+            ref={takeFocusOfReplaced}
           >
             Retry loading issues
           </button>

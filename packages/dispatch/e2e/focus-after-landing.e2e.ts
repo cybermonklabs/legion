@@ -898,7 +898,7 @@ for (const way of ["Ask back instead", "`b` in More actions"] as const) {
     await setLiveSessions([THREAD_SESSION]);
     await createProject({ key: "CORE", name: "Core" });
     const next = await createIssue({ project: "CORE", title: "Replay mirror" });
-    await createAsk(next.key, { question: "Which mirror?" }, asSession());
+    const mirror = await createAsk(next.key, { question: "Which mirror?" }, asSession());
     const { key } = await createIssue({ project: "CORE", title: "Lease handover" });
     const ask = await createAsk(key, { question: "Ship the lease handover?" }, asSession());
     await page.goto("/?section=needs-you");
@@ -917,7 +917,7 @@ for (const way of ["Ask back instead", "`b` in More actions"] as const) {
     }
     await expect.poll(async () => (await getAsk(ask.id)).ask.waiting_on).toBe("agent");
     await expect(card).toHaveCount(0);
-    await expect(readingView(page).getByText("Which mirror?").first()).toBeVisible();
+    await expect(inboxPane(page).getByTestId(`ask-${mirror.id}`)).toBeVisible();
     await expectFocus(paneScroller(page), {
       message: "focus goes to the next question's scroller",
       timeout: 1000,

@@ -245,7 +245,9 @@ export function useFocusPlace(
     } finally {
       walking = false;
     }
-    if (target !== null && armed === press) press.keepRedraw(target);
+    if (target === null || armed !== press) return;
+    press.keepRedraw(target);
+    if (held.element === press.control) press.follow(target);
   });
   return (event) => {
     const element = event.target;
@@ -491,7 +493,9 @@ export function landNearest(
 }
 
 export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): void {
-  if (armed !== null && pressOf(press) === armed) armed.keepRedraw(target);
+  if (armed === null || pressOf(press) !== armed) return;
+  armed.keepRedraw(target);
+  armed.follow(target);
 }
 
 export function focusOnPressLandingFrom(dialog: HTMLElement): boolean {
@@ -1468,7 +1472,6 @@ function armPress(
     keepRedraw: (target) => {
       if ((late && keepers.writes.size === 0) || pastBound) return;
       redraw.keep(target);
-      press.follow(target);
       changed();
     },
     get redraw() {

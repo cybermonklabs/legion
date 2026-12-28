@@ -10,7 +10,8 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { expectReplaced } from "../../__tests__/kept-page";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
@@ -51,6 +52,7 @@ import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 import { STRIP_TEST_ID } from "./issues-table-page";
+import { ProjectPage } from "./ProjectPage";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -137,6 +139,7 @@ function table(
     open,
     whole,
     inMain = false,
+    page,
   }: {
     agents?: Promise<Agent[]>;
     client?: QueryClient;
@@ -144,6 +147,7 @@ function table(
     open?: Promise<IssueSummary[]>;
     whole?: Promise<IssueSummary[]>;
     inMain?: boolean;
+    page?: ReactNode;
   } = {},
   props: {
     layout?: ComponentProps<typeof IssuesTable>["layout"];
@@ -199,7 +203,7 @@ function table(
     },
   });
   client.setQueryData(["whoami"], { event_head: "0", login: "alice", kind: "user" });
-  const list = <IssuesTable listing={{ project: "CORE" }} {...props} />;
+  const list = page ?? <IssuesTable listing={{ project: "CORE" }} {...props} />;
   const view = render(
     <MemoryRouter initialEntries={[`/projects/CORE/issues${search}`]}>
       <QueryClientProvider client={client}>
@@ -4054,6 +4058,168 @@ test.each([
     expect(target?.contains(document.activeElement)).toBe(true);
     await afterFrameAndTasks();
     expect(target?.contains(document.activeElement)).toBe(true);
+  }
+);
+
+const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+
+const pressWithEnter = async (user: UserEvent, control: HTMLElement) => {
+  act(() => control.focus());
+  await user.keyboard("{Enter}");
+};
+
+async function pressInBar(user: UserEvent, key: string, name: string): Promise<void> {
+  await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+  await pressWithEnter(user, within(bar).getByRole("button", { name }));
+}
+
+async function pressInEpicActions(user: UserEvent, name: string): Promise<void> {
+  const heading = (await screen.findByRole("link", { name: /^CORE-1 · / })).closest("tr");
+  if (heading === null) throw new Error("The epic CORE-1 has no heading row");
+  await pressWithEnter(user, within(heading).getByRole("button", { name: "Epic actions ▾" }));
+  await pressWithEnter(user, screen.getByRole("button", { name }));
+}
+
+async function nameWithEnter(user: UserEvent, title: string, name: string): Promise<void> {
+  const dialog = await screen.findByRole("dialog", { name: title });
+  const field = within(dialog).getByRole("textbox", { name: "Name" });
+  await waitFor(() => expect(field).toHaveFocus());
+  await user.clear(field);
+  await user.keyboard(`${name}{Enter}`);
+}
+
+const TABLE_PRESSES = {
+  "Start next": ["", (user: UserEvent) => pressInBar(user, "CORE-4", "Start next")],
+  "Move to epic": [
+    "",
+    async (user: UserEvent) => {
+      await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
+      await pick(user, "Move to epic", "Target");
+      await pressWithEnter(user, screen.getByRole("button", { name: "Move" }));
+    },
+  ],
+  "Take out of epic": ["", (user: UserEvent) => pressInBar(user, "CORE-3", "Take out of epic")],
+  "New epic from these": [
+    "",
+    async (user: UserEvent) => {
+      await pressInBar(user, "CORE-3", "New epic from these");
+      await nameWithEnter(user, "Name the new epic", "Platform");
+    },
+  ],
+  "Rename epic": [
+    "?group=epic",
+    async (user: UserEvent) => {
+      await pressInEpicActions(user, "Rename");
+      await nameWithEnter(user, "Rename the epic", "Payments");
+    },
+  ],
+  "Start all its queued issues next": [
+    "?group=epic",
+    (user: UserEvent) => pressInEpicActions(user, "Start all its queued issues next"),
+  ],
+  "Merge into another epic": [
+    "?group=epic",
+    async (user: UserEvent) => {
+      await mergeInto(user, "CORE-1", "Target");
+      const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
+      await afterFrameAndTasks();
+      await pressWithEnter(user, within(question).getByRole("button", { name: "Merge" }));
+    },
+  ],
+} as const;
+
+async function actionSavedBefore(
+  name: keyof typeof TABLE_PRESSES,
+  order: "before" | "after",
+  refused: "getMyState" | "listProjects",
+  page?: ReactNode
+) {
+  const user = userEvent.setup();
+  restores.push(emulateChromiumFocusFixup());
+  const [search, press] = TABLE_PRESSES[name];
+  answerEpicWrites([
+    epicIssue("CORE-1", "Source", "in_progress"),
+    epicIssue("CORE-2", "Target", "in_progress"),
+    epicIssue("CORE-10", "Platform", "in_progress"),
+  ]);
+  spyOn(api, "createIssue").mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    return epicIssue("CORE-10", "Platform", "in_progress");
+  });
+  const list = Promise.withResolvers<IssueSummary[]>();
+  const patch = answerIssuePatches();
+  const rows = [
+    issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Source" }),
+    issue("CORE-2", { labels: ["epic"], status: "in_progress", title: "Target" }),
+    issue("CORE-3", { parent: "CORE-1", status: "in_progress" }),
+    issue("CORE-5", { labels: ["legion"], rank: "a" }),
+    issue("CORE-4", { labels: ["legion"], parent: "CORE-1", rank: "b" }),
+  ];
+  const { listing } = table(rows, search, { client: appQueryClient(), inMain: true, page });
+  patch.mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    if (order === "before") listing.mockReturnValue(list.promise);
+    throw savedBefore;
+  });
+  const reads = spyOn(api, refused);
+  await screen.findByRole("table", { name: "Project issues table" });
+  await screen.findByRole("checkbox", { name: "Select CORE-3" });
+  const read = Promise.withResolvers<never>();
+  reads.mockClear();
+  reads.mockReturnValue(read.promise);
+  await press(user);
+  await waitFor(() => expect(patch).toHaveBeenCalled());
+  await waitFor(() => expect(reads).toHaveBeenCalled());
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(focusedName()).not.toBe("the body");
+  await act(async () => read.reject(new ApiError(403, { error: "not yours" })));
+  await waitFor(() =>
+    expect(screen.queryByRole("table", { name: "Project issues table" })).not.toBeInTheDocument()
+  );
+  await afterFrameAndTasks();
+}
+
+test.each(
+  (Object.keys(TABLE_PRESSES) as (keyof typeof TABLE_PRESSES)[]).flatMap(
+    (name) =>
+      [
+        [name, "before"],
+        [name, "after"],
+      ] as const
+  )
+)(
+  "%s, saved before, hands the focus to the error's Retry when Dispatch refuses the reader's marks %s it answers the list",
+  async (name, order) => {
+    await actionSavedBefore(name, order, "getMyState");
+    screen.getByRole("button", { name: "Retry loading issues" });
+    expect(focusedName()).toBe("Retry loading issues");
+  }
+);
+
+test.each(Object.keys(TABLE_PRESSES) as (keyof typeof TABLE_PRESSES)[])(
+  "on the project's page, %s, saved before, hands the focus to the error's Retry when Dispatch refuses the projects read after it",
+  async (name) => {
+    const project = {
+      created_at: "2026-09-10T00:00:00Z",
+      gated_steps: [],
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    };
+    const projects = spyOn(api, "listProjects").mockResolvedValue([project]);
+    const sources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+    restores.push(
+      () => projects.mockRestore(),
+      () => sources.mockRestore()
+    );
+    await actionSavedBefore(name, "before", "listProjects", <ProjectPage />);
+    await screen.findByRole("button", { name: "Retry" });
+    expectReplaced("Could not load this project.");
   }
 );
 

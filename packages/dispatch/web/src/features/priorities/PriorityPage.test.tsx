@@ -166,7 +166,8 @@ function page(
   search = "",
   gate?: (options: { open?: boolean }) => Promise<void>,
   makeClient: () => QueryClient = () =>
-    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  inMain = false
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(BODY);
   const listed = (advances: readonly string[] | undefined) =>
@@ -235,20 +236,23 @@ function page(
     return editors.named("Description");
   };
   const { beforeEffects, step } = stepBeforeEffects();
+  const routes = (
+    <Routes>
+      <Route element={<PriorityPage />} path="/priorities/:id" />
+      <Route
+        element={<Link to={`/priorities/${id}`}>Back to the priority</Link>}
+        path={PRIORITIES_PATH}
+      />
+      <Route element={<Landed />} path="*" />
+    </Routes>
+  );
   const draw = (app: QueryClient) =>
     render(
       <MemoryRouter initialEntries={[`/priorities/${id}${search}`]}>
         <QueryClientProvider client={app}>
           <DocumentRuntime.Provider value={runtime}>
             <KeymapProvider>
-              <Routes>
-                <Route element={<PriorityPage />} path="/priorities/:id" />
-                <Route
-                  element={<Link to={`/priorities/${id}`}>Back to the priority</Link>}
-                  path={PRIORITIES_PATH}
-                />
-                <Route element={<Landed />} path="*" />
-              </Routes>
+              {inMain ? <main>{routes}</main> : routes}
               <PendingWritesIndicator />
               <BeforeEffectsOfRead read={prioritiesQuery()} step={step} />
               <Link to="/priorities/runbook">The runbook's page</Link>
@@ -515,6 +519,113 @@ test("the title hands the focus to the error's Retry when Dispatch refuses the r
   await afterFrameAndTasks();
   expectReplaced("Could not load the priority.");
 });
+
+const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+
+interface PriorityPress {
+  readonly editor: Awaited<ReturnType<ReturnType<typeof page>["description"]>>;
+  readonly user: UserEvent;
+  readonly view: ReturnType<typeof page>;
+}
+
+async function typeOwner(user: UserEvent, text: string): Promise<void> {
+  const chip = screen.getByRole("button", { name: "Owner BET and LINUX controllers" });
+  act(() => chip.focus());
+  await user.keyboard("{Enter}");
+  const owner = screen.getByRole("combobox", { name: "Owner" });
+  await user.clear(owner);
+  await user.keyboard(text);
+}
+
+async function toUseMyText(user: UserEvent, notice: string): Promise<() => Promise<void>> {
+  const kept = await screen.findByRole("alert", { name: `${notice}, changed by another person` });
+  const use = within(kept).getByRole("button", { name: "Use my text" });
+  act(() => use.focus());
+  return () => user.keyboard("{Enter}");
+}
+
+const PRIORITY_PRESSES = {
+  "Enter in Owner": async ({ user }: PriorityPress) => {
+    await onFakeClock(() => typeOwner(user, "LINUX controller"));
+    return () => user.keyboard("{Enter}");
+  },
+  "Owner, its typing at rest,":
+    async ({ user }: PriorityPress) =>
+    () =>
+      typeOwner(user, "LINUX controller"),
+  "Use my text over Owner": async ({ user, view }: PriorityPress) => {
+    await onFakeClock(async () => {
+      await typeOwner(user, "LINUX controller");
+      view.writtenElsewhere({ owner: "Another controller" });
+    });
+    return toUseMyText(user, "Owner");
+  },
+  "the title, its typing at rest,":
+    async ({ user }: PriorityPress) =>
+    async () => {
+      act(() => titleHeading().focus());
+      await user.keyboard(" and quickly");
+    },
+  "the description, its typing at rest,":
+    async ({ editor }: PriorityPress) =>
+    async () => {
+      act(() => {
+        editor.handle.view.focus();
+        writeAtEnd(editor.handle, " And quickly.");
+      });
+    },
+  "Use my text over the description": async ({ editor, user, view }: PriorityPress) => {
+    act(() => {
+      editor.handle.view.focus();
+      writeAtEnd(editor.handle, " Mine.");
+    });
+    view.writtenElsewhere({ description: "Written elsewhere." });
+    return toUseMyText(user, "Description");
+  },
+} as const;
+
+test.each([
+  ["Enter in Owner", 403, "saved now"],
+  ["Enter in Owner", 404, "saved before"],
+  ["Owner, its typing at rest,", 403, "saved now"],
+  ["Use my text over Owner", 404, "saved now"],
+  ["the title, its typing at rest,", 403, "saved now"],
+  ["the description, its typing at rest,", 403, "saved now"],
+  ["the description, its typing at rest,", 404, "saved before"],
+  ["Use my text over the description", 403, "saved now"],
+] as const)(
+  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s",
+  async (name, status, answer) => {
+    const user = userEvent.setup({ delay: null });
+    restores.push(emulateChromiumFocusFixup());
+    const view = page("rocq-lean", [], true, "", undefined, appQueryClient, true);
+    const written = Promise.withResolvers<Priority>();
+    view.patch.mockReturnValue(written.promise);
+    await waitFor(titleHeading);
+    const editor = await view.description();
+    const press = await PRIORITY_PRESSES[name]({ editor, user, view });
+    const read = Promise.withResolvers<Priorities>();
+    view.priorities.mockClear();
+    view.priorities.mockReturnValue(read.promise);
+    await press();
+    await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => {
+      if (answer === "saved before") written.reject(savedBefore);
+      else written.resolve(saved("rocq-lean"));
+    });
+    await waitFor(() => expect(view.priorities).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).not.toBe(document.body);
+    await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+    await screen.findByText("Could not load the priority.");
+    await screen.findByRole("button", { name: "Retry" });
+    await afterFrameAndTasks();
+    expectReplaced("Could not load the priority.");
+  }
+);
 
 test("a change made while an earlier change to the priority is out waits for it", async () => {
   const user = userEvent.setup({ delay: null });

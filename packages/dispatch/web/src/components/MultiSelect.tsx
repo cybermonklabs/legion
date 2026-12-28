@@ -246,7 +246,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   };
   const close = (how: ListClosing) => {
     const trigger = triggerRef.current;
-    if (!single && trigger !== null && (how === "escape" || how === "trigger")) {
+    if (!single && trigger !== null && (how === "escape" || how === "tab" || how === "trigger")) {
       armPickFrom(trigger);
     }
     onOpenChange(false, how);
@@ -436,7 +436,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (event.key === "Tab") {
       event.preventDefault();
-      onOpenChange(false, "tab");
+      close("tab");
     }
   };
 

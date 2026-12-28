@@ -5,8 +5,13 @@ import { usePageRead } from "../../api/page-error";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
-import { focusNoScroll } from "../../components/focus-place";
-import { heldField, heldPress } from "../../components/held-press";
+import {
+  armAcceptedPress,
+  focusLost,
+  focusNoScroll,
+  useFocusLossOwner,
+} from "../../components/focus-place";
+import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -67,7 +72,7 @@ function EmailForm({
           value={email}
         />
       </label>
-      <button aria-disabled={held || undefined} className={secondaryButtonCompact} type="submit">
+      <button className={secondaryButtonCompact} type="submit" {...heldOrDisabled(held, false)}>
         {action}
       </button>
     </form>
@@ -92,9 +97,14 @@ export function ProjectAccessPanel({
   const owner = full && drawn && me.data.person === access.data.owner;
   const canEdit = owner || (full && me.data.admin === true);
   const accessHeading = useRef<HTMLHeadingElement>(null);
-  const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
-  const removing = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const landing = useRef<HTMLElement | null>(null);
+  useFocusLossOwner(panel, () => {
+    const heading = landing.current;
+    landing.current = null;
+    return heading !== null && focusLost() && focusNoScroll(heading);
+  });
   const [newOwner, setNewOwner] = useState<string>();
   const [personEmail, setPersonEmail] = useState("");
   const [ownerEmail, setOwnerEmail] = useState("");
@@ -115,20 +125,12 @@ export function ProjectAccessPanel({
       }
     },
     onSuccess: (record, input) => {
-      if (
-        input.kind === "remove-person" &&
-        document.activeElement === removing.current &&
-        peopleHeading.current !== null
-      ) {
-        focusNoScroll(peopleHeading.current);
-      }
-      if (
-        input.kind === "transfer" &&
-        transferSection.current?.contains(document.activeElement) &&
-        accessHeading.current !== null
-      ) {
-        focusNoScroll(accessHeading.current);
-      }
+      landing.current =
+        input.kind === "remove-person"
+          ? peopleHeading.current
+          : input.kind === "transfer"
+            ? accessHeading.current
+            : null;
       if (record !== null) replaceQueryData(queryClient, query.queryKey, () => record);
       if (input.kind === "add-person") setPersonEmail("");
       if (input.kind === "transfer") setOwnerEmail("");
@@ -169,7 +171,7 @@ export function ProjectAccessPanel({
   const groups = record.groups ?? [];
   const notSignedIn = showFullList ? new Set(record.not_signed_in) : undefined;
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="max-w-2xl space-y-6" ref={panel}>
       <RefreshFailed reads={[read]} what="the project access" />
       <section aria-labelledby="project-access-heading" className="space-y-2">
         {standalone ? (
@@ -268,7 +270,7 @@ export function ProjectAccessPanel({
                     aria-disabled={change.isPending || undefined}
                     onClick={(event) => {
                       if (change.isPending) return;
-                      removing.current = event.currentTarget;
+                      armAcceptedPress(event.currentTarget);
                       submit({ kind: "remove-person", email });
                     }}
                     type="button"
@@ -308,11 +310,7 @@ export function ProjectAccessPanel({
         </section>
       ) : null}
       {canEdit ? (
-        <section
-          aria-labelledby="project-access-transfer"
-          className="space-y-2"
-          ref={transferSection}
-        >
+        <section aria-labelledby="project-access-transfer" className="space-y-2">
           <h2 className={headingClass} id="project-access-transfer">
             Transfer ownership
           </h2>

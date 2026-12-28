@@ -270,7 +270,11 @@ export function InPlaceField({
   const took = (text: string) => {
     changeDraft(oneLine(text));
     stopTimer(timer);
-    timer.current = window.setTimeout(save, SAVE_AFTER_MS);
+    timer.current = window.setTimeout(() => {
+      const typing = box.current;
+      if (typing !== null && typing === document.activeElement) armAcceptedPress(typing);
+      save();
+    }, SAVE_AFTER_MS);
   };
   const headingBox = useTextareaHistory({
     hostRef: box,

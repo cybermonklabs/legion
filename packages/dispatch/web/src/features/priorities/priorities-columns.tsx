@@ -2,6 +2,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { armAcceptedPress } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -89,6 +90,7 @@ function OrderCell({ item }: { item: PriorityItem }) {
           onKeyDown={(event) => {
             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
             event.preventDefault();
+            armAcceptedPress(event.currentTarget);
             actions.onMove(item, event.key === "ArrowUp" ? -1 : 1);
           }}
           type="button"
