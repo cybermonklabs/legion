@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Dispatch's front door cannot read its certificate Secret, its log says why.
+time: 2026-12-28T06:10:00Z
+custom:
+  Issue: INFRA-8088
