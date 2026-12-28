@@ -7,7 +7,7 @@ tags:
   - claude-envoy
   - release-note
 date: 2026-10-28
-status: active
+status: superseded in part by cybermonklabs/legion#15086 — CONTRIBUTING.md:58-59 asks for a fragment only for a change worth a changelog line, so a changed package that .github/changelog-packages lists gets one only then, and a change to tests alone gets none; checking each fragment's sentences against the diff at the head that merges stands
 module: packages
 ---
 

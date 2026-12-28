@@ -6,7 +6,7 @@ tags:
   - release
   - skills
 date: 2026-10-30
-status: active
+status: superseded in part by cybermonklabs/legion#15086 — a change under one of a package's --patch-path paths owes that package a fragment only when it is worth a changelog line (CONTRIBUTING.md:58-59), so a change to tests alone owes none; that such a change still bumps the package's patch version stands, and the path lists are now in .github/release-version-args.json
 module: skills
 related_issues:
   - "sjawhar/legion#2545"
