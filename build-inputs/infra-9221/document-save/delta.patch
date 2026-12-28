@@ -1,0 +1,70 @@
+diff --git a/packages/envoy/internal/dispatch/pmdoc/linkify.go b/packages/envoy/internal/dispatch/pmdoc/linkify.go
+index cc8b673fc4a869b10ef8e1298750341d25d17194..628560baea691d39b4677554df085575e7ab93c8 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/linkify.go
++++ b/packages/envoy/internal/dispatch/pmdoc/linkify.go
+@@ -47,6 +47,8 @@ type linkifyBlock struct {
+ 	asked        int
+ 	head         int
+ 	cut, cutHead int
++	from, stop   int
++	canLink      bool
+ }
+ 
+ func linkifyBlockOf(pc parser.Context, parent ast.Node) *linkifyBlock {
+@@ -66,7 +68,7 @@ func (linkifyGuard) Parse(parent ast.Node, block text.Reader, pc parser.Context)
+ 	last, isText := parent.LastChild().(*ast.Text)
+ 	ended := isText && last.Segment.Stop == at && last.Segment.Start <= state.asked
+ 	state.asked, state.cut = at, -1
+-	if !pc.IsInLinkLabel() {
++	if !pc.IsInLinkLabel() && state.mayLink(block.Source(), segment) {
+ 		if link := readLiteralAddress(parent, block, pc, segment); link != nil {
+ 			return link
+ 		}
+@@ -83,6 +85,17 @@ func (linkifyGuard) Parse(parent ast.Node, block text.Reader, pc parser.Context)
+ 	return nil
+ }
+ 
++// The literal reader needs a dot for email and www, or a colon for HTTP. Check
++// the line once across its successive words. A later pass still reads entities.
++func (state *linkifyBlock) mayLink(source []byte, segment text.Segment) bool {
++	if state.stop != segment.Stop || segment.Start < state.from {
++		state.from, state.stop = segment.Start, segment.Stop
++		line := source[state.from:state.stop]
++		state.canLink = bytes.IndexByte(line, '.') >= 0 || bytes.IndexByte(line, ':') >= 0
++	}
++	return state.canLink
++}
++
+ func (state *linkifyBlock) settle() {
+ 	if state.cut < 0 {
+ 		return
+diff --git a/packages/envoy/internal/dispatch/pmdoc/linkify_test.go b/packages/envoy/internal/dispatch/pmdoc/linkify_test.go
+index 6b1682f1c8920c95536b06c365ee91c9bc626bfb..ad25bc477674a1d1ce5f1ecae54b0156cee3b03d 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/linkify_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/linkify_test.go
+@@ -32,6 +32,25 @@ func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
+ 	}
+ }
+ 
++func TestLiteralAddressesAfterPlainLines(t *testing.T) {
++	t.Parallel()
++	for _, test := range []struct{ label, href string }{
++		{"a@b.test", "mailto:a@b.test"},
++		{"www.site.test", "http://www.site.test"},
++		{"http://host", "http://host"},
++	} {
++		input := "the first line is plain\nsee " + test.label + " here\nplain words again"
++		doc, err := Parse(input)
++		if err != nil {
++			t.Fatal(err)
++		}
++		got := inlineSummary(doc.Children[0])
++		if !strings.Contains(got, fmt.Sprintf("text %q link %s", test.label, test.href)) {
++			t.Errorf("%q lost its link on the second line: %s", input, got)
++		}
++	}
++}
++
+ func TestLiteralURLReadsEachOffsetAsAFreshRead(t *testing.T) {
+ 	t.Parallel()
+ 	for _, test := range []struct {

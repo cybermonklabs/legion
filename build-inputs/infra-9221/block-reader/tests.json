@@ -1,0 +1,68 @@
+{
+  "api": [
+    "TestACutKeepsTheIDOfAListThatOnlyRespelled",
+    "TestADocumentPastTheBlockBoundLeavesItsBlocksToTheReconciliation",
+    "TestADocumentUnderTheBlockBoundIsIndexedByItsOwnWrite",
+    "TestAReferenceAndLensReadAnIndexedPinAgainstTheOwedVersion",
+    "TestAResultCanUseItsPublishedSpellingAcrossABranchEdit",
+    "TestASmallWriteKeepsTheFirstDeferredVersionForReconciliation",
+    "TestAWarmOwedBlockReadRefusesReplacedMarkdown",
+    "TestAnIdenticalUploadRecordsItsBlockListingWhileItsPredecessorIsOwed",
+    "TestAnIndexedParagraphPinReadsItsOwnIDInTheOwedVersion",
+    "TestAnIndexedPinReportsTheSecondRemovalWhileTheIndexIsOwed",
+    "TestAnOwedClippedReferenceExcerptUsesItsExactVersionForTheDisplayTree",
+    "TestAnOwedDecisionKeepsItsChangeAfterAnIntermediateVersion",
+    "TestAnOwedReadDoesNotTrustTheListingOfAnUnsupportedVersion",
+    "TestOwedReferenceExcerptsStayWithTheBlocksThatStillCiteTheTarget",
+    "TestOwedReferenceExcerptsUseEachActualChildDestination",
+    "TestReplayCommitsEachHistoricalVersionBeforePublishingTheLatest",
+    "TestReplayDoesNotBridgeMissingOrUnreadableHistory",
+    "TestReplayDoesNotResetAProposalWrittenWhileTheLatestVersionIsOwed",
+    "TestReplayKeepsAnUnchangedReadingInsideAnUnlistedRewordedDecision",
+    "TestReplayPlacesDistinctEqualNativeSiblingsAcrossAnUnlistedVersion",
+    "TestReplayRecordsTheFirstKnownAbsenceAfterAnUnreadableVersion",
+    "TestReplayRecordsTheLatestRemovalAfterAnUnreadableVersion"
+  ],
+  "docs": [
+    "TestAProjectCopyPublishesInTheSameOrderAsItsSourceRetracts",
+    "TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault",
+    "TestASettlementRunsEveryStatementUnderItsOwnBound",
+    "TestAVersionInsertRunsUnderItsOwnBoundAndGivesTheEarlierOneBack",
+    "TestAWaitingRoomLockWaitsPastTheRolesDefault",
+    "TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack",
+    "TestAnAgentEditKeepsItsPositionedStoredReadForIndexing",
+    "TestAnOwedCopyCannotPublishAgainstAnEarlierCalloutWithTheSameID",
+    "TestAnOwedCopyDoesNotCarryItsClaimThroughStoredChangedWording",
+    "TestAnOwedCopyPastTheNodeAddressBoundStillSettles",
+    "TestAnOwedCopyRemovedBeforeDrainLeavesNoGraphClaim",
+    "TestAnOwedCopyWhoseSourceChangesOwnerCannotPublishAClaim",
+    "TestAnOwedCopyWhoseSourceIsRetractedCannotPublishAClaim",
+    "TestAnOwedMarkerlessCopyKeepsItsCauseThroughAnAdjacentNamedVersion",
+    "TestAnUploadsReadBackTreeGoesWhenItsRequestEnds",
+    "TestOneOwedListingCarriesEveryValidatedCopyExactlyOnce",
+    "TestSettlementCopyRepairUsesTheQuestionItValidated",
+    "TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound",
+    "TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault",
+    "TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds",
+    "TestTheVersionEventReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack",
+    "TestTheWindowOwnersReadRunsUnderItsOwnBound"
+  ],
+  "pmdoc": [
+    "TestAChangeOfTheTreeReadsAsAChangeOfTheBlocksHoldingIt",
+    "TestAListingIsPlacedInAnotherSpellingOfItsTree",
+    "TestAVersionReadPlacesEveryBlockInTheBytesACarriageReturnStores",
+    "TestAVersionReadPlacesEveryBlockWhereTheEngineWriterDoes",
+    "TestAVersionReadPlacesEveryBlockWhereThisWriterDoes",
+    "TestAVersionReadPlacesTheShapesTheCorpusHoldsNoneOf",
+    "TestAWrittenReadBackKeepsItsPositionedRead",
+    "TestTwoSpellingsOfOneTreeReadTheSame"
+  ],
+  "refs": [
+    "TestAMovedListCanChangeItsReadingWithoutChangingItsSlice",
+    "TestARespelledListKeepsBothVersionSpellings",
+    "TestVersionFactsTreatOnlyRepeatedTypedIDsAsAmbiguous"
+  ],
+  "text": [
+    "TestReferenceSpansKeepByteOffsetsAndSkipSchemesInsideMatches"
+  ]
+}

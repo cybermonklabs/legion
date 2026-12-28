@@ -1,0 +1,10 @@
+fix/infra-9221-restart-writer-78084066	a4d26bd0e678962c7e3725262cee36d273c7bd8f	78084066c6e942499b01256687b8404d0f3c5c09	wip(dispatch): keep discarded writes gone in a restored tab
+fix/infra-9221-restart-reader-only-ea06bf78	54ae6803de7909b4f40faad420d4d2a7e3e4ef39	ea06bf786743e311a72bef113789a86aae4c141e	wip(dispatch): integrate the standalone restart copy reader
+fix/infra-9221-restart-release-writer-2aeab6fa	c816265eaeb38299534b73f879051be216b85995	2aeab6fa491f6d71df74e3cc270206b953186f38	wip(dispatch): preserve the restart writer on release 54.0.0
+fix/infra-9221-restart-release-reader-c6ed844e	f692ffff78166733c72b0320fe9e731e30e40e28	c6ed844e5a9cace0b7c85bcc11e8e43b83a68ee0	wip(dispatch): preserve the restart reader on release 54.0.0
+fix/infra-9221-editor-link-chord-380728bf	4e8ae909b00302e74e93230eb65ca1c9c2a99f8d	380728bfc9df4207e0864ea9da8c6424f8c1bcf0	wip(dispatch): let the first shortcut key fall through off-link
+fix/infra-9221-restart-reader-ff89583d	cd935a24abaa8ada8926f07478a6a76e2bc9c0f5	ff89583d68b96de0f0420496bbe124f450c1a3a1	wip(dispatch): respect a discard when the old tab returns
+fix/infra-9221-restart-link-chord-756fef9b	7e3023d10f06a078280193c01fc3d62726422ec6	756fef9b66949336e38bdc21807c6f5823b6b3f3	wip(dispatch): preserve restart recovery with the shortcut repair
+fix/infra-9221-block-reader-3e1be396	c7c2767d04218e61b3fbd3e1761a22bff2535205	3e1be3965cd297cfda058ccb4fb76eb68ffe51cb	wip(dispatch): carry the block comparison onto current source
+fix/infra-9221-document-save-c8422c3b	b938a0d2adcc686553330e3d53754a10497488b3	c8422c3b88e34a191fcdaea7192546fd589ac342	wip(dispatch): preserve the measured document save experiment
+fix/infra-9221-email-links-67401c06	8f95d7a93c1e63f441b2627ede6a1852991df155	67401c0686e81b3d3ed5f95ee9ed3b4cbc630b3d	wip(dispatch): preserve the measured email and link composition
