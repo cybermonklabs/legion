@@ -162,9 +162,6 @@ func (s *randomSchedule) stream() (first, last uint64) {
 func (s *randomSchedule) caughtUp() {
 	s.t.Helper()
 	for _, listener := range s.listeners {
-		listener.rig.awaitSearches(s.t)
-	}
-	for _, listener := range s.listeners {
 		if observed, err := listener.rig.deps.known.Observe(testwait.Context(s.t), untilGiveUp(s.t)); err != nil || !observed.CaughtUp {
 			s.t.Fatalf("a listener's copy did not catch up: %+v, %v", observed, err)
 		}
@@ -241,8 +238,8 @@ func (s *randomSchedule) cycle(listener *randomListener, early bool) session.Exp
 	if early {
 		listener.probe.set(func() {
 			listener.probe.after = func(write observedBucketWrite) {
-				if !isWalkPlace(write.key) && !listener.rig.searching() {
-					listener.clock.Advance(expiryWalkBudget / 4)
+				if !isWalkPlace(write.key) {
+					listener.clock.Advance(expiryWalkTime / 2)
 				}
 			}
 		})

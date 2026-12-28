@@ -331,5 +331,4 @@ func (m *sessionRelays) settleExpiry(sessionID string, key session.ExpiryKey, se
 			slog.String("session_id", sessionID), slog.Uint64("stream_seq", key.Sequence), slog.String("error", err.Error()))
 		return
 	}
-	m.searchBeside(sessionID)
 }

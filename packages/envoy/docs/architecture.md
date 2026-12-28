@@ -1013,7 +1013,7 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) a CI copy also leaves from inside the stream, once every consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
-3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
+3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExistsRepeated`), within the listener's limit of reads by number ("The expiry walk", below).
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 
@@ -1036,21 +1036,31 @@ Every listener shares one place, the key `expiry.walk` of `envoy_known_sessions`
 A cycle records every recipient of a message before the place passes it, so a listener that ends between the two reads the same message again and records the same evidence.
 A known-session store that is closed, incomplete or unreadable holds the place, and so does a copy that has not caught up with its bucket when the walk begins: a store that names no session is no proof that nobody was owed the message.
 
-- **How far one cycle goes:** a cycle has a 20 s budget (`expiryWalkBudget`), walks in the first half of it and keeps the rest for saving the place and for the sessions the listener runs.
+- **How far one cycle goes:** a cycle has a 40 s budget (`expiryWalkBudget`), walks in the first 30 s of it (`expiryWalkTime`) and keeps the rest for the calls that it has begun, for saving the place and for the sessions the listener runs, so it ends 20 s before the next presence cycle.
   The walk stops at any recipient, and the place moves through the last message whose recipients are all recorded, whether the budget, an error or the last old message ended the walk.
-  A message with more recipients than one cycle records holds the place for several cycles, and each of them goes on from the recipients the last one left: the walk records the recipients of each 64 floors that it reads before it reads the next ones.
+  A message with more recipients than one cycle records holds the place for several cycles, and each of them goes on from the recipients the last one left: the walk records the recipients of each 4 floors that it reads before it reads the next ones.
   A recipient whose record already names an unsettled message of the same access facts, stored no later, costs no read (`session.KnownExpiry.Covers`).
-  While walking, the listener keeps up to 64 stored-message reads in flight ahead of its place (`expiryWalkReadAhead`), passes their answers in stream order, stops the place before the first read that fails even when later reads have answered, and cancels leftover reads when the walk ends.
-  A listener that is not walking reads only the single oldest unpassed message.
+  While walking, the listener keeps up to 4 reads by number in flight ahead of its place (`expiryWalkReadAhead`), passes their answers in stream order, stops the place before the first read that fails even when later reads have answered, and waits for none of the reads left over when the walk ends.
+  A listener that is not walking reads only the number after the place.
 
-- **What lets the place pass a sequence that no answer named:** an answer of "no message", or of a later message than the one asked for, does not show that a message is gone, since the server gives both for a message it cannot load.
-  So the walk asks for each skipped sequence by itself, up to 64 at once, and then reads the stream's first sequence (`sessionRelays.proveExpiryNext`).
-  A sequence before that first sequence left unseen.
+- **How the listener reads the stream by number:** each read of the walk and each read that asks whether an owed message is still stored names one sequence and no subject, so the server searches nothing (`bus.Client.StoredMessageAt`, `bus.Client.StoredMessageExists`).
+  These and the presence observer's reads pass one gate for the whole listener: at most 4 are open at once (`bus.StoredReadsAtOnce`), and one starts each millisecond at most, so 1,000 a second in even steps, whether a number holds a message or not.
+  A walk that is behind passes up to 30,000 numbers in a cycle that way.
+  A read is sent once, and it keeps its place until the server answers, also where its caller has left.
+  One that gets no answer in 10 s holds back every later read by number until the listener's next presence cycle, since the server can still be at work on it.
+  Only the presence observer, which reads one number at a time, sends its request again: after 1 s, and then after twice as long each time.
+  A registration never waits for the walk to end: its reads take their turn among the walk's, and all it has for the notice is 1 s (`knownRecordWriteBound`).
+  Where that runs out, or a read is held or gets no answer, the registration is answered without what the record holds, one WARN says so, and the session's next registration asks again.
+
+- **What lets the place pass a number that holds no message:** an answer of "no message" does not show that a message is gone, since the server gives it for a message that it cannot load too.
+  So the walk reads on through such numbers, up to 256 in a row, and then proves them together (`sessionRelays.passGoneExpiry`).
+  A number before the stream's first sequence, read after those answers, left unseen.
   One at or behind it is passed only where the stream lists it as deleted (`STREAM.INFO` with `deleted_details`, `bus.Client.DeletedSequences`), a list that names no message the server holds and cannot load.
-  Any other is a message that the server cannot load: the place waits before it, and the place's age goes on rising.
-  The server builds that list under the stream's lock and sends it whole, so the walk keeps it and reads it again only for a skipped sequence that it lacks, at most once in a cycle.
+  The first number with neither proof is read once more, since a server that loses its lead of the stream gives the answer for any message.
+  If the server has no message for it again, it is one that the server cannot load: the place waits before it, and the place's age goes on rising.
+  The server builds that list under the stream's lock and sends it whole, so the walk keeps it and reads it again only for a number that it lacks, at most once in a cycle.
   Where the stream's `num_deleted` is 0 it needs no list, since nothing was deleted.
-  Above 65,536 deleted sequences (`expiryDeletedListed`) it does not ask, and a sequence that both reads missed counts as deleted, so there a message that the server cannot load can be lost with nobody told: the list takes up to 11 bytes for each sequence, and a leaf node drops its connection for an answer over the hub's `max_payload`, 1 MiB by default.
+  Above 65,536 deleted sequences (`expiryDeletedListed`) it does not ask, and a number whose read found no message counts as deleted, so there a message that the server cannot load can be lost with nobody told: the list takes up to 11 bytes for each sequence, and a leaf node drops its connection for an answer over the hub's `max_payload`, 1 MiB by default.
   One WARN gives the count each time it passes that number.
   In the same way, an owed message counts as expired only where the stream's first sequence, read after the miss, is past it (`readExpiryMisses`).
 
@@ -1061,10 +1071,10 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   What ends the state is a leader with a good copy, or a purge through that message, which comes last, since it can delete mail that another server still has.
 
 - **Which listener walks:** the one that saved the place last goes on walking, and it knows its own save by the revision that save returned.
-  Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 80 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
+  Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 100 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
   Only a claim or a message passed renews the place, so a listener that hangs, or that a record stops, loses the walk to the next one.
   Every cycle ends with the sessions the listener runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
-  A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since the search on its topics runs beside the cycle (below).
+  A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since nothing is read for a topic.
 
 - **How far behind the walk is:** `envoy_expiry_walk_place_age_seconds` is the age of the oldest message the place has not passed, never the age of the place.
   Each listener reads that message each cycle, walking or not, and the age grows between the reads.
@@ -1072,6 +1082,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   At five sixths of `max_age` (60 of 72 hours), half of what the walk has left, each listener logs one WARN until the age falls below it again.
   It is 0 when the walk has passed every stored message, and on a stream with no age limit.
   Nobody can read the time of a message that the server cannot load, so in front of one it is the age of the last message that the walk has passed, which the place keeps: a listener that has just started serves it too.
+  A listener that does not walk serves the same age where the number after the place holds no message.
 
 - **How long the front stands:** `envoy_expiry_front_overdue_seconds` is 0 while the stream's first message has a time and is younger than `max_age`, and on an empty stream.
   Otherwise it is the time since this listener first saw that message there, so a minute of the server's own delay stays a minute.
@@ -1101,7 +1112,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **What settles a message:** the host's `done`, a frame the listener withheld, a role message the listener copied to its role's lane, or a floor read while the message was still stored.
   The listener records each of the first three before it acknowledges the message, so a message that expires a moment later is not taken for a loss.
   A floor alone settles nothing.
-  The walk reads the floors of up to 64 recipients at once and keeps them for the cycle.
+  The walk reads the floors of up to 4 recipients at once (`expiryPositionReadsAtOnce`) and keeps them for the cycle.
   A floor that was answered before the message's own read was sent needs no more, since the message was still stored then; for any other, one more read shows whether the message still is.
   Before a consumer's delete, the listener saves its floor with the stream's first sequence at that read (`sessionDelivery.keepSettledPosition`), and that pair settles only the messages between the two.
   It reads the stream's identity before the floor and again after it, and saves nothing where the two differ.

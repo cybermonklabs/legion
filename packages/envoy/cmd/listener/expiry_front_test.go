@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -60,7 +64,7 @@ func TestAWalkThatFallsBehindTheFrontWarnsNoSessionThatLostNothing(t *testing.T)
 	const (
 		live       = "ses_expiry_lost_nothing"
 		topics     = 4
-		recipients = 2 * int(expiryWalkBudget/2/recordCostBehind)
+		recipients = 2 * int(expiryWalkTime/recordCostBehind)
 	)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Now())
@@ -318,4 +322,103 @@ func TestARecordedLossIsToldWhereverKnownFromStands(t *testing.T) {
 	rig.ageOut(t, lost)
 	rig.writePlace(t, func(walk *session.ExpiryWalk) { walk.KnownFrom = lost + 100 })
 	rig.requireLoss(t, "with the loss before known-from", expiryReturn{}, lost)
+}
+
+func damageStored(t *testing.T, server *testnats.Server, stream string, stored []byte) {
+	t.Helper()
+	server.Stop(t)
+	defer server.Start(t)
+	blocks, err := filepath.Glob(filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "*.blk"))
+	if err != nil {
+		t.Fatalf("list the stream's blocks: %v", err)
+	}
+	for _, block := range blocks {
+		data, err := os.ReadFile(block)
+		if err != nil {
+			t.Fatalf("read the block: %v", err)
+		}
+		if at := bytes.Index(data, stored); at >= 0 {
+			data[at] ^= 1
+			if err := os.WriteFile(block, data, 0o600); err != nil {
+				t.Fatalf("write the damaged block: %v", err)
+			}
+			return
+		}
+	}
+	t.Fatalf("no block of %s holds %q", stream, stored)
+}
+
+func TestTheFrontsAgeIsServedWhereTheServerCannotLoadItsMessage(t *testing.T) {
+	t.Parallel()
+	const payload = "expiry-damaged-message"
+	for _, row := range []struct {
+		name    string
+		damaged bool
+		walked  bool
+	}{{"damaged before the walk reads it", true, false}, {"damaged after the walk has passed it", true, true}, {"undamaged", false, false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			server, url := testnats.Start(t)
+			relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax)
+			fake := clocktest.New(time.Now())
+			relay.relays.clock = fake
+			met := countOutcomes(relay)
+			rig := expiryRigOn(t, relay)
+			rig.join(t, expirySession)
+			rig.storeBeside(t)
+			subject := rig.inbox()
+			kept := rig.storeRaw(t, subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, payload)))
+			last := rig.storeBeside(t)
+			if row.walked {
+				rig.pass(t, walkedAge)
+				if place := rig.readPlace(t); place.Through != last {
+					t.Fatalf("UNKNOWN: the walk stands at %+v before the damage, want it through %d", place, last)
+				}
+			}
+			streamID, conn := rig.streamID(t), rig.harness.client.Conn
+			if row.damaged {
+				reconnects := conn.Stats().Reconnects
+				damageStored(t, server, bus.Stream, []byte(payload))
+				testwait.Eventually(t, "the listener to reconnect", func() bool { return conn.Stats().Reconnects > reconnects && conn.IsConnected() })
+			}
+			js := rig.harness.client.JS()
+			info, err := js.StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatalf("read the stream: %v", err)
+			}
+			info.Config.MaxAge, info.Config.Duplicates = time.Second, time.Second
+			if _, err := js.UpdateStream(&info.Config); err != nil {
+				t.Fatalf("shorten the stream's age limit: %v", err)
+			}
+			wantFirst := last + 1
+			if row.damaged {
+				wantFirst = kept
+			}
+			testwait.Eventually(t, "the mail to expire", func() bool {
+				info, err := js.StreamInfo(bus.Stream)
+				return err == nil && info.State.FirstSeq == wantFirst && info.State.Msgs <= 1
+			})
+			fake.Advance(walkedAge)
+			for cycle, want := range []time.Duration{0, 10 * time.Minute, 20 * time.Minute} {
+				err := rig.relays.walkExpiry(ctx, fake.Now())
+				if errors.Is(err, errExpiryUnreadable) != (row.damaged && !row.walked) {
+					t.Fatalf("cycle %d ended with %v", cycle, err)
+				}
+				if !row.damaged {
+					want = 0
+				}
+				requireCounts(t, met, outcomeCounts{expiryFrontOverdueMetric: want.Seconds()})
+				place := seriesValue(t, met, expiryPlaceAgeMetric)
+				if waits := row.damaged && !row.walked; cycle > 0 && waits != (place > 0) {
+					t.Fatalf("after cycle %d the place's age is %v seconds, want one above 0 only in front of the message: %t", cycle, place, waits)
+				}
+				fake.Advance(10 * time.Minute)
+			}
+			lines := linesIn(rig.harness.logs.String(), expiryUnloadableLine, map[string]any{"level": "ERROR", "stream_id": streamID, "stream_seq": float64(kept)})
+			if want := map[bool]int{true: 1}[row.damaged]; len(lines) != want {
+				t.Fatalf("the listener named the message in %d ERROR lines, want %d: %v", len(lines), want, lines)
+			}
+		})
+	}
 }

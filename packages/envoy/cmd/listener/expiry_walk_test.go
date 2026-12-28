@@ -113,19 +113,11 @@ func (r *expiryRig) pass(t *testing.T, ahead time.Duration) {
 	fake.AwaitArmedAt(t, "the end of the listener's stream pass", due.Add(presenceInterval))
 	stop()
 	testwait.Receive(t, "the listener's stream passes to stop", done)
-	r.awaitSearches(t)
 }
 
-func (r *expiryRig) awaitSearches(t testing.TB) {
+func (r *expiryRig) answered(t *testing.T, sequence uint64) {
 	t.Helper()
-	testwait.Eventually(t, "the listener's searches to end", func() bool { return !r.searching() })
-}
-
-func (r *expiryRig) searching() bool {
-	searches := &r.relays.expiry.searches
-	searches.mu.Lock()
-	defer searches.mu.Unlock()
-	return len(searches.running) > 0 || searches.round
+	r.relays.settleAnswered(r.sessionID, session.ExpiryKey{StreamID: r.streamID(t), Sequence: sequence})
 }
 
 func (r *expiryRig) inbox() string { return contracts.LegacyAgentSubject(r.sessionID) }
@@ -151,7 +143,6 @@ func (r *expiryRig) storeProjectMail(t *testing.T, project string) uint64 {
 
 func (r *expiryRig) ageOut(t *testing.T, through uint64) {
 	t.Helper()
-	r.awaitSearches(t)
 	if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
 		t.Fatalf("remove the messages through %d from the stream: %v", through, err)
 	}
@@ -224,8 +215,6 @@ func expiryAnswerOf(t *testing.T, recorder *httptest.ResponseRecorder) expiryAns
 
 func (r *expiryRig) comeBack(t *testing.T, back expiryReturn) expiryAnswer {
 	t.Helper()
-	r.awaitSearches(t)
-	defer r.awaitSearches(t)
 	return expiryAnswerOf(t, r.send(t, r.registration(t, back)))
 }
 
@@ -290,7 +279,6 @@ func (r *expiryRig) requireReported(t *testing.T, when string, key lossKey, want
 
 func (r *expiryRig) reported(t *testing.T, sessionID string, key lossKey) []session.ExpiryKey {
 	t.Helper()
-	r.awaitSearches(t)
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {
 		return nil
@@ -342,7 +330,6 @@ func (r *expiryRig) readPlace(t *testing.T) session.ExpiryWalk {
 
 func (r *expiryRig) readExpiry(t *testing.T, sessionID string) session.KnownExpiry {
 	t.Helper()
-	r.awaitSearches(t)
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {
 		t.Fatalf("read what %s is owed: found %t, recorded %t, %v", sessionID, found, record.Expiry != nil, err)
@@ -883,7 +870,7 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 	broad := rig.store(t, topic)
 	rig.storeRaw(t, bus.SessionResumeSubject(reader), mustJSON(t, bus.SessionResumeRecord{Floor: broad, StreamID: rig.streamID(t)}))
 	wire := watchCauseWire(t, rig.url, "$JS.API.CONSUMER.INFO.>", "$JS.API.STREAM.MSG.GET.>")
-	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(expiryWalkBudget / 4) } })
+	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(expiryWalkTime / 2) } })
 	start := time.Now().Add(walkedAge)
 	walk := func(cycle int) session.ExpiryWalk {
 		t.Helper()
@@ -915,17 +902,16 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 		written[attempt.write.key]++
 	}
 	probe.mu.Unlock()
-	var floorReads []int
+	floorReads := 0
 	for _, sessionID := range owing {
-		floorReads = append(floorReads, requests[causeInfoSubject(fixedConsumerName(t, sessionID))])
+		floorReads += requests[causeInfoSubject(fixedConsumerName(t, sessionID))]
 		reads := requests["leader read "+testnats.KVSubject(bus.KnownSessionBucket, sessionID)]
 		if reads != 1 || written[sessionID] != 1 {
 			t.Errorf("four cycles over two messages owed to %s read its record %d times and wrote it %d times, want once each", sessionID, reads, written[sessionID])
 		}
 	}
-	slices.Sort(floorReads)
-	if want := []int{1, 1, 2, 2, 3}; !slices.Equal(floorReads, want) {
-		t.Errorf("the cycles that recorded two, two and one of the five recipients read their floors %v times, want %v: once in each cycle up to the one that recorded it", floorReads, want)
+	if floorReads != 7 && floorReads != 8 {
+		t.Errorf("the cycles that recorded two, two and one of the five recipients read their floors %d times, want 7 or 8: each cycle reads four floors at once, one of them the reader's in the first or the second", floorReads)
 	}
 	if floors := requests[causeInfoSubject(fixedConsumerName(t, reader))]; floors != 2 {
 		t.Errorf("four cycles read the floor of %s %d times, want once for the message it had read, whichever cycle met it, and once for the next", reader, floors)
@@ -934,7 +920,7 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 
 func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T) {
 	t.Parallel()
-	const topic, followers = "notifications.team.expiry-popular", 3 * expiryWalkReadAhead
+	const topic, followers = "notifications.team.expiry-popular", 3 * expiryPositionReadsAtOnce
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Now())
 	var mu sync.Mutex
@@ -951,7 +937,7 @@ func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T)
 		defer mu.Unlock()
 		if strings.HasPrefix(asked.Last, bus.SessionResumeSubjectPrefix) && !read[asked.Last] {
 			read[asked.Last] = true
-			fake.Advance(expiryWalkBudget / 2 * 2 / 3 / expiryWalkReadAhead)
+			fake.Advance((expiryWalkTime/2 + time.Second) / expiryPositionReadsAtOnce)
 		}
 		return request, nil
 	})
@@ -979,9 +965,9 @@ func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T)
 				recorded++
 			}
 		}
-		if place := rig.readPlace(t).Through; recorded < min(before+expiryWalkReadAhead, followers) || (place >= message) != (recorded == followers) {
+		if place := rig.readPlace(t).Through; recorded < min(before+expiryPositionReadsAtOnce, followers) || (place >= message) != (recorded == followers) {
 			t.Fatalf("cycle %d recorded the message at %d for %d of its %d followers, after %d in the cycle before, and stands at %d; want at least the %d whose floors it reads at once, and the place past the message once it is recorded for all",
-				cycle, message, recorded, followers, before, place, expiryWalkReadAhead)
+				cycle, message, recorded, followers, before, place, expiryPositionReadsAtOnce)
 		}
 	}
 }
@@ -1061,7 +1047,6 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 				t.Fatal("UNKNOWN: the first message's settling write was not refused")
 			}
 			rig.leave(t)
-			rig.awaitSearches(t)
 			if row.refuses {
 				if !unrecorded.Load() {
 					t.Fatal("the stop saved the position and the next message in one write, so reads that outlast the delete's budget would lose both")

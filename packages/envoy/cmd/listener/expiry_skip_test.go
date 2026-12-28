@@ -31,7 +31,6 @@ type missedRead struct {
 	sequence uint64
 	exact    bool
 	filter   string
-	subject  string
 	asks     uint64
 	before   func()
 	times    int
@@ -70,8 +69,7 @@ func (m *missedReads) take(sequence uint64, filter string) *missedRead {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, rule := range m.rules {
-		if rule.times > 0 && rule.sequence == sequence && rule.exact == (filter == "") &&
-			(rule.filter == "" || rule.filter == filter) && (rule.subject == "" || bus.SubjectContains(filter, rule.subject)) {
+		if rule.times > 0 && rule.sequence == sequence && rule.exact == (filter == "") && (rule.filter == "" || rule.filter == filter) {
 			rule.times--
 			taken := *rule
 			return &taken
@@ -127,7 +125,6 @@ func (r *expiryRig) saveSettled(t *testing.T, first, through uint64) {
 	}); err != nil {
 		t.Fatalf("save the position of %s: %v", r.sessionID, err)
 	}
-	r.relays.searchBeside(r.sessionID)
 }
 
 func (r *expiryRig) requireOwed(t *testing.T, when string, want ...uint64) {
@@ -144,12 +141,12 @@ func TestTheWalkPassesNoStoredMessageThatOneAnswerSkipped(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		missed int
-		later  bool
+		times  int
 	}{
-		{name: "not found at a cycle's start", missed: 0},
-		{name: "a later message at a cycle's start", missed: 0, later: true},
-		{name: "not found inside a cycle", missed: 1},
-		{name: "a later message inside a cycle", missed: 1, later: true},
+		{"by the cycle's first read", 0, 1},
+		{"by the cycle's first two reads", 0, 2},
+		{"inside a cycle", 1, 1},
+		{"inside a cycle, before a message that its reads ahead have met", 2, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -162,11 +159,7 @@ func TestTheWalkPassesNoStoredMessageThatOneAnswerSkipped(t *testing.T) {
 			for i, sessionID := range sessions {
 				messages[i] = rig.store(t, contracts.LegacyAgentSubject(sessionID))
 			}
-			missed := missedRead{sequence: messages[row.missed], asks: pastEveryMessage, times: 1}
-			if row.later {
-				missed.asks = messages[row.missed+1]
-			}
-			misses.add(missed)
+			misses.add(missedRead{sequence: messages[row.missed], exact: true, asks: pastEveryMessage, times: row.times})
 			if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
 				t.Fatalf("the walk over the skipped message: %v", err)
 			}
@@ -178,29 +171,43 @@ func TestTheWalkPassesNoStoredMessageThatOneAnswerSkipped(t *testing.T) {
 	}
 }
 
-func TestASkippedSequenceBeforeAStoredOneIsProvenByAFrontReadAfterItsOwnMiss(t *testing.T) {
+func TestAMessageThatExpiresBeforeAReadOfItIsPassedAsGone(t *testing.T) {
 	t.Parallel()
-	rig, misses := missedReadsRig(t)
-	rig.join(t, expirySession)
-	js, err := testnats.Connect(t, rig.url).JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream beside the listener's connection: %v", err)
+	for _, row := range []struct {
+		name   string
+		missed int
+	}{{"before the cycle's first read", 0}, {"before the read that asks for it again", 2}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, misses := missedReadsRig(t)
+			rig.join(t, expirySession)
+			js, err := testnats.Connect(t, rig.url).JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream beside the listener's connection: %v", err)
+			}
+			lost, kept, later := rig.store(t, rig.inbox()), rig.storeBeside(t), rig.storeBeside(t)
+			purge := func() {
+				if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: lost + 1}); err != nil {
+					t.Errorf("remove the message at %d before the walk's read of it: %v", lost, err)
+				}
+			}
+			if row.missed > 0 {
+				misses.add(missedRead{sequence: lost, exact: true, asks: pastEveryMessage, times: row.missed})
+			}
+			misses.add(missedRead{sequence: lost, exact: true, times: 1, before: purge})
+			if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
+				t.Fatalf("the walk over the message that expires before one of its reads: %v", err)
+			}
+			misses.requireMet(t)
+			if place := rig.readPlace(t); place.Through != later || place.KnownFrom != kept {
+				t.Errorf("the walk stands at %+v, want it through %d and known from %d, behind the message that expired unread at %d", place, later, kept, lost)
+			}
+			if lines := linesIn(rig.harness.logs.String(), expiryUnloadableLine, nil); len(lines) != 0 {
+				t.Errorf("the walk named an expired message as one that the server cannot load: %v", lines)
+			}
+			rig.requireFront(t, "after the message expired unread", expiryReturn{resume: &rig.resume}, lost)
+		})
 	}
-	lost, kept, later := rig.store(t, rig.inbox()), rig.storeBeside(t), rig.storeBeside(t)
-	misses.add(missedRead{sequence: lost, asks: later, times: 1})
-	misses.add(missedRead{sequence: lost, exact: true, times: 1, before: func() {
-		if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: lost + 1}); err != nil {
-			t.Errorf("remove the message at %d before the walk's read of it: %v", lost, err)
-		}
-	}})
-	if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
-		t.Fatalf("the walk over the message that expires between two of its reads: %v", err)
-	}
-	misses.requireMet(t)
-	if place := rig.readPlace(t); place.Through != later || place.KnownFrom != kept {
-		t.Errorf("the walk stands at %+v, want it through %d and known from %d, behind the message that expired unread at %d", place, later, kept, lost)
-	}
-	rig.requireFront(t, "after the message expired between two reads of one answer", expiryReturn{resume: &rig.resume}, lost)
 }
 
 func TestAnOwedMessageThatItsReadsMissIsNoLossWhileTheFrontIsBeforeIt(t *testing.T) {
@@ -227,29 +234,18 @@ func TestTheWalkWaitsBeforeAMessageTheServerCannotLoad(t *testing.T) {
 	const warned = "the server holds a message that it cannot load, and does not remove by its age either: once the message is the stream's first one, the front stands still and mail that expires can go untold for every session, until another server with a good copy leads the stream or a purge goes through the message"
 	for _, row := range []struct {
 		name    string
-		later   bool
 		deletes bool
-	}{
-		{"with its whole block, so the server answers none", false, false},
-		{"alone, so the server answers a later one", true, false},
-		{"beside a deleted one", false, true},
-	} {
+	}{{"behind a stored one", false}, {"behind a deleted one", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, misses := missedReadsRig(t)
 			rig.join(t, expirySession)
 			first, before := rig.storeBeside(t), rig.storeBeside(t)
 			unreadable, last := rig.store(t, rig.inbox()), rig.storeBeside(t)
-			answered := pastEveryMessage
-			if row.later {
-				answered = last
-			}
-			misses.add(missedRead{sequence: unreadable, asks: answered, times: math.MaxInt})
 			if row.deletes {
 				if err := rig.harness.client.JS().DeleteMsg(bus.Stream, before); err != nil {
 					t.Fatalf("delete the message at %d: %v", before, err)
 				}
-				misses.add(missedRead{sequence: before, asks: answered, times: math.MaxInt})
 			}
 			misses.add(missedRead{sequence: unreadable, exact: true, asks: pastEveryMessage, times: math.MaxInt})
 			walk := func(cycle int) error {
@@ -286,7 +282,6 @@ func TestARestartedListenerTellsTheAgeOfTheMessageItWaitsBefore(t *testing.T) {
 	rig.join(t, expirySession)
 	rig.storeBeside(t)
 	unreadable := rig.store(t, rig.inbox())
-	misses.add(missedRead{sequence: unreadable, asks: pastEveryMessage, times: math.MaxInt})
 	misses.add(missedRead{sequence: unreadable, exact: true, asks: pastEveryMessage, times: math.MaxInt})
 	start := time.Now().Add(walkedAge)
 	if err := rig.relays.walkExpiry(ctx, start); !errors.Is(err, errExpiryUnreadable) {
@@ -295,13 +290,14 @@ func TestARestartedListenerTellsTheAgeOfTheMessageItWaitsBefore(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		after time.Duration
-	}{{"beside the listener that walks", presenceInterval}, {"once its lease has ended", expiryWalkLease}} {
+		want  error
+	}{{"beside the listener that walks", presenceInterval, nil}, {"once its lease has ended", expiryWalkLease, errExpiryUnreadable}} {
 		restarted := newRelayRigUnownedOn(t, relayRigClient(t, misses.url, bus.WithKeepInterval(backgroundReadsHeld)), rig.url, relayPauseFirst, relayPauseMax)
 		restarted.relays.clock = clocktest.New(start.Add(row.after))
 		met := countOutcomes(restarted)
 		again := unwalkedExpiryRigOn(t, restarted)
-		if err := again.relays.walkExpiry(ctx, start.Add(row.after)); !errors.Is(err, errExpiryUnreadable) {
-			t.Fatalf("the walk of a restarted listener %s: %v, want %v", row.name, err, errExpiryUnreadable)
+		if err := again.relays.walkExpiry(ctx, start.Add(row.after)); !errors.Is(err, row.want) {
+			t.Fatalf("the walk of a restarted listener %s: %v, want %v", row.name, err, row.want)
 		}
 		if age := seriesValue(t, met, expiryPlaceAgeMetric); age < walkedAge.Seconds() || age > (walkedAge+time.Hour).Seconds() {
 			t.Errorf("a restarted listener %s, in front of a message about %s old, serves the place's age as %v seconds", row.name, walkedAge, age)
@@ -341,14 +337,27 @@ func TestTheWalkReadsTheListOfDeletedSequencesOnceForEachItLacks(t *testing.T) {
 	}
 }
 
-func TestASkippedSequenceIsJudgedWithNoListWhereNoneIsNeededOrOneIsTooLong(t *testing.T) {
+func TestTheWalkPassesAMissAsDeletedWhereTheListIsTooLongToRead(t *testing.T) {
 	t.Parallel()
-	relays := &sessionRelays{}
-	for deleted, want := range map[int]uint64{0: 7, expiryDeletedListed + 1: 0} {
-		c := &expiryCycle{stream: bus.ExpiryStreamState{Deleted: deleted}}
-		if got, err := relays.firstUndeletedExpiry(t.Context(), c, 7, 9); err != nil || got != want {
-			t.Errorf("of a stream with %d deleted sequences, the first undeleted one from 7 through 9 is %d (%v), want %d", deleted, got, err, want)
-		}
+	const deleted = "notifications.team.expiry-unlisted-deleted"
+	rig, misses := missedReadsRig(t)
+	rig.join(t, expirySession)
+	first := rig.storeBeside(t)
+	storeExpiryReadAheadMail(t, rig, slices.Repeat([]string{deleted}, expiryDeletedListed+1))
+	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: deleted}); err != nil {
+		t.Fatalf("delete more messages than the walk lists: %v", err)
+	}
+	before, unreadable, last := rig.storeBeside(t), rig.store(t, rig.inbox()), rig.storeBeside(t)
+	rig.writePlace(t, func(walk *session.ExpiryWalk) { walk.Through = before })
+	misses.add(missedRead{sequence: unreadable, exact: true, asks: pastEveryMessage, times: math.MaxInt})
+	if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
+		t.Fatalf("the walk over a miss that no list can judge: %v", err)
+	}
+	if place := rig.readPlace(t); place.Through != last || place.KnownFrom > first {
+		t.Fatalf("the walk stands at %+v, want it through %d", place, last)
+	}
+	if lines := linesIn(rig.harness.logs.String(), expiryUnloadableLine, nil); len(lines) != 0 {
+		t.Fatalf("the walk named a message that it cannot tell from a deleted one: %v", lines)
 	}
 }
 
@@ -368,50 +377,6 @@ func TestTheWalkWarnsEachTimeTheStreamHasTooManyDeletedSequencesToList(t *testin
 			t.Fatalf("step %d: the WARN names %v deleted sequences, want %d", step, lines[len(lines)-1]["num_deleted"], row.deleted)
 		}
 	}
-}
-
-func TestARefillKeepsItsPlaceAtAMessageTheServerCannotLoad(t *testing.T) {
-	t.Parallel()
-	for _, loads := range []bool{true, false} {
-		t.Run(fmt.Sprintf("it loads before it expires: %t", loads), func(t *testing.T) {
-			t.Parallel()
-			rig, misses := missedReadsRig(t)
-			rig.join(t, expirySession)
-			settled, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
-			rig.pass(t, walkedAge)
-			misses.add(missedRead{sequence: next, subject: rig.inbox(), asks: pastEveryMessage, times: math.MaxInt})
-			rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
-			held := rig.readExpiry(t, rig.sessionID)
-			if len(held.Owed)+len(held.Lost) != 0 || len(held.Open) != 1 || held.Open[0].Sequence != settled {
-				t.Fatalf("a search that met a message the server cannot load left owed %v, lost %v and the open sets %+v, want only one set, at the place %d",
-					expirySequences(held.Owed), expirySequences(held.Lost), held.Open, settled)
-			}
-			if loads {
-				misses.clear()
-				rig.requireNoLoss(t, "while the message is stored", expiryReturn{})
-				rig.pass(t, walkedAge+time.Hour)
-				rig.requireOwed(t, "once the server loads it", next)
-			}
-			rig.ageOut(t, next)
-			rig.pass(t, walkedAge+2*time.Hour)
-			rig.requireLoss(t, "after it expired unread", expiryReturn{}, next)
-		})
-	}
-}
-
-func TestARefillAsksAgainBeforeAMissEndsItsSearch(t *testing.T) {
-	t.Parallel()
-	rig, misses := missedReadsRig(t)
-	rig.join(t, expirySession)
-	settled, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
-	rig.pass(t, walkedAge)
-	misses.add(missedRead{sequence: next, subject: rig.inbox(), asks: pastEveryMessage, times: 1})
-	rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
-	rig.awaitSearches(t)
-	misses.requireMet(t)
-	rig.requireOwed(t, "after the first message is settled", next)
-	rig.ageOut(t, next)
-	rig.requireLoss(t, "once the next message is lost", expiryReturn{}, next)
 }
 
 func TestMailThatExpiredBehindASettledMessageIsALossUnlessASavedPositionCoversIt(t *testing.T) {
@@ -557,8 +522,8 @@ func TestAFloorAnsweredOnceTheMessagesReadWasSentDoesNotShowItRead(t *testing.T)
 	if err := testwait.Receive(t, "the walk to end", ended); err != nil {
 		t.Fatalf("the walk: %v", err)
 	}
-	if order := rig.relays.expiry.floors[rig.sessionID].order; order != 2 {
-		t.Fatalf("UNKNOWN: the floor was answered after %d reads ahead, want the 2 that make its order that of the last message's read", order)
+	if order := rig.relays.expiry.floors[rig.sessionID].order; order != 3 {
+		t.Fatalf("UNKNOWN: the floor was answered after %d reads by number, want the 3 that make its order that of the last message's read", order)
 	}
 	if lost := expirySequences(rig.readExpiry(t, rig.sessionID).Lost); !slices.Equal(lost, []uint64{during, ahead}) {
 		t.Fatalf("with a floor that moved past both messages as they expired, %s lost %v, want %v", rig.sessionID, lost, []uint64{during, ahead})

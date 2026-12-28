@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -343,6 +344,41 @@ func cutLast(subject string) (before, after string, found bool) {
 	return subject[:i], subject[i+1:], true
 }
 
+// StoredReadsAtOnce is how many reads by number a client has open on the server at once, all its callers together.
+// The stream's leader answers them with one worker for each of its processors, five in production. The same workers
+// answer every other JetStream request, and status requests only once no other request waits, so four leave one free.
+// One place is one request on the server, but for StoredMessageExistsRepeated: a read is sent once, since the server
+// can still work on a request whose answer nobody waits for any more, and a second one would take a second worker.
+const StoredReadsAtOnce = 4
+
+// storedReadStep is the time from the start of one read by number to the start of the next, so a client starts at most
+// 1,000 in a second, whether a number holds a message or not. The steps are even because a burst holds four of the
+// server's five workers for as long as it lasts, however few reads the second has in all.
+const storedReadStep = time.Millisecond
+
+var (
+	// ErrStoredReadUnanswered marks a read by number that was sent and got no answer. The server can still work on it.
+	ErrStoredReadUnanswered = errors.New("bus: the stream did not answer a read by number")
+	// ErrStoredReadsHeld marks a read by number that was not sent, because an earlier one got no answer.
+	ErrStoredReadsHeld = errors.New("bus: reads by number are held since one got no answer")
+)
+
+// StoredMessageAt reads the message at stream sequence seq from the stream's leader, by its number alone, so the
+// server searches nothing. nats.ErrMsgNotFound proves no more than StoredMessageExists's false does, and the other
+// errors are the same.
+func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	message, err := readStoredAt[storedAnswer](ctx, c, struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq}, c.requestConfirmed)
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	if message.Sequence != seq {
+		return StoredMessage{}, otherSequence(seq, message.Sequence)
+	}
+	return message.stored(), nil
+}
+
 // StoredMessageExists reports whether the notification stream answers with the message at stream
 // sequence seq, with one STREAM.MSG.GET that names that sequence alone and asks for no headers:
 // true when the server answers that message, false when it answers nats.ErrMsgNotFound. Only the
@@ -354,17 +390,28 @@ func cutLast(subject string) (before, after string, found bool) {
 // sequence above seq.
 //
 // Every other answer is an error: the stream's other API errors as *nats.APIError, an answer that
-// names another sequence or none, and NextStoredMessage's transport errors (ErrPublishDenied,
-// ErrRequestLostWithConnection, ErrReconnecting, ctx's error), since the read goes through
-// requestRead as every stored-message read does.
+// names another sequence or none, ErrStoredReadsHeld, ErrStoredReadUnanswered around the transport's
+// error, NextStoredMessage's transport errors of a request that was not sent, and ctx's error.
 func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, error) {
+	return c.storedMessageExists(ctx, seq, c.requestConfirmed)
+}
+
+// StoredMessageExistsRepeated is StoredMessageExists for a caller that reads one number at a time: it asks again each
+// time a wait of leaderReadTry, doubled each time, passes without an answer, so a request that was lost with the
+// stream's leader costs a second. All its requests share one place, so a silent server can get more than
+// StoredReadsAtOnce of them.
+func (c *Client) StoredMessageExistsRepeated(ctx context.Context, seq uint64) (bool, error) {
+	return c.storedMessageExists(ctx, seq, c.requestRead)
+}
+
+func (c *Client) storedMessageExists(ctx context.Context, seq uint64, send storedReadSend) (bool, error) {
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
 	}
-	stored, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
+	stored, err := readStoredAt[sequenceOnly](ctx, c, struct {
 		Seq      uint64 `json:"seq"`
 		NoHeader bool   `json:"no_hdr"`
-	}{Seq: seq, NoHeader: true})
+	}{Seq: seq, NoHeader: true}, send)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return false, nil
 	}
@@ -372,9 +419,169 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 		return false, err
 	}
 	if stored.Sequence != seq {
-		return false, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+		return false, otherSequence(seq, stored.Sequence)
 	}
 	return true, nil
+}
+
+func otherSequence(asked, answered uint64) error {
+	return fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, asked, answered)
+}
+
+// ResumeStoredReads lets reads by number start again after one got no answer. Until this call every such read answers
+// ErrStoredReadsHeld.
+func (c *Client) ResumeStoredReads() {
+	if c != nil {
+		c.storedReads.resume()
+	}
+}
+
+type storedReadSend func(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+
+// readStoredAt sends one read by number in its turn. The request goes on when ctx ends and keeps its place until the
+// server answers it or confirmedWait is over, because the server does not know that its caller has left.
+func readStoredAt[T any](ctx context.Context, c *Client, request any, send storedReadSend) (*T, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.storedReads.take(ctx, c.ownClock()); err != nil {
+		return nil, fmt.Errorf("bus: read %s by number: %w", Stream, err)
+	}
+	type answer struct {
+		reply *nats.Msg
+		err   error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		defer c.storedReads.leave()
+		sent, cancel := clock.WithShownTimeout(c.ownClock(), context.WithoutCancel(ctx), c.confirmedWait())
+		defer cancel()
+		reply, err := send(sent, storedMessageAPI, body)
+		if sentUnanswered(sent, err) {
+			c.storedReads.hold()
+			err = fmt.Errorf("%w: %w", ErrStoredReadUnanswered, err)
+		}
+		answers <- answer{reply: reply, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case answer := <-answers:
+		if answer.err != nil {
+			return nil, answer.err
+		}
+		return decodeStoredMessage[T](answer.reply)
+	}
+}
+
+func sentUnanswered(sent context.Context, err error) bool {
+	if err == nil || errors.Is(err, ErrReconnecting) {
+		return false
+	}
+	var lost *connectionLost
+	return sent.Err() != nil || (errors.As(err, &lost) && !lost.unsent)
+}
+
+type storedReadGate struct {
+	mu      sync.Mutex
+	places  chan struct{}
+	turn    chan struct{}
+	held    chan struct{}
+	holds   bool
+	started time.Time
+}
+
+func (g *storedReadGate) open() (places, turn, held chan struct{}) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.places == nil {
+		g.places, g.turn, g.held = make(chan struct{}, StoredReadsAtOnce), make(chan struct{}, 1), make(chan struct{})
+	}
+	return g.places, g.turn, g.held
+}
+
+// take waits for a place, first come first served, and then for the step after the read before it. The step is
+// measured from that read's own start, so a caller that wakes late does not bring the next one forward.
+func (g *storedReadGate) take(ctx context.Context, clk clock.Clock) error {
+	places, turn, held := g.open()
+	if err := waitFor(ctx, places, held); err != nil {
+		return err
+	}
+	if err := g.takeTurn(ctx, clk, turn, held); err != nil {
+		<-places
+		return err
+	}
+	return nil
+}
+
+func waitFor(ctx context.Context, place chan<- struct{}, held <-chan struct{}) error {
+	if err := refused(ctx, held); err != nil {
+		return err
+	}
+	select {
+	case place <- struct{}{}:
+		return nil
+	case <-held:
+		return ErrStoredReadsHeld
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func refused(ctx context.Context, held <-chan struct{}) error {
+	select {
+	case <-held:
+		return ErrStoredReadsHeld
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
+func (g *storedReadGate) takeTurn(ctx context.Context, clk clock.Clock, turn chan struct{}, held <-chan struct{}) error {
+	if err := waitFor(ctx, turn, held); err != nil {
+		return err
+	}
+	defer func() { <-turn }()
+	if wait := g.started.Add(storedReadStep).Sub(clk.Now()); wait > 0 {
+		timer := clk.NewTimer(min(wait, storedReadStep))
+		defer timer.Stop()
+		select {
+		case <-timer.C():
+		case <-held:
+		case <-ctx.Done():
+		}
+	}
+	if err := refused(ctx, held); err != nil {
+		return err
+	}
+	g.started = clk.Now()
+	return nil
+}
+
+func (g *storedReadGate) leave() {
+	places, _, _ := g.open()
+	<-places
+}
+
+func (g *storedReadGate) hold() {
+	g.open()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.holds {
+		g.holds = true
+		close(g.held)
+	}
+}
+
+func (g *storedReadGate) resume() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.holds {
+		g.holds, g.held = false, make(chan struct{})
+	}
 }
 
 // KeptRoleForLaneSubjects lists the keep-time copy subjects the stream holds for role. A role
@@ -436,18 +643,23 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 	return read, nil
 }
 
+type storedAnswer struct {
+	Subject  string    `json:"subject"`
+	Sequence uint64    `json:"seq"`
+	Header   []byte    `json:"hdrs"`
+	Data     []byte    `json:"data"`
+	Time     time.Time `json:"time"`
+}
+
 func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage, error) {
-	type fullMessage struct {
-		Subject  string    `json:"subject"`
-		Sequence uint64    `json:"seq"`
-		Header   []byte    `json:"hdrs"`
-		Data     []byte    `json:"data"`
-		Time     time.Time `json:"time"`
-	}
-	message, err := requestStoredMessage[fullMessage](ctx, c, request)
+	message, err := requestStoredMessage[storedAnswer](ctx, c, request)
 	if err != nil {
 		return StoredMessage{}, err
 	}
+	return message.stored(), nil
+}
+
+func (message *storedAnswer) stored() StoredMessage {
 	stored := StoredMessage{
 		Sequence:    message.Sequence,
 		Subject:     message.Subject,
@@ -467,7 +679,7 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		}
 	}
 	stored.Keep = KeepOf(message.Subject, header)
-	return stored, nil
+	return stored
 }
 
 func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*T, error) {
@@ -479,6 +691,10 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 	if err != nil {
 		return nil, err
 	}
+	return decodeStoredMessage[T](reply)
+}
+
+func decodeStoredMessage[T any](reply *nats.Msg) (*T, error) {
 	var response struct {
 		Message *T             `json:"message"`
 		Error   *nats.APIError `json:"error"`

@@ -43,17 +43,6 @@ func (c *Client) streamInfo(ctx context.Context, request []byte) (*nats.StreamIn
 	return &info.StreamInfo, nil
 }
 
-// NextStoredInStream reads the first message at or after stream sequence seq, whatever its subject.
-// nats.ErrMsgNotFound and a later message show only that the server did not answer seq. NextStoredMessage's
-// rule cannot tell more here: for every subject at once the server finds the end by the stream's last sequence
-// alone, so a deleted last message would read as an unreadable one.
-func (c *Client) NextStoredInStream(ctx context.Context, seq uint64) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{Seq: seq, NextFor: ">"})
-}
-
 // DeletedSequences lists, in order, the sequences that the stream records as deleted behind its first one, with
 // the stream's identity. A message that the server holds and cannot load is not among them. The server builds the
 // list under the stream's lock and sends all of it, so ask only where ExpiryStreamState.Deleted is small.

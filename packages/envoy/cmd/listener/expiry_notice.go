@@ -114,7 +114,6 @@ func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID st
 	if err != nil {
 		return nil, err
 	}
-	m.searchBeside(sessionID)
 	if told != nil {
 		m.noteExpiryTold(sessionID, streamID, *told, gone != nil)
 	}
@@ -185,7 +184,6 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return
 	}
-	relays.searchBeside(sessionID)
 }
 
 func (m *sessionDelivery) registeredExpiry(outcome sessionDeliveryOutcome) *session.KnownExpiry {
