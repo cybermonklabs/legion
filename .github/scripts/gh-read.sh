@@ -147,18 +147,19 @@ _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH
 # or gives up, for Dispatch's job-log reader (packages/envoy/internal/dispatch/joblogrefusals,
 # mark.go), as one line:
 #   github-rate-refusal class=<class> credential=<credential> [request=<id>] answer=<n> [words=<words>]
-# request= is GitHub's X-GitHub-Request-Id of the answer where the helper read its headers; answer=
-# the answer's number within the job (the marks the job kept before it, plus one); words= the line
-# of gh's words for it (_gh_read_said), the rest of the line, as the log shows them. The class is
-# _gh_read_class's; the credential the budget's token (_gh_read_budget), in the reader's words. The
-# line goes to stderr, a copy where the refusal is met, and in a job to
+# request= is GitHub's X-GitHub-Request-Id of the answer, whole, where the helper read its headers;
+# answer= the answer's number within the job (the marks the job kept before it, plus one); words=
+# the line of gh's words for it (_gh_read_said), the rest of the line, as the log shows them. The
+# class is _gh_read_class's; the credential the budget's token (_gh_read_budget), in the reader's
+# words. The line goes to stderr, a copy where the refusal is met, and in a job to
 # $RUNNER_TEMP/github-rate-refusals, which the job's refusal receipt counts and prints (its step
 # `Count the GitHub rate refusals this job's scripts marked`): the reader downloads the log of a
 # job whose receipt counts a refusal, and every failed job's. A mark the file cannot keep is said
-# on stderr and, where it can be written, in $RUNNER_TEMP/github-rate-refusals.lost, whose receipt
-# then says lost:
+# on stderr and, where it can be written, in $RUNNER_TEMP/github-rate-refusals.lost:
 #   github-rate-refusal lost=marks answer=<n>
-# and returns 1, for gh_wait_reset to fail the step.
+# and flagged for the job's later steps, GITHUB_RATE_REFUSAL_MARKS_LOST=<n> in $GITHUB_ENV, so the
+# receipt says lost though the loss file cannot be kept either, whatever the caller makes of the
+# step's exit. It returns 1, for gh_wait_reset to fail the step.
 _gh_read_mark() {
   local class=$1 credential request words line marks='' n=1 kept lost
   credential=$(_gh_read_budget)
@@ -181,6 +182,7 @@ _gh_read_mark() {
     lost="github-rate-refusal lost=marks answer=$n"
     printf '%s\n' "$lost" >&2
     { printf '%s\n' "$lost" >> "$marks.lost"; } 2> /dev/null || :
+    [ -z "${GITHUB_ENV:-}" ] || { printf 'GITHUB_RATE_REFUSAL_MARKS_LOST=%s\n' "$n" >> "$GITHUB_ENV"; } 2> /dev/null || :
     return 1
   fi
 }
@@ -789,9 +791,12 @@ _gh_read_limit() {
   fi
 }
 
+# _gh_read_header <name> <answer>: the value of the last header <name> of the answer, the rest of
+# its line after the first colon, whole (an X-GitHub-Request-Id holds colons).
 _gh_read_header() {
   local value
-  value=$(awk -F': *' -v name="$1" 'NR > 2 && tolower($1) == name { value = $2 } END { print value }' "$2")
+  value=$(awk -v name="$1" 'NR > 2 && (i = index($0, ":")) > 0 && tolower(substr($0, 1, i - 1)) == name {
+    value = substr($0, i + 1); sub(/^ +/, "", value) } END { print value }' "$2")
   echo "${value%$'\r'}"
 }
 

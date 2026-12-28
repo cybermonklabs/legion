@@ -13,12 +13,15 @@ import (
 )
 
 // producerJobs are the jobs of .github/workflows that run .github/scripts/gh-read.sh (or, the
-// publish job of release-envoy-infra, a GitHub check whose refusal it cannot mark): each ends in the
-// refusal receipt this package reads (RefusalReceiptStep).
+// publish job of release-envoy-infra, a GitHub check whose refusal it cannot mark), the live
+// control's among them: each ends in the refusal receipt this package reads (RefusalReceiptStep).
 var producerJobs = []struct{ workflow, job string }{
 	{"aws-provider.yaml", "targets"},
 	{"dispatch-grant-backfill.yaml", "upload"},
 	{"frontdoor-tailscale-image.yaml", "ref"},
+	{"job-log-refusal-control.yaml", "lost-mark"},
+	{"job-log-refusal-control.yaml", "marked-refusal"},
+	{"job-log-refusal-control.yaml", "swallowed-lost-mark"},
 	{"main-cache.yaml", "select"},
 	{"private-names.yaml", "private-names"},
 	{"release-envoy-infra.yaml", "publish"},

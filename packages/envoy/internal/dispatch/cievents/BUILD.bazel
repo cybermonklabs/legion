@@ -88,6 +88,7 @@ go_test(
         "//:.github/workflows/aws-provider.yaml",
         "//:.github/workflows/dispatch-grant-backfill.yaml",
         "//:.github/workflows/frontdoor-tailscale-image.yaml",
+        "//:.github/workflows/job-log-refusal-control.yaml",
         "//:.github/workflows/main-cache.yaml",
         "//:.github/workflows/private-names.yaml",
         "//:.github/workflows/release-envoy-infra.yaml",

@@ -106,6 +106,10 @@ jobs:
             state=lost
             cat -- "$marks.lost" || :
           fi
+          if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+            state=lost
+            echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+          fi
           echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
       - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
         if: always()
@@ -162,10 +166,87 @@ jobs:
             state=lost
             cat -- "$marks.lost" || :
           fi
+          if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+            state=lost
+            echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+          fi
           echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
       - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
         if: always()
         run: 'true'
+
+  # Passes: its script swallows gh_wait_reset's exit 74, as front-door's does, and the step's
+  # RUNNER_TEMP is a path no file can be written under, so neither the mark nor the loss file is
+  # kept. gh-read.sh flags the loss in the job's environment, so the receipt says "0 lost" and the
+  # passing job is downloaded. One github_job_log_refusal: class unclassified, credential
+  # installation:4242424242; and github_job_log_unread, result marks_lost. That hour reads UNKNOWN.
+  swallowed-lost-mark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out gh-read.sh
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/gh-read.sh
+          sparse-checkout-cone-mode: false
+      - name: Meet one refusal whose mark and loss file cannot be kept, and pass
+        env:
+          GH_TOKEN: control-token
+          GH_READ_APP_INSTALLATION: '4242424242'
+          GH_READ_APP_TOKEN: control-token
+        run: |
+          stand_in=$RUNNER_TEMP/stand-in
+          mkdir -p "$stand_in"
+          cat > "$stand_in/gh" << 'GH'
+          #!/usr/bin/env bash
+          {
+            printf '* Request at 2026-12-28 04:00:00.000000000 +0000 UTC\n'
+            printf '* Request to https://api.github.com/repos/example/widgets\n'
+            printf '< HTTP/2.0 403 Forbidden\n< Content-Type: application/json\n\n{}\n* Request took 1ms\n'
+            printf 'gh: Forbidden (HTTP 403)\n'
+          } >&2
+          exit 1
+          GH
+          chmod +x "$stand_in/gh"
+          export PATH="$stand_in:$PATH"
+          # shellcheck source=.github/scripts/gh-read.sh
+          source .github/scripts/gh-read.sh
+          RUNNER_TEMP=$RUNNER_TEMP/absent/temp gh_wait_reset gh api repos/example/widgets ||
+            echo "::warning::gh_wait_reset exited $?; this step passes, as front-door's does."
+      - id: github_rate_refusals
+        name: Count the GitHub rate refusals this job's scripts marked
+        if: always()
+        run: |
+          marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+          if [ -e "$marks" ]; then
+            cat -- "$marks" || state=lost
+            count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+          fi
+          if [ -e "$marks.lost" ]; then
+            state=lost
+            cat -- "$marks.lost" || :
+          fi
+          if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+            state=lost
+            echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+          fi
+          echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+      - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
+        if: always()
+        run: 'true'
+
+  # Fails; downloaded for its failure. Its one line ends in a bare "HTTP 403", a status shape the
+  # reader reads: one github_job_log_refusal, class unclassified, credential unknown, identity
+  # line; result refused. That hour reads UNKNOWN.
+  failed-bare-403:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Print a diagnostic that ends in a bare HTTP 403 and fail
+        run: |
+          echo 'Error: the release read failed: HTTP 403'
+          exit 1
 
   # Passes; its receipt is "0 whole", so it is owed no read: no row, no line.
   clean-pass:
@@ -186,6 +267,10 @@ jobs:
           if [ -e "$marks.lost" ]; then
             state=lost
             cat -- "$marks.lost" || :
+          fi
+          if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+            state=lost
+            echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
           fi
           echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
       - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
