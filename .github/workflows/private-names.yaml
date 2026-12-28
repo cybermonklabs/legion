@@ -73,3 +73,25 @@ jobs:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"
+      # The job's refusal receipt, for Dispatch's job-log reader, which downloads the log of every
+      # failed job and of a job whose receipt counts a refusal, says lost or says unknown (a job
+      # cancelled before the count). The count prints the marks gh-read.sh kept of the GitHub rate
+      # refusals this job's scripts met, and any it could not keep; the receipt step's name, which
+      # GitHub expands once the count ran, carries the count.
+      - id: github_rate_refusals
+        name: Count the GitHub rate refusals this job's scripts marked
+        if: always()
+        run: |
+          marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+          if [ -e "$marks" ]; then
+            cat -- "$marks" || state=lost
+            count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+          fi
+          if [ -e "$marks.lost" ]; then
+            state=lost
+            cat -- "$marks.lost" || :
+          fi
+          echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+      - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
+        if: always()
+        run: 'true'

@@ -25,12 +25,16 @@ go_test(
     timeout = "short",
     srcs = [
         "main_test.go",
+        "producer_test.go",
         "queue_test.go",
         "reader_test.go",
         "records_test.go",
         "scan_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//:.github/scripts/gh-read.sh",
+        "//:.github/workflows/main-cache.yaml",
+    ],  # keep
     embed = [":joblogrefusals"],
     services = ["postgres"],  # keep
     deps = [
@@ -41,5 +45,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/testcheckout",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
