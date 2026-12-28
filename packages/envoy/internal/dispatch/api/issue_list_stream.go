@@ -50,6 +50,7 @@ type issueStream struct {
 	encoder                entryJSON
 	began, opened, flushed bool
 	written                int
+	kept                   []byte
 }
 
 func (s *server) issueStreamBound() time.Duration {
@@ -210,12 +211,18 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	body := out.out
+	if !stream.began && !last {
+		stream.kept, body = append([]byte(nil), out.out[1:]...), out.out[:1]
+	} else if stream.kept != nil {
+		body, stream.kept = append(stream.kept, out.out...), nil
+	}
 	if !stream.began {
 		stream.w.Header().Set("Content-Type", "application/json")
 		stream.w.WriteHeader(http.StatusOK)
 		stream.began = true
 	}
-	written, err := stream.w.Write(out.out)
+	written, err := stream.w.Write(body)
 	stream.written += written
 	if err != nil {
 		return err
