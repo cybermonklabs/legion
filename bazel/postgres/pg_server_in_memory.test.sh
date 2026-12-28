@@ -7,6 +7,7 @@ set -euo pipefail
 launcher=$PWD/bazel/postgres/pg_server_in_memory.sh
 work=$(mktemp -d "${TEST_TMPDIR:?}/in-memory.XXXXXX")
 in_memory=$(mktemp -d /dev/shm/pg-server-in-memory-test.XXXXXX)
+servers=$in_memory/legion-test-servers-$UID
 launchers=()
 finish() {
   local pid
@@ -30,11 +31,11 @@ SH
 mkdir "$work/bin"
 cat >"$work/bin/stat" <<'SH'
 #!/usr/bin/env bash
-if [[ ${*: -1} == "$ON_DISK" ]]; then
-  echo ext2/ext3
-else
-  PATH=${PATH#*:} exec stat "$@"
-fi
+case "${*: -1} $*" in
+  "$ON_DISK "*) echo ext2/ext3 ;;
+  *%a*) echo "$((TOTAL_MIB - $(du -sm -- "${*: -1}" | cut -f 1))) * 1048576" ;;
+  *) PATH=${PATH#*:} exec stat "$@" ;;
+esac
 SH
 cat >"$work/bin/setpriv" <<'SH'
 #!/usr/bin/env bash
@@ -53,7 +54,8 @@ start() {
   port=$((port + 1))
   mkdir -p -- "$work/$name/tmp" "$work/$name/outputs"
   env PATH="$work/bin:$PATH" ON_DISK="$work/$name/tmp" WHERE="$work/$name/where" TEST_SIZE="${size:-small}" \
-    PORT=$port PG_SHM_MIB="$mib" PG_SERVER=server RUNFILES_DIR="$work" \
+    TOTAL_MIB="${total:-1000}" PORT=$port PG_SHM="$in_memory" PG_SHM_MIB="$mib" PG_SHM_STOP_MIB="${stop:-1000}" \
+    PG_SERVER=server RUNFILES_DIR="$work" \
     TEST_TMPDIR="$own" TEST_UNDECLARED_OUTPUTS_DIR="$work/$name/outputs" \
     "$launcher" 2>"$work/$name/stderr" &
   launched=$!
@@ -68,8 +70,16 @@ start() {
   read -r server directory <"$work/$name/where"
 }
 absent() { [[ ! -e $1 ]] && echo true || echo false; }
+within() { [[ $1 == "$servers/$2."* ]] && echo true || echo false; }
+hold() {
+  mkdir -- "$servers/$1"
+  flock --no-fork "$servers/$1" sleep 600 &
+  held=$!
+  launchers+=("$held")
+  while flock -n "$servers/$1" true; do sleep 0.05; done
+}
 
-start no-room 1000000000
+start no-room 1001
 check "without room for it, the server keeps its files in the test's directory" \
   "$(is "$directory" "$work/no-room/tmp")"
 check "and one line says why" "$(is "$(grep -c "using the test's directory: " "$work/no-room/stderr")" 1)"
@@ -80,12 +90,37 @@ check "a test directory in memory keeps the server's files" "$(is "$directory" "
 size=medium start larger-test 1
 check "a larger test's server keeps its files in the test's directory" "$(is "$directory" "$work/larger-test/tmp")"
 
-start running 1
-running=$directory/pg-$port
-check "with room, the server's files are in /dev/shm" "$([[ $running == /dev/shm/* ]] && echo true || echo false)"
+GROW_MIB=20 start past-its-room 2
+past=$launched
+total=40 start beside-past-its-room 25
+check "what a server wrote past its reservation is no room for the next" "$(is "$directory" "$work/beside-past-its-room/tmp")"
 
-start over-half $(($(stat -f -c '%b * %S' /dev/shm) / 2097152 + 1))
-check "a server that runs keeps its room, used or not" "$(is "$directory" "$work/over-half/tmp")"
+GROW_MIB=3 start running 100
+running=$directory/pg-$port
+check "with room, the server's files are in memory, in a directory that names what it reserves" "$(within "$directory" 100)"
+
+start beside 950
+check "a server that runs keeps what it reserved, used or not" "$(is "$directory" "$work/beside/tmp")"
+
+head -c 5M /dev/zero >"$in_memory/of-another-program"
+total=222 start beside-other-files 100
+check "beside another program's files, a second server has no room" "$(is "$directory" "$work/beside-other-files/tmp")"
+rm -- "$in_memory/of-another-program"
+total=222 start without-other-files 100
+check "without them it has, and what the first server wrote counts once" "$(within "$directory" 100)"
+
+hold unnumbered
+hold 4032.x
+total=4354 start beside-other-kind 100
+check "beside a server of another kind, one server has room" "$(within "$directory" 100)"
+total=4354 start too-many 100
+check "and the next has none" "$(is "$directory" "$work/too-many/tmp")"
+kill "$held"
+wait "$held" || true
+start after-other-kind 100
+check "what the other server reserved is free once it ended" "$(within "$directory" 100)"
+check "and its files are gone" "$(absent "$servers/4032.x")"
+check "a held directory that names no number stays" "$([[ -e $servers/unnumbered ]] && echo true || echo false)"
 
 start stopped 1
 kill -TERM "$launched"
@@ -98,12 +133,13 @@ kill -KILL "$server"
 wait "$launched" || true
 check "a killed server's files are gone" "$(absent "$directory")"
 
-GROW_MIB=3 start outgrown 2
+GROW_MIB=3 stop=3 start runaway 2
 timeout 10 tail -f --pid="$launched" /dev/null || true
-check "a server that outgrows its room is stopped" "$(kill -0 "$launched" 2>/dev/null && echo false || echo true)"
-check "and one line names the room and what to change" \
-  "$(is "$(grep -c 'stopped: its files take 4 MiB of .*, over the 2 MiB of room .*_SHM_MIB' "$work/outgrown/stderr")" 1)"
+check "a server whose files pass the limit is stopped" "$(kill -0 "$launched" 2>/dev/null && echo false || echo true)"
+check "and one line names the limit, what the server reserved and what to change" \
+  "$(is "$(grep -c 'stopped: its files take 4 MiB of .*, over the limit of 3 MiB .* reserves 2 MiB .*_SHM_STOP_MIB' "$work/runaway/stderr")" 1)"
 check "and its files are gone" "$(absent "$directory")"
+check "a server that only takes more than it reserved runs on" "$(kill -0 "$past" 2>/dev/null && echo true || echo false)"
 
 OUTLIVE_LAUNCHER=yes start killed-early 1
 kill -KILL "$launched"

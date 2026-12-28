@@ -3,6 +3,7 @@
 load("@rules_itest//:itest.bzl", "itest_service")
 
 _SHM_MIB = 512
+_SHM_STOP_MIB = 1024
 
 def postgres_server(
         name,
@@ -22,14 +23,18 @@ def postgres_server(
     after the test process ended, so none is left; 10 seconds leaves the checkpoint of a shutdown
     room before the SIGKILL.
 
-    pg_server_in_memory.sh keeps a small test's server in /dev/shm where that has room for _SHM_MIB
-    for each server in it, and every other server in the test's directories. Only small tests run
-    before a merge, and a larger test's server can take more than 1 GiB. Dispatch's tests run at
-    most 8 at once on a server, and those of its API took up to 478 MiB with up to 14 small
-    databases. At 512 MiB, 16 servers fit in 8 GiB. The launcher counts the running servers,
-    because the free space does not show what servers that started together have yet to write. It
-    stops a server whose files outgrow its room, which fails that server's own test. The files can
-    hold less than the memory in use for a moment, so a full /dev/shm stays possible.
+    pg_server_in_memory.sh keeps a small test's server in /dev/shm where that has room for the
+    _SHM_MIB that the server reserves, and every other server in the test's directories. Only small
+    tests run before a merge, and a larger test's server can take more than 1 GiB. The directory of
+    a server is named <MiB>.<random> in /dev/shm/legion-test-servers-<uid>, so that the launchers of
+    every kind of server see what the others reserved. Of the free space, the launcher leaves the
+    running servers what they reserved and have yet to write, because servers that started together
+    have written little. At 512 MiB each, 16 servers fit in 8 GiB.
+
+    A healthy server can take more than it reserves: 625 MiB in one of Dispatch's tests. So the
+    launcher stops a server only when its files pass _SHM_STOP_MIB, as a guard against a runaway,
+    and that fails the server's own test. The files can hold less than the memory in use for a
+    moment, so a full /dev/shm stays possible.
 
     Args:
       name: the service's name.
@@ -56,7 +61,9 @@ def postgres_server(
         env = {
             "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
             "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+            "PG_SHM": "/dev/shm",
             "PG_SHM_MIB": str(_SHM_MIB),
+            "PG_SHM_STOP_MIB": str(_SHM_STOP_MIB),
             "PORT": "$${PORT}",
             "POSTGRES": "$(rlocationpath %s)" % postgres,
             "SCRAM_ITERATIONS": str(scram_iterations),
