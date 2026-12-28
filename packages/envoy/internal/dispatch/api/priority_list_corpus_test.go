@@ -444,7 +444,10 @@ func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShap
 	if err != nil {
 		return fmt.Errorf("stand the per-row triggers of the artifacts down while they are written: %w", err)
 	}
+	began := time.Now()
+	phase := func(name string) { t.Logf("list corpus phase: %s at %.2fs", name, time.Since(began).Seconds()) }
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
+	phase("projects")
 	// Each batch of issues is copied in a transaction of its own, as main copies it; the
 	// set-based write writes what the batch's triggers write in the same transaction, so the
 	// rows share its transaction id and its now().
@@ -461,6 +464,7 @@ func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShap
 			if landed != int64(len(batch)) {
 				return fmt.Errorf("%d of %d issues landed", landed, len(batch))
 			}
+			phase(fmt.Sprintf("batch %d copied", first))
 			if derived == listCorpusSetBased {
 				return writeListCorpusDerived(ctx, tx, listCorpusIssuesDerived, keys)
 			}
@@ -468,23 +472,27 @@ func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShap
 		}); err != nil {
 			return fmt.Errorf("copy a batch of %d issues: %w", len(batch), err)
 		}
+		phase(fmt.Sprintf("batch %d committed", first))
 		if first == 0 {
 			if _, err := database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
 				return fmt.Errorf("analyze embeddings after the first %d issues: %w", shape.analyzedAfter, err)
 			}
 		}
+		phase(fmt.Sprintf("batch %d analyzed", first))
 	}
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	phase("nodes and tuples")
 	for _, statement := range issuesRestore {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("turn the issues' per-row triggers on again: %w", err)
 		}
 	}
 	recomputePriorityProjections(t, database)
+	phase("recomputed")
 
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
+		for n, statement := range []string{
 			listCorpusWidths + listCorpusWiden,
 			searchIndex,
 			`drop index list_corpus_search_written`,
@@ -495,12 +503,14 @@ func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShap
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				return err
 			}
+			phase(fmt.Sprintf("statement %d", n))
 		}
 		if derived == listCorpusSetBased {
 			if err := writeListCorpusDerived(ctx, tx, listCorpusArtifactsDerived, nil); err != nil {
 				return err
 			}
 		}
+		phase("artifacts derived")
 		for _, statement := range []string{
 			`insert into user_issue_state (login, issue_key, pinned)
 				select 'alice', key, number % 11 = 0 from issues where number % 11 in (0, 5)`,
@@ -522,7 +532,9 @@ func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShap
 	}); err != nil {
 		return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
 	}
+	phase("committed widths and artifacts")
 	settleSpeedCorpus(t, database)
+	phase("settled")
 
 	live := 0
 	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_nodes where state = 'live'`).Scan(&live); err != nil {
