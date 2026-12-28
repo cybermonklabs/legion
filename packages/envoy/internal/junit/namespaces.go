@@ -12,6 +12,7 @@ const (
 	xmlURI    = "http://www.w3.org/XML/1998/namespace"
 	xmlns     = "xmlns"
 	xmlnsURI  = "http://www.w3.org/2000/xmlns/"
+	xsiURI    = "http://www.w3.org/2001/XMLSchema-instance"
 )
 
 // namespaceTokens checks lexical prefixes before xml.Token resolves them to URIs.

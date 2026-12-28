@@ -117,7 +117,7 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	if bases == nil && pr.Rank.HasIssue {
 		bases = mergewindow.BaseHeads(*s)
 	}
-	results, err := b.readIssueForTester(ctx, staging.Repo, pr, member.Head, bases[pr.BaseRef], staging.Tester)
+	results, err := b.readIssueForTester(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, bases[pr.BaseRef], staging.Tester)
 	if err != nil {
 		return Readiness{}, nil, err
 	}
@@ -140,16 +140,16 @@ func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.
 	return false
 }
 
-func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	tester, err := b.newStagingTester()
 	if err != nil {
 		return IssueResults{}, err
 	}
-	return b.readIssueForTester(ctx, repo, pr, head, base, tester)
+	return b.readIssueForTester(ctx, repo, event, pr, head, base, tester)
 }
 
-func (b *Bot) readIssueForTester(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base, tester string) (IssueResults, error) {
-	results, err := b.readIssueResults(ctx, repo, pr, head, base)
+func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string) (IssueResults, error) {
+	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
 	if err != nil {
 		return results, err
 	}
@@ -165,7 +165,7 @@ func (b *Bot) readIssueForTester(ctx context.Context, repo string, pr mergewindo
 	return results, nil
 }
 
-func (b *Bot) readIssueResults(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
@@ -182,7 +182,7 @@ func (b *Bot) readIssueResults(ctx context.Context, repo string, pr mergewindow.
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	results, err := b.Results(withLegacySnapshotChecks(githubrate.WithCaller(ctx, GitHubCaller), repo, pr), pr.Rank.IssueKey, head, repo, base, pr.Number)
+	results, err := b.Results(withWindowCIServing(githubrate.WithCaller(ctx, GitHubCaller), event), pr.Rank.IssueKey, head, repo, base, pr.Number)
 	if err == nil && (results.StaleHead != nil || len(results.UnreadableCIRepo) > 0) {
 		attrs := []any{"repo", repo, "number", pr.Number, "issue", pr.Rank.IssueKey, "head", head}
 		if results.StaleHead != nil {

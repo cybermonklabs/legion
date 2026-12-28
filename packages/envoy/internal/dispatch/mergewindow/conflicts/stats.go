@@ -75,10 +75,10 @@ func SetStallBound(h http.Handler, stall time.Duration) error {
 }
 
 // PauseConflictWork makes a handler NewHandler made call pause with each conflicts request that has
-// answers still to work out, and how many, once it has fetched the request's commits and before it
+// answers still to work out, once it has fetched the request's commits and before it
 // enters the request's base or works out an answer. The request holds no lock of the repository
 // while pause runs, so a base move can land then; its work goes on when pause returns.
-func PauseConflictWork(h http.Handler, pause func(req Request, pending int)) error {
+func PauseConflictWork(h http.Handler, pause func(req Request)) error {
 	wh, ok := h.(*handler)
 	if !ok || wh.unchanged {
 		return fmt.Errorf("%T is not a handler NewHandler made", h)

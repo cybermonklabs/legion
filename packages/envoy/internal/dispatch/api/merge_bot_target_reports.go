@@ -19,9 +19,6 @@ type mergeBotTargetReportsV2 struct {
 }
 
 func (s *server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	q := v2Query[mergeBotTargetReportsQuery](r)
 	owner, name, err := parseSourceRepo(q.Repo)
 	if err != nil {

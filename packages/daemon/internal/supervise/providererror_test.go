@@ -193,6 +193,43 @@ func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 	})
 }
 
+func TestANumberedPromptResultKeepsItsPlaceBeforeItsHTTPReport(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		refused    bool
+		status     string
+		httpStatus int
+		wantRun    int
+	}{
+		{"a late queued failure after a prompted success", false, shimwire.PromptStatusCompleted, 0, 0},
+		{"a late queued success before a prompted failure", true, "error", 429, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := workingClaim(t)
+			result := StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true,
+				Status: tc.status, HTTPStatus: tc.httpStatus, TurnSequence: 2, Generation: h.generation()}
+			if tc.refused {
+				result.Error = "provider error (HTTP 429)"
+			}
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(result)
+
+			status := 0
+			if !tc.refused {
+				status = 429
+			}
+			h.pluginTurn(1, !tc.refused, status)
+			if count := h.claim().ProviderErrorRun; count != tc.wantRun {
+				t.Fatalf("provider run after older queued report but before prompt's HTTP report = %d, want %d", count, tc.wantRun)
+			}
+			h.report(2, tc.refused, result.Error)
+			if count := h.store.load(h.token).ProviderErrorRun; count != tc.wantRun {
+				t.Fatalf("persisted provider run after prompted HTTP report = %d, want %d", count, tc.wantRun)
+			}
+		})
+	}
+}
+
 func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

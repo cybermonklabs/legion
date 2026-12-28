@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/merge-bot/target-reports", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/merge-bot/target-reports", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightOpenOnly, Resource: "target-reports", Kind: kindReport, Read: readNoHistory,
 		Description: "Reads the complete target report batches of accepted build-service runs at a staging commit. Each batch identifies its staging push and includes the test results, selection and member heads. A commit with no complete accepted batch returns an empty list.",
 		Handler:     s.getMergeBotTargetReports,
