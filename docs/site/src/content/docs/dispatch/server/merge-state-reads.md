@@ -15,7 +15,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
 - A pull request has one record whatever letter case names it.
-  The listener, and the reader when it resolves a topic, write a pull request's record under `mergestate.Canonical`: the owner and repository folded to lower case, after the listener maps a configured rename's former name to the current name. So a subscription to `CyberMonkLabs/Legion#6058` and webhooks as `cybermonklabs/legion` reach the one record `merge.cybermonklabs.legion.pr6058.state`: one read and one notice.
+  The listener, and the reader when it resolves a topic, write a pull request's record under `mergestate.Canonical`: the owner and repository folded to lower case, after the listener maps a configured rename's former name to the current name.
+  So a subscription to `CyberMonkLabs/Legion#6058` and webhooks as `cybermonklabs/legion` reach the one record `merge.cybermonklabs.legion.pr6058.state`: one read and one notice.
   A record an earlier release kept under another spelling moves to that key at the listener's next pass with the identities it sent and queued, and its old key stays as a moved address, as a renamed repository's does.
 
 - A read is owed only for a pull request with a live subscriber: after a push to its head or to its base, after a session's first subscription to a pull request with no record, after a new subscriber joins a pull request whose last reading was clean, and, when the listener's store becomes ready at its start or recovery, for every retained record with a live subscriber.
