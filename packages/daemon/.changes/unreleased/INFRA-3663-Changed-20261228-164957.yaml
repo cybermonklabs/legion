@@ -1,9 +1,16 @@
 kind: Changed
 body: |-
-  A pod role sends GraphQL calls one at a time, in scripts and parallel tool calls too, and its prompt says that `gh api graphql` and `gh pr` commands send them.
-  It finds and reads git objects and commits with `git cat-file` in its clone after one `git fetch`, never through GitHub's API.
-  Toward the 200-call threshold of a batch, it counts each aliased field and each `nodes(ids:)` ID of a GraphQL query as one call, and it runs at most 3 of a batch's REST calls in parallel.
-  When a GitHub answer has a `Retry-After` header, `x-ratelimit-remaining: 0` or an error with the words `rate limit`, it makes no GitHub call for the `Retry-After` seconds, else until `x-ratelimit-reset` if remaining is 0, else for 60 s.
+  A pod role sends GraphQL calls one at a time, in scripts and parallel tool calls too.
+  Each subagent sends its own GraphQL calls one at a time.
+  The prompt says that `gh api graphql` and the `gh pr`, `gh issue` and `gh repo view` commands send GraphQL calls.
+  A role fetches the commits it needs into its clone with one `git fetch`, and finds git objects there with `git cat-file` or `git rev-parse`, never through GitHub's API.
+  Toward the 200-call threshold of a batch, a role counts each aliased field and each `nodes(ids:)` ID of a GraphQL query as one call.
+  A batch runs at most 3 of its REST calls in parallel.
+  After an answer with an error that names a rate limit or abuse detection, a role makes no GitHub call except `gh api rate_limit` until the wait ends.
+  The wait ends at the later of the `Retry-After` time and the reset of a budget at 0, which `gh api --include` and `gh api rate_limit` show.
+  Without either time, the wait is 60 s, doubled after each further refusal.
+  The role does other work or waits in the shell, then sends the refused call once more.
+  The GitHub-call lines move from "CI reads" to "GitHub App budget".
 time: 2026-12-28T16:49:57Z
 custom:
     Issue: INFRA-3663
