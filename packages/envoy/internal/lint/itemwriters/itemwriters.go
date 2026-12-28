@@ -204,7 +204,8 @@ var ItemRowWriters = map[string]map[string]string{
 			"its tables are refs and the item block-ref tables, no item row",
 	},
 	"internal/dispatch/store/cmd/baseline/cut.go": {
-		"varyingUpdates": baselineCutException,
+		"freezeVarying":    baselineCutException,
+		"recomputeVarying": baselineCutException,
 	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +

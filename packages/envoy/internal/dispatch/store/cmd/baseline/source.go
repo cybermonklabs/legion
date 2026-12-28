@@ -15,25 +15,25 @@ type sourceBuild struct {
 	applied map[int]string
 }
 
-// sourceBuilds holds the driver of each source commit and the texts its runner applied, built once
-// for every reader that holds it: both halves of the proof read the newest baseline's source
-// commit, and a build takes about a minute. Its lock holds a second reader of a commit until the
-// first has built it.
 type sourceBuilds struct {
 	dir   string
 	mu    sync.Mutex
 	built map[string]sourceBuild
 }
 
-func (b *sourceBuilds) build(ctx context.Context, repo, commit, toolchain string) (sourceBuild, error) {
+func (b *sourceBuilds) build(ctx context.Context, repo, commit, drivers string) (sourceBuild, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if built, ok := b.built[commit]; ok {
 		return built, nil
 	}
-	driver, err := buildDriverMain(ctx, repo, commit, filepath.Join(b.dir, "source-driver-"+commit), sourceDriverMain, toolchain)
-	if err != nil {
-		return sourceBuild{}, err
+	driver := filepath.Join(drivers, "source-driver-"+commit)
+	if drivers == "" {
+		var err error
+		driver, err = buildSourceDriver(ctx, repo, commit, filepath.Join(b.dir, "source-driver-"+commit))
+		if err != nil {
+			return sourceBuild{}, err
+		}
 	}
 	applied, err := driverAppliedTexts(ctx, driver)
 	if err != nil {
@@ -59,7 +59,7 @@ func applySourceTexts(set []pgmigrate.Migration, applied map[int]string) error {
 	return pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{Versions: applied})
 }
 
-func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuilds, toolchain string, check func([]pgmigrate.Migration) error) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
+func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuilds, drivers string, check func([]pgmigrate.Migration) error) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
 	files, err := archivedSet(ctx, repo, commit, dir)
 	if err != nil {
 		return nil, nil, sourceBuild{}, err
@@ -73,7 +73,7 @@ func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuil
 			return nil, nil, sourceBuild{}, err
 		}
 	}
-	built, err := builds.build(ctx, repo, commit, toolchain)
+	built, err := builds.build(ctx, repo, commit, drivers)
 	if err != nil {
 		return nil, nil, sourceBuild{}, err
 	}

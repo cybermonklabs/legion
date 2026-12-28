@@ -185,22 +185,11 @@ DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, sys, urllib.
   "$DBNAME")
 pg_url_run "$DISPATCH_TEST_DATABASE_URL" psql -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
 start_dispatch() {
-  local environment=(HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache"
-    XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY"
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=19031 DISPATCH_SERVER_URL="$DISPATCH_URL" DISPATCH_WEB_DIST="$DATA/web"
-    ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS")
-  local python
-  python=$(python3 -c 'import sys; print(sys.executable)') && [ -n "$python" ] ||
-    unknown "python3 did not name its interpreter's path"
-  (
-    names=PATH
-    for assignment in "${environment[@]}"; do
-      export "${assignment?}"
-      names+=" ${assignment%%=*}"
-    done
-    exec "$python" -I -c 'import os, sys; os.execvpe(sys.argv[2], sys.argv[2:], {name: os.environ[name] for name in sys.argv[1].split()})' \
-      "$names" "$DATA/bin/dispatch"
-  ) >> "$OUT/dispatch.log" 2>&1 &
+  env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
+    XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=19031 DISPATCH_SERVER_URL="$DISPATCH_URL" DISPATCH_WEB_DIST="$DATA/web" \
+    ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS" \
+    "$DATA/bin/dispatch" >> "$OUT/dispatch.log" 2>&1 &
   DPID=$!
   PIDS+=("$DPID")
   local ok=0

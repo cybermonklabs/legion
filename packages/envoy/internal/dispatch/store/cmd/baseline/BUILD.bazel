@@ -1,5 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load(":history_fixture.bzl", "baseline_history")
+
+exports_files(
+    ["history-fixture.sh"],
+    visibility = ["//visibility:private"],
+)
 
 go_library(
     name = "baseline_lib",
@@ -20,8 +24,8 @@ go_library(
         "versions.go",
     ],
     embedsrcs = [
-        "driver_main.go.txt",
-        "source_driver_main.go.txt",
+        "release-driver.go.txt",
+        "source-driver.go.txt",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline",
     visibility = ["//visibility:private"],
@@ -61,7 +65,7 @@ go_test(
         "source_metadata_test.go",
         "varying_test.go",
     ],
-    # The pinned-history builds run only in the proof part below.
+    # The pinned-history proofs run only in the proof part below.
     args = [
         "-test.skip",
         anchored([
@@ -97,25 +101,6 @@ go_test(
     ],
 )
 
-# Keep the real commits from a fixed commit of upstream main whose history holds every pin, down
-# to the oldest pin. The pins are each baseline's source commit and the newest baseline's release,
-# from the embedded baseline SQL; for each one the digest is
-# `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum`.
-# keep
-baseline_history(
-    name = "baseline_history",
-    depth = 1271,
-    main = "ab6a9b4c237ea3282a03560aa33a6123f9b1eaed",
-    pins = {
-        "7c48ad0bb8411ccfb5e97c869093519b7da4fb32": "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
-        "ab6a9b4c237ea3282a03560aa33a6123f9b1eaed": "bad682d3688a45c501b6dd7b2dec767d0892d985d8e34a0a803e5b7622e454f9",
-        "16c114567a3ccfe59a8850ad2d3a5793959e2a5b": "857e06cf1a032a742b5b3e2e5287dfaf710c0ef2271eeeed99ae45bf627f32e8",
-    },
-    release = "16c114567a3ccfe59a8850ad2d3a5793959e2a5b",
-    tags = ["manual"],
-)
-
-# The proof migrates with drivers that baseline_history built, so no build counts in its deadline.
 # keep
 go_test_part(
     name = "baseline_prove_test",
@@ -130,10 +115,15 @@ go_test_part(
         ]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
-    data = [":baseline_history"],
+    data = [
+        "history-fixture.sh",
+        "history_fixture.bzl",
+        "history_pins.json",
+        "@baseline_history_inputs//:fixture",
+    ],
     deadline = 240,
     env = {
-        "BASELINE_HISTORY": "$(rlocationpath :baseline_history)",
+        "BASELINE_HISTORY": "$(rlocationpath @baseline_history_inputs//:fixture)",
     },
     tags = [
         "cpu:40",

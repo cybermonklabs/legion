@@ -116,7 +116,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		}
 		var want []string
 		for _, migration := range shippedMigrations(t) {
-			if slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion {
+			if migration.Baseline == nil && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
 				want = append(want, migration.Name)
 			}
 		}

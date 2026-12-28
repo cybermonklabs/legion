@@ -98,14 +98,13 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 }
 
 type proof struct {
-	log           io.Writer
-	server        string
-	repo          string
-	head          headSet
-	scratch       string
-	sources       *sourceBuilds
-	releaseDriver string
-	toolchain     string // empty selects Go's automatic toolchain
+	log     io.Writer
+	server  string
+	repo    string
+	head    headSet
+	scratch string
+	sources *sourceBuilds
+	drivers string
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -130,9 +129,12 @@ func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
 	return baselines, nil
 }
 
-func (p *proof) build(ctx context.Context, commit, dir string) (string, error) {
+func (p *proof) releaseDriver(ctx context.Context, commit, dir string) (string, error) {
+	if p.drivers != "" {
+		return filepath.Join(p.drivers, "release-driver-"+commit), nil
+	}
 	began := time.Now()
-	driver, err := buildDriverMain(ctx, p.repo, commit, dir, driverMain, p.toolchain)
+	driver, err := buildDriver(ctx, p.repo, commit, dir)
 	if err != nil {
 		return "", err
 	}
@@ -149,7 +151,7 @@ func (p *proof) builds() *sourceBuilds {
 
 func (p *proof) readSourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
 	began := time.Now()
-	files, set, built, err := sourceSet(ctx, p.repo, commit, dir, p.builds(), p.toolchain, nil)
+	files, set, built, err := sourceSet(ctx, p.repo, commit, dir, p.builds(), p.drivers, nil)
 	if err != nil {
 		return nil, nil, sourceBuild{}, err
 	}
@@ -242,13 +244,9 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	release := newest.Baseline.Release
 	_, _ = fmt.Fprintf(p.log, "prove: the upgrade from %s, the release of %s\n", release, newest.Name)
 	dir := filepath.Join(p.scratch, "upgrade")
-	driver := p.releaseDriver
-	if driver == "" {
-		built, err := p.build(ctx, release, filepath.Join(dir, "driver"))
-		if err != nil {
-			return nil, err
-		}
-		driver = built
+	driver, err := p.releaseDriver(ctx, release, filepath.Join(dir, "driver"))
+	if err != nil {
+		return nil, err
 	}
 	_, source, _, err := p.readSourceSet(ctx, newest.Baseline.From, filepath.Join(dir, "source"))
 	if err != nil {

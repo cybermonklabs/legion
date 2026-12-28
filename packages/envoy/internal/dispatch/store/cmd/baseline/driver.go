@@ -26,15 +26,23 @@ const mainRef = "refs/remotes/origin/main"
 
 const driverPath = "packages/envoy/internal/dispatch/store/cmd/baselinedriver"
 
-//go:embed driver_main.go.txt
+//go:embed release-driver.go.txt
 var driverMain string
 
-//go:embed source_driver_main.go.txt
+//go:embed source-driver.go.txt
 var sourceDriverMain string
 
 var driverBuildMu sync.Mutex
 
-func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain string) (string, error) {
+func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
+	return buildDriverMain(ctx, repo, commit, dir, driverMain)
+}
+
+func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
+	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain)
+}
+
+func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (string, error) {
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()
 	src := filepath.Join(dir, "src")
@@ -52,10 +60,7 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain str
 	binary := filepath.Join(dir, "baselinedriver")
 	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+strings.TrimPrefix(driverPath, "packages/envoy/"))
 	build.Dir = filepath.Join(src, "packages", "envoy")
-	if toolchain == "" {
-		toolchain = "auto"
-	}
-	build.Env = append(build.Environ(), "GOTOOLCHAIN="+toolchain, "GOWORK=off")
+	build.Env = append(build.Environ(), "GOTOOLCHAIN=auto", "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build of the driver of %s: %w\n%s", commit, err, out)
 	}

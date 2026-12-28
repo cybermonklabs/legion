@@ -75,36 +75,14 @@ func useBaselineHistory(history, scratch string) error {
 		return err
 	}
 	embeddedHistoryRepo = filepath.Join(scratch, "repo")
-	embeddedHistoryDrivers = filepath.Join(history, "drivers")
-	return embeddedSources.takeBuilt(context.Background(), embeddedHistoryDrivers)
-}
-
-const sourceDriverPrefix, releaseDriverPrefix = "source-", "release-"
-
-func (b *sourceBuilds) takeBuilt(ctx context.Context, dir string) error {
-	drivers, err := filepath.Glob(filepath.Join(dir, sourceDriverPrefix+"*"))
-	if err != nil {
-		return err
-	}
-	b.built = make(map[string]sourceBuild, len(drivers))
-	for _, driver := range drivers {
-		commit := strings.TrimPrefix(filepath.Base(driver), sourceDriverPrefix)
-		if err := requireDriverOf(driver, commit); err != nil {
-			return err
-		}
-		applied, err := driverAppliedTexts(ctx, driver)
-		if err != nil {
-			return err
-		}
-		b.built[commit] = sourceBuild{driver: driver, applied: applied}
-	}
+	embeddedHistoryDrivers = history
 	return nil
 }
 
 func requireDriverOf(driver, commit string) error {
 	info, err := buildinfo.ReadFile(driver)
 	if err != nil {
-		return fmt.Errorf("read which commit a driver of the fixture baseline_history is of: %w", err)
+		return fmt.Errorf("read which commit a driver of the fixture is of: %w", err)
 	}
 	for _, setting := range info.Settings {
 		if setting.Key == "-tags" && setting.Value == "commit_"+commit {
@@ -231,14 +209,6 @@ func editedFixtureFile() crafted {
 	const name = "0010_edited.up.sql"
 	const original = "select 1;\n"
 	return crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(original)) + "\n" + original + "-- an accepted comment edit\n"}
-}
-
-func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
-}
-
-func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
 }
 
 type scratchRepo struct {
