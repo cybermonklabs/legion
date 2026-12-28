@@ -899,7 +899,7 @@ It does not change profiles, try a direct GitHub connection, or swap tokens for 
 
 ```sh
 cd packages/envoy
-go test ./cmd/cipher/... ./cmd/cipher-helper/...
+go test -tags testhooks ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
 
 On Linux, Bazel starts PostgreSQL and runs both pinned GitHub CLI releases:
