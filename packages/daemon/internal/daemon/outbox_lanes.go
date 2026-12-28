@@ -196,7 +196,7 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	case err != nil:
 		r.log.Error("outbox sweep failed; the next tick tries again", "error", err)
 		return false
-	case readAge:
+	case readAge && len(work.lanes) > 0:
 		r.ownerMetrics.OutboxRan(r.now(), work.age)
 	}
 	return pauseErr == nil
