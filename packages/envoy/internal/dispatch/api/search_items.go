@@ -23,7 +23,8 @@ const (
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.DrainSearchItemsQueue) once at start,
 // then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap, and
-// drains again at once while a batch comes back full, until ctx ends. A statement that queued a row
+// drains again at once while a batch leaves rows behind it (store.SearchItemsBatch's More), as one
+// that meets several large files does, until ctx ends. A statement that queued a row
 // notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:
 // each pass first reads whether the queue holds a row (store.SearchItemsQueued), which takes no
@@ -68,14 +69,14 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
 		return true
 	}
 	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		batch, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the worker's retry", "error", err)
 			}
 			return false
 		}
-		if taken < store.SearchItemsQueueBatch {
+		if !batch.More {
 			return true
 		}
 	}

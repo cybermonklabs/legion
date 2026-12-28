@@ -593,11 +593,11 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for {
-		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		batch, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
-		if taken < store.SearchItemsQueueBatch {
+		if !batch.More {
 			return
 		}
 	}

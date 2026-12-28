@@ -232,6 +232,32 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	}
 }
 
+// One pass of the worker empties a queue of four files of 700 KB, though a batch takes one of them
+// for its text (store.SearchItemsBatch), and ends in a rest.
+//
+// Negative control: a worker that reads a batch of few rows as the queue's last leaves files queued.
+func TestOnePassOfTheWorkerWritesEveryLargeFile(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	const files = 4
+	for n := range files {
+		searchItemsCommit(t, database, "seed a large file",
+			insertSearchFile(uuid.NewString(), fmt.Sprintf("service-%d.log", n), strings.Repeat("wombat ", 100_000)))
+	}
+	if read, err := database.ExtractFileTexts(ctx, nil, store.FileTextLane{}); err != nil || len(read.Texts) != files {
+		t.Fatalf("the extractor read the text of %d files (%v), want %d", len(read.Texts), err, files)
+	}
+	if next := searchItemsWorker(database, nil, clock.Real()).Pass(ctx); !next.IsZero() {
+		t.Errorf("after its pass the worker asks to run again at %v, want a rest", next)
+	}
+	if queued, held := countRows(t, database, `select count(*) from search_items_queue`),
+		countRows(t, database, `select count(*) from search_items where kind = 'document'`); queued != 0 || held != files {
+		t.Errorf("after one pass the queue holds %d rows and the table %d files, want 0 and %d", queued, held, files)
+	}
+}
+
 // An idle worker sends no statement, and a pass that finds the queue empty sends one, a read that
 // takes no lock. The loop runs as RunSearchItemsWorker runs it, on a store whose pool counts every
 // statement it sends and gives up a wait on a lock after 2 s, on a wake the test signals as the

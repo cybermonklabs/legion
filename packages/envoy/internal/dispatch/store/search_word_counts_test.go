@@ -460,12 +460,12 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	drain := func(step string) {
 		t.Helper()
 		for batch := range 100 {
-			taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			drained, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			if err != nil {
 				t.Fatalf("%s, worker batch %d: %v", step, batch, err)
 			}
 			check(fmt.Sprintf("%s, worker batch %d", step, batch))
-			if taken == 0 {
+			if drained.Taken == 0 {
 				requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
 				return
 			}

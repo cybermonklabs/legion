@@ -1723,11 +1723,11 @@ func listSearchWordCounts(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	for {
-		taken, err := database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
+		batch, err := database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
-		if taken == 0 {
+		if batch.Taken == 0 {
 			break
 		}
 	}

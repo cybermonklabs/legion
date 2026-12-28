@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -108,5 +109,50 @@ func TestTheQueueDrainsOnASchemaWithoutFileText(t *testing.T) {
 	}
 	if text, _, ok := readSearchItemOf(t, store, document); !ok || !strings.Contains(text, "quokka") {
 		t.Errorf("the document's search item is %q (there: %v), want its text", text, ok)
+	}
+}
+
+// TestABatchIsLimitedByItsFilesTextAndACommentPassesThem: files of 700 KB wait in the queue, more of
+// them than one batch may take, with a comment behind them. The first batch writes the comment and
+// one file, and each batch after it one file. No queue row of an item that the table holds is left
+// after a batch, so each file is written once, and each batch but the last says that more rows wait.
+//
+// Negative control: a batch limited by its rows alone writes every file at once.
+func TestABatchIsLimitedByItsFilesTextAndACommentPassesThem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	objects := filestest.NewMemory()
+	seedFileTextIssue(t, store)
+	const files = 3
+	for n := range files {
+		file := seedFileTextArtifact(t, store, "file", fmt.Sprintf("service-%d.log", n))
+		storeFileVersion(t, store, objects, file, 1, []byte(strings.Repeat("wombat ", 100_000)), true)
+	}
+	extractFileTexts(t, store, objects)
+	seedSearchItemsExec(t, store, "a comment behind the files", `
+		insert into comments (issue_key, author, body) values ('FT-1', '{"kind":"user","id":"alice@d.example"}', 'About the quokka.')`)
+
+	for wrote := 1; wrote <= files; wrote++ {
+		batch, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		if err != nil {
+			t.Fatalf("batch %d: %v", wrote, err)
+		}
+		var comments, documents, again int
+		if err := store.Pool.QueryRow(ctx, `
+			select (select count(*) from search_items where kind = 'comment'),
+			       (select count(*) from search_items where kind = 'document'),
+			       (select count(*) from search_items_queue q join search_items s on s.kind = q.kind and s.id = q.item_id)`).Scan(&comments, &documents, &again); err != nil {
+			t.Fatal(err)
+		}
+		if comments != 1 || documents != wrote || again != 0 {
+			t.Fatalf("after batch %d the table holds %d comments and %d files, and %d queue rows of items it holds; want 1, %d and 0", wrote, comments, documents, again, wrote)
+		}
+		if batch.More != (wrote < files) {
+			t.Fatalf("batch %d of %d says that more rows wait: %v", wrote, files, batch.More)
+		}
+	}
+	if queued, err := store.SearchItemsQueued(ctx); err != nil || queued {
+		t.Fatalf("the queue still holds a row after the last batch: %v (%v)", queued, err)
 	}
 }
