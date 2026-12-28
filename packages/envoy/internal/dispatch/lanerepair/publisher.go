@@ -95,7 +95,14 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 		return Read{}, false, fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
 	}
 	ctx = githubrate.WithCaller(ctx, callerKind)
+	stops := githubreads.StopsOf(ctx)
+	mark := stops.Len()
 	token, mintErr := p.GitHub.RepositoryToken(ctx, owner, repo)
+	if mintErr != nil && slices.ContainsFunc(stops.Since(mark), func(r githubreads.Refusal) bool { return !r.Installation() }) {
+		// A refusal of the App's requests stops the pass: it is the read's error before the hub is
+		// asked for the boundary, so no error of the hub hides it.
+		return Read{}, false, fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, mintErr)
+	}
 	stream, err := p.Bus.CIStreamInfo(ctx, streamName)
 	if err != nil {
 		return Read{}, false, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
