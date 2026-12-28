@@ -219,6 +219,10 @@ func (tour *routeTour) readIssue(t *testing.T) tourIssue {
 
 func (tour *routeTour) awaitSettled(t *testing.T, document string) {
 	t.Helper()
+	if tour.commits == nil {
+		awaitSettled(t, tour.database, document)
+		return
+	}
 	documents := []string{document}
 	testwait.UntilChanged(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool, <-chan struct{}) {
 		committed := tour.commits.next()
