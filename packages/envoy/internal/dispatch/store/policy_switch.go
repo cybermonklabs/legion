@@ -18,7 +18,7 @@ type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
 // rowSecurityConditions are what has to hold before row security is turned on. Each answers what is missing, in words
 // for the operator, and nothing where it holds.
-var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, keyChecksMissing}
+var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, keyChecksMissing}
 
 // keyChecksMissing refuses always: no migration has added the checks that hold each stored key, and a check that does
 // not exist counts as not validated.
