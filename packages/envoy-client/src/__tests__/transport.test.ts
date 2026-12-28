@@ -3115,11 +3115,12 @@ describe("EnvoyClient", () => {
 
   test("a publish whose retry never reaches the listener keeps the answer that it may be stored", async () => {
     const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const mintFailure = "the broker did not answer";
     const failures: Record<string, { retry: () => Response; mintFails: boolean; ends: string }> = {
       "a credential that cannot be renewed, answered 401 without it": {
         retry: () => Response.json({ error: "unauthorized" }, { status: 401 }),
         mintFails: true,
-        ends: "the broker did not answer",
+        ends: "answered 401, and this machine's Envoy credential could not be minted",
       },
       "a connection that is refused": {
         retry: () => {
@@ -3138,7 +3139,7 @@ describe("EnvoyClient", () => {
           ...bearerCredential("listener-token"),
           headers: () => {
             minted += 1;
-            if (minted > 1 && failure.mintFails) throw new Error("the broker did not answer");
+            if (minted > 1 && failure.mintFails) throw new Error(mintFailure);
             return { Authorization: "Bearer listener-token" };
           },
         },
@@ -3159,6 +3160,8 @@ describe("EnvoyClient", () => {
       expect(error, name).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
       expect(error?.message, name).toStartWith(`${maybe}; the retry failed: `);
       expect(error?.message, name).toContain(failure.ends);
+      for (let at: unknown = error; at instanceof Error; at = at.cause)
+        expect(at.message, name).not.toContain(mintFailure);
     }
   });
 
