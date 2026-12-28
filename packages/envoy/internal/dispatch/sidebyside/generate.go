@@ -482,7 +482,15 @@ func (g *generator) noItem() {
 			return
 		}
 	}
-	g.cannot(KindNoItem, "", "it declares no filter the run holds a value of that no item matches")
+	var keys []string
+	for _, key := range g.of.Query {
+		keys = append(keys, key.Name)
+	}
+	if len(keys) == 0 {
+		g.cannot(KindNoItem, "", "it declares no query key but session")
+		return
+	}
+	g.cannot(KindNoItem, "", "the run knows none of its query keys as a filter with a value to miss: "+strings.Join(keys, ", "))
 }
 
 var (

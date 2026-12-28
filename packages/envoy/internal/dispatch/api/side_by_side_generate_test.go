@@ -203,6 +203,8 @@ var noItem = map[string]string{
 	"author": "nobody@example.com", "person": "nobody@example.com", "label": "zz-none", "project": "NOPE", "parent": "NOPE-9",
 	"since": "2099-01-01T00:00:00Z", "updated_since": "2099-01-01T00:00:00Z", "from": "2099-01-01T00:00:00Z", "offset": "1000000",
 	"waiting_on": "nobody@example.com", "author_session": "ses_side_by_side_none", "issue": "NOPE-9", "id": sidebyside.MissingID,
+	"approver": "nobody@example.com", "ref": "dispatch://NOPE-9/spec", "on": "dispatch://NOPE-9/spec", "check": "zz-none",
+	"commit": strings.Repeat("0", 40), "repository": "zz-none/zz-none", "delivery_session": "ses_side_by_side_none",
 }
 
 // sideBySideDeclared reads the mount's declaration. The body of a union is the arm the valid body
@@ -210,7 +212,7 @@ var noItem = map[string]string{
 func sideBySideDeclared(mount callerMount, target callerTarget, cut string, valid sidebyside.Template) sidebyside.Declared {
 	route := mount.route
 	declared := sidebyside.Declared{
-		Pattern: mount.pattern, Socket: mount.socket, Headers: maps.Clone(sideBySideHeaders[mount.name()]), NoItem: noItem,
+		Pattern: mount.pattern, Socket: mount.socket, Headers: maps.Clone(sideBySideHeaders[mount.name()]),
 		Samples: map[string]string{
 			"as_of": cut, "project": target.project, "number_project": target.project, "author": "alice", "person": "alice", "assignee": "alice",
 			"q": "tour", "text": "tour", "title": "tour", "status": "open", "since": cut, "until": cut, "updated_since": cut,
@@ -228,6 +230,11 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 			declared.Headers = map[string][]string{}
 		}
 		declared.Headers[contracts.GoingRunHeader] = []string{sidebyside.MissingID}
+	}
+	declared.NoItem = maps.Clone(noItem)
+	declared.NoItem["ids"] = sidebyside.MissingID
+	if strings.HasSuffix(mount.pattern, "/events") {
+		declared.NoItem["ids"] = "999999999"
 	}
 	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == asOfAnswers
 	if shape.Params != nil {
