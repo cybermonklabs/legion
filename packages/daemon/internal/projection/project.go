@@ -1023,9 +1023,13 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 		view.Branch = task.BranchOf(issue.Key)
 	}
 	if task.Place.Started() {
-		view.Phase = string(act.Phase)
-		if task.State == record.TaskPassed || task.State == record.TaskDone || task.State == record.TaskLeft {
+		switch {
+		case issue.OwnState == record.IssueVerifying && task.VerifyingOver:
+			view.Phase = string(phase.Verifying)
+		case task.State == record.TaskPassed || task.State == record.TaskDone || task.State == record.TaskLeft:
 			view.Phase = string(phase.Done)
+		default:
+			view.Phase = string(act.Phase)
 		}
 	}
 	switch task.State {

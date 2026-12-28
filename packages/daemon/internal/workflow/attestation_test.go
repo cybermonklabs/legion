@@ -1436,7 +1436,8 @@ func TestAnOwnTestersFailureOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 	wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleTester, head: mergedFailureHead,
 		text: "Step 2 (tester) of task c of LEGION-208 failed task c, whose work is already on main, so no return can take it back. " +
 			"Its report (record c-failed): done"})
-	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskPassed || c.Place != (record.TaskPlace{Kind: record.PlaceMerge}) || c.Counts.Pass != 0 {
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskDone || !c.VerifyingOver ||
+		c.Place != (record.TaskPlace{Kind: record.PlaceMerge}) || c.Counts.Pass != 0 {
 		t.Fatalf("C after its own tester's failure = %+v, want it at its merge still owing an independent pass", c)
 	}
 }
@@ -1818,7 +1819,7 @@ func TestAnOwnReviewRejectionOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 						again++
 					}
 				}
-				if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; again != 1 || c.State != record.TaskPassed ||
+				if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; again != 1 || c.State != record.TaskDone || !c.VerifyingOver ||
 					c.Place != (record.TaskPlace{Kind: record.PlaceMerge}) || c.Counts.Pass != 0 {
 					t.Fatalf("after the report and a settle, C = %+v, its reviewer told %d times; want C at its merge still owing an independent pass, told once", c, again)
 				}

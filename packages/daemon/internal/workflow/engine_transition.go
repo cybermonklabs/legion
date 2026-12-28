@@ -192,22 +192,12 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	return nil
 }
 
-func mergeArrivalState(w Walk) record.TaskState {
-	if w.TaskAttestations {
-		return record.TaskPassed
-	}
-	return record.TaskDone
-}
-
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
 	state := record.TaskRunning
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
-	}
-	if trigger == TriggerPullRequestMerged && to == phase.Verifying {
-		state = mergeArrivalState(*w)
 	}
 	if w.TaskAttestations && !w.Merges && to == phase.Done {
 		state = record.TaskPassed

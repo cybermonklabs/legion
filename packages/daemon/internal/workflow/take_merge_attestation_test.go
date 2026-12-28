@@ -56,11 +56,18 @@ func TestAnObservedMergeDeliversWhileAnIndependentPassIsStillOwed(t *testing.T) 
 			mustTake(t, "the observed merge", rig.fact(fact))
 			deliveredAt := rig.now
 			rig.entryStands(key, number, merge, head)
-			task := tasksOf(t, rig.pool, rig.engine, key)[defaultTask]
-			if task.PassedHead != headEarlier {
-				t.Fatalf("the merge changed the implementation pass from %s to %s", headEarlier, task.PassedHead)
+			requireVerifying := func(after string) {
+				t.Helper()
+				issue := rig.issue(key)
+				task := tasksOf(t, rig.pool, rig.engine, key)[defaultTask]
+				standing, _ := record.StandingOfTask(issue, task, []phase.Phase{phase.Merging})
+				if task.State != record.TaskDone || task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) ||
+					!task.VerifyingOver || standing != phase.Verifying || task.PassedHead != headEarlier {
+					t.Errorf("task %s after %s is %+v at %s, want the release-compatible merge row still verifying at implementation head %s",
+						defaultTask, after, task, standing, headEarlier)
+				}
 			}
-			afterMerge := task.State
+			requireVerifying("the observed merge")
 			mustTake(t, "the same merge with a new delivery ID", rig.fact(fact))
 			var delivered, firstDelivery int
 			if err := rig.pool.QueryRow(t.Context(), `select count(*) filter (where delivered_at is not null),
@@ -89,11 +96,7 @@ func TestAnObservedMergeDeliversWhileAnIndependentPassIsStillOwed(t *testing.T) 
 			if doneWrites := rig.statusWrites(key, "done"); after.Phase != phase.Verifying || after.ClosedOnChecksAt != nil || doneWrites != 0 {
 				t.Errorf("the checked-close read verified %s while an independent pass was still owed (phase %s, done writes %d)", key, after.Phase, doneWrites)
 			}
-			afterRead := tasksOf(t, rig.pool, rig.engine, key)[defaultTask].State
-			if afterMerge == "" || afterMerge == record.TaskDone || afterRead == "" || afterRead == record.TaskDone {
-				t.Errorf("task %q was %q after the merge and %q after the checked-close read; want it recorded and unfinished while an independent pass is owed",
-					defaultTask, afterMerge, afterRead)
-			}
+			requireVerifying("the checked-close read")
 			wait := rig.stored(key)
 			if wait.Unread != nil {
 				t.Errorf("the fresh post-merge goal check was left unread: %+v", wait.Unread)
