@@ -102,19 +102,18 @@ type Session struct {
 	work   sync.WaitGroup
 	turn   chan struct{} // the rights or the end have changed
 
-	mu       sync.Mutex
-	roles    map[Role]*holder
-	rights   Rights
-	changes  int // counts the rights that SetRights gave
-	link     *link
-	ending   bool
-	finished map[*holder]bool
-	allDone  chan struct{}
-	noRights bool // the host was told so
-	shown    bool // a heartbeat with a presence has gone
-	saidEnd  bool // the last one has
-	// beatRefused is why the read service refused the last heartbeat, or empty.
-	beatRefused native.HeartbeatRefusalCode
+	mu          sync.Mutex
+	roles       map[Role]*holder
+	rights      Rights
+	changes     int // counts the rights that SetRights gave
+	link        *link
+	ending      bool
+	finished    map[*holder]bool
+	allDone     chan struct{}
+	shown       bool            // a heartbeat with a presence has gone
+	saidEnd     bool            // the last one has
+	beatRefused string          // why the last heartbeat was refused or could not be written, or empty
+	repairs     map[string]bool // the parts of the presence that the log says are repaired
 }
 
 // Start starts a session. It refuses an id that the contracts do not allow before it sends anything.
@@ -124,10 +123,13 @@ func Start(cfg Config) (*Session, error) {
 		return nil, fmt.Errorf("nativeclient: %q is not a session id of the native path", cfg.Session)
 	case cfg.PreviousSession != "" && !native.ValidNativeSessionID(cfg.PreviousSession):
 		return nil, fmt.Errorf("nativeclient: %q is not a session id of the native path", cfg.PreviousSession)
-	case cfg.ClientInstanceID == "" || len(cfg.ClientInstanceID) > native.PresenceClientInstanceIDMaxBytes:
-		return nil, errors.New("nativeclient: a session needs an id of its process, no longer than a presence takes")
+	case cfg.ClientInstanceID == "":
+		return nil, errors.New("nativeclient: a session needs an id of its process")
 	case cfg.Host == nil || cfg.Dial == nil || cfg.Presence == nil:
 		return nil, errors.New("nativeclient: a session needs a host, a dial and a presence")
+	}
+	if _, err := native.PresenceKey(cfg.Session, cfg.ClientInstanceID); err != nil {
+		return nil, err
 	}
 	for _, role := range cfg.Roles {
 		if err := checkRole(role); err != nil {
@@ -137,6 +139,7 @@ func Start(cfg Config) (*Session, error) {
 	s := &Session{
 		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1),
 		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}),
+		repairs: map[string]bool{},
 	}
 	if s.clock == nil {
 		s.clock = clock.Real()
@@ -182,6 +185,8 @@ func (s *Session) holder(role Role) *holder {
 		h.post(h.finish)
 	} else if l := s.link; l != nil {
 		h.post(func() { h.connected(l, false) })
+	} else if s.rights.Context == "" {
+		h.post(func() { h.given(false) })
 	}
 	s.work.Go(h.run)
 	s.work.Go(func() { h.row.serve(s.ctx) })
@@ -201,8 +206,8 @@ func (s *Session) holders() []*holder {
 	return all
 }
 
-// Claim asks for a role, which the host then holds until it releases it or hears WordLost. byForce
-// takes it from whoever holds it at that moment.
+// Claim asks for a role, which the host then holds until it releases it or hears WordLost. After that
+// word only another Claim brings it back. byForce takes it from whoever holds it at that moment.
 func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err
@@ -274,21 +279,25 @@ func (s *Session) present() (Rights, int) {
 // stayConnected dials a connection under the present rights whenever there is none, until the session
 // ends.
 func (s *Session) stayConnected() {
-	last, tries := -1, 0
+	last, tries, given := -1, 0, true
 	for s.ctx.Err() == nil {
 		rights, change := s.present()
-		if rights.Context == "" {
-			if !s.noRights {
-				s.noRights = true
-				s.log.Error("the session has no rights, so it holds no role")
+		if has := rights.Context != ""; has != given {
+			given = has
+			for _, h := range s.holders() {
+				h.post(func() { h.given(has) })
+			}
+			if !has {
+				s.log.Error("the session has no rights, so none of its roles gets mail")
 				s.cfg.Host.Tell(Word{Kind: WordNoRights})
 			}
+		}
+		if !given {
 			s.await(nil, 0)
 			continue
 		}
-		s.noRights = false
 		lost := make(chan error, 1)
-		l := &link{s: s, rights: rights, change: change}
+		l := &link{s: s, rights: rights, change: change, failures: map[string]bool{}}
 		ctx, cancel := s.clock.WithTimeout(s.ctx, s.times.Dial)
 		conn, err := s.cfg.Dial(ctx, rights, Events{
 			Push: s.pushed,
@@ -298,6 +307,7 @@ func (s *Session) stayConnected() {
 				default:
 				}
 			},
+			Failed: func(err error) { l.warnOnce("NATS reports an error", err) },
 		})
 		cancel()
 		if err != nil {
@@ -412,7 +422,8 @@ func (s *Session) roleEnded(h *holder) {
 // it has and for their receipts, says goodbye, and releases no role: a later session of the agent takes
 // them over at once. It ends within Times.End and Times.Farewell together, or by the deadline of ctx where
 // that is sooner. The goodbye keeps a share of that time, since without it the agent's next session waits
-// until this one no longer counts as live.
+// until this one no longer counts as live. It ends in Close, so no method of the host may call it. A
+// second End waits for the first one, or cuts it off by its own ctx.
 func (s *Session) End(ctx context.Context) {
 	wait, farewell := s.times.End, s.times.Farewell
 	if by, ok := ctx.Deadline(); ok {
@@ -425,16 +436,21 @@ func (s *Session) End(ctx context.Context) {
 	s.ending = true
 	none := len(s.roles) == 0
 	s.mu.Unlock()
-	if first {
-		for _, h := range s.holders() {
-			h.post(h.finish)
+	defer s.Close()
+	if !first {
+		select {
+		case <-ctx.Done():
+		case <-s.ctx.Done():
 		}
-		if !none {
-			s.within(ctx, wait, s.allDone)
-		}
-		s.farewell(ctx, farewell)
+		return
 	}
-	s.Close()
+	for _, h := range s.holders() {
+		h.post(h.finish)
+	}
+	if !none {
+		s.within(ctx, wait, s.allDone)
+	}
+	s.farewell(ctx, farewell)
 }
 
 func (s *Session) within(ctx context.Context, d time.Duration, done <-chan struct{}) {
@@ -465,6 +481,19 @@ type link struct {
 	change int
 	stop   context.CancelFunc
 	work   sync.WaitGroup
+
+	mu       sync.Mutex
+	failures map[string]bool // those that the log has
+}
+
+// warnOnce logs an error of the connection once, since a call that cannot go out fails at every try.
+func (l *link) warnOnce(what string, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if why := err.Error(); !l.failures[why] {
+		l.failures[why] = true
+		l.s.log.Warn(what, "error", why)
+	}
 }
 
 func (l *link) call(verb string, body []byte) (Pending, error) {
@@ -477,5 +506,5 @@ func (l *link) call(verb string, body []byte) (Pending, error) {
 	if l.s.saidEnd {
 		return nil, errEnded
 	}
-	return l.conn.Send(subject, nats.Header{native.RoleAuthorityHeader: {l.rights.Authority}}, body)
+	return l.conn.Send(subject, nats.Header{native.RoleAuthorityHeader: {l.rights.Authority}}, body, newRequestID())
 }

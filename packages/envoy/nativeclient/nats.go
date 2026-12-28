@@ -59,10 +59,12 @@ func (d *NATSDrops) Frames() uint64 { return d.frames.Load() }
 // dial or of a loss holds a part of a server's URL.
 //
 // A connection that goes silent is given up after a minute, well before the session stops counting as
-// live. Options of the Rights can change that.
+// live. What NATS refuses on it goes to Events.Failed. Options of the Rights can change both.
 //
 // The two services answer below two prefixes, and nats.go's own requests know one for each connection.
-// So each request names a reply address of its own, and only the first message there is its answer.
+// So each answer has an address of its own, and only the first message there counts. A role call names
+// the address. The read service works it out from the session and the request's id, so that nobody can
+// have an answer sent elsewhere, and a request to it names none.
 func NATS(c NATSConfig) Dial {
 	name := c.Name
 	if build := buildversion.ConnectionBuild(); build != "" {
@@ -85,7 +87,15 @@ func NATS(c NATSConfig) Dial {
 		conn, err := natsdial.Connect(ctx, c.Servers, c.Plan, natsdial.Options{
 			Clock: c.Clock, Resolver: c.Resolver, Dialer: c.Dialer,
 			NATS: slices.Concat(
-				[]nats.Option{nats.PingInterval(20 * time.Second), nats.MaxPingsOutstanding(2)},
+				[]nats.Option{
+					nats.PingInterval(20 * time.Second), nats.MaxPingsOutstanding(2),
+					nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+						if !errors.Is(err, nats.ErrPermissionViolation) {
+							err = natsconn.ConnectionError(err)
+						}
+						events.Failed(err)
+					}),
+				},
 				rights.NATS,
 				[]nats.Option{nats.Name(name), nats.NoReconnect()},
 			),
@@ -94,7 +104,7 @@ func NATS(c NATSConfig) Dial {
 			return nil, err
 		}
 		n := &natsConnection{
-			conn: conn, roles: replies + "." + native.RoleReplyToken + ".", catchup: replies + "." + native.CatchupReplyToken + ".", push: events.Push, drops: c.Drops,
+			conn: conn, roles: replies + "." + native.RoleReplyToken + ".", catchup: replies + "." + native.CatchupReplyToken + ".", push: events.Push, failed: events.Failed, drops: c.Drops,
 			open: map[string]chan<- natsAnswer{}, queued: make(chan struct{}, 1), over: make(chan struct{}),
 		}
 		if err := n.subscribe(ctx, live); err != nil {
@@ -118,13 +128,14 @@ type natsConnection struct {
 	conn           *nats.Conn
 	roles, catchup string
 	push           func([]byte)
+	failed         func(error)
 	drops          *NATSDrops
 	queued         chan struct{}
 	over           chan struct{}
 
 	mu    sync.Mutex
 	open  map[string]chan<- natsAnswer
-	queue []*nats.Msg
+	queue []*natsRequest
 }
 
 type natsAnswer struct {
@@ -173,36 +184,38 @@ func (n *natsConnection) answered(m *nats.Msg) {
 	}
 }
 
-func (n *natsConnection) settle(reply string, answer natsAnswer) bool {
+func (n *natsConnection) settle(address string, answer natsAnswer) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	request, open := n.open[reply]
+	request, open := n.open[address]
 	if open {
-		delete(n.open, reply)
+		delete(n.open, address)
 		request <- answer
 	}
 	return open
 }
 
-func (n *natsConnection) Send(subject string, header nats.Header, body []byte) (Pending, error) {
-	var replies string
+func (n *natsConnection) Send(subject string, header nats.Header, body []byte, id string) (Pending, error) {
+	m := &nats.Msg{Subject: subject, Header: header, Data: body}
+	var address string
 	switch {
 	case strings.HasPrefix(subject, native.RoleServicePrefix):
-		replies = n.roles
+		address = n.roles + id
+		m.Reply = address
 	case strings.HasPrefix(subject, native.CatchupPrefix):
-		replies = n.catchup
+		address = n.catchup + id
 	default:
 		return nil, fmt.Errorf("nativeclient: %q is a subject of neither the role service nor the read service", subject)
 	}
 	answer := make(chan natsAnswer, 1)
-	r := &natsRequest{n: n, reply: replies + newRequestID(), answer: answer}
+	r := &natsRequest{n: n, m: m, address: address, answer: answer}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.ended() {
 		return nil, errNATSOver
 	}
-	n.open[r.reply] = answer
-	n.queue = append(n.queue, &nats.Msg{Subject: subject, Reply: r.reply, Header: header, Data: body})
+	n.open[address] = answer
+	n.queue = append(n.queue, r)
 	select {
 	case n.queued <- struct{}{}:
 	default:
@@ -221,9 +234,12 @@ func (n *natsConnection) publish() {
 		batch := n.queue
 		n.queue = nil
 		n.mu.Unlock()
-		for _, m := range batch {
-			if err := n.conn.PublishMsg(m); err != nil {
-				n.settle(m.Reply, natsAnswer{err: fmt.Errorf("nativeclient: the request cannot be sent: %w", err)})
+		for _, r := range batch {
+			if err := n.conn.PublishMsg(r.m); err != nil {
+				err = fmt.Errorf("nativeclient: the request cannot be sent: %w", err)
+				if n.settle(r.address, natsAnswer{err: err}) {
+					n.failed(err)
+				}
 			}
 		}
 	}
@@ -256,9 +272,10 @@ func (n *natsConnection) end() (first bool) {
 func (n *natsConnection) Close() { n.end() }
 
 type natsRequest struct {
-	n      *natsConnection
-	reply  string
-	answer <-chan natsAnswer
+	n       *natsConnection
+	m       *nats.Msg
+	address string
+	answer  <-chan natsAnswer
 }
 
 func (r *natsRequest) Answer(ctx context.Context) ([]byte, error) {
@@ -272,7 +289,7 @@ func (r *natsRequest) Answer(ctx context.Context) ([]byte, error) {
 		ended = errNATSOver
 	}
 	r.n.mu.Lock()
-	delete(r.n.open, r.reply)
+	delete(r.n.open, r.address)
 	r.n.mu.Unlock()
 	select {
 	case answer := <-r.answer:

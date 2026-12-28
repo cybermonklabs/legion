@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// AtClose on a connection that closed before the call calls ended at once: nats.go sends that close
-// to no listener registered after it. Catches: a watch that reads only the status events to come,
+// AtCloseOrReconnect on a connection that closed before the call calls ended at once: nats.go sends that
+// close to no listener registered after it. Catches: a watch that reads only the status events to come,
 // so its holder waits for a close that already happened.
-func TestAtCloseCallsEndedForAConnectionClosedBeforeTheCall(t *testing.T) {
+func TestAtCloseOrReconnectCallsEndedForAConnectionClosedBeforeTheCall(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	conn, err := nats.Connect(url)
@@ -22,6 +22,6 @@ func TestAtCloseCallsEndedForAConnectionClosedBeforeTheCall(t *testing.T) {
 	}
 	conn.Close()
 	ended := make(chan struct{}, 1)
-	connend.AtClose(conn, func() { ended <- struct{}{} })
-	testwait.Receive(t, "ended for a connection closed before AtClose", ended)
+	connend.AtCloseOrReconnect(conn, func() { ended <- struct{}{} })
+	testwait.Receive(t, "ended for a connection closed before AtCloseOrReconnect", ended)
 }

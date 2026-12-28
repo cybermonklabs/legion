@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -71,9 +72,12 @@ var NotNow Answer
 // Handled says that the host's own record of the item is durable, now or since an earlier time.
 var Handled = Answer{handled: true}
 
-// Never refuses the item for good. The sender hears of it with reason, which may not be empty.
+// Never refuses the item for good. The sender hears of it with reason. The service takes no reason that
+// is empty, is not UTF-8 or is the library's own native.AgentInputRefused: the first and the last become
+// "refused", and U+FFFD stands for bytes that are no text.
 func Never(reason string) Answer {
-	if reason == "" {
+	reason = strings.ToValidUTF8(reason, "\uFFFD")
+	if reason == "" || reason == native.AgentInputRefused {
 		reason = "refused"
 	}
 	return Answer{reason: reason}
@@ -88,8 +92,8 @@ const (
 	// WordPending says that another process of the session still counts as the role's holder. The
 	// session claims the role again by itself.
 	WordPending WordKind = "pending"
-	// WordLost says that the session does not hold the role. Word.Holder says who does, where the
-	// session may know it.
+	// WordLost says that the session does not hold the role, and claims it again only once the host asks.
+	// Word.Holder says who holds it, where the session may know it.
 	WordLost WordKind = "lost"
 	// WordNotAllowed says that the session's rights do not reach the role's project, or that it may not
 	// claim roles.
@@ -101,10 +105,11 @@ const (
 	WordStill WordKind = "still"
 	// WordMoves ends a WordStill.
 	WordMoves WordKind = "moves"
-	// WordNoRights says that the session was given no rights, so it holds no role.
+	// WordNoRights says that the session was given no rights, so no role of it gets mail until SetRights
+	// gives it some.
 	WordNoRights WordKind = "no_rights"
-	// WordHeartbeatRefused says that the read service refuses the session's heartbeat, with
-	// Word.Reason.
+	// WordHeartbeatRefused says that the session is not present: the read service refuses its heartbeat,
+	// or a field of its presence does not fit. Word.Reason is the service's code or the field's name.
 	WordHeartbeatRefused WordKind = "heartbeat_refused"
 )
 

@@ -12,7 +12,8 @@
 //
 // A start, a new connection, new rights and a lost lease all go one way: claim, then read from the first
 // copy. Nothing is stored here. After a restart the mailbox says what is unread, and the host's own record
-// says what it has handled.
+// says what it has handled. Only a role that the host has heard is lost waits for the host to ask for it
+// again.
 //
 // The library shows nothing, stores nothing for its host, and does not choose between the listener's path
 // and the native one.

@@ -17,8 +17,9 @@ var ErrNoAnswer = errors.New("nativeclient: no answer")
 // breaks. It knows nothing of roles.
 type Connection interface {
 	// Send puts one request on its way, behind every request that was sent before it, and does not wait
-	// for the network.
-	Send(subject string, header nats.Header, body []byte) (Pending, error)
+	// for the network. id, 32 lowercase hexadecimal characters and new for each request, is the last word
+	// of the address at which its answer comes.
+	Send(subject string, header nats.Header, body []byte, id string) (Pending, error)
 	// Close ends the connection and every open request. It does not call Events.Lost.
 	Close()
 }
@@ -36,6 +37,9 @@ type Events struct {
 	Push func(body []byte)
 	// Lost says once that the connection has broken.
 	Lost func(error)
+	// Failed is an error of the connection that ends neither it nor a request, such as a subject that the
+	// rights do not allow: its request only gets no answer.
+	Failed func(error)
 }
 
 // Dial opens a connection under rights. It has subscribed the session's own subjects, and the server

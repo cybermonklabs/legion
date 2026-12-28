@@ -57,7 +57,8 @@ type holder struct {
 	claimAt   time.Time
 	claimWhy  purpose
 	claimSent time.Time
-	lastAgain time.Time // the last claim that followed a lost lease
+	leaseGone bool      // the service has said so since it last answered a claim
+	lastAgain time.Time // the last claim that followed such a word
 	agains    int
 	pends     int
 	pending   bool
@@ -85,7 +86,7 @@ type holder struct {
 	ending   bool
 	lastCall lastCall
 	still    stillness
-	offline  time.Time // since when there is no connection
+	offline  time.Time // since when there is no connection, or zero where the session has no rights for one
 }
 
 type lastCall struct {
@@ -99,7 +100,8 @@ func newHolder(s *Session, role Role) *holder {
 		doneSince: map[string]bool{}, newer: map[string]bool{}, previous: s.cfg.PreviousSession,
 	}
 	h.row = newRow(s.cfg.Host, s.clock, h.wake)
-	h.status = RoleStatus{Role: role, Reason: ReasonNotHeld, Since: s.clock.Now()}
+	h.offline = h.now()
+	h.status = RoleStatus{Role: role, Reason: ReasonNotHeld, Since: h.offline}
 	return h
 }
 
@@ -168,8 +170,7 @@ func (h *holder) step() (next time.Time) {
 	now := h.now()
 	h.takeAnswers(now)
 	if !h.lossBy.IsZero() && !now.Before(h.lossBy) {
-		h.askLoss, h.lossBy = false, time.Time{}
-		h.tell(Word{Kind: WordLost})
+		h.lose(nil)
 	}
 	if h.online {
 		if h.asking == nil {
@@ -227,7 +228,7 @@ func (h *holder) calls() (all []*call) {
 // nextAsk is the next call that asks or changes who holds the role, or nil.
 func (h *holder) nextAsk(now time.Time) *call {
 	switch {
-	case h.askLoss:
+	case h.askLoss && !h.force:
 		h.askLoss = false
 		return h.newAsk(afterLoss)
 	case h.releasing != 0:
@@ -295,6 +296,10 @@ func (h *holder) react(v verdict) {
 		h.suspend()
 		h.askLoss = false
 		h.claimSoon(now, routine)
+	case claimInTurn:
+		h.suspend()
+		h.askLoss = false
+		h.claimInTurn(now)
 	case giveUp:
 		h.giveUp(v.epoch, now)
 	case claimAgain:
@@ -400,10 +405,12 @@ func (h *holder) dropEnds() {
 	clear(h.ends)
 }
 
+// lose tells the host that the role is lost. From then on the host does not want it, until it asks again:
+// that word ends an open claim too, and the lease that a late one brings is released.
 func (h *holder) lose(holder *native.RoleLeaseHolder) {
 	h.drop()
 	h.knowsHolder()
-	h.claimDue = false
+	h.wanted, h.claimDue = false, false
 	h.tell(Word{Kind: WordLost, Holder: holder})
 }
 
@@ -451,7 +458,19 @@ func (h *holder) claimAgain(now time.Time) {
 	if h.claimDue || h.asking != nil && h.asking.verb == native.RoleCallVerbClaim {
 		return
 	}
-	if h.lastAgain.IsZero() || now.Sub(h.lastAgain) >= h.s.times.ClaimQuiet {
+	h.claimInTurn(now)
+}
+
+// quiet reports whether the last claim that followed a word of no lease is so long ago that the pauses
+// between such claims start anew.
+func (h *holder) quiet(now time.Time) bool {
+	return h.lastAgain.IsZero() || now.Sub(h.lastAgain) >= h.s.times.ClaimQuiet
+}
+
+// claimInTurn claims once more after an answer that can come again and again: at once where the last such
+// claim is long ago, and else after a pause that grows.
+func (h *holder) claimInTurn(now time.Time) {
+	if h.quiet(now) {
 		h.agains = 0
 		h.claimSoon(now, afterNoLease)
 		return
@@ -557,12 +576,13 @@ func (h *holder) claimed(byForce bool) {
 			h.flow()
 		}
 	}
-	switch {
-	case byForce:
-		h.force, h.seen, h.seenRead = true, nil, false
-	case h.held && !h.leaseless && h.releasing == 0:
+	if !byForce && h.held && !h.leaseless && h.releasing == 0 {
 		h.tell(Word{Kind: WordHeld})
-	case h.asking == nil || h.asking.verb != native.RoleCallVerbClaim:
+		return
+	}
+	if byForce {
+		h.force, h.seen, h.seenRead = true, nil, false
+	} else if h.asking == nil || h.asking.verb != native.RoleCallVerbClaim {
 		h.claimSoon(now, routine)
 	}
 }
@@ -608,6 +628,16 @@ func (h *holder) beat() {
 	}
 }
 
+// given says whether the session has rights to connect under. Without any, the role waits for no
+// connection.
+func (h *holder) given(rights bool) {
+	if !rights {
+		h.offline = time.Time{}
+	} else if h.offline.IsZero() {
+		h.offline = h.now()
+	}
+}
+
 func (h *holder) disconnected() {
 	h.online, h.link, h.offline = false, nil, h.now()
 	for _, c := range h.calls() {
@@ -643,7 +673,7 @@ func (h *holder) connected(l *link, changed bool) {
 	for _, c := range h.ends {
 		c.again(now)
 	}
-	if h.wanted && !h.ending && !h.force && !h.askBlind && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim) {
+	if h.wanted && !h.forbidden && h.lossBy.IsZero() && !h.ending && !h.force && !h.askBlind && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim) {
 		h.claimSoon(now, routine)
 	}
 	if h.held && !h.leaseless && h.releasing == 0 && !h.ending {

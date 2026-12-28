@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -315,7 +316,7 @@ func TestCase_A4(t *testing.T) {
 					t.Fatal(err)
 				}
 				body := must(native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: reviewer.Name, Project: reviewer.Project}))
-				if _, err := c.Send(subject, nats.Header{native.RoleAuthorityHeader: {authority}}, body); err != nil {
+				if _, err := c.Send(subject, nats.Header{native.RoleAuthorityHeader: {authority}}, body, "id"); err != nil {
 					t.Fatal(err)
 				}
 				if judge.failures != want {
@@ -344,6 +345,50 @@ func TestCase_A5(t *testing.T) {
 			}
 		})
 		tenureHeard(t, r, nativeclient.Role{}, nativeclient.WordNoRights)
+		rightsNone(t, r, reviewer)
+		rightsNone(t, r, tester)
+	})
+}
+
+// rightsNone wants the host to have heard nothing of role, and its status to say why it gets no mail.
+func rightsNone(t *testing.T, r *rig, role nativeclient.Role, heard ...nativeclient.WordKind) {
+	t.Helper()
+	tenureHeard(t, r, role, heard...)
+	for _, s := range r.Status() {
+		if s.Role == role && (s.Reason != nativeclient.ReasonNoRights || s.Since.IsZero() || !s.NextTry.IsZero()) {
+			t.Errorf("the session says %+v, want that it has no rights and tries nothing", s)
+		}
+	}
+}
+
+func TestCase_A5_TheRightsAreTakenAway(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(time.Second)
+		r.SetRights(nativeclient.Rights{})
+		after(time.Second)
+		sent := len(r.svc.requests)
+		r.svc.store(reviewer, "one")
+		after(10 * time.Minute)
+		if n := len(r.svc.requests); n != sent {
+			t.Errorf("%d requests went out without rights", n-sent)
+		}
+		tenureHeard(t, r, nativeclient.Role{}, nativeclient.WordNoRights)
+		rightsNone(t, r, reviewer, nativeclient.WordHeld)
+		if n := len(r.logs.lines("ERROR")); n != 1 {
+			t.Errorf("%d errors were logged, want the one that names the rights: %q", n, r.logs.lines("ERROR"))
+		}
+
+		r.svc.with(func() { r.svc.refuse = errors.New("the server is not there") })
+		r.SetRights(rights("full"))
+		after(3 * time.Minute)
+		tenureHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
+		r.svc.with(func() { r.svc.refuse = nil })
+		after(time.Minute)
+		tenureHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
+		tenureGot(t, r, reviewer, "one")
 	})
 }
 

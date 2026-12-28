@@ -147,7 +147,7 @@ func (p *pending) Answer(ctx context.Context) ([]byte, error) {
 	}
 }
 
-func (c *connection) Send(subject string, header nats.Header, body []byte) (nativeclient.Pending, error) {
+func (c *connection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
 	select {
 	case <-c.over:
 		return nil, errClosed
@@ -159,6 +159,9 @@ func (c *connection) Send(subject string, header nats.Header, body []byte) (nati
 	r := s.read(parts[3], header, body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r.Verb == native.HeartbeatVerb && r.beat.RequestID != id {
+		s.t.Errorf("the answer to the heartbeat %s is awaited under the id %s", r.beat.RequestID, id)
+	}
 	if want := []string{"session", mySession, c.rights.Context}; !slices.Equal(parts[4:], want) {
 		s.t.Errorf("a request goes out on %s, want it to end in %s", subject, strings.Join(want, "."))
 	}

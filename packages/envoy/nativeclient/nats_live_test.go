@@ -12,10 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -123,15 +123,17 @@ type liveEnd struct {
 	nativeclient.Connection
 	pushes chan string
 	lost   chan error
+	failed chan error
 	drops  *nativeclient.NATSDrops
 }
 
 func liveTry(t *testing.T, cfg nativeclient.NATSConfig, under nativeclient.Rights) (*liveEnd, error) {
 	t.Helper()
-	end := &liveEnd{pushes: make(chan string, 16), lost: make(chan error, 16), drops: cfg.Drops}
+	end := &liveEnd{pushes: make(chan string, 16), lost: make(chan error, 16), failed: make(chan error, 16), drops: cfg.Drops}
 	conn, err := nativeclient.NATS(cfg)(testnats.Context(t), under, nativeclient.Events{
-		Push: func(body []byte) { end.pushes <- string(body) },
-		Lost: func(err error) { end.lost <- err },
+		Push:   func(body []byte) { end.pushes <- string(body) },
+		Lost:   func(err error) { end.lost <- err },
+		Failed: func(err error) { end.failed <- err },
 	})
 	if err != nil {
 		return nil, err
@@ -172,19 +174,39 @@ func liveSubjects(t *testing.T, under nativeclient.Rights) (role, heartbeat stri
 	return role, heartbeat
 }
 
-func liveSend(t *testing.T, end *liveEnd, subject, body string) nativeclient.Pending {
+var liveIDs atomic.Uint64
+
+func liveID() string { return fmt.Sprintf("%032x", liveIDs.Add(1)) }
+
+func liveSend(t *testing.T, end *liveEnd, subject, body, id string) nativeclient.Pending {
 	t.Helper()
-	pending, err := end.Send(subject, nil, []byte(body))
+	pending, err := end.Send(subject, nats.Header{native.RoleAuthorityHeader: {"full"}}, []byte(body), id)
 	if err != nil {
 		t.Fatalf("send %s on %s: %v", body, subject, err)
 	}
 	return pending
 }
 
-func (r *liveRig) ask(t *testing.T, end *liveEnd, subject, body string) (nativeclient.Pending, *nats.Msg) {
+// ask sends a request and returns it with the address at which its answer is due. A role call names that
+// address, and a request to the read service names none.
+func (r *liveRig) ask(t *testing.T, end *liveEnd, subject, body string) (pending nativeclient.Pending, address string) {
 	t.Helper()
-	pending := liveSend(t, end, subject, body)
-	return pending, testwait.Receive(t, "the request "+body+" at its service", r.asked)
+	id := liveID()
+	pending = liveSend(t, end, subject, body, id)
+	m := testwait.Receive(t, "the request "+body+" at its service", r.asked)
+	if m.Subject != subject || string(m.Data) != body || m.Header.Get("Envoy-Role-Authority") != "full" {
+		t.Errorf("the service got %q with %v on %s, want the request as it was sent on %s", m.Data, m.Header, m.Subject, subject)
+	}
+	parts := strings.Split(subject, ".")
+	service, named := "roles", true
+	if parts[1] == "catchup" {
+		service, named = "catchup", false
+	}
+	address = strings.Join([]string{"_INBOX_envoy.session", parts[5], parts[6], service, id}, ".")
+	if named && m.Reply != address || !named && m.Reply != "" {
+		t.Errorf("a request on %s asks for its answer on %q, want %q or, from the read service, nothing", subject, m.Reply, address)
+	}
+	return pending, address
 }
 
 type liveAnswer struct {
@@ -298,23 +320,10 @@ func TestNATSAnAnswerComesUnderThePrefixOfItsService(t *testing.T) {
 	under := rights("full")
 	end := liveDial(t, r.config(t), under)
 	role, heartbeat := liveSubjects(t, under)
-	seen := map[string]bool{}
-	for _, c := range []struct{ subject, below string }{{role, "roles"}, {heartbeat, "catchup"}, {role, "roles"}, {heartbeat, "catchup"}} {
-		pending, err := end.Send(c.subject, nats.Header{native.RoleAuthorityHeader: {"full"}}, []byte("asked"))
-		if err != nil {
-			t.Fatalf("send on %s: %v", c.subject, err)
-		}
-		m := testwait.Receive(t, "the request on "+c.subject, r.asked)
-		if m.Subject != c.subject || string(m.Data) != "asked" || m.Header.Get("Envoy-Role-Authority") != "full" {
-			t.Errorf("the service got %q with %v on %s, want the request as it was sent on %s", m.Data, m.Header, m.Subject, c.subject)
-		}
-		address := regexp.MustCompile(`^_INBOX_envoy\.session\.` + mySession + `\.` + under.Context + `\.` + c.below + `\.[0-9a-f]{32}$`)
-		if !address.MatchString(m.Reply) || seen[m.Reply] {
-			t.Errorf("a request on %s asks for its answer on %s, want a fresh address that matches %s", c.subject, m.Reply, address)
-		}
-		seen[m.Reply] = true
-		r.publish(t, m.Reply, nil, "answered")
-		liveWant(t, "the answer to the request on "+c.subject, pending, "answered")
+	for _, subject := range []string{role, heartbeat, role, heartbeat} {
+		pending, address := r.ask(t, end, subject, "asked")
+		r.publish(t, address, nil, "answered")
+		liveWant(t, "the answer to the request on "+subject, pending, "answered")
 	}
 	if n := end.drops.Answers(); n != 0 {
 		t.Errorf("%d answers are counted as dropped, want none", n)
@@ -331,7 +340,7 @@ func TestNATSRefusesASubjectOfNeitherService(t *testing.T) {
 	r.serve(t)
 	end := liveDial(t, r.config(t), rights("full"))
 	for _, subject := range []string{"", "envoy.roles.v2.read.session.a.b", "envoy.live.session.a.b", "x.envoy.roles.v1.read"} {
-		if _, err := end.Send(subject, nil, []byte("refused")); err == nil {
+		if _, err := end.Send(subject, nil, []byte("refused"), liveID()); err == nil {
 			t.Errorf("a request on %q is taken, want it refused", subject)
 		}
 	}
@@ -355,8 +364,8 @@ func TestNATSAnAnswerCountsOnceAndForItsOpenRequestAlone(t *testing.T) {
 	for _, c := range []struct{ subject, below string }{{role, "roles"}, {heartbeat, "catchup"}} {
 		open, opened := r.ask(t, end, c.subject, "open")
 		twice, m := r.ask(t, end, c.subject, "answered twice")
-		r.publish(t, m.Reply, nil, "the first")
-		r.publish(t, m.Reply, nil, "the second")
+		r.publish(t, m, nil, "the first")
+		r.publish(t, m, nil, "the second")
 		dropped++
 		liveAwaitDrops(t, end, dropped)
 		liveWant(t, "the answer to a request that is answered twice", twice, "the first")
@@ -365,7 +374,7 @@ func TestNATSAnAnswerCountsOnceAndForItsOpenRequestAlone(t *testing.T) {
 		if raw, err := late.Answer(over); !errors.Is(err, nativeclient.ErrNoAnswer) {
 			t.Errorf("a request whose time is over ends with %q (%v), want ErrNoAnswer", raw, err)
 		}
-		r.publish(t, m.Reply, nil, "late")
+		r.publish(t, m, nil, "late")
 		dropped++
 		liveAwaitDrops(t, end, dropped)
 
@@ -373,7 +382,7 @@ func TestNATSAnAnswerCountsOnceAndForItsOpenRequestAlone(t *testing.T) {
 		dropped++
 		liveAwaitDrops(t, end, dropped)
 
-		r.publish(t, opened.Reply, nil, "its own")
+		r.publish(t, opened, nil, "its own")
 		liveWant(t, "the answer to the request that stayed open", open, "its own")
 	}
 	liveAwaitDrops(t, end, dropped)
@@ -387,17 +396,15 @@ func TestNATSNobodyListensIsNoAnswerAtOnce(t *testing.T) {
 	r := newLiveRig(t, "")
 	under := rights("full")
 	end := liveDial(t, r.config(t), under)
-	role, heartbeat := liveSubjects(t, under)
-	for _, subject := range []string{role, heartbeat} {
-		ctx := testnats.Context(t)
-		raw, err := liveSend(t, end, subject, "nobody").Answer(ctx)
-		if !errors.Is(err, nativeclient.ErrNoAnswer) || ctx.Err() != nil {
-			t.Errorf("a request on %s that nobody listens for ends with %q (%v), want ErrNoAnswer before its time is over (%v)", subject, raw, err, ctx.Err())
-		}
+	role, _ := liveSubjects(t, under)
+	ctx := testnats.Context(t)
+	raw, err := liveSend(t, end, role, "nobody", liveID()).Answer(ctx)
+	if !errors.Is(err, nativeclient.ErrNoAnswer) || ctx.Err() != nil {
+		t.Errorf("a role call that nobody listens for ends with %q (%v), want ErrNoAnswer before its time is over (%v)", raw, err, ctx.Err())
 	}
 	r.serve(t)
 	pending, m := r.ask(t, end, role, "somebody")
-	r.publish(t, m.Reply, nats.Header{"Status": {"503"}}, "a body")
+	r.publish(t, m, nats.Header{"Status": {"503"}}, "a body")
 	liveWant(t, "an answer with the status and a body", pending, "a body")
 	if n := end.drops.Answers(); n != 0 {
 		t.Errorf("%d answers are counted as dropped, want none", n)
@@ -439,7 +446,7 @@ func TestNATSSendKeepsTheOrderAndNeverWaitsForTheNetwork(t *testing.T) {
 			if i%3 == 0 {
 				subject = heartbeat
 			}
-			if _, err := end.Send(subject, nil, []byte(strconv.Itoa(i))); err != nil {
+			if _, err := end.Send(subject, nil, []byte(strconv.Itoa(i)), liveID()); err != nil {
 				t.Errorf("send %d: %v", i, err)
 			}
 		}
@@ -459,12 +466,15 @@ func TestNATSARequestThatCannotBeSentEndsAtOnce(t *testing.T) {
 	end := liveDial(t, r.config(t), rights("full"))
 	role, _ := liveSubjects(t, rights("full"))
 	ctx := testnats.Context(t)
-	raw, err := liveSend(t, end, role, strings.Repeat("x", 1025)).Answer(ctx)
+	raw, err := liveSend(t, end, role, strings.Repeat("x", 1025), liveID()).Answer(ctx)
 	if !errors.Is(err, nats.ErrMaxPayload) || ctx.Err() != nil {
 		t.Errorf("a request past the server's limit ends with %q (%v), want nats.ErrMaxPayload before its time is over (%v)", raw, err, ctx.Err())
 	}
+	if err := testwait.Receive(t, "the word of the request that cannot be sent", end.failed); !errors.Is(err, nats.ErrMaxPayload) {
+		t.Errorf("the session hears %v, want nats.ErrMaxPayload", err)
+	}
 	pending, m := r.ask(t, end, role, "the next one")
-	r.publish(t, m.Reply, nil, "answered")
+	r.publish(t, m, nil, "answered")
 	liveWant(t, "the answer to the next request", pending, "answered")
 }
 
@@ -487,7 +497,7 @@ func TestNATSTheServerEndsTheConnection(t *testing.T) {
 	for i, answers := range open {
 		liveWantEnded(t, fmt.Sprintf("open request %d", i), answers)
 	}
-	if _, err := end.Send(role, nil, []byte("too late")); err == nil {
+	if _, err := end.Send(role, nil, []byte("too late"), liveID()); err == nil {
 		t.Error("a request is taken after the connection has ended")
 	}
 	liveAwaitGone(t, before)
@@ -513,7 +523,7 @@ func TestNATSCloseEndsEveryAnswerAndIsNoLoss(t *testing.T) {
 	for i, answers := range open {
 		liveWantEnded(t, fmt.Sprintf("open request %d", i), answers)
 	}
-	if _, err := end.Send(role, nil, []byte("too late")); err == nil {
+	if _, err := end.Send(role, nil, []byte("too late"), liveID()); err == nil {
 		t.Error("a request is taken after Close")
 	}
 	end.Close()
@@ -532,7 +542,7 @@ func TestNATSCloseDoesNotWaitForTheNetwork(t *testing.T) {
 	end, conn := liveDialled(t, cfg)
 	role, _ := liveSubjects(t, rights("full"))
 	release := hold.HoldWriteLock(t, conn)
-	open := liveWait(t, liveSend(t, end, role, "open"))
+	open := liveWait(t, liveSend(t, end, role, "open", liveID()))
 	testwait.Returns(t, "Close while a write of nats.go is stuck", end.Close)
 	liveWantEnded(t, "the open request", open)
 	release()
@@ -625,6 +635,37 @@ no_auth_user: "anyone"
 	}
 }
 
+// NATS tells the connection, and not the request, that the rights do not allow its subject.
+func TestNATSARefusedSubjectIsToldAndEndsNothing(t *testing.T) {
+	t.Parallel()
+	role, heartbeat := liveSubjects(t, rights("full"))
+	r := newLiveRig(t, fmt.Sprintf(`authorization { users = [
+  { user: "services", password: "open" }
+  { user: "someone", password: "secret", permissions: { publish: %q, subscribe: ">" } }
+] }
+no_auth_user: "services"
+`, role))
+	r.serve(t)
+	cfg := r.config(t)
+	cfg.Servers = []string{withLogin(r.url)}
+	end := liveDial(t, cfg, rights("full"))
+	refused := liveWait(t, liveSend(t, end, heartbeat, "refused", liveID()))
+	err := testwait.Receive(t, "the word that the subject is refused", end.failed)
+	if !errors.Is(err, nats.ErrPermissionViolation) || !strings.Contains(err.Error(), heartbeat) {
+		t.Errorf("NATS's refusal is told as %q, want one that names %s", err, heartbeat)
+	}
+	pending, address := r.ask(t, end, role, "allowed")
+	r.publish(t, address, nil, "answered")
+	liveWant(t, "the answer to the request that is allowed", pending, "answered")
+	select {
+	case got := <-refused:
+		t.Errorf("the refused request ended with %q (%v), want that it goes on without an answer", got.body, got.err)
+	case err := <-end.lost:
+		t.Errorf("the connection is lost: %v", err)
+	default:
+	}
+}
+
 func TestNATSTheServerHasTheSubscriptionsWhenTheDialReturns(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, "")
@@ -646,7 +687,7 @@ func TestNATSTwoContextsOfOneSessionHearOnlyTheirOwn(t *testing.T) {
 	r.serve(t)
 	names := []string{"full", "narrow"}
 	ends := map[string]*liveEnd{}
-	pending, asked := map[string]nativeclient.Pending{}, map[string]*nats.Msg{}
+	pending, asked := map[string]nativeclient.Pending{}, map[string]string{}
 	for _, name := range names {
 		ends[name] = liveDial(t, r.config(t), rights(name))
 	}
@@ -656,8 +697,8 @@ func TestNATSTwoContextsOfOneSessionHearOnlyTheirOwn(t *testing.T) {
 		pending[name], asked[name] = r.ask(t, ends[name], role, name)
 	}
 	for _, name := range names {
-		r.publish(t, asked[name].Reply, nil, "an answer for "+name)
-		r.publish(t, asked[name].Reply, nil, "a second one for "+name)
+		r.publish(t, asked[name], nil, "an answer for "+name)
+		r.publish(t, asked[name], nil, "a second one for "+name)
 	}
 	for _, name := range names {
 		if got := testwait.Receive(t, "the push for "+name, ends[name].pushes); got != "a push for "+name {

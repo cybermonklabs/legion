@@ -149,6 +149,46 @@ func TestCase_E1(t *testing.T) {
 	}
 }
 
+// A second End waits for the first one, and its own deadline cuts both off.
+func TestASecondEndWaitsForTheFirst(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		bound time.Duration
+		lasts time.Duration
+	}{
+		{"without a deadline", 0, 4 * time.Second},
+		{"with a deadline", time.Second, time.Second},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = nil
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(time.Second)
+				go r.End(context.Background())
+				after(time.Second)
+
+				ctx := context.Background()
+				if run.bound > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, run.bound)
+					defer cancel()
+				}
+				time.AfterFunc(4*time.Second-4*lag, func() { endHandlesAll(r, r.host.open(reviewer)) })
+				asked := time.Now()
+				r.End(ctx)
+				pushWithin(t, "the second end", time.Since(asked), run.lasts-lag, run.lasts+lag)
+				after(time.Minute)
+				if unread := r.svc.unread(reviewer); (unread == 0) != (run.bound == 0) {
+					t.Errorf("%d messages are unread after the end", unread)
+				}
+			})
+		})
+	}
+}
+
 // E1 where something is in the way of the goodbye: a call of the host never ends in each run.
 func TestCase_E1_TheGoodbyeKeepsItsShare(t *testing.T) {
 	t.Parallel()

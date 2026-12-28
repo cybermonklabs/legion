@@ -89,7 +89,7 @@ func (c *runsConnection) Close() {
 	c.closed = true
 }
 
-func (c *runsConnection) Send(subject string, header nats.Header, body []byte) (nativeclient.Pending, error) {
+func (c *runsConnection) Send(subject string, header nats.Header, body []byte, _ string) (nativeclient.Pending, error) {
 	p := make(runsPending, 1)
 	answer := func(raw []byte) {
 		c.mu.Lock()

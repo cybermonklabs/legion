@@ -11,6 +11,8 @@ const (
 	ReasonNotHeld    Reason = "not_held"
 	ReasonPending    Reason = "pending"
 	ReasonNotAllowed Reason = "not_allowed"
+	// ReasonNoRights: the session has no rights to connect under.
+	ReasonNoRights Reason = "no_rights"
 	// ReasonNoAnswer: a call of the role has no answer yet.
 	ReasonNoAnswer Reason = "no_answer"
 	// ReasonPause: the service named a time to wait.
@@ -94,7 +96,11 @@ func (h *holder) watch(now time.Time) {
 
 	var since time.Time
 	waitsFor := "a connection"
+	noRights := !h.online && h.offline.IsZero()
 	c := h.unanswered(now)
+	if noRights {
+		c = nil
+	}
 	paused := c != nil && c.paused
 	switch {
 	case c != nil:
@@ -102,10 +108,10 @@ func (h *holder) watch(now time.Time) {
 		if paused {
 			waitsFor = "a pause that the service named for " + c.verb
 		}
-	case !h.online && h.wanted:
+	case !h.online && h.wanted && !h.forbidden:
 		since = h.offline
 	}
-	if still := over(since); still != h.still.service {
+	if still := over(since); still != h.still.service && !noRights {
 		h.still.service = still
 		switch {
 		case !still:
@@ -142,6 +148,8 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Epoch, s.HeldSince = 0, time.Time{}
 	}
 	switch {
+	case !h.online && h.offline.IsZero() && h.wanted:
+		s.Reason = ReasonNoRights
 	case h.forbidden && !h.held:
 		s.Reason = ReasonNotAllowed
 	case h.pending:
@@ -150,7 +158,7 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Reason, s.Since = ReasonPause, c.since
 	case c != nil && (c.tries > 1 || !h.online):
 		s.Reason, s.Since = ReasonNoAnswer, c.since
-	case !h.online && h.wanted:
+	case !h.online && h.wanted && !h.forbidden:
 		s.Reason, s.Since = ReasonNoAnswer, h.offline
 	case !h.held && c == nil:
 		s.Reason = ReasonNotHeld
@@ -164,9 +172,11 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 	case len(h.newer) > 0:
 		s.Reason = ReasonNewerFormat
 	}
-	if c != nil && h.online {
+	switch {
+	case !h.online:
+	case c != nil:
 		s.NextTry = h.due(c)
-	} else if h.claimDue && h.wanted {
+	case h.claimDue && h.wanted:
 		s.NextTry = h.claimAt
 	}
 	h.mu.Lock()

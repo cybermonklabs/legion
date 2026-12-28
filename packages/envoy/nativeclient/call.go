@@ -19,7 +19,7 @@ const (
 	beforeForce
 	// afterBlind: a claim from anybody that named no epoch has no answer.
 	afterBlind
-	// afterNoLease: the claim follows a word that the role has no lease.
+	// afterNoLease: the claim follows a word that the role has no lease, in its turn.
 	afterNoLease
 	// atHeartbeat: the session looks at a lease that it has no reason to doubt.
 	atHeartbeat
@@ -93,7 +93,10 @@ func (h *holder) send(c *call, now time.Time) {
 	}
 	if c.verb == native.RoleCallVerbClaim {
 		h.claimSent = now
-		if c.why == afterNoLease {
+		if c.why != afterNoLease && h.leaseGone && h.quiet(now) {
+			h.agains = 0
+		}
+		if c.why == afterNoLease || h.leaseGone {
 			h.lastAgain = now
 		}
 	}
@@ -121,6 +124,8 @@ func (h *holder) replaced(c *call) bool {
 	case c == h.reading && c.stale:
 		h.reading = nil
 	case c.why == afterLoss && h.lossBy.IsZero():
+		h.asking = nil
+	case c.verb == native.RoleCallVerbRead && (c.why == beforeForce) != h.force:
 		h.asking = nil
 	case c.verb != native.RoleCallVerbClaim:
 		return false
@@ -172,6 +177,9 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 		return
 	}
 	h.lastCall.answer = resultOf(raw)
+	if h.lastCall.answer == native.RoleEndResultClaimAgain || h.lastCall.answer == string(native.LeaseResultNoLease) {
+		h.leaseGone = true
+	}
 	c.stop()
 	delete(h.pauses, c.key)
 	c.react(v)
@@ -188,6 +196,9 @@ func resultOf(raw []byte) string {
 // decided reacts to the answer of a call that asks or changes who holds the role.
 func (h *holder) decided(c *call, v verdict) {
 	h.asking, h.saidAt = nil, h.now()
+	if c.verb == native.RoleCallVerbClaim {
+		h.leaseGone = false
+	}
 	// The host has asked for the role from anybody since, so the holder is read again for that claim.
 	if h.force && c.why != beforeForce && v.do != hold && v.do != forbid {
 		return

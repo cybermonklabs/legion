@@ -136,11 +136,11 @@ type wireConnection struct {
 	w *wire
 }
 
-func (c wireConnection) Send(subject string, header nats.Header, body []byte) (nativeclient.Pending, error) {
+func (c wireConnection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
 	c.w.mu.Lock()
 	c.w.sends = append(c.w.sends, wireSend{time.Now(), subject})
 	c.w.mu.Unlock()
-	return c.Connection.Send(subject, header, body)
+	return c.Connection.Send(subject, header, body, id)
 }
 
 // serve lets the two services answer. They see all that anybody but they publishes.
@@ -174,7 +174,12 @@ func (w *wire) serve(t *testing.T) {
 		}
 		w.svc.mu.Unlock()
 		if !how.loseRequest && !how.loseAnswer {
-			w.say(t, m.Reply, raw)
+			to := m.Reply
+			if r.Verb == native.HeartbeatVerb {
+				// The read service works the address out from the subject and the request's id alone.
+				to = "_INBOX_envoy.session." + parts[5] + "." + parts[6] + ".catchup." + r.beat.RequestID
+			}
+			w.say(t, to, raw)
 		}
 	}); err != nil {
 		t.Fatalf("serve: %v", err)
@@ -204,7 +209,7 @@ func (w *wire) messages(rights *nativeclient.Rights) (all []*nats.Msg) {
 }
 
 // judge holds each message that went out under rights to the contracts: the session's own subject, the
-// header of a role call and the reply address of its service, a new one for each.
+// header of a role call and a new reply address for each, and a heartbeat that names no address.
 func (w *wire) judge(t *testing.T, rights nativeclient.Rights) {
 	t.Helper()
 	replies, err := native.SessionReplyPrefix(mySession, rights.Context)
@@ -214,10 +219,10 @@ func (w *wire) judge(t *testing.T, rights nativeclient.Rights) {
 	seen := map[string]bool{}
 	for _, m := range w.messages(&rights) {
 		verb := strings.Split(m.Subject, ".")[3]
-		service, header := ".roles.", nats.Header{native.RoleAuthorityHeader: {rights.Authority}}
+		header := nats.Header{native.RoleAuthorityHeader: {rights.Authority}}
 		subject, err := native.RoleCallSubject(verb, mySession, rights.Context)
 		if verb == native.HeartbeatVerb {
-			service, header = ".catchup.", nil
+			header = nil
 			subject, err = native.SessionServiceSubject(verb, mySession, rights.Context)
 		}
 		if err != nil || m.Subject != subject {
@@ -226,8 +231,14 @@ func (w *wire) judge(t *testing.T, rights nativeclient.Rights) {
 		if len(m.Header) != len(header) || !slices.Equal(m.Header[native.RoleAuthorityHeader], header[native.RoleAuthorityHeader]) {
 			t.Errorf("a %s goes out with the header %v, want %v", verb, m.Header, header)
 		}
-		if !regexp.MustCompile(`^`+regexp.QuoteMeta(replies+service)+`[0-9a-f]{32}$`).MatchString(m.Reply) || seen[m.Reply] {
-			t.Errorf("a %s asks for its answer on %s, want a new address below %s", verb, m.Reply, replies+service)
+		if verb == native.HeartbeatVerb {
+			if m.Reply != "" {
+				t.Errorf("a heartbeat asks for its answer on %s, want no address", m.Reply)
+			}
+			continue
+		}
+		if !regexp.MustCompile(`^`+regexp.QuoteMeta(replies)+`\.roles\.[0-9a-f]{32}$`).MatchString(m.Reply) || seen[m.Reply] {
+			t.Errorf("a %s asks for its answer on %s, want a new address below %s.roles", verb, m.Reply, replies)
 		}
 		seen[m.Reply] = true
 	}
@@ -362,7 +373,7 @@ func TestWireALostConnectionIsReplacedByAnother(t *testing.T) {
 	w.start(t)
 	catchups := func() (all []*nats.Msg) {
 		for _, m := range w.messages(nil) {
-			if strings.Contains(m.Subject, "."+native.RoleCallVerbCatchup+".") {
+			if strings.HasPrefix(m.Subject, "envoy.roles.v1."+native.RoleCallVerbCatchup+".") {
 				all = append(all, m)
 			}
 		}

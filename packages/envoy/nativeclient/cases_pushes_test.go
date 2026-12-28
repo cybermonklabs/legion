@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -935,8 +938,187 @@ func TestCase_P14(t *testing.T) {
 					t.Fatal("no heartbeat went on the new connection")
 				}
 				pushWithin(t, "the heartbeat after the connection stands", beats[0].At.Sub(attempts[len(attempts)-1].ended), 0, lag)
+				pushHeard(t, r, reviewer, nativeclient.WordStill, nativeclient.WordMoves, nativeclient.WordHeld)
+				if still := pushWords(r.host, reviewer, nativeclient.WordStill); len(still) == 1 {
+					pushWithin(t, "the role is said to stand still from the start on", still[0].Since.Sub(attempts[0].begun), 0, 0)
+				}
+				if n := len(r.logs.lines("ERROR")); n != 1 {
+					t.Errorf("%d errors were logged, want one: %q", n, r.logs.lines("ERROR"))
+				}
 				pushHeld(t, r, reviewer, r.svc.leaseOf(reviewer).epoch)
 			})
 		})
+	}
+}
+
+func TestCase_P15(t *testing.T) {
+	t.Parallel()
+	const most, private = native.PresenceTitleMaxBytes, "private words"
+	place := func(window, layout string) *native.TmuxPlace {
+		return &native.TmuxPlace{Socket: "s", ServerPID: "1", SessionName: "n", WindowID: "@1", WindowName: window, PaneID: "%1", Layout: layout}
+	}
+	titled := func(title string) func(p *native.Presence) { return func(p *native.Presence) { p.Title = title } }
+	in := func(place *native.TmuxPlace) func(p *native.Presence) {
+		return func(p *native.Presence) { p.TmuxPlace = place }
+	}
+	for _, run := range []struct {
+		name  string
+		spoil func(p *native.Presence)
+		title string // as the heartbeats show it
+		place *native.TmuxPlace
+		field string
+		bytes int
+	}{
+		{"a title that is too long", titled(private + strings.Repeat("\u00e9", 1000)), private + strings.Repeat("\u00e9", (most-len(private))/2), nil, "title", len(private) + 2000},
+		{"a title of two lines", titled(private + "\nand more"), private + " and more", nil, "title", len(private) + 9},
+		{"a title in colour", titled("\x1b[31m" + private), " [31m" + private, nil, "title", len(private) + 5},
+		{"half a character in the title", titled(private + "\xc3"), private + "\uFFFD", nil, "title", len(private) + 1},
+		{"a window name that is too long", in(place(private+strings.Repeat("w", 300), "l")), "t", nil, "tmux_place.window_name", len(private) + 300},
+		{"a layout of two lines", in(place("w", private+"\n")), "t", nil, "tmux_place.layout", len(private) + 1},
+		{"a tmux place that fits", in(place("w", "l")), "t", place("w", "l"), "", 0},
+	} {
+		for _, later := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, later %t", run.name, later), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					var spoilt atomic.Bool
+					spoilt.Store(!later)
+					pushPresence(r, func(p *native.Presence) {
+						if spoilt.Load() {
+							run.spoil(p)
+						}
+					})
+					r.start(t)
+					after(time.Minute)
+					spoilt.Store(true)
+					after(10 * time.Minute)
+					beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
+					if len(beats) < 7 {
+						t.Fatalf("%d heartbeats went out in eleven minutes", len(beats))
+					}
+					for i, b := range beats {
+						title, place := run.title, run.place
+						if later && i == 0 {
+							title, place = "t", nil
+						}
+						if got := b.beat.Presence; got.Title != title || !reflect.DeepEqual(got.TmuxPlace, place) {
+							t.Fatalf("heartbeat %d says the title %q and the place %+v, want %q and %+v", i+1, got.Title, got.TmuxPlace, title, place)
+						}
+					}
+					pushHeard(t, r, nativeclient.Role{})
+					pushHeard(t, r, reviewer, nativeclient.WordHeld)
+					pushLogged(t, r, "WARN", run.field, run.bytes)
+					if strings.Contains(r.logs.String(), private) {
+						t.Errorf("the log holds the text of the field: %s", r.logs)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCase_P15_AFieldThatIsNeverChanged(t *testing.T) {
+	t.Parallel()
+	const private = "/private words"
+	for _, run := range []struct {
+		name  string
+		spoil func(p *native.Presence)
+		field string
+		bytes int
+	}{
+		{"a directory that is too long", func(p *native.Presence) { p.Dir = private + strings.Repeat("d", 5000) }, "dir", len(private) + 5000},
+		{"half a character in the directory", func(p *native.Presence) { p.Dir = private + "\xc3" }, "dir", len(private) + 1},
+		{"a directory and a title", func(p *native.Presence) { p.Dir, p.Title = private+"\n", "t" }, "dir", len(private) + 1},
+		{"a machine", func(p *native.Presence) { p.MachineID = private + strings.Repeat("m", 300) }, "machine_id", len(private) + 300},
+		{"a capability", func(p *native.Presence) { p.Capabilities = []string{private} }, "capabilities", len(private)},
+	} {
+		for _, later := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, later %t", run.name, later), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					var spoilt atomic.Bool
+					spoilt.Store(!later)
+					pushPresence(r, func(p *native.Presence) {
+						if spoilt.Load() {
+							run.spoil(p)
+						}
+					})
+					r.start(t)
+					after(time.Second)
+					before := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}))
+					spoilt.Store(true)
+					if later {
+						after(90 * time.Second)
+					}
+					pushHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
+					if refused := pushWords(r.host, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) == 1 && refused[0].Reason != run.field {
+						t.Errorf("the host heard the reason %q, want %q", refused[0].Reason, run.field)
+					}
+					after(10 * time.Minute)
+					if n := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})); n != before {
+						t.Errorf("%d heartbeats went out with a field that does not fit", n-before)
+					}
+					pushHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
+					pushHeard(t, r, reviewer, nativeclient.WordHeld)
+					pushLogged(t, r, "ERROR", run.field, run.bytes)
+					if strings.Contains(r.logs.String(), private) {
+						t.Errorf("the log holds the text of the field: %s", r.logs)
+					}
+
+					spoilt.Store(false)
+					after(90 * time.Second)
+					if n := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})); n != before+1 {
+						t.Errorf("%d heartbeats went out in the 90 seconds after the field fitted again, want one", n-before)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestStartRefusesAProcessIDThatNoPresenceTakes(t *testing.T) {
+	t.Parallel()
+	for name, id := range map[string]string{
+		"none":                 "",
+		"one that is too long": strings.Repeat("p", native.PresenceClientInstanceIDMaxBytes+1),
+		"one of two lines":     "a\nb",
+		"half a character":     "a\xc3",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.config.ClientInstanceID = id
+			if s, err := nativeclient.Start(r.config); err == nil {
+				s.Close()
+				t.Errorf("a session started with the process id %q", id)
+			}
+		})
+	}
+}
+
+// pushPresence has the session's presence changed by with each time that it is asked for.
+func pushPresence(r *rig, with func(p *native.Presence)) {
+	given := r.config.Presence
+	r.config.Presence = func() native.Presence {
+		p := given()
+		with(&p)
+		return p
+	}
+}
+
+// pushLogged checks that the log holds one line of the level, which names the field and its length, and no
+// warning or error beside it. With no field it holds none at all.
+func pushLogged(t *testing.T, r *rig, level, field string, bytes int) {
+	t.Helper()
+	lines := append(r.logs.lines("WARN"), r.logs.lines("ERROR")...)
+	if field == "" {
+		if len(lines) != 0 {
+			t.Errorf("the log warns with %q, want no word", lines)
+		}
+		return
+	}
+	want := fmt.Sprintf(`"field":%q,"bytes":%d`, field, bytes)
+	if len(lines) != 1 || len(r.logs.lines(level)) != 1 || !strings.Contains(lines[0], want) {
+		t.Errorf("the log warns with %q, want one line of the level %s with %s", lines, level, want)
 	}
 }

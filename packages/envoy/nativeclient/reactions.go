@@ -25,6 +25,8 @@ const (
 	forbid
 	// claimSoftly: the lease names this process, and the host wants the role.
 	claimSoftly
+	// claimInTurn: a claim was refused, and the holder that it names is this process.
+	claimInTurn
 	// giveUp: the lease names this process, and it should not.
 	giveUp
 	// claimAgain: the role has no lease.
@@ -84,7 +86,7 @@ func afterClaim(raw []byte, s standing) (verdict, error) {
 	case a.Holder != nil && a.Holder.Session == s.session && a.Holder.ClientInstanceID != s.instance:
 		return verdict{do: pend}, nil
 	case a.Holder != nil && a.Holder.Session == s.session:
-		return verdict{do: claimSoftly}, nil
+		return verdict{do: claimInTurn}, nil
 	}
 	return verdict{do: lose, holder: a.Holder}, nil
 }

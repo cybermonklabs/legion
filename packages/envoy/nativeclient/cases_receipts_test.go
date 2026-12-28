@@ -476,6 +476,35 @@ func TestCase_C8(t *testing.T) {
 	})
 }
 
+// A host can give any text as its reason, and the refusal goes out.
+func TestARefusalGoesOutWhateverItsReason(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct{ reason, want string }{
+		"none":                   {"", "refused"},
+		"the library's own word": {native.AgentInputRefused, "refused"},
+		"bytes that are no text": {"no \xff text", "no \uFFFD text"},
+		"several lines":          {"a\nb", "a\nb"},
+		"an ordinary word":       {"unwanted", "unwanted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never(run.reason)) }
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(time.Second)
+				refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
+				if len(refusals) != 1 || refusals[0].refuse.Reason != (native.DeadLetterReason{Kind: run.want}) {
+					t.Fatalf("the refusals are %+v, want one for %q", refusals, run.want)
+				}
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("%d messages are still unread", n)
+				}
+			})
+		})
+	}
+}
+
 func TestCase_C9(t *testing.T) {
 	run := func(t *testing.T, role nativeclient.Role, lose func(*rig), word nativeclient.WordKind) {
 		synctest.Test(t, func(t *testing.T) {

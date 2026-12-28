@@ -9,28 +9,17 @@ package connend
 
 import "github.com/nats-io/nats.go"
 
-// AtClose calls ended once, on a goroutine of its own, when conn closes.
-func AtClose(conn *nats.Conn, ended func()) {
-	watch(conn, ended, conn.IsClosed, nats.CLOSED)
-}
-
 // AtCloseOrReconnect calls ended once, on a goroutine of its own, when conn closes or starts to
 // reconnect, whichever comes first. A connection that reconnected before the call, as one whose
 // ConnectedCB forces a reconnect can, has ended already.
 func AtCloseOrReconnect(conn *nats.Conn, ended func()) {
-	watch(conn, ended, func() bool {
-		return conn.IsClosed() || conn.IsReconnecting() || conn.Stats().Reconnects != 0
-	}, nats.CLOSED, nats.RECONNECTING)
-}
-
-func watch(conn *nats.Conn, ended func(), before func() bool, statuses ...nats.Status) {
-	events := conn.StatusChanged(statuses...)
+	events := conn.StatusChanged(nats.CLOSED, nats.RECONNECTING)
 	go func() {
 		<-events
 		conn.RemoveStatusListener(events)
 		ended()
 	}()
-	if before() {
+	if conn.IsClosed() || conn.IsReconnecting() || conn.Stats().Reconnects != 0 {
 		conn.RemoveStatusListener(events)
 	}
 }
