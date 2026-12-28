@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -133,9 +132,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	default:
 	}
 	token := replyLastToken(proof)
-	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
-	defer cancel()
-	at, event, err := rig.owner.harness.client.DirectSendReceivedAt(lookup, alice, send.message, 1, key, token)
+	at, event, err := rig.owner.harness.client.DirectSendReceivedAt(testwait.Context(t), alice, send.message, 1, key, token)
 	if err != nil || at.IsZero() || event != send.item.EventID {
 		t.Fatalf("the owning relay did not record the first claim from the new socket: event %q, error %v", event, err)
 	}

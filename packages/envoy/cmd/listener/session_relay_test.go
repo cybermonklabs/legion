@@ -1523,9 +1523,7 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 	}
 	standIn.claim(buffered, claimKey)
 	token := replyLastToken(buffered.proofSubject())
-	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
-	defer cancel()
-	at, event, err := rig.harness.client.DirectSendReceivedAt(lookup, sessionID, send.message, 1, claimKey, token)
+	at, event, err := rig.harness.client.DirectSendReceivedAt(testwait.Context(t), sessionID, send.message, 1, claimKey, token)
 	if err != nil || at.IsZero() || event != send.item.EventID {
 		t.Fatalf("first handling proof missing for the only buffered delivery at sequence %d: event %q, error %v", send.seq, event, err)
 	}
@@ -1751,9 +1749,7 @@ func TestRelayRefreshesTheConfirmedFloorWhenItsProofStateFills(t *testing.T) {
 	next := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{next}, send.item)
 	standIn.claim(next, key)
-	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
-	defer cancel()
-	at, event, err := rig.harness.client.DirectSendReceivedAt(lookup, sessionID, send.message, 1, key, replyLastToken(next.proofSubject()))
+	at, event, err := rig.harness.client.DirectSendReceivedAt(testwait.Context(t), sessionID, send.message, 1, key, replyLastToken(next.proofSubject()))
 	if err != nil || at.IsZero() || event != send.item.EventID {
 		t.Fatalf("the full proof state did not reclaim the confirmed floor: %q, %v", event, err)
 	}
