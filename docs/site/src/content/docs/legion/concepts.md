@@ -264,6 +264,14 @@ child, so a tree of four started issues holds four of them. The number of slots 
 in the daemon's configuration, four by default; an issue that finds no free slot waits in line, and
 a labelled `todo` root takes its place in that line by its delivery rank, Dispatch's one board order
 across every project (below), and not by its priority.
+A labelled root that a person or the project's controller starts, in `in_progress`, `testing`,
+`needs_review` or `retro`, before or after Legion queued it, or that a reopen of a closed child
+below it moves back to `in_progress` (it runs again as a new generation), is an active entry.
+Admission keeps its status and writes none: the status change reserves nothing and starts nothing,
+and the entry waits in the same line until the daemon acquires a slot for it by Dispatch's order,
+then starts its architect once.
+A start by any other session takes the root out of the workflow: Legion runs nothing another owner
+took.
 
 A P0 issue, one Dispatch resolves to P0 (its own priority, else the priority of the nearest issue
 above it on its Dispatch parent chain that has one), needs no free slot: it starts at the next
@@ -277,21 +285,21 @@ At the bound, a P0 issue waits in delivery-rank order.
 The issue takes a slot at admission. Admission and task readiness are separate.
 A task waiting for an input does not serialize the issue's independent tasks.
 
-A wait on another issue in a phase that keeps a slot is the exception: a started issue with an
-unfinished `blocked_by` dependency, or whose own first phase waits on an open child, holds no
-admission slot.
-The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
-When the daemon sees the wait end, the issue can take a free slot again.
-It waits behind earlier bands and ahead of the new starts in its own band.
+A started issue keeps its slot through every wait in a phase that keeps one: on a person, on a
+review, on an unfinished `blocked_by` dependency, on an open child, and on a phase worker's declared
+wait.
+No wait gives a slot back. A stop of the issue, its close, or Dispatch's refusal of a slot the
+daemon reserved for it and has not yet granted releases the slot.
+A status change alone takes no slot: the daemon acquires the slot at admission.
 The daemon sees a blocker in the same project close as a live event.
 It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
-A phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
-The issue keeps its slot while another task has work, including a step whose start is not yet claimed.
-If such work appears after the issue released its slot, the issue takes a slot again.
-That task's start does not wait for another task's declared wait to end.
+An issue that an earlier release took out of its slot for a wait stands in the waiting line within
+its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
+Once the wait ends, it takes a free slot again, behind earlier bands and ahead of the new starts in
+its own band.
 A slot that declared waits released comes back without a free one, however the wait ends.
 
 By default, a `blocked_by` link holds an issue until its blocker is `done`.
@@ -313,43 +321,39 @@ If the daemon cannot read a pull request linked on the blocker, merges do not en
   Dispatch must attribute or link the merged pull request to the blocker.
   No pull request attributed or linked to the blocker can remain open, including one from a fork.
 
-With the setting on, a started issue keeps its slot after a reopen if the blocker met the merge conditions since the link was made.
+With the setting on, a blocker's reopen does not make a started issue wait again if the blocker met the merge conditions since the link was made.
 This applies even if the merges, the move to `done`, and the reopen all occurred between controller reads.
 The daemon checks the plan that was in force when the merge conditions held.
 If the blocker reopens without meeting the merge conditions, a read that confirms this restores the wait.
 If the reads keep failing, the wait returns after two controller wake intervals from the first admission pass that saw the blocker open with an incomplete read.
 A turn that skips the blocker for lack of time does not start that interval or replace its previous read.
-The dependent gives back its slot under the usual started-issue rule.
+The dependent keeps its slot through the restored wait, as every started issue does.
 After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the controller to confirm new merges.
 
-Three started issues keep their slot although a wait
-names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
-opened, whose architect is writing the design; and a root that arrived from another tree
-carrying the row it held there, which the line starts whatever its links say.
-Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
+A wait of a started issue is a wait by design, in any project, when nothing in the issue's own tree moves it:
 an unfinished `blocked_by` dependency in any project, or an open child the daemon has released
 into the tree and runs.
 A wait on an open child the architect filed and has not released is not one, because releasing
 that child is the tree's own work.
 A parent whose phases started and that an open child holds is different: its phase stops, and it
-waits in `awaiting_children` with no slot and in no line until no child under it is open, as
+waits in `awaiting_children`, keeping its slot, until no child under it is open, as
 "The children do the work first" above says.
+A root that arrived from another tree carrying the row it held there starts whatever its links say.
 
 An issue holding a slot starts its next phase whatever the cap says.
 A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
 An issue that holds no slot and is owed a start into a phase that requires one waits in line while the
 project stands at the cap. That includes a newly released child or an issue entering a slot-holding
 phase after an acceptance that held no slot.
-A slot stops
-nothing either way: every worker of a waiting issue stays live in the issue's pod and answers
-questions until the issue closes, and giving a slot back for a wait stops nothing either — no
-session ends, no phase moves, and no Dispatch status is written.
-The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
-a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
-a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
-`legion state` names such an issue under `admission.waiting` and under `admission.blocked` and
-never under `admission.active`, which is how you tell it from an issue a person parked, which is
-in none of the three.
+A wait stops nothing: every worker of a waiting issue stays live in the issue's pod and answers
+questions until the issue closes; no session ends, no phase moves, and no Dispatch status is
+written.
+An issue that holds no slot and is owed a start into a phase that keeps a slot, its next phase's or
+a restart of its current one, waits until it holds a slot again; a start of `retro` or `merging`
+for an issue without a live binding does not wait for a slot.
+`legion state` names an issue that waits for a slot under `admission.waiting`, and one that waits on
+another issue also under `admission.blocked`; an issue that holds its slot, waiting or not, is under
+`admission.active`, and an issue a person parked is in none of the three.
 
 Dispatch decides the order of the waiting line.
 Dispatch ranks the issues of every project in one board order: an issue's own rank is its place on the board, then its creation time, then its key, and no priority and no project orders it.
@@ -361,7 +365,7 @@ Dispatch's decision carries revisions of its rank inputs.
 An unrelated issue update leaves the decision current; a changed rank input makes the daemon read again.
 When a decision or event carries no revision, the daemon compares the issue or project event sequence instead.
 The last decision Dispatch answered orders the line whether or not it is current, and the daemon starts the issues it ranks in its order.
-A decision stays current while it ranks every waiting issue and no rank input changed since Dispatch read it: an issue that leaves the line, one the daemon starts among them, and a slot an issue gives back change no order, so they leave it current.
+A decision stays current while it ranks every waiting issue and no rank input changed since Dispatch read it: an issue that leaves the line, one the daemon starts among them, and a slot that a stop or close frees change no order, so they leave it current.
 An issue new to the line, or one that moved from one part to the other, waits behind the ranked issues until Dispatch's next decision ranks it.
 A change of a rank input, an issue's board rank among them, leaves the line in the last decision's order until that next decision, which the daemon asks for at once; so does a priority change of an issue the decision read, whose revision Dispatch still advances for the release before the one board order.
 Where Dispatch serves no delivery-rank route, a release before the reader release, the daemon instead starts the line in the order it used before that release.

@@ -471,8 +471,9 @@ Check, in order:
    A P0 issue needs no free regular slot and starts outside `cap` while below any P0 bound.
    A parent whose own first phase waits for its open children is in `blocked`, with each child it
    waits for.
-   So is a parent in phase `awaiting_children`, whose phases had started: it holds no slot, `held`
-   names it `awaiting_children`, and it goes on by itself once no child under it is open
+   So is a parent in phase `awaiting_children`, whose phases had started. A parent that held a slot
+   keeps it and stays in `active`; one that held none is in `held` as `awaiting_children`. Either goes
+   on by itself once no child under it is open
    ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
 
    Each waiting issue's `waitingLine` says where it stands and why.
@@ -1524,8 +1525,8 @@ A plugin that runs reports each reminder it arms, which explains the quiet until
 The same rule and bound decide which workers the stalled-tree measure behind `stalled_tree_notice_hours` counts as no work under way.
 Neither the list nor the measure sends the worker anything.
 
-An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker or an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`, so the tick names its worker only past the 24 hours.
-At the first tick after the issue takes a slot again the normal bound applies.
+The tick never names a worker of an issue the daemon records as waiting, on an unfinished Dispatch blocker, on an open child or on a declared wait: the issue keeps its slot through the wait, and silence causes no replacement, ask or escalation.
+The stalled-tree measure does not count that worker as quiet either. Once the wait ends, `worker_silence_minutes` applies again.
 
 For a worker the tick names, have the architect message the role and the controller start its session again with `fresh_session`.
 
