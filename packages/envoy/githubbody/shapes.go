@@ -74,7 +74,7 @@ type slimReviewEvent struct {
 type slimPushEvent struct {
 	Ref, Before, After       string
 	Forced, Created, Deleted bool
-	Commits                  []struct{ Added, Removed, Modified []string }
+	Commits                  []struct{ Added, Removed []string }
 	Repository               struct {
 		FullName string          `json:"full_name"`
 		PushedAt json.RawMessage `json:"pushed_at"`
