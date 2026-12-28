@@ -39,7 +39,7 @@ func newReadingMaxTree(size int) readingMaxTree {
 	return tree
 }
 
-func (t readingMaxTree) raise(walk *readingWalk, at int, best readingBest) bool {
+func (t readingMaxTree) raise(walk *readingRunningWalk, at int, best readingBest) bool {
 	for at++; at < len(t); at += at & -at {
 		if !walk.step() {
 			return false
@@ -53,7 +53,7 @@ func (t readingMaxTree) raise(walk *readingWalk, at int, best readingBest) bool 
 	return true
 }
 
-func (t readingMaxTree) before(walk *readingWalk, at int) (readingBest, bool) {
+func (t readingMaxTree) before(walk *readingRunningWalk, at int) (readingBest, bool) {
 	best := readingBest{value: readingNone, from: -1, fromColumn: -1}
 	for ; at > 0; at -= at & -at {
 		if !walk.step() {
@@ -228,7 +228,7 @@ type readingChainTable struct {
 	profile       []readingValue
 }
 
-func readingReadChains(rows, columns int, links []readingLink, local readingLocal, fenwick *readingWalk) *readingChainTable {
+func readingReadChains(rows, columns int, links []readingLink, local readingLocal, fenwick *readingRunningWalk) *readingChainTable {
 	caps := local.caps
 	states := local.states()
 	t := &readingChainTable{rows: rows, columns: columns, links: links, local: local, caps: caps, states: states, profile: make([]readingValue, states)}

@@ -135,11 +135,10 @@ type alignedUpload struct {
 }
 
 type alignedPhase struct {
-	name                    readingPhase
-	complete                bool
-	share, spent            int
-	reading                 *readingSet
-	poolHosts, poolSiblings []int
+	name         readingPhase
+	complete     bool
+	share, spent int
+	reading      *readingSet
 }
 
 type alignedPart struct {
@@ -155,6 +154,7 @@ type alignedPart struct {
 type alignOptions struct {
 	unrestricted, reversed, reversedPooled, owners, noShortcuts bool
 	preset                                                      func(pairs int)
+	edited                                                      func(r *readings, part *readingPart)
 	walks                                                       *readingWalks
 }
 
@@ -264,11 +264,8 @@ func alignProbedForTest(live, next *Node, written map[string]string, budget int,
 			}
 		case readingEventPhase:
 			phase := alignedPhase{name: event.phase, complete: event.complete, share: event.share, spent: event.spent, reading: event.reading}
-			if event.phase == readingPhaseEdited {
-				for _, host := range r.searcher.pool.hosts {
-					phase.poolHosts = append(phase.poolHosts, host)
-					phase.poolSiblings = append(phase.poolSiblings, len(r.next.siblingsOf(host)))
-				}
+			if event.phase == readingPhaseEdited && options.edited != nil {
+				options.edited(r, event.part)
 			}
 			phases[event.part.id] = append(phases[event.part.id], phase)
 		case readingEventPart:

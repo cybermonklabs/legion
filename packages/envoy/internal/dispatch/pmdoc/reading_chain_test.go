@@ -130,7 +130,7 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 		if !ok {
 			t.Fatal("the drawn place's caps could not be localized")
 		}
-		table := readingReadChains(rows, columns, links, local, &readingWalk{meter: &readingMeter{left: int(^uint(0) >> 1)}})
+		table := readingReadChains(rows, columns, links, local, &readingRunningWalk{meter: &readingMeter{left: int(^uint(0) >> 1)}})
 		choice := readingChooseChains(columns, links, carry, prior, local, fixed, boundary)
 		less := func(a, b []int) bool {
 			a, b = free(a), free(b)

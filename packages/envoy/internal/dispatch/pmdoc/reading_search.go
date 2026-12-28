@@ -244,11 +244,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	}
 	free := s.part.live
 	from := at
-	for at < len(free) && s.match[free[at]] != readingUndecided {
-		if at-from == s.left {
-			s.spent = true
-			return
-		}
+	for at < len(free) && s.match[free[at]] != readingUndecided && at-from <= s.left {
 		at++
 	}
 	if !s.charge(at - from) {

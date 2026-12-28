@@ -237,19 +237,32 @@ func TestEitherOrderOfThePooledRowsLeavesTheSameSharesAndStandInsWhereAPartRunsO
 		"Kept1\n\nOld root\n\n> Old inner\n>\n> Same\n\nKept2\n\n- P1\n- P2\n- P3\n- P4\n\nKept3\n",
 		"Kept1\n\nNew root\n\n> New inner\n>\n> Same\n\nKept2\n\n- Q1\n- Q2\n- Q3\n- Q4\n\nKept3\n",
 	}
-	run := func(budget int, reversedPooled bool) *alignedUpload {
+	type poolMet struct{ hosts, siblings []int }
+	run := func(budget int, reversedPooled bool) (*alignedUpload, map[int]poolMet) {
 		live, next := s.trees(t)
-		return alignProbedForTest(live, next, writtenBlockIDs(next), budget, alignOptions{reversedPooled: reversedPooled})
+		met := map[int]poolMet{}
+		edited := func(r *readings, part *readingPart) {
+			if _, seen := met[part.id]; seen {
+				return
+			}
+			var m poolMet
+			for _, host := range r.searcher.pool.hosts {
+				m.hosts = append(m.hosts, host)
+				m.siblings = append(m.siblings, len(r.next.siblingsOf(host)))
+			}
+			met[part.id] = m
+		}
+		return alignProbedForTest(live, next, writtenBlockIDs(next), budget, alignOptions{reversedPooled: reversedPooled, edited: edited}), met
 	}
-	firstEdited := func(got *alignedUpload) (alignedPhase, bool) {
+	firstEdited := func(got *alignedUpload, met map[int]poolMet) (alignedPhase, poolMet, bool) {
 		if len(got.parts) == 0 {
-			return alignedPhase{}, false
+			return alignedPhase{}, poolMet{}, false
 		}
 		at := slices.IndexFunc(got.parts[0].phases, func(phase alignedPhase) bool { return phase.name == readingPhaseEdited })
 		if at < 0 {
-			return alignedPhase{}, false
+			return alignedPhase{}, poolMet{}, false
 		}
-		return got.parts[0].phases[at], true
+		return got.parts[0].phases[at], met[got.parts[0].id], true
 	}
 	outcome := func(got *alignedUpload) string {
 		shares := make([]int, len(got.parts))
@@ -258,7 +271,7 @@ func TestEitherOrderOfThePooledRowsLeavesTheSameSharesAndStandInsWhereAPartRunsO
 		}
 		return fmt.Sprintf("shares %v, stand-ins %v", shares, shortcutStands(got))
 	}
-	lifted := run(4*alignBudget, false)
+	lifted, _ := run(4*alignBudget, false)
 	if !alignedComplete(lifted) || len(lifted.parts) != 2 {
 		t.Fatalf("the lifted alignment completed %t in %d parts, want it complete in two", alignedComplete(lifted), len(lifted.parts))
 	}
@@ -276,27 +289,28 @@ func TestEitherOrderOfThePooledRowsLeavesTheSameSharesAndStandInsWhereAPartRunsO
 	from, to := lifted.preparationSpent+2*before, lifted.preparationSpent+2*(before+edited)+2
 	incomplete, bothOrders, eitherAlone := 0, 0, 0
 	for budget := from; budget <= to; budget++ {
-		forward, backward := run(budget, false), run(budget, true)
+		forward, forwardMet := run(budget, false)
+		backward, backwardMet := run(budget, true)
 		if first, last := outcome(forward), outcome(backward); first != last {
 			t.Fatalf("at a budget of %d units the pool's rows met first to last leave %s, and met last to first %s", budget, first, last)
 		}
-		phase, ran := firstEdited(forward)
+		phase, met, ran := firstEdited(forward, forwardMet)
 		if !ran || phase.complete {
 			continue
 		}
 		incomplete++
-		if len(phase.poolHosts) != 2 {
+		if len(met.hosts) != 2 {
 			continue
 		}
-		other, _ := firstEdited(backward)
-		reversed := slices.Clone(phase.poolHosts)
+		_, other, _ := firstEdited(backward, backwardMet)
+		reversed := slices.Clone(met.hosts)
 		slices.Reverse(reversed)
-		if !slices.Equal(other.poolHosts, reversed) {
+		if !slices.Equal(other.hosts, reversed) {
 			t.Fatalf("at a budget of %d units the pool met its hosts as %v with its rows first to last and as %v with them last to first, want the second the first reversed",
-				budget, phase.poolHosts, other.poolHosts)
+				budget, met.hosts, other.hosts)
 		}
 		bothOrders++
-		if remainder := phase.share - phase.spent; remainder >= slices.Max(phase.poolSiblings) && remainder < phase.poolSiblings[0]+phase.poolSiblings[1] {
+		if remainder := phase.share - phase.spent; remainder >= slices.Max(met.siblings) && remainder < met.siblings[0]+met.siblings[1] {
 			eitherAlone++
 		}
 	}

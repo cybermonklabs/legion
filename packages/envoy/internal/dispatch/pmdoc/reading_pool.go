@@ -17,7 +17,10 @@ type readingPool struct {
 
 type readingPoolPlace struct{ host, run int }
 
-type readingPoolClass struct{ row, rows, columns, column int }
+type readingPoolClass struct {
+	place                      readingPoolPlace
+	row, rows, columns, column int
+}
 
 func (s *readingSearch) poolHost(i int) int {
 	switch parent := s.r.live.parent[i]; {
@@ -43,8 +46,12 @@ func (s *readingSearch) poolClasses() (size int, ok, classed bool) {
 		p.classOf, p.hostSeen = map[readingPoolPlace]int{}, map[int]bool{}
 	}
 	defer func() {
-		clear(p.classOf)
-		clear(p.hostSeen)
+		for _, class := range p.classes {
+			delete(p.classOf, class.place)
+		}
+		for _, host := range p.hosts {
+			delete(p.hostSeen, host)
+		}
 	}()
 	p.classes, p.hosts = p.classes[:0], p.hosts[:0]
 	p.rowClass = readingBuffer(p.rowClass, len(s.pooled))
@@ -66,7 +73,7 @@ func (s *readingSearch) poolClasses() (size int, ok, classed bool) {
 		case !known:
 			class = len(p.classes)
 			p.classOf[place] = class
-			p.classes = append(p.classes, readingPoolClass{row: i})
+			p.classes = append(p.classes, readingPoolClass{place: place, row: i})
 			if !p.hostSeen[host] {
 				p.hostSeen[host] = true
 				p.hosts = append(p.hosts, host)
