@@ -21,7 +21,10 @@ const (
 	slowRequestMs     = 1000
 )
 
-const requestLineMarker = `msg="dispatch: request"`
+const (
+	requestLineMarker     = `msg="dispatch: request"`
+	jsonRequestLineMarker = `"message":"dispatch: request"`
+)
 
 const unmatchedRoute = "unmatched"
 
@@ -42,6 +45,9 @@ type requestLine struct {
 }
 
 func isRequestLine(line string) bool {
+	if isJSONLine(line) {
+		return strings.Contains(line, jsonRequestLineMarker)
+	}
 	for rest := line; ; {
 		i := strings.Index(rest, requestLineMarker)
 		if i < 0 {
@@ -102,10 +108,28 @@ var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {k
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
 	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
 
+func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
+	if !isJSONLine(line) {
+		return eachField(line, fn)
+	}
+	fields, err := jsonFields(line)
+	if err != nil {
+		return err
+	}
+	for _, field := range requestLineFields {
+		if value, ok := fields[field.key]; ok {
+			if err := fn(field.key, value, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
 	var have uint16
-	err := eachField(line, func(key, value string, quoted bool) error {
+	err := eachRequestLineField(line, func(key, value string, quoted bool) error {
 		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
 		if field < 0 {
 			return nil
