@@ -28,7 +28,7 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 			t.Fatalf("the hold of %s ends at %s and then at %s, want one moment", sha, end, again)
 		}
 		if end.Before(claimed.Add(CommitPullHeldMost/2)) || !end.Before(claimed.Add(CommitPullHeldMost)) {
-			t.Fatalf("the hold of %s ends %s after its claim, want 12 h or more and under 24 h", sha, end.Sub(claimed))
+			t.Fatalf("the hold of %s ends %s after its claim, want %s or more and under %s", sha, end.Sub(claimed), CommitPullHeldMost/2, CommitPullHeldMost)
 		}
 		if end.Sub(claimed)%time.Second != 0 {
 			t.Fatalf("the hold of %s ends %s after its claim, want a whole number of seconds", sha, end.Sub(claimed))
