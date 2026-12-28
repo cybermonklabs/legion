@@ -27,7 +27,7 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		{"a page of priority 0 of one project on /api/v2", "/api/v2/projects/PRD01/issues?priority=0&limit=250", false},
 	} {
 		t.Run(request.name, func(t *testing.T) {
-			requirePlannedForItsValues(t, corpus.database, request.target, listingStatements)
+			requirePlannedForItsValues(t, corpus.database, request.target, listingReadStatements)
 		})
 		if request.countsApart {
 			t.Run("the count of "+request.name, func(t *testing.T) {
@@ -41,12 +41,17 @@ func requirePlannedForItsValues(t *testing.T, database *store.Store, target stri
 	t.Helper()
 	forced := newForcedPlan(t, database, "force_generic_plan")
 	began := time.Now()
-	_, statement := requestStatement(t, forced.handler, forced.trace, target, texts)
+	_, statements := statementsSent(t, forced.handler, forced.trace, target, texts)
+	if len(statements) == 0 {
+		t.Fatalf("%s sent none of the statements read here", target)
+	}
 	runs := forced.warm(t, target, began, planStableWarmBudget)
-	generic, custom := plannedRuns(t, forced.store.Pool, statement)
-	t.Logf("%s on a connection that forces the generic plan: %d runs under plans made for their values, %d under the generic plan", target, custom, generic)
-	if generic != 0 || custom < int64(runs) {
-		t.Errorf("%s ran %d times under the generic plan and %d under plans made for their values on a connection that forces the generic plan, want all of its %d runs planned for their values",
-			target, generic, custom, runs)
+	for _, statement := range statements {
+		generic, custom := plannedRuns(t, forced.store.Pool, statement)
+		t.Logf("%s on a connection that forces the generic plan: %d runs under plans made for their values, %d under the generic plan: %.60s", target, custom, generic, statement.sql)
+		if generic != 0 || custom < int64(runs) {
+			t.Errorf("%s ran %d times under the generic plan and %d under plans made for their values on a connection that forces the generic plan, want all of its %d runs planned for their values: %.200s",
+				target, generic, custom, runs, statement.sql)
+		}
 	}
 }

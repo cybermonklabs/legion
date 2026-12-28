@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,7 +17,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var listingStatements = slices.Concat(listingTextsV1.now.statements(), listingTextsV1.routed.statements(), plainV2KeysTexts(), []string{priorityListKeys}, priorityPageTexts.statements())
+var listingStatements = slices.Concat(listingTextsV1.now.statements(), listingTextsV1.routed.statements(), plainV2KeysTexts(), []string{priorityListings.keys}, priorityPageStatements)
+
+var priorityPageStatements = []string{priorityListings.atOffset, priorityListings.after}
+
+var keyedListingCounts = map[string]string{
+	listingTextsV1.now.every.keys:  listingTextsV1.now.every.count,
+	listingTextsV1.now.every.page:  listingTextsV1.now.every.count,
+	listingTextsV1.now.pinned.keys: listingTextsV1.now.pinned.count,
+	listingTextsV1.now.pinned.page: listingTextsV1.now.pinned.count,
+	priorityListings.keys:          priorityListings.count,
+	priorityListings.atOffset:      priorityListings.count,
+	priorityListings.after:         priorityListings.count,
+}
+
+var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps.Values(keyedListingCounts)), []string{issueFactsQuery, issueRowsQuery})
 
 func plainV2KeysTexts() []string {
 	var texts []string
@@ -42,12 +57,8 @@ func (texts listingTextPair) statements() []string {
 	return []string{texts.every.keys, texts.every.page, texts.pinned.keys, texts.pinned.page}
 }
 
-func (shapes priorityPageShapes) statements() []string {
-	return []string{shapes.atOffset, shapes.after}
-}
-
 func isPriorityPageText(statement string) bool {
-	return slices.Contains(priorityPageTexts.statements(), statement)
+	return slices.Contains(priorityPageStatements, statement)
 }
 
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
@@ -55,7 +66,21 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 	return requestStatement(t, handler, trace, target, listingStatements)
 }
 
+func listingStatementsSent(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, []speedStatement) {
+	t.Helper()
+	return statementsSent(t, handler, trace, target, listingReadStatements)
+}
+
 func requestStatement(t *testing.T, handler http.Handler, trace *speedTrace, target string, texts []string) (*httptest.ResponseRecorder, speedStatement) {
+	t.Helper()
+	response, matched := statementsSent(t, handler, trace, target, texts)
+	if len(matched) != 1 {
+		t.Fatalf("%s sent %d of the statements read here, want one", target, len(matched))
+	}
+	return response, matched[0]
+}
+
+func statementsSent(t *testing.T, handler http.Handler, trace *speedTrace, target string, texts []string) (*httptest.ResponseRecorder, []speedStatement) {
 	t.Helper()
 	trace.take()
 	request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
@@ -66,11 +91,7 @@ func requestStatement(t *testing.T, handler http.Handler, trace *speedTrace, tar
 		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
 	}
 	sent, _ := trace.take()
-	matched := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(texts, statement.sql) })
-	if len(matched) != 1 {
-		t.Fatalf("%s sent %d of the statements read here of the %d statements the trace saw, want one", target, len(matched), len(sent))
-	}
-	return response, matched[0]
+	return response, slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(texts, statement.sql) })
 }
 
 func newGeneralListingServer(t *testing.T, database *store.Store) (http.Handler, *speedTrace) {

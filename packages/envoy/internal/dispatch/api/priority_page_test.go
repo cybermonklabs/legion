@@ -38,54 +38,58 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 			len(opening.Issues), opening.Total, opening.NextAfter, priorityPageRows, listCorpusLargestOpen)
 	}
 	after := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&after=%s", largest, priorityPageRows, url.QueryEscape(opening.NextAfter))
-	for _, plan := range []struct{ name, mode string }{
-		{"the plan made for its arguments", "force_custom_plan"},
-		{"the generic plan", "force_generic_plan"},
+	for _, page := range []struct{ name, target string }{
+		{"the first page", first},
+		{"the page after the first page's last row", after},
 	} {
-		for _, page := range []struct{ name, target string }{
-			{"the first page", first},
-			{"the page after the first page's last row", after},
-		} {
-			t.Run(plan.mode+"/"+strings.ReplaceAll(page.name, " ", "_"), func(t *testing.T) {
-				forced := newForcedPlan(t, corpus.database, plan.mode)
-				began := time.Now()
-				_, statement := listingRequest(t, forced.handler, forced.trace, page.target)
-				reading := forced.explain(t, statement, forced.warm(t, page.target, began, planStableWarmBudget))
-				where := fmt.Sprintf("%s's open issues, %d a page, %s, %s", largest, priorityPageRows, page.name, plan.name)
-				requirePriorityPageRowsFromTheIndex(t, reading, where, priorityPageRows+1)
-			})
-		}
+		t.Run(strings.ReplaceAll(page.name, " ", "_"), func(t *testing.T) {
+			forced := newForcedPlan(t, corpus.database, "force_custom_plan")
+			began := time.Now()
+			_, statement := listingRequest(t, forced.handler, forced.trace, page.target)
+			_, count := requestStatement(t, forced.handler, forced.trace, page.target, []string{priorityListings.count})
+			runs := forced.warm(t, page.target, began, planStableWarmBudget)
+			where := fmt.Sprintf("%s's open issues, %d a page, %s", largest, priorityPageRows, page.name)
+			requirePriorityPageRowsFromTheIndex(t, forced.explain(t, statement, runs), where, priorityPageRows+1)
+			requirePriorityCountFromTheIndex(t, forced.explain(t, count, runs), where)
+			requirePlannedForItsValues(t, corpus.database, page.target, listingReadStatements)
+		})
 	}
 }
 
 func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading, where string, maxRows int) {
 	t.Helper()
-	rows := readingSubplan(t, reading, "CTE priority_page")
 	var (
 		read  float64
 		reads []string
 	)
-	for _, node := range rows.everyNode() {
+	for _, node := range reading.top.everyNode() {
 		if node.RelationName == "priority_members" || strings.HasPrefix(node.IndexName, "priority_members") {
 			read += (node.Rows + node.RemovedByFilter) * node.Loops
 			reads = append(reads, fmt.Sprintf("%s: %.0f rows over %.0f loops, %.0f thrown away by its filter", node.name(), node.Rows*node.Loops, node.Loops, node.RemovedByFilter*node.Loops))
 		}
 	}
-	if read > float64(maxRows) {
-		t.Errorf("the page's rows (%s) read %.0f rows of priority_members, want at most %d, including rows skipped by the offset: %v:\n%s",
+	if read == 0 || read > float64(maxRows) {
+		t.Errorf("the page's rows (%s) read %.0f rows of priority_members, want some and at most %d, including rows skipped by the offset: %v:\n%s",
 			where, read, maxRows, reads, reading.plan)
 	}
 }
 
-func readingSubplan(t *testing.T, reading forcedPlanReading, name string) analyzedNode {
+func requirePriorityCountFromTheIndex(t *testing.T, reading forcedPlanReading, where string) {
 	t.Helper()
+	counted := false
 	for _, node := range reading.top.everyNode() {
-		if node.SubplanName == name {
-			return node
+		if node.RelationName != "priority_members" {
+			continue
+		}
+		counted = true
+		if node.NodeType != "Index Only Scan" || node.HeapFetches != 0 {
+			t.Errorf("the page's count (%s) reads %s with %.0f heap fetches, want an index-only scan of priority_members with none:\n%s",
+				where, node.name(), node.HeapFetches, reading.plan)
 		}
 	}
-	t.Fatalf("the plan has no subplan %s:\n%s", name, reading.plan)
-	return analyzedNode{}
+	if !counted {
+		t.Errorf("the page's count (%s) reads no priority_members at all:\n%s", where, reading.plan)
+	}
 }
 
 type priorityPageAnswer struct {
@@ -208,7 +212,7 @@ func (s priorityPageServers) pageOf(t *testing.T, target string) priorityPageAns
 	t.Helper()
 	response, sent := listingRequest(t, s.pages, s.pageTrace, target)
 	if !isPriorityPageText(sent.sql) {
-		t.Fatalf("%s sent a statement that is not a page of one priority's issues (priorityPageQuery)", target)
+		t.Fatalf("%s sent a statement that is not a page of one priority's issues", target)
 	}
 	return decodeBody[priorityPageAnswer](t, response)
 }

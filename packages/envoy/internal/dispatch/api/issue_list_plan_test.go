@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -50,26 +52,6 @@ func (node analyzedNode) name() string {
 	return described
 }
 
-func (node analyzedNode) attachSpine() []analyzedNode {
-	spine := []analyzedNode{}
-	for {
-		if slices.Contains(joinTypes, node.NodeType) {
-			spine = append(spine, node)
-		}
-		outer := -1
-		for index, child := range node.Plans {
-			if child.Relationship == "Outer" {
-				outer = index
-				break
-			}
-		}
-		if outer < 0 {
-			return spine
-		}
-		node = node.Plans[outer]
-	}
-}
-
 func (node analyzedNode) everyNode() []analyzedNode {
 	nodes := []analyzedNode{node}
 	for _, child := range node.Plans {
@@ -100,20 +82,44 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
 	const limit = 5
-	plan, text := analyzePlan(t, fixture.database, issueBlockQuery, fixture.keys[:limit], false)
-	joins := plan.attachSpine()
-	for _, node := range joins {
-		if node.Loops != 1 || node.Rows > limit {
-			t.Errorf("a block attaches rows at %s with %.0f rows over %.0f loops, want at most %d rows over one loop:\n%s",
-				node.name(), node.Rows, node.Loops, limit, text)
+	keys := fixture.keys[:limit]
+	most := limit
+	if err := fixture.server.inReadSnapshot(t.Context(), func(tx pgx.Tx) error {
+		run, err := readIssueRun(t.Context(), tx, keys)
+		for _, part := range run.parts {
+			for _, facts := range part {
+				most = max(most, len(facts.rows))
+			}
 		}
+		return err
+	}); err != nil {
+		t.Fatalf("read a run of %d issues: %v", limit, err)
 	}
-	if len(joins) < 6 {
-		t.Errorf("a block attaches its values through %d joins, want one for each of the six:\n%s", len(joins), text)
-	}
-	for _, node := range plan.everyNode() {
-		if node.NodeType == "Recursive Union" {
-			t.Errorf("a block walks its issues' parents, whose values issue_resolved holds:\n%s", text)
+	for _, read := range []struct {
+		name, statement string
+		arguments       []any
+		joins, rows     int
+	}{
+		{"a run", issueFactsQuery, []any{keys}, 6, most},
+		{"a block", issueRowsQuery, []any{keys, false}, 1, limit},
+	} {
+		plan, text := analyzePlan(t, fixture.database, read.statement, read.arguments...)
+		joins := 0
+		for _, node := range plan.everyNode() {
+			if node.NodeType == "Recursive Union" {
+				t.Errorf("%s walks its issues' parents, whose values issue_resolved holds:\n%s", read.name, text)
+			}
+			if !slices.Contains(joinTypes, node.NodeType) {
+				continue
+			}
+			joins++
+			if node.Loops != 1 || node.Rows > float64(read.rows) {
+				t.Errorf("%s of %d issues joins at %s with %.0f rows over %.0f loops, want at most %d rows over one loop:\n%s",
+					read.name, limit, node.name(), node.Rows, node.Loops, read.rows, text)
+			}
+		}
+		if joins < read.joins {
+			t.Errorf("%s reads its values through %d joins, want at least %d:\n%s", read.name, joins, read.joins, text)
 		}
 	}
 }
@@ -122,8 +128,8 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 func TestABlockReadsEachResolvedTableOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	plan, text := analyzePlan(t, fixture.database, issueBlockQuery, fixture.keys, false)
-	for _, relation := range []string{"issue_links", "issue_components", "projects"} {
+	plan, text := analyzePlan(t, fixture.database, issueFactsQuery, fixture.keys)
+	for _, relation := range []string{"issue_resolved", "issue_links", "issue_components", "projects"} {
 		read := 0
 		for _, node := range plan.everyNode() {
 			if node.RelationName != relation {
@@ -131,11 +137,11 @@ func TestABlockReadsEachResolvedTableOnce(t *testing.T) {
 			}
 			read++
 			if node.Loops != 1 {
-				t.Errorf("a block reads %s at %s over %.0f loops, want one:\n%s", relation, node.name(), node.Loops, text)
+				t.Errorf("a run reads %s at %s over %.0f loops, want one:\n%s", relation, node.name(), node.Loops, text)
 			}
 		}
-		if read == 0 {
-			t.Errorf("a block reads no %s at all:\n%s", relation, text)
+		if read != 1 {
+			t.Errorf("a run reads %s at %d places of its plan, want one:\n%s", relation, read, text)
 		}
 	}
 }
@@ -144,11 +150,11 @@ func TestABlockReadsEachResolvedTableOnce(t *testing.T) {
 func TestABlockReadsOpenAsksThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	plan := planWithoutSeqScans(t, fixture.database, issueBlockQuery, fixture.keys, false)
+	plan := planWithoutSeqScans(t, fixture.database, issueFactsQuery, fixture.keys)
 	if explaintest.SeqScansRelation(t, plan, "asks") {
-		t.Fatalf("a block scans asks sequentially; want a search of asks_open:\n%s", plan)
+		t.Fatalf("a run scans asks sequentially; want a search of asks_open:\n%s", plan)
 	}
-	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan, "asks_open", "a block", explaintest.CondOptional)
+	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan, "asks_open", "a run", explaintest.CondOptional)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -167,7 +173,7 @@ func TestABlockReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 		{"a block that does not ask for the move", false, 0},
 		{"a block that asks for the move", true, float64(len(parked))},
 	} {
-		plan, text := analyzePlan(t, fixture.database, issueBlockQuery, fixture.keys, block.moved)
+		plan, text := analyzePlan(t, fixture.database, issueRowsQuery, fixture.keys, block.moved)
 		reads, loops := 0, 0.0
 		for _, node := range plan.everyNode() {
 			if node.RelationName == "events" {

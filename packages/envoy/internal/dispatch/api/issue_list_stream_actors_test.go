@@ -5,8 +5,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // A stream keeps the actors of its current block alone: each block decodes its rows' actors into a
@@ -18,7 +16,7 @@ import (
 func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 	t.Parallel()
 	trace := &speedTrace{}
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: trace})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
 	seedSmallStreamIssues(t, database, "ACTR", 6)
 	if _, err := database.Pool.Exec(t.Context(), `
 		update issues set created_by = jsonb_build_object('kind', 'user', 'id', key)
@@ -31,17 +29,19 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), "declare actors_cursor no scroll cursor for "+statement.sql, statement.arguments...); err != nil {
+	if _, err := tx.Exec(t.Context(), "declare "+issueStreamCursor+" no scroll cursor for "+statement.sql, statement.arguments...); err != nil {
 		t.Fatal(err)
 	}
-	stream := issueStream{issues: make([]displaymodel.IssueSummary, 0, 2), reader: newIssueBlock(false)}
+	setIssueStreamBlocks(served, 2, 2)
+	setIssueStreamRun(served, 4)
+	stream := issueStream{s: served, reader: newIssueBlock(false), fetch: 2}
 	for block := range 3 {
-		items, fetched, err := stream.fetch(t.Context(), tx, "fetch forward 2 from actors_cursor")
+		items, last, err := stream.next(t.Context(), tx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fetched != 2 || len(items) != 2 {
-			t.Fatalf("block %d: fetched=%d items=%d, want 2 each", block, fetched, len(items))
+		if last || len(items) != 2 {
+			t.Fatalf("block %d: last=%t items=%d, want 2 of a stream that goes on", block, last, len(items))
 		}
 		if len(stream.reader.actors) != 2 {
 			t.Errorf("block %d retains %d actors, want only this block's 2", block, len(stream.reader.actors))
@@ -52,7 +52,7 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 			}
 		}
 	}
-	if items, fetched, err := stream.fetch(t.Context(), tx, "fetch forward 2 from actors_cursor"); err != nil || fetched != 0 || len(items) != 0 {
-		t.Fatalf("empty block: fetched=%d items=%d err=%v", fetched, len(items), err)
+	if items, last, err := stream.next(t.Context(), tx); err != nil || !last || len(items) != 0 {
+		t.Fatalf("empty block: last=%t items=%d err=%v", last, len(items), err)
 	}
 }

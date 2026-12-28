@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -287,7 +285,7 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		reads           int
 	}{
 		{"the second fault", priorityReadQuery, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
-		{"a block with ?moved=true", issueBlockQuery, "", []any{listed, true}, corpus.standingInBacklog()},
+		{"a block with ?moved=true", issueRowsQuery, "", []any{listed, true}, corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
 		parameters, literals := benchtime.PreparedArguments(t, statement.name, statement.arguments...)
@@ -436,16 +434,12 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
 	answer.Count, answer.ByPriority, answer.Backlog = read.parked.resolve(true)
-	listed, err := tx.Query(ctx, listingTextsV1.now.every.keys, projectListingArguments(backlogMoveProject, true)...)
-	if err != nil {
-		t.Fatalf("run the listing: %v", err)
-	}
-	keys, err := pgx.CollectRows(listed, pgx.RowTo[string])
+	keys, err := readIssueKeys(ctx, tx, listingTextsV1.now.every.keys, projectListingArguments(backlogMoveProject, true)...)
 	if err != nil {
 		t.Fatalf("read the listing's keys: %v", err)
 	}
-	if answer.Listing, err = newIssueBlock(true).read(ctx, tx, keys, nil); err != nil {
-		t.Fatalf("read the listing's block: %v", err)
+	if answer.Listing, err = readIssuesByKey(ctx, tx, keys, true); err != nil {
+		t.Fatalf("read the listing's issues: %v", err)
 	}
 	return answer
 }

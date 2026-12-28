@@ -8,12 +8,16 @@ import (
 )
 
 func setIssueStreamBlockSize(served *server, blockSize int) bool {
-	served.issueStreamBlockSize, served.issueStreamBlockCap = blockSize, blockSize
-	return true
+	return setIssueStreamBlocks(served, blockSize, blockSize) && setIssueStreamRun(served, blockSize)
 }
 
 func setIssueStreamBlocks(served *server, first, largest int) bool {
 	served.issueStreamBlockSize, served.issueStreamBlockCap = first, largest
+	return true
+}
+
+func setIssueStreamRun(served *server, keys int) bool {
+	served.issueStreamRun = keys
 	return true
 }
 
