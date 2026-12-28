@@ -616,9 +616,9 @@ earlier-input, stale-reconnect and returning-tab targets use `EARLIER_PAGE_COMMI
 selects the release for the ordinary and earlier-page targets. The saved-edit and historical
 comment targets keep their own pins.
 
-The newer-content case runs in the same-build dashboard selection.
-`//packages/dispatch:e2e_cross_build_roster` checks that each release case has one
-release target and that the dashboard selection includes the newer-content case.
+`//packages/dispatch:e2e_multiprocess_dashboard_newer_content` runs the newer-content case with
+both servers from this tree. The regular dashboard shards exclude that case.
+`//packages/dispatch:e2e_cross_build_roster` checks that each of the 35 cases has one target.
 
 To supply B yourself outside Bazel:
 

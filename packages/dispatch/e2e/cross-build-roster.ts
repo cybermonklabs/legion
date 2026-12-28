@@ -81,14 +81,15 @@ if (import.meta.main) {
     | readonly Phase[]
     | null;
   const dashboardPattern = process.env.DISPATCH_E2E_DASHBOARD_ONLY;
-  if (!phases || !dashboardPattern) throw new Error("Bazel must supply the cross-build selectors");
+  const dashboardLabel = process.env.DISPATCH_E2E_DASHBOARD_TARGET;
+  if (!phases || !dashboardPattern || !dashboardLabel)
+    throw new Error("Bazel must supply the cross-build selectors and the dashboard target");
 
   const fixture = await mkdtemp(join(tmpdir(), "dispatch-cross-build-roster-"));
   try {
     await mkdir(join(fixture, "web", "assets"), { recursive: true });
     const listingBinaryB = join(fixture, "envoy-dispatch");
     const declared = await list("unfiltered cross-build spec", [], listingBinaryB);
-    const dashboardLabel = "same-build dashboard";
     const dashboard = await list(dashboardLabel, ["--grep", dashboardPattern]);
     if (dashboard.length !== 1) throw new Error("the dashboard must select the newer-content case");
 

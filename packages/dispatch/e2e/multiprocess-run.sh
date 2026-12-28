@@ -23,10 +23,15 @@ shard_pattern='^--shard=[1-9][0-9]*/[1-9][0-9]*$'
 
 case "${1:-}" in
   dashboard)
-    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
+    [[ $# == 3 && $2 =~ $shard_pattern && -n $3 ]] || exit 2
     export DISPATCH_E2E_DASHBOARD_SHARD=1
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" "$2"
+      --project=chromium --output "$output" "$2" --grep-invert "$3"
+    ;;
+  dashboard-case)
+    [[ $# == 2 && -n $2 ]] || exit 2
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" --grep "$2" e2e/cross-build.multiprocess.e2e.ts
     ;;
   disk-stall)
     [[ $# == 1 ]] || exit 2
@@ -86,7 +91,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|disk-stall|define-recovery|define-repeated-recovery|sign-in|two-builds (--grep|--grep-invert) PATTERN|verified-github-ui|verified-github-events --shard=N/M <spec>...>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M EXCLUDED_PATTERN|dashboard-case PATTERN|disk-stall|define-recovery|define-repeated-recovery|sign-in|two-builds (--grep|--grep-invert) PATTERN|verified-github-ui|verified-github-events --shard=N/M <spec>...>' >&2
     exit 2
     ;;
 esac
