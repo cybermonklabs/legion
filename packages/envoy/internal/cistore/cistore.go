@@ -189,11 +189,13 @@ type SuiteFacts struct {
 	Listed   bool      `json:"listed,omitempty"`
 }
 
-// Attempt is one attempt of a suite's workflow run: its number (run_attempt) and the first start
-// any write gave it (run_started_at), empty until a write gives one.
+// Attempt is one attempt of a suite's workflow run: its number (run_attempt), the first start any
+// write gave it (run_started_at) and the earliest end any write gave it, the updated_at of the run
+// once its status was completed. Each is empty until a write gives one.
 type Attempt struct {
 	Number    int    `json:"number"`
 	StartedAt string `json:"started_at,omitempty"`
+	EndedAt   string `json:"ended_at,omitempty"`
 }
 
 // Known reports whether the record holds the suite's facts: its event, which a write gives only
@@ -819,6 +821,9 @@ func (s *Store) wholeListing(listing HeadListing) func(*State) bool {
 			changed = noteDropped(st, run) || changed
 		}
 		for _, suite := range listing.Suites {
+			if held := st.Suites[suite.SuiteID]; held.LatestRuns != 0 && held.ObservedAt == suite.ObservedAt {
+				suite.SuiteLatestRuns, suite.SuiteNoRuns = 0, false
+			}
 			changed = s.applySuite(st, suite) || changed
 		}
 		st.RunsWhole = true
@@ -864,7 +869,7 @@ func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead
 
 // RecordWorkflowRuns folds a whole listing of one head's workflow runs into the head's record in
 // one compare-and-swap: each run's facts of its suite (applySuiteEvent, where an attempt keeps the
-// start the record holds), and the listed mark (SuiteFacts.Listed) of each suite the listing did
+// start the record holds and its earliest end), and the listed mark (SuiteFacts.Listed) of each suite the listing did
 // not give and whose facts the record lacks, of two kinds: each GitHub Actions suite of the
 // record's runs, and each id in suites, the decimal ids of the GitHub Actions suites of the check
 // runs the same read writes, which the record may hold no run of yet. It reports whether that
@@ -1142,13 +1147,18 @@ func (r HeadRecord) WaitsOnAnEnd() bool {
 	return waitsOnAnEnd(r.state)
 }
 
-// LacksRerun reports whether GitHub counted no run in a suite whose runs hold the record's
-// settlement (membershipGaps), so the record lacks the later attempt of them, by the rule of a
-// listener whose verdict App is verdictApp.
-func (r HeadRecord) LacksRerun(verdictApp string) bool {
-	return slices.ContainsFunc(membershipGaps(r.state, verdictApp), func(gap suiteGap) bool {
-		return gap.reason == heldSuiteUnknown && r.state.Suites[gap.suite].LatestRuns == countedNoRuns
-	})
+// LacksAttemptEnd reports whether the record holds a finished suite whose completion it cannot tie to
+// the suite's newest attempt (completionOf), so a listing of the head's workflow runs can bring that
+// attempt or its end, by the rule of a listener whose verdict App is verdictApp.
+func (r HeadRecord) LacksAttemptEnd(verdictApp string) bool {
+	runs := suiteRuns(r.state, verdictApp)
+	for id, suite := range r.state.Suites {
+		if suite.Status == "completed" && contracts.GithubSuiteCanHold(suite.AppID) && (verdictApp == "" || suite.AppID != verdictApp) &&
+			completionOf(r.state, suite, runs[id]) != completionOwn {
+			return true
+		}
+	}
+	return false
 }
 
 // HoldsEverySuite is State.HoldsEverySuite of the record: true for a head with no record, which
@@ -2160,7 +2170,7 @@ func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) boo
 		Attempts: held.Attempts,
 	}
 	if observation.Attempt > 0 {
-		next.Attempts = withAttempt(held.Attempts, Attempt{Number: observation.Attempt, StartedAt: observation.RunStartedAt})
+		next.Attempts = withAttempt(held.Attempts, Attempt{Number: observation.Attempt, StartedAt: observation.RunStartedAt, EndedAt: observation.RunEndedAt})
 	}
 	if !held.Listed && next.Name == held.Name && next.Path == held.Path && next.Event == held.Event && next.RunID == held.RunID && slices.Equal(next.Attempts, held.Attempts) {
 		return false
@@ -2177,12 +2187,13 @@ func withAttempt(attempts []Attempt, attempt Attempt) []Attempt {
 		return cmp.Compare(held.Number, number)
 	})
 	if found {
-		if attempts[i].StartedAt != "" || attempt.StartedAt == "" {
+		next := Attempt{Number: attempt.Number, StartedAt: cmp.Or(attempts[i].StartedAt, attempt.StartedAt), EndedAt: earliest(attempts[i].EndedAt, attempt.EndedAt)}
+		if next == attempts[i] {
 			return attempts
 		}
-		started := slices.Clone(attempts)
-		started[i].StartedAt = attempt.StartedAt
-		return started
+		known := slices.Clone(attempts)
+		known[i] = next
+		return known
 	}
 	added := slices.Insert(slices.Clip(attempts), i, attempt)
 	return added[max(len(added)-maxSuiteAttempts, 0):]
@@ -2476,14 +2487,18 @@ func mergeAttempts(a, b []Attempt) []Attempt {
 		case len(a) == 0 || b[0].Number < a[0].Number:
 			merged, b = append(merged, b[0]), b[1:]
 		default:
-			attempt := a[0]
-			if start := b[0].StartedAt; attempt.StartedAt == "" || (start != "" && cmp.Or(observedOrder(start, attempt.StartedAt), strings.Compare(start, attempt.StartedAt)) < 0) {
-				attempt.StartedAt = start
-			}
+			attempt := Attempt{Number: a[0].Number, StartedAt: earliest(a[0].StartedAt, b[0].StartedAt), EndedAt: earliest(a[0].EndedAt, b[0].EndedAt)}
 			merged, a, b = append(merged, attempt), a[1:], b[1:]
 		}
 	}
 	return merged[max(len(merged)-maxSuiteAttempts, 0):]
+}
+
+func earliest(a, b string) string {
+	if a == "" || b != "" && cmp.Or(observedOrder(b, a), strings.Compare(b, a)) < 0 {
+		return b
+	}
+	return a
 }
 
 func identityOrder(a, b State) int {

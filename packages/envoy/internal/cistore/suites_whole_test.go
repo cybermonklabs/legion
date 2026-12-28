@@ -69,6 +69,7 @@ func TestAPlacementOutlivesALaterWrite(t *testing.T) {
 		r.record(actionsRun(h, "a", 200, "52001", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), b)
 		r.job(h, 200, 2)
 		r.record(completedSuite(h, "52001", 2, "2026-11-19T16:07:00Z"))
+		r.attemptEnds(h, "52001", 2, "2026-11-19T16:07:00Z")
 		r.listing(2, b)
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("the listing placed run 201: %d settlements, want 1", got)
@@ -85,6 +86,7 @@ func TestAPlacementOutlivesALaterWrite(t *testing.T) {
 		first := actionsRun(h, "test", 200, "53001", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")
 		second := actionsRun(h, "test", 201, "53001", "2026-11-19T16:01:00Z", "2026-11-19T16:06:00Z")
 		r.record(first, second, completedSuite(h, "53001", 2, "2026-11-19T16:07:00Z"))
+		r.attemptEnds(h, "53001", 2, "2026-11-19T16:07:00Z")
 		if got := r.settle(h); got != 0 {
 			t.Fatalf("attempt 2's two runs placed by nothing: %d settlements, want none", got)
 		}
@@ -134,6 +136,7 @@ func TestADroppedRunCountsInItsAttempt(t *testing.T) {
 			r.job(h, 202, 2)
 		}
 		r.record(completedSuite(h, "54001", 2, "2026-11-19T16:07:00Z"))
+		r.attemptEnds(h, "54001", 2, "2026-11-19T16:07:00Z")
 		got := r.settle(h)
 		switch {
 		case placed && got != 1:
@@ -171,9 +174,9 @@ func TestARepeatedAnswerSettlesNothingAgain(t *testing.T) {
 	}
 }
 
-// A newest attempt known only from its jobs, its workflow_run delivery missed, holds the suite's
+// A newest attempt known only from its jobs, its start's workflow_run delivery missed, holds the suite's
 // earlier completion as running, since that completion names an earlier attempt than the jobs do;
-// the completion GitHub sends once attempt 2 ends settles the head.
+// the completion GitHub sends once attempt 2 ends settles the head, beside that attempt's end.
 func TestAnAttemptKnownOnlyFromItsJobsHoldsAnEarlierCompletion(t *testing.T) {
 	t.Parallel()
 	r, h := newMissedRig(t), missedHead(57)
@@ -189,6 +192,7 @@ func TestAnAttemptKnownOnlyFromItsJobsHoldsAnEarlierCompletion(t *testing.T) {
 	}
 	r.wantHeld(h, heldSuiteRunning)
 	r.record(completedSuite(h, "57001", 2, "2026-11-19T16:07:00Z"))
+	r.attemptEnds(h, "57001", 2, "2026-11-19T16:07:00Z")
 	if got := r.settle(h); got != 1 {
 		t.Fatalf("attempt 2's completion: %d settlements, want 1", got)
 	}

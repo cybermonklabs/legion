@@ -14,7 +14,7 @@ func checkRun(id int64, name, status, conclusion string, appID int, observedAt s
 		"head_sha":     headSHA,
 		"completed_at": observedAt,
 		"started_at":   observedAt,
-		"html_url":     fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, id),
+		"html_url":     fmt.Sprintf("https://github.com/%s/actions/runs/1/job/%d", gitHubRepository, id),
 		"app":          object{"id": appID},
 		"check_suite":  object{"id": 900},
 	}
@@ -39,7 +39,7 @@ func inActionsSuite(id int64, run object) object {
 
 func atHead(repository, sha string, item object) object {
 	item["head_sha"] = sha
-	item["html_url"] = fmt.Sprintf("https://github.com/%s/runs/%v", repository, item["id"])
+	item["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/1/job/%v", repository, item["id"])
 	return item
 }
 

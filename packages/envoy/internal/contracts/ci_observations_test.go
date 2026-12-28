@@ -403,6 +403,41 @@ func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 	}
 }
 
+func TestAWorkflowRunEndsAtItsLastUpdateOnceItsStatusIsCompleted(t *testing.T) {
+	t.Parallel()
+	const updated = "2026-11-19T15:08:00Z"
+	for status, want := range map[string]string{"completed": updated, "in_progress": "", "queued": "", "": ""} {
+		run := map[string]any{"id": 701, "head_sha": "abcdef1234567890", "check_suite_id": 501, "event": "pull_request",
+			"run_attempt": 2, "run_started_at": "2026-11-19T15:05:00Z", "updated_at": updated, "status": status}
+		delivered := GithubSuiteEventObservations("workflow_run", map[string]any{"action": "completed", "workflow_run": run})
+		read, ok := GithubWorkflowRunObservation("example-org", "example-repo", run)
+		if len(delivered) != 1 || !ok || delivered[0].RunEndedAt != want || read.RunEndedAt != want {
+			t.Errorf("a run with status %q ended at %+v by its message and at %q by a read, want %q", status, delivered, read.RunEndedAt, want)
+		}
+	}
+}
+
+func TestAPostedRunIsKnownByItsWholeLink(t *testing.T) {
+	t.Parallel()
+	for url, want := range map[string]bool{
+		"https://github.com/acme/widgets/runs/150":               true,
+		"https://github.com/acme/runs/runs/150":                  true,
+		"https://github.com/runs/widgets/runs/150":               true,
+		"https://github.com/acme/widgets/actions/runs/9/job/150": false,
+		"https://github.com/acme/runs/actions/runs/9/job/150":    false,
+		"https://github.com/runs/9/actions/runs/9/job/150":       false,
+		"https://github.com/acme/widgets/runs/150/attempts/2":    false,
+		"https://github.com/acme/widgets/runs/":                  false,
+		"https://github.com//widgets/runs/150":                   false,
+		"https://example.com/acme/widgets/runs/150":              false,
+		"": false,
+	} {
+		if got := GithubPostedRunURL(url); got != want {
+			t.Errorf("%q is the page of a posted run: %t, want %t", url, got, want)
+		}
+	}
+}
+
 func TestWorkflowNamesSurviveWebhookAndReadNormalization(t *testing.T) {
 	t.Parallel()
 	run := map[string]any{

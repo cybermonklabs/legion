@@ -334,18 +334,26 @@ For Actions, recorded members of the newest attempt are current.
 While that attempt's membership or completion is incomplete, other recorded runs of its suite are unresolved and settlement waits.
 GitHub sends no `workflow_job` message for a job that a rerun keeps and does not run again, so a commit whose rerun keeps jobs gets in most cases no settlement for that rerun.
 Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts, except where GitHub counts no run in it: a rerun without a job says nothing of the earlier runs, which stay unresolved.
-A run of no recorded attempt is excluded only where its recorded start, a queued run's included, or its end where it has none, is before the newest attempt's start; any other is unresolved, and holds the settlement while it is queued or running.
-A failed run of an earlier attempt, or of no recorded one, is excluded only where, besides, the newest attempt has as many recorded members of its name as the suite has runs of that name in the failed run's own attempt, runs of no recorded attempt counting as one; otherwise it is unresolved, because the rerun can have kept that job, and its copy keeps its first start and no message of GitHub places it.
-So a copied run that did not fail, a cancelled one included, is named as replaced until its attempt is recorded, where the suite's recorded end already counts as the rerun's.
-A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
-A workflow run that has started and has no job yet holds the settlement until its end is recorded.
+A run of no recorded attempt is excluded only where its recorded start, a queued run's included, or its end where it has none, is before the newest attempt's start; any other is unresolved, and holds the settlement while it is queued or running, unless its suite's count of zero lets it go.
+An attempt after the first is complete only once the end of its workflow run is recorded and its suite's completion is not older than that end, since the completion of an earlier attempt can arrive after the rerun has started.
+A completion that is the recorded end of an earlier attempt is never the later one's; any other can be up to 2 seconds older than the end where the end of the attempt before is recorded too.
+A suite that GitHub counts at zero beside recorded jobs needs that end at any attempt.
+Its unfinished jobs that started no later than its completion have lost their end: they are unresolved and hold nothing, while a job that started later, or has no start, holds.
+Where the zero is later than the end, all jobs of the suite are unresolved, since a rerun without a job, whose start was lost, can have replaced them.
+A check run that a workflow posts into its suite through the API is no job and belongs to no attempt; its page is `https://github.com/<owner>/<repo>/runs/<id>`, where a job's names the workflow run.
+No rerun and no other workflow run replaces a posted run, only a newer posted run of its name in the same suite.
+A run count from a listing does not replace the one that the record holds for the same completion, since GitHub also counts a run posted after it.
+A posted run fills no place in a rerun's run count, since it could stand there for a job that the rerun kept; so a rerun whose count includes a posted run gets no settlement.
+A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no job of it.
+A posted run counts there too, so it can stand in for a job whose result was lost.
+A workflow run that has started and has no job yet holds the settlement until the completion of its check suite is recorded or something of the commit has failed: a listed run that failed or was cancelled, or a commit status, the merge window's and the merge bot's own runs apart.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
 Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped or neutral member.
 Missing, equal, or overlapping starts do not establish that replacement, and a queued run has no start for it, whatever time it carries; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
 Such a run that the record holds under two names replaces no run and is replaced by none; where its copies have one time and different results, it is unresolved.
-Missing workflow facts alone ask for no GitHub read; Dispatch's own read of a commit lists the workflow runs of a suite whose facts the record lacks, or whose runs the record holds while GitHub counts none in it and the record knows no later attempt.
+Missing workflow facts alone ask for no GitHub read; Dispatch's own read of a commit lists the workflow runs of a suite whose facts the record lacks, or whose completion the record cannot tie to its newest attempt.
 A record that an earlier listener wrote can lack part of its run census.
 One that an earlier build's full listing marked complete, while it held a run or a newer result outside its run list, counts as one of these.
 Such a settlement lists each surviving run of every App as `unresolved`, one that the rules above would replace among them, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.

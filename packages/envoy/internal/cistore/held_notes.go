@@ -24,8 +24,9 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // record the store holds of the job's commit, as RecordHeld writes a delivery that names no pull
 // request: it keeps each record's webhook mark, and answers kvwatch.ErrRefilling while the copy
 // cannot be served. Resolving current-attempt membership can change the reporting snapshot and
-// restart settlement's quiet period. A job of attempt 1 is no write: the rule reads attempt 1
-// as a run placed nowhere.
+// restart settlement's quiet period. A job of attempt 1 is no write: while attempt 1 is the newest
+// one known, the rule counts every run of the suite in it, and a run placed nowhere is replaced only
+// where it started before the newest attempt.
 // Where the store holds no record of the commit, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
