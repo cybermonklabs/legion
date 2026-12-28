@@ -64,7 +64,8 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if n := countOf(t, "a read at the cut on a pool with no decorator", plain.QueryRow(atCut, countEvents)); n != 2 {
 			t.Errorf("a read at the cut on a pool with no decorator counts %d events, want the present's 2: the store binds nothing", n)
 		}
-		for what, pool := range map[string]*store.Pool{"the test's store": database.Pool, "a pool reopened from it": traced} {
+		reopened, _ := storetest.ReopenedWithPool(t, database, func(*pgxpool.Config) {})
+		for what, pool := range map[string]*store.Pool{"the test's store": database.Pool, "a pool reopened from it": traced, "a pool reopened with its pgx pool": reopened.Pool} {
 			if n := countOf(t, "a read at the cut on "+what, pool.QueryRow(atCut, countEvents)); n != 1 {
 				t.Errorf("a read at the cut on %s counts %d events, want the cut's 1", what, n)
 			}
