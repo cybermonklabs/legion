@@ -23,6 +23,7 @@ type silentStream struct {
 	answeredGets              int
 	silentGets, silentUpdates int
 	updateLands               bool
+	settling                  error
 	gets, updates             int
 }
 
@@ -30,6 +31,9 @@ func (s *silentStream) Consumer(ctx context.Context, name string) (jetstream.Con
 	s.gets++
 	if s.gets > s.answeredGets && s.gets <= s.answeredGets+s.silentGets {
 		return nil, s.noAnswer(ctx)
+	}
+	if s.updates > 0 && s.settling != nil {
+		return nil, s.settling
 	}
 	if s.stored == nil || s.stored.Config.Durable != name {
 		return nil, jetstream.ErrConsumerNotFound
