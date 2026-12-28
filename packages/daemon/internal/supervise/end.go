@@ -67,9 +67,38 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
 	if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
+		return m.cutShortEndFailed(request, cutShort, err)
+	}
+	if err := m.endNow(ctx, kind, release); err != nil {
+		return m.cutShortEndFailed(request, cutShort, err)
+	}
+	return nil
+}
+
+func (m *Machine) cutShortEndFailed(request RequestEnd, cutShort bool, err error) error {
+	if !cutShort {
 		return err
 	}
-	return m.endNow(ctx, kind, release)
+	if m.launchRecordsNoProcess() {
+		m.startMu.Lock()
+		m.startStopped = true
+		m.startMu.Unlock()
+	}
+	m.cutShortEnd = &request
+	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+	m.log.Warn("supervise: the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, ends it again",
+		"pause", request.Pause, "state", m.claim.State, "retry", m.deps.Timeouts.Probe, "error", err)
+	return err
+}
+
+func (m *Machine) endCutShortAgain(ctx context.Context) error {
+	request := m.cutShortEnd
+	m.cutShortEnd = nil
+	if request == nil || !m.startCutShort() {
+		return nil
+	}
+	m.log.Info("supervise: ending again the start an end cut short", "pause", request.Pause, "reason", request.Reason)
+	return endSession(m, ctx, *request)
 }
 
 func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd, cutShort bool) error {
