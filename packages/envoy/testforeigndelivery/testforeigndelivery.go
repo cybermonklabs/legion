@@ -1,5 +1,7 @@
 // Package testforeigndelivery hands a reader that pulls from JetStream two messages that its own
-// consumer did not deliver, as a server that serves the pull across accounts can.
+// consumer did not deliver, as a server that serves the pull across accounts can. The reader has to be
+// in the stream's own account: across accounts the server rewrites the reply of the plain message, so
+// the test would not see an answer to it.
 package testforeigndelivery
 
 import (
@@ -66,7 +68,7 @@ func OnNextPull(t testing.TB, conn *nats.Conn, stream, reader, other string) *Ha
 			h.done <- err
 			return
 		}
-		if err := conn.PublishRequest(nextAPI+stream+"."+other, pull.Reply, []byte(`{"batch":1,"no_wait":true}`)); err != nil {
+		if err := conn.PublishRequest(nextAPI+stream+"."+other, pull.Reply, []byte(`{"batch":1}`)); err != nil {
 			h.done <- err
 			return
 		}
@@ -94,8 +96,9 @@ func (h *Handed) Await(t testing.TB) {
 	}
 }
 
-// RequireLeft waits for the reader's own acknowledgement and fails the test if anything answered one
-// of the two messages before it, or if other no longer holds its message unacknowledged.
+// RequireLeft waits for the reader's answer to its own message and fails the test if that is no
+// acknowledgement, if anything answered one of the two messages before it, or if other no longer holds
+// its message unacknowledged.
 func (h *Handed) RequireLeft(t testing.TB) {
 	t.Helper()
 	ack, err := h.acks.NextMsgWithContext(testwait.Context(t))
@@ -104,6 +107,8 @@ func (h *Handed) RequireLeft(t testing.TB) {
 	}
 	if strings.HasPrefix(ack.Subject, ackSubject+h.stream+"."+h.other+".") {
 		t.Errorf("the reader answered %q to the message that %s delivered", ack.Data, h.other)
+	} else if answer := string(ack.Data); answer != "" && answer != "+ACK" {
+		t.Errorf("the reader answered %q to its own message, want its acknowledgement", answer)
 	}
 	if answer, err := h.answers.NextMsg(0); err == nil {
 		t.Errorf("the reader answered %q to the message that names no consumer", answer.Data)

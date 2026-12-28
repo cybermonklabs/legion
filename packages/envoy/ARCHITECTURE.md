@@ -422,6 +422,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A reader that pulls from JetStream takes only the messages that its own consumer delivered, and answers no other (`natsconn.OwnDeliveries`).
   A server that serves the pull across accounts can, very rarely, put another consumer's message on its inbox, and an acknowledgement would take that message from its right reader.
+  The one exception is the daemon's scoped read (`packages/daemon/internal/intake/scoped_read.go`): its probe acknowledges nothing, and it fails that one read on a message of another consumer.
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
   The Legion daemon and the auth service each compile the table of the daemon's consumers (`natsgrant.DaemonConsumers`) and deploy apart, so a release of the auth service with a new row comes before the daemon that opens it.

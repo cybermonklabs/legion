@@ -331,6 +331,19 @@ func TestACIPullLeavesWhatAnotherConsumerDelivered(t *testing.T) {
 	first.RequireOneLine(t, log.String())
 }
 
+func TestACIPullDeliversAStoredMessageWithAStatusHeaderAndNoBody(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, true)
+	stored, err := client.JS().PublishMsg(&nats.Msg{Subject: ciPullTestSubject, Header: nats.Header{"Status": {"404"}}})
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	got, err := client.FetchCIFrom(rowWait(t), Stream, ciPullTestDurable, 1, testwait.UntilGiveUp(t))
+	if err != nil || len(got) != 1 || got[0].StreamSeq != stored.Sequence {
+		t.Fatalf("a pull of 1 = %+v, %v; want the stored message %d, which is no answer of the server", got, err, stored.Sequence)
+	}
+}
+
 func TestTwoDurablesOnTwoStreamsAreReadThroughOneClient(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, true)

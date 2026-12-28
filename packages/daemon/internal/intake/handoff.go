@@ -211,7 +211,7 @@ func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 	decoded := decodedMessage{Source: handoff.Envelope.Source, EventID: handoff.Envelope.EventID}
 	mayHaveFailed := run.mayHaveFailed(metadata)
-	if metadata != nil && metadata.NumDelivered >= 2 {
+	if metadata.NumDelivered >= 2 {
 		if decided, handled := run.noteRedelivery(ctx, message, metadata, decoded); decided {
 			return handled
 		}

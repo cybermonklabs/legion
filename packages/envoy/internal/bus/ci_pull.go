@@ -137,14 +137,14 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 			}
 			return messages, err
 		}
-		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
+		if status, description := pullStatus(msg); status != "" && len(msg.Data) == 0 {
 			switch status {
 			case "100":
 				continue
 			case "404", "408":
 				return messages, nil
 			default:
-				return messages, fmt.Errorf("%w: %s %s", ErrCIPullRefused, status, msg.Header.Get("Description"))
+				return messages, fmt.Errorf("%w: %s %s", ErrCIPullRefused, status, description)
 			}
 		}
 		meta, delivered := own.Of(msg)

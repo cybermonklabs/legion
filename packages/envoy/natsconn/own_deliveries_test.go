@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -12,7 +13,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 type deliveredMsg struct {
 	jetstream.Msg
@@ -62,6 +67,75 @@ func TestAReaderOwnsOnlyWhatItsConsumerOnItsStreamDelivered(t *testing.T) {
 		if want && (metadata.NumDelivered != 2 || streamed.NumDelivered != 2) || !want && (metadata != nil || streamed != nil) {
 			t.Errorf("a message with the reply %q answers the metadata %+v and %+v, want its own only for the reader's", reply, metadata, streamed)
 		}
+	}
+}
+
+func TestAReaderInAnotherAccountThanItsStreamOwnsItsMessages(t *testing.T) {
+	t.Parallel()
+	const stream, reader, subject = "ORDERS", "reader", "orders.new"
+	for name, domain := range map[string]string{"no domain": "", "a domain": "domain: hub"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.StartConfig(t, `jetstream { `+domain+` }
+accounts {
+  HUB { jetstream: enabled, users: [ { user: hub, password: hub } ], exports: [ { service: "$JS.API.>", response_type: stream }, { service: "$JS.ACK.>" } ] }
+  READER { users: [ { user: reader, password: reader } ], imports: [ { service: { account: HUB, subject: "$JS.API.>" } }, { service: { account: HUB, subject: "$JS.ACK.>" } } ] }
+}
+`, nil, false)
+			ctx := testwait.Context(t)
+			hub, err := jetstream.New(testnats.Connect(t, url, nats.UserInfo("hub", "hub")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := hub.CreateStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: jetstream.MemoryStorage}); err != nil {
+				t.Fatalf("make %s: %v", stream, err)
+			}
+			if _, err := hub.CreateConsumer(ctx, stream, jetstream.ConsumerConfig{Durable: reader, AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
+				t.Fatalf("make %s: %v", reader, err)
+			}
+			for range 2 {
+				if _, err := hub.Publish(ctx, subject, []byte("order")); err != nil {
+					t.Fatalf("publish: %v", err)
+				}
+			}
+			recorder := &lineRecorder{}
+			own := NewOwnDeliveries(stream, reader, slog.New(recorder), clocktest.New(time.Unix(0, 0)))
+			conn := testnats.Connect(t, url, nats.UserInfo("reader", "reader"))
+			across, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumer, err := across.Consumer(ctx, stream, reader)
+			if err != nil {
+				t.Fatalf("bind %s from the other account: %v", reader, err)
+			}
+			batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			streamed := testwait.Receive(t, "the first order", batch.Messages())
+			if metadata, delivered := own.OfJetStream(streamed); !delivered || metadata.Sequence.Stream != 1 {
+				t.Errorf("a message with the reply %q answers %+v, %t; want the reader's first", streamed.Reply(), metadata, delivered)
+			}
+			old, err := conn.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pull, err := old.PullSubscribe("", reader, nats.Bind(stream, reader))
+			if err != nil {
+				t.Fatalf("bind %s with the old API: %v", reader, err)
+			}
+			fetched, err := pull.Fetch(1, nats.Context(ctx))
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			if metadata, delivered := own.Of(fetched[0]); !delivered || metadata.Sequence.Stream != 2 {
+				t.Errorf("a message with the reply %q answers %+v, %t; want the reader's second", fetched[0].Reply, metadata, delivered)
+			}
+			if len(recorder.lines) != 0 {
+				t.Errorf("the reader logged %v, want no line", recorder.lines)
+			}
+		})
 	}
 }
 

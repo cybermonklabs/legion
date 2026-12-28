@@ -810,9 +810,6 @@ func newConsumerProgress(name string) *consumerProgress {
 }
 
 func (p *consumerProgress) hold(metadata *jetstream.MsgMetadata) {
-	if metadata == nil {
-		return
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.held[metadata.Sequence.Stream] = metadata.Timestamp.UTC()
@@ -822,9 +819,7 @@ func (p *consumerProgress) settle(metadata *jetstream.MsgMetadata, at time.Time)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.handled = at
-	if metadata != nil {
-		delete(p.held, metadata.Sequence.Stream)
-	}
+	delete(p.held, metadata.Sequence.Stream)
 }
 
 func (p *consumerProgress) oldestHeld(info *jetstream.ConsumerInfo) (oldest uint64, stored time.Time, delivered int) {
@@ -1178,7 +1173,7 @@ type lagWatch struct {
 }
 
 func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if metadata == nil || metadata.NumDelivered > 1 {
+	if metadata.NumDelivered > 1 {
 		return
 	}
 	now := l.now()
@@ -1240,7 +1235,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if decoded.Fact == nil {
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
 	}
-	if metadata != nil && metadata.NumDelivered >= 2 {
+	if metadata.NumDelivered >= 2 {
 		if decided, handled := run.noteRedelivery(ctx, message, metadata, decoded); decided {
 			return handled
 		}
@@ -1256,7 +1251,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 
 	if run.appliedCopy(work, metadata, position, decoded) {
 		stop()
-		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
+		logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	}
 	started := time.Now()
@@ -1270,11 +1265,11 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if outlived || cut {
 		if outlived {
 			logMessage(spec.Logger, slog.LevelInfo, "an intake fact outlived its acknowledgement window and was held in progress while it ran", message,
-				"consumer", consumerOf(metadata), "event_id", decoded.EventID, "delivered", deliveredCount(metadata), "took", took)
+				"consumer", metadata.Consumer, "event_id", decoded.EventID, "delivered", metadata.NumDelivered, "took", took)
 		}
 		if cut {
 			logMessage(spec.Logger, slog.LevelWarn, "an intake handler outran its limit and was cut", message,
-				"consumer", consumerOf(metadata), "event_id", decoded.EventID, "fact", fmt.Sprintf("%T", decoded.Fact), "limit", spec.HandlerLimit)
+				"consumer", metadata.Consumer, "event_id", decoded.EventID, "fact", fmt.Sprintf("%T", decoded.Fact), "limit", spec.HandlerLimit)
 		}
 	}
 
@@ -1289,7 +1284,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeDuplicate:
 		run.remember(metadata, decoded)
-		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
+		logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	default:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
@@ -1509,13 +1504,6 @@ func logDuplicate(log messageLog, decoded decodedMessage, consumer string, deliv
 	)
 }
 
-func consumerOf(metadata *jetstream.MsgMetadata) string {
-	if metadata == nil {
-		return ""
-	}
-	return metadata.Consumer
-}
-
 func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
 	review, ok := fact.(PullRequestReview)
 	if !ok {
@@ -1578,7 +1566,7 @@ func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permis
 }
 
 func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string, outcome messageOutcome) {
-	delivered := deliveredCount(metadata)
+	delivered := metadata.NumDelivered
 	delay, waiting := retryDelay(delivered, spec, outcome.err)
 	level, what := slog.LevelWarn, outcome.what
 	if waiting {
@@ -1589,7 +1577,7 @@ func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.Ms
 		logMessage(spec.Logger, slog.LevelError, outcome.nakWhat, message, "event_id", eventID, "error", nakErr)
 		return
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 func ackMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
@@ -1597,15 +1585,8 @@ func ackMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.
 		logMessage(logger, slog.LevelError, "ack intake message", message, "error", err)
 		return false
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckAck).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckAck).Write()
 	return true
-}
-
-func ackLineDurable(metadata *jetstream.MsgMetadata) string {
-	if metadata == nil {
-		return ""
-	}
-	return logicalConsumer(metadata)
 }
 
 func logMessage(logger *slog.Logger, level slog.Level, message string, delivery jetstream.Msg, attributes ...any) {
