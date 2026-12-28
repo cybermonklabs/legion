@@ -56,6 +56,11 @@ import {
   resolveModSocketPath,
 } from "./mod-protocol"
 import { createMessageWriter, type WriterHost } from "./mod-writer"
+import {
+  checkUuidInTranscript,
+  findDurableWriteInTranscript,
+  findTranscript,
+} from "./mod-transcript"
 
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
@@ -173,6 +178,7 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
+  let configDir: string | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
@@ -281,6 +287,22 @@ function createLink(): SessionLink {
     send,
     sleep,
     sessionId: () => currentSessionId,
+    reconcileDurableRow: async (uuid) => {
+      const sid = currentSessionId
+      const dir = configDir
+      if (sid === undefined || dir === undefined) return false
+      const path = await findTranscript(dir, sid)
+      if (path === undefined) return false
+      return checkUuidInTranscript(path, sid, uuid)
+    },
+    findDurableWrite: async (eventId) => {
+      const sid = currentSessionId
+      const dir = configDir
+      if (sid === undefined || dir === undefined) return undefined
+      const path = await findTranscript(dir, sid)
+      if (path === undefined) return undefined
+      return findDurableWriteInTranscript(path, sid, eventId)
+    },
   })
 
   const finishComposer = (
@@ -629,9 +651,10 @@ function createLink(): SessionLink {
       }
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
+      configDir = await engine.configDirectory()
       const resolved = resolveModSocketPath(sessionId, {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
-        CLAUDE_CONFIG_DIR: await engine.configDirectory(),
+        CLAUDE_CONFIG_DIR: configDir,
         HOME: await engine.homeDirectory(),
       })
       if (resolved.path === undefined) {

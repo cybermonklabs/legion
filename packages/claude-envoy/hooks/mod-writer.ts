@@ -75,10 +75,12 @@ export interface MessageWriterOptions {
    */
   readonly reconcileDurableRow?: (uuid: string) => Promise<boolean>
   /**
-   * Searches the transcript for a durable row belonging to the given eventId.
-   * writeOnce calls this when the store has no cached result, to skip a
-   * duplicate insertion after restart when the cache was evicted but the row
-   * survived from a prior delivery.
+   * Searches the transcript for a durable row whose rendered content carries
+   * the given Envoy event ID in its `id:` YAML field.  writeOnce calls this
+   * when the store has no cached result (absent cache: eviction, store failure,
+   * crash before remember) and when the cache says {as: "prompt"} (stale prompt
+   * cache), to reconcile against the transcript and avoid both lost messages and
+   * duplicate insertions.
    */
   readonly findDurableWrite?: (eventId: string) => Promise<RecordedWrite | undefined>
 }
@@ -328,6 +330,19 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             if (!durable) {
               await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
               recorded = undefined
+            }
+          }
+          if (
+            recorded !== undefined &&
+            recorded.as === "prompt" &&
+            options.findDurableWrite !== undefined
+          ) {
+            const found = await options.findDurableWrite(eventId)
+            if (found === undefined) {
+              await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
+              recorded = undefined
+            } else {
+              recorded = found
             }
           }
           if (recorded === undefined && options.findDurableWrite !== undefined) {

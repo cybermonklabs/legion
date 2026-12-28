@@ -296,10 +296,10 @@ test("GREEN: stale cache for A and durable row for B both handled correctly", as
 })
 
 // ---------------------------------------------------------------------------
-// Prompt path: stale cache says prompt, reconcile is skipped (no uuid).
+// Prompt path: stale cache says prompt, findDurableWrite reconciles.
 // ---------------------------------------------------------------------------
 
-test("GREEN: stale prompt cache is returned as-is (no uuid to reconcile)", async () => {
+test("GREEN: stale prompt cache is returned as-is when no findDurableWrite", async () => {
   const store = new Map<string, unknown>()
   store.set(`message:${SESSION}:${EVENT_A}`, { as: "prompt" })
 
@@ -329,4 +329,139 @@ test("GREEN: stale prompt cache is returned as-is (no uuid to reconcile)", async
 
   expect(result.as).toBe("prompt")
   expect(appendCount).toBe(0)
+})
+
+test("RED then GREEN: stale prompt cache not durable — findDurableWrite clears cache and re-inserts", async () => {
+  const store = new Map<string, unknown>()
+  store.set(`message:${SESSION}:${EVENT_A}`, { as: "prompt" })
+
+  const appendCalls: SessionAppendArgs[] = []
+  const engine: WriterHost = {
+    async append(args) {
+      appendCalls.push(args)
+      return { uuid: UUID_FRESH, message: args.message }
+    },
+    async submit() { return { text: "" } },
+    async storeGet(key) { return store.get(key) },
+    async storeSet(key, value) { store.set(key, value) },
+    async storeDelete(key) { store.delete(key) },
+    async storeKeys() { return [...store.keys()] },
+  }
+
+  const writer = createMessageWriter({
+    engine: () => engine,
+    send: () => {},
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sessionId: () => SESSION,
+    findDurableWrite: async () => undefined,
+  })
+
+  writer.turnStarted("turn-1")
+  const result = await writer.writeOnce(engine, EVENT_A, cardArgs("prompt text"))
+
+  expect(result.deny).toBeUndefined()
+  expect(result.as).toBe("row")
+  expect(result.uuid).toBe(UUID_FRESH)
+  expect(appendCalls).toHaveLength(1)
+})
+
+test("GREEN: durable prompt cache found — findDurableWrite upgrades to durable result", async () => {
+  const store = new Map<string, unknown>()
+  store.set(`message:${SESSION}:${EVENT_A}`, { as: "prompt" })
+
+  let appendCount = 0
+  const engine: WriterHost = {
+    async append(args) {
+      appendCount++
+      return { uuid: `uuid-${appendCount}`, message: args.message }
+    },
+    async submit() { return { text: "" } },
+    async storeGet(key) { return store.get(key) },
+    async storeSet(key, value) { store.set(key, value) },
+    async storeDelete(key) { store.delete(key) },
+    async storeKeys() { return [...store.keys()] },
+  }
+
+  const writer = createMessageWriter({
+    engine: () => engine,
+    send: () => {},
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sessionId: () => SESSION,
+    findDurableWrite: async () => ({ as: "prompt" }),
+  })
+
+  writer.turnStarted("turn-1")
+  const result = await writer.writeOnce(engine, EVENT_A, cardArgs("prompt text"))
+
+  expect(result.as).toBe("prompt")
+  expect(appendCount).toBe(0)
+})
+
+// ---------------------------------------------------------------------------
+// Absent cache: findDurableWrite recovers a durable row or prompt.
+// ---------------------------------------------------------------------------
+
+test("GREEN: absent cache with durable row — findDurableWrite returns existing row", async () => {
+  const store = new Map<string, unknown>()
+  // No store entry for EVENT_A — absent cache
+
+  let appendCount = 0
+  const engine: WriterHost = {
+    async append(args) {
+      appendCount++
+      return { uuid: `uuid-${appendCount}`, message: args.message }
+    },
+    async submit() { return { text: "" } },
+    async storeGet(key) { return store.get(key) },
+    async storeSet(key, value) { store.set(key, value) },
+    async storeDelete(key) { store.delete(key) },
+    async storeKeys() { return [...store.keys()] },
+  }
+
+  const writer = createMessageWriter({
+    engine: () => engine,
+    send: () => {},
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sessionId: () => SESSION,
+    findDurableWrite: async () => ({ as: "row", uuid: "durable-uuid" }),
+  })
+
+  writer.turnStarted("turn-1")
+  const result = await writer.writeOnce(engine, EVENT_A, cardArgs("prompt text"))
+
+  expect(result.as).toBe("row")
+  expect(result.uuid).toBe("durable-uuid")
+  expect(appendCount).toBe(0)
+})
+
+test("GREEN: absent cache with no durable write — fresh insert", async () => {
+  const store = new Map<string, unknown>()
+
+  const appendCalls: SessionAppendArgs[] = []
+  const engine: WriterHost = {
+    async append(args) {
+      appendCalls.push(args)
+      return { uuid: UUID_FRESH, message: args.message }
+    },
+    async submit() { return { text: "" } },
+    async storeGet(key) { return store.get(key) },
+    async storeSet(key, value) { store.set(key, value) },
+    async storeDelete(key) { store.delete(key) },
+    async storeKeys() { return [...store.keys()] },
+  }
+
+  const writer = createMessageWriter({
+    engine: () => engine,
+    send: () => {},
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sessionId: () => SESSION,
+    findDurableWrite: async () => undefined,
+  })
+
+  writer.turnStarted("turn-1")
+  const result = await writer.writeOnce(engine, EVENT_A, cardArgs("prompt text"))
+
+  expect(result.deny).toBeUndefined()
+  expect(result.uuid).toBe(UUID_FRESH)
+  expect(appendCalls).toHaveLength(1)
 })
