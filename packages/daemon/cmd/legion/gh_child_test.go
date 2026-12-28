@@ -226,7 +226,7 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 			if len(call.relays.children) != 1 {
 				t.Fatalf("the read made %d relays, want one", len(call.relays.children))
 			}
-			transport := call.relays.children[0].transport
+			transport := call.relays.children[0].upstream()
 			request, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo.String(), nil)
 			if err != nil {
 				t.Fatal(err)

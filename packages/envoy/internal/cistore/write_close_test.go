@@ -29,7 +29,7 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 		{"a stopped client", (*bus.Client).Close, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hold := testnats.StartReplyHold(t, serverURL(t))
+			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
