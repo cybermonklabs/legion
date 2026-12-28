@@ -126,10 +126,24 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 
 	heardContext := context.WithValue(context.Background(), heardDocumentKey{}, rig.private.document)
 	trace.take()
-	if _, err := rig.served.hydrateCommentSideTables(heardContext, rig.database.Pool, model.Actor{}, []model.Comment{comment, decodeBody[model.Comment](t, replied)}); err != nil {
+	thread := []model.Comment{comment, decodeBody[model.Comment](t, replied)}
+	// The code reads a thread's side tables two ways: unscoped (hydrateCommentSideTables), and
+	// scoped to its reader (hydrateCommentReads), which is how GET /api/v1/comments/{id} reads the
+	// comment and its replies. The set holds what each sends, so the walk below hears either
+	// before a refusal, and the owner's control hears the route's own read.
+	if _, err := rig.served.hydrateCommentSideTables(heardContext, rig.database.Pool, model.Actor{}, slices.Clone(thread)); err != nil {
 		t.Fatalf("read the thread's side tables: %v", err)
 	}
-	sideTableStatements, _ := trace.take()
+	unscoped, _ := trace.take()
+	ownerActor := model.Actor{Kind: "user", ID: brokerTestPerson}
+	if _, err := rig.served.hydrateCommentReads(heardContext, rig.database.Pool, ownerActor, ownerActor, slices.Clone(thread)); err != nil {
+		t.Fatalf("read the thread's side tables as its owner, as the route does: %v", err)
+	}
+	scoped, _ := trace.take()
+	if len(unscoped) == 0 || len(scoped) == 0 {
+		t.Fatalf("the reads of the thread's side tables were heard sending %d statements unscoped and %d scoped to the owner; each must be heard", len(unscoped), len(scoped))
+	}
+	sideTableStatements := slices.Concat(unscoped, scoped)
 	sideTables := map[string]bool{}
 	for _, statement := range sideTableStatements {
 		sideTables[statement] = true
