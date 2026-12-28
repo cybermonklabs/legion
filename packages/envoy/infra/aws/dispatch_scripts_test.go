@@ -34,6 +34,10 @@ type renderedContainer struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
 	} `json:"environment"`
+	Secrets []struct {
+		Name      string `json:"name"`
+		ValueFrom string `json:"valueFrom"`
+	} `json:"secrets"`
 }
 
 func (c renderedContainer) env() map[string]string {
@@ -146,6 +150,14 @@ func TestATaskOverTheWholeDatabaseHasThirtyMinutes(t *testing.T) {
 				require.Len(t, callsTo(calls, "ecs", "wait"), 3)
 			})
 		}
+	}
+}
+
+func TestTheDatabaseClientTasksWaitForTheCredentialsTheyRead(t *testing.T) {
+	t.Parallel()
+	children := renderedDispatch(t)
+	for _, task := range []string{"dispatch-backup-task", "dispatch-restore-task"} {
+		requireWaitsFor(t, children, task, "dispatch-database-credentials-value")
 	}
 }
 

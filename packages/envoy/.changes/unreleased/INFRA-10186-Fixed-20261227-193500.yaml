@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Four tests of Dispatch's lock waits no longer fail by chance on a busy machine. Each
+  gave up 500 or 600 ms after its wait had queued, though the wait then ended with the
+  right error. Now each waits until its own give-up, and still fails when the wait runs
+  under another limit than its transaction's own: three read that limit itself, and the
+  Inbox test sends its request until one wait ends in time.
+time: 2026-12-27T19:35:00Z
+custom:
+  Issue: INFRA-10186
