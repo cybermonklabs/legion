@@ -15,8 +15,8 @@ These events need every open head read again with no fact of a head, and each ma
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 `ci-lane serve` and `ci-lane legacy` where they change the mode, since they decide which record the readers use;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
-and each bind of the intake, which covers a record write a build before made with no mark.
-The intake applies messages while that marking runs, and the marking runs again until it commits or the hold ends.
+and each bind of `dispatch-ci`, which covers a record write a build before made with no mark.
+The intake applies messages while that marking runs, and the marking runs again until it commits, the intake stops or the hold ends.
 After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
 and the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
 Until the switch, or after `ci-lane legacy`, a suspension or a new activation, they keep their legacy readers.

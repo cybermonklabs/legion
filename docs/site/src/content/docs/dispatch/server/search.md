@@ -140,7 +140,7 @@ The queue's two loops each take a connection mark of their own (`poolguard.ForCo
 
 Counts run even without an embedder because counted writes do not depend on embedding being configured.
 Coverage deltas avoid making every write contend on the same counter row.
-The recount checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
+The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
 A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
 Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.

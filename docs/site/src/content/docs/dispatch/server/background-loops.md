@@ -126,7 +126,8 @@ The worker decides on GitHub's own answers, so a missing record of an older run 
 After `headWriteMaxDeliveries` deliveries the intake acknowledges most such events, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23) or the repository is in the merge window and that window's write failed too.
 It hands back, without a limit on the deliveries, a GitHub authority event whose change it could not store, because acknowledging it would leave an outdated visibility decision in force.
-Each take-over first marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.
+After each take-over, the intake marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.
+It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
 A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
 A take-over that finds no durable and no recorded start begins at the end of the stream, so that the intake does not replay the history that the stream retains.

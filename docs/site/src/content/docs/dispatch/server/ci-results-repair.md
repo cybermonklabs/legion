@@ -39,9 +39,9 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 ## A CI-results workflow that is not active
 
-- Before a listing, a pass reads the workflow's state (`GET /repos/{owner}/{repo}/actions/workflows/{path}`) where no pass has read it in the last hour, one paced request under the shared rate limits.
+- Before a listing, a pass reads the workflow's state (`GET /repos/{owner}/{repo}/actions/workflows/{path}`) where this process has not read it in the last hour, one paced read of up to 3 requests under the shared rate limits.
   GitHub answers a workflow file the repository deleted, or a workflow a person or GitHub disabled, 200 with its `state` (`deleted`, `disabled_fork`, `disabled_inactivity` or `disabled_manually`), and still lists its runs a page at a time though no new run can come of it.
-  A workflow whose state is not `active`, or whose state read GitHub answered 404 or found no installation for, is listed by no pass for an hour (`delivery.CIResultsMissingWorkflowWait`).
+  A workflow whose state read found it not `active`, or was answered 404 or found no installation for it, is listed by no pass of the same process for the hour after that read (`delivery.CIResultsMissingWorkflowWait`).
   One that GitHub names not active is logged at INFO, `dispatch: CI-results repair lists no runs of a CI-results workflow GitHub names not active`, with `repository`, `path` and `state`; an answer that names no state counts as `active`.
 
 - The read fails open: each read waits at most 5 seconds for GitHub (`delivery.CIResultsStateProbeTimeout`), and a pass spends at most 15 seconds on state reads in all (`delivery.CIResultsStateProbeBudget`).
@@ -104,7 +104,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
   A recent window in which the read cap left runs unread is listed again by the next pass, ahead of any sweep.
   The cap counts pages, not requests: a page GitHub answers 502 or 504, or does not answer in time, is asked up to 3 times.
   A pass the cap ended makes the next pass start at the repository the cap stopped at, which then has the whole cap, or at the one after it where it was already the first of its pass, so within as many capped passes as there are default repositories, each one is either listed whole or starts a pass.
-  A listing GitHub answered 404, because the repository has no such workflow or the App is not installed on it, and a workflow whose state read found it not active, is not asked again for an hour (`delivery.CIResultsMissingWorkflowWait`).
+  A listing GitHub answered 404, because the repository has no such workflow or the App is not installed on it, and a workflow whose state read found it not active, is not asked again by the same process for an hour (`delivery.CIResultsMissingWorkflowWait`).
 
 - Of the runs read, `ci_results_runs_recorded` counts those whose read recorded the run's results, `ci_results_runs_refused` those whose read refused the run, and `ci_results_runs_pending` those whose attempt GitHub had not completed; a run another reader recorded in between is none of the three.
 
