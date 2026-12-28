@@ -10,8 +10,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -227,6 +229,154 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 	seeing.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
 		t.Fatalf("event %d's expiries are %+v once the reader answers the identity, want its notice recorded and kept again", event.ID, rows)
+	}
+}
+
+func lanesReadThrough(t *testing.T, rig *roleRig) (*bustest.UnreadableReads, Deps) {
+	t.Helper()
+	reads := bustest.StartUnreadableReads(t, rig.url)
+	client, err := bus.Connect([]string{reads.URL()})
+	if err != nil {
+		t.Fatalf("connect the outbox's lane reader through the relay: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	deps := rig.deps()
+	deps.KeptLanes = client
+	return reads, deps
+}
+
+func TestANoticeWhoseCopyTheServerCannotReadIsReadAgain(t *testing.T) {
+	for _, lane := range []struct {
+		name    string
+		keepFor time.Duration
+	}{
+		{"a default post's copy", 0},
+		{"a timed post's copy", 2 * time.Hour},
+	} {
+		t.Run(lane.name, func(t *testing.T) {
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			const role = "expiry-copy-unreadable"
+			seedIssue(t, rig.database, "T-1", nil)
+			post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
+			kept := keepDeliveryFor(t, rig, role, post, lane.keepFor)
+			keepDeliveryFor(t, rig, role, seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role), lane.keepFor)
+			carried := roleAttempt{
+				attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
+				state: model.DeliveryStateQueued, failure: sqlNull,
+			}
+			seedRoleAttempts(t, rig.database, post, role, carried)
+			reads, deps := lanesReadThrough(t, rig)
+			outbox := holding(t, deps)
+			subscription, unsubscribe := rig.broker.Subscribe()
+			defer unsubscribe()
+			expire(t, rig.client, role, kept)
+			notice := lastNotice(t, rig, bus.KeptExpiredSubject(role))
+
+			reads.FailAt(kept.Sequence, -1)
+			if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); !failed {
+				t.Fatal("the pass over a notice whose copy the server cannot read did not report failed")
+			}
+			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{carried}, nil)
+			if cursor := expiryCursor(t, rig.database); cursor != 0 {
+				t.Fatalf("the expiry cursor is %d, want the notice at %d left to the next pass", cursor, notice)
+			}
+
+			reads.Heal()
+			passExpiries(t, outbox)
+			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried)}, []roleAttempt{carried})
+			if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
+				t.Fatalf("the expiry cursor is %d once the server reads the copy, want it at the notice's sequence %d", cursor, notice)
+			}
+		})
+	}
+}
+
+func TestAnExpiredCopyTheServerCannotReadStaysOwedItsKeep(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "expiry-owed-unreadable"
+	reads, deps := lanesReadThrough(t, rig)
+	outbox := holding(t, deps)
+	event := expiredOnce(t, rig, outbox, role)
+	kept := newestCopyOf(t, rig, role, event.ID)
+
+	reads.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.SequenceRead && read.Seq == kept.Sequence {
+			reads.FailAt(kept.Sequence, -1)
+		}
+	})
+	outbox.passKeptExpiries(ctx, unfenced{})
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled || rows[0].failures != 1 {
+		t.Fatalf("event %d's expiries are %+v, want the notice's one, owed its keep after one failed read of its copy", event.ID, rows)
+	}
+	if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
+		t.Fatalf("event %d has %d role.undelivered records while its copy cannot be read, want none", event.ID, records)
+	}
+
+	reads.Before(nil)
+	reads.Heal()
+	if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1`, event.ID); err != nil {
+		t.Fatalf("make the expiry of event %d due: %v", event.ID, err)
+	}
+	outbox.passKeptExpiries(ctx, unfenced{})
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+		t.Fatalf("event %d's expiries are %+v once the server reads its copy, want it kept again", event.ID, rows)
+	}
+}
+
+func TestALookupOfAnExpiredCopyNeverSearchesTheStream(t *testing.T) {
+	rig := newRoleRig(t)
+	const role = "expiry-copy-nowhere"
+	reads, deps := lanesReadThrough(t, rig)
+	publish := func(subject string) uint64 {
+		t.Helper()
+		ack, err := rig.client.JS().Publish(subject, []byte("{}"), natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("store a message on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	const elsewhere = "notifications.dispatch.issue.T-1.message.created"
+	aged := publish(elsewhere)
+	other := publish(elsewhere)
+	hole := publish(elsewhere)
+	later := publish(elsewhere)
+	if err := rig.client.JS().DeleteMsg(bus.Stream, hole, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("remove the message at %d: %v", hole, err)
+	}
+	if err := rig.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: other}, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("drop the messages below %d: %v", other, err)
+	}
+
+	look := func(what string, sequence uint64, accepted bool) {
+		t.Helper()
+		notice := bus.KeptCopyExpiry{Role: role, SourceEventID: "1", DedupeKey: "dispatch-1", EventID: "dispatch-1", Sequence: sequence}
+		reason, err := noticedCopy(testwait.Context(t), deps.KeptLanes, bus.StoredMessage{Sequence: later}, notice)
+		if err != nil || (reason == "") != accepted {
+			t.Fatalf("a notice that names %s is judged %q, %v; want it accepted %t", what, reason, err, accepted)
+		}
+		if _, held, err := readExpiredCopy(testwait.Context(t), deps, expiredCopy{eventID: 1, role: role, sequence: sequence, dedupeKey: "dispatch-1"}); err != nil || held {
+			t.Fatalf("the expired copy at %s is held %t, %v; want it gone", what, held, err)
+		}
+	}
+	for _, laneHolds := range []string{"nothing", "a later copy"} {
+		if laneHolds != "nothing" {
+			publish(bus.KeptRoleSubject(role))
+			publish(bus.KeptRoleForSubject(2*time.Hour, role))
+		}
+		look("a sequence below the stream's first", aged, true)
+		look("a message of another subject", other, false)
+		look("a sequence no message stands at", hole, false)
+	}
+	sent := reads.Reads()
+	if len(sent) == 0 {
+		t.Fatal("the relay saw no stored-message read of the lookups")
+	}
+	for _, read := range sent {
+		if read.Kind == bustest.NextRead || read.Kind == bustest.SinceRead {
+			t.Errorf("a lookup asked the server for the first message on %s from %d on, which holds the stream while it searches", read.Subject, read.Seq)
+		}
 	}
 }
 

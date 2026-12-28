@@ -192,41 +192,54 @@ func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, u
 	return slices.Collect(maps.Keys(info.State.Subjects)), info.State.LastSeq, nil
 }
 
-type filteredStreamInfo struct {
+type leaderStreamInfo struct {
 	Total *int `json:"total"`
-	State struct {
-		LastSeq  uint64            `json:"last_seq"`
-		Subjects map[string]uint64 `json:"subjects"`
+	State *struct {
+		FirstSeq   uint64            `json:"first_seq"`
+		LastSeq    uint64            `json:"last_seq"`
+		NumDeleted uint64            `json:"num_deleted"`
+		Deleted    []uint64          `json:"deleted"`
+		Subjects   map[string]uint64 `json:"subjects"`
 	} `json:"state"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Error   *nats.APIError         `json:"error"`
 }
 
-func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset int) (filteredStreamInfo, error) {
-	request := struct {
+func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset int) (leaderStreamInfo, error) {
+	info, err := c.leaderStreamInfo(ctx, "filtered info", struct {
 		Filter string `json:"subjects_filter"`
 		Offset int    `json:"offset"`
-	}{Filter: filter, Offset: offset}
+	}{Filter: filter, Offset: offset})
+	if err != nil {
+		return leaderStreamInfo{}, err
+	}
+	if info.Total == nil || *info.Total < 0 {
+		return leaderStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	return info, nil
+}
+
+func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any) (leaderStreamInfo, error) {
 	data, err := json.Marshal(request)
 	if err != nil {
-		return filteredStreamInfo{}, err
+		return leaderStreamInfo{}, err
 	}
 	reply, err := c.requestRead(ctx, streamInfoSubject, data, leaderReadTry)
 	if err != nil {
-		return filteredStreamInfo{}, err
+		return leaderStreamInfo{}, err
 	}
-	var info filteredStreamInfo
+	var info leaderStreamInfo
 	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	if info.Error != nil {
-		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
-		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
-	if info.Total == nil || *info.Total < 0 {
-		return filteredStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	if info.State == nil {
+		return leaderStreamInfo{}, fmt.Errorf("bus: %s of %s holds no state", what, Stream)
 	}
 	return info, nil
 }
@@ -261,8 +274,11 @@ func (c *Client) unreadableSubject(ctx context.Context, asked storedRead, newest
 		attrs = append(attrs, storedSubjectOwner(asked.subject)...)
 	}
 	attrs = append(attrs, slog.String("read", asked.read))
-	if asked.read == "next" {
+	switch asked.read {
+	case "next":
 		attrs = append(attrs, slog.Uint64("from_sequence", asked.from))
+	case "sequence":
+		attrs = append(attrs, slog.Uint64("sequence", asked.from))
 	}
 	if newest != 0 {
 		attrs = append(attrs, slog.Uint64("newest_sequence", newest))
@@ -354,10 +370,12 @@ func cutLast(subject string) (before, after string, found bool) {
 }
 
 // StoredMessageExists reports whether the notification stream still holds the message at stream
-// sequence seq, with one STREAM.MSG.GET that names that sequence alone and asks for no headers:
-// true when the server answers that message, false when it answers that it holds none there
-// (nats.ErrMsgNotFound), which it answers for a sequence a DeleteMsg removed, one below the
-// stream's first and one past its last. Only the answer's sequence and API error are decoded.
+// sequence seq, with one STREAM.MSG.GET that names that sequence alone and asks for no headers.
+// Only the answer's sequence and API error are decoded. A miss (nats.ErrMsgNotFound) is judged by
+// the leader's own state, as StoredMessageAt judges one: false for a sequence a DeleteMsg removed,
+// one below the stream's first and one past its last, true for a message the stream holds and the
+// server cannot read, and true while more than listedDeletedMax messages are removed from inside
+// the stream.
 //
 // Every other answer is an error, so a caller never reads a removal from a read that proved
 // nothing: the stream's other API errors as *nats.APIError, an answer that names another sequence
@@ -373,7 +391,8 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 		NoHeader bool   `json:"no_hdr"`
 	}{Seq: seq, NoHeader: true}, leaderReadTry)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return false, nil
+		held, _, err := c.holdsSequence(ctx, seq)
+		return held, err
 	}
 	if err != nil {
 		return false, err
@@ -382,6 +401,60 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 		return false, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
 	}
 	return true, nil
+}
+
+const listedDeletedMax = 100_000
+
+// StoredMessageAt reads the message at stream sequence seq by that sequence alone, so the server
+// opens the one storage block that covers it and never searches the stream for a subject. subject
+// is the one the caller expects there. It names the read in the report of an unreadable message and
+// is not compared with the answer's: the caller judges a message on another subject.
+//
+// The server gives one answer for a message it removed and for one it holds and cannot read, so a
+// miss is judged by the leader's own state. It is nats.ErrMsgNotFound where seq lies outside the
+// stream or the leader lists it among the messages removed from inside it. first is then the
+// stream's first sequence, and a seq below it left with the oldest messages. Every other miss is
+// read once more and then answers ErrUnreadableSubject. So does one in a stream with more than
+// listedDeletedMax messages removed from inside it, since the server lists all of them or none.
+// Such a miss ends once the stream's first sequence passes seq.
+func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64) (stored StoredMessage, first uint64, err error) {
+	for reread := false; ; reread = true {
+		stored, err = c.storedMessage(ctx, struct {
+			Seq uint64 `json:"seq"`
+		}{Seq: seq}, leaderReadTry)
+		switch {
+		case err == nil && stored.Sequence != seq:
+			return StoredMessage{}, 0, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+		case !errors.Is(err, nats.ErrMsgNotFound):
+			return stored, 0, err
+		}
+		held, start, stateErr := c.holdsSequence(ctx, seq)
+		switch {
+		case stateErr != nil:
+			return StoredMessage{}, 0, stateErr
+		case !held:
+			return StoredMessage{}, start, err
+		case reread:
+			return StoredMessage{}, 0, fmt.Errorf("bus: read sequence %d: %w", seq, c.unreadableSubject(ctx, storedRead{subject: subject, read: "sequence", from: seq}, 0))
+		}
+	}
+}
+
+func (c *Client) holdsSequence(ctx context.Context, seq uint64) (held bool, first uint64, err error) {
+	type stateRequest struct {
+		Deleted bool `json:"deleted_details"`
+	}
+	info, err := c.leaderStreamInfo(ctx, "state info", stateRequest{})
+	if err != nil {
+		return false, 0, err
+	}
+	inside := func() bool { return seq >= info.State.FirstSeq && seq <= info.State.LastSeq }
+	if inside() && info.State.NumDeleted > 0 && info.State.NumDeleted <= listedDeletedMax {
+		if info, err = c.leaderStreamInfo(ctx, "state info", stateRequest{Deleted: true}); err != nil {
+			return false, 0, err
+		}
+	}
+	return inside() && !slices.Contains(info.State.Deleted, seq), info.State.FirstSeq, nil
 }
 
 // KeptRoleForLaneSubjects lists the keep-time copy subjects the stream holds for role. A role

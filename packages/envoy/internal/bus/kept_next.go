@@ -21,12 +21,13 @@ func (p KeptPosition) Is(stored StoredMessage) bool {
 	return stored.Sequence == p.Sequence && stored.Time.Equal(p.Stored)
 }
 
-// KeptMessageAt reads the kept message at, and reports whether the stream still holds it.
+// KeptMessageAt reads the kept message at, and reports whether the stream still holds it. One that
+// the stream holds and the server cannot read is ErrUnreadableSubject, never one that left.
 func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMessage, bool, error) {
 	if at.Sequence == 0 {
 		return StoredMessage{}, false, nil
 	}
-	stored, err := c.NextStoredMessage(ctx, KeptTopicPrefix+">", at.Sequence)
+	stored, _, err := c.StoredMessageAt(ctx, KeptTopicPrefix+">", at.Sequence)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredMessage{}, false, nil
 	}

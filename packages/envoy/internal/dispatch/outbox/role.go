@@ -1185,7 +1185,6 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // stored-message API, and the lane's message count and the identity with a stream info, both of
 // which the outbox's own grant covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
-	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
 	// NextKeptMessage finds the next message of a kept subject without holding the stream's
 	// publishes back, going on from searched, and says how far it got, also when its time ran out
 	// (bus.Client.NextKeptMessage).
@@ -1197,6 +1196,7 @@ type KeptLaneReader interface {
 	// stream that carries none (bus.Client.StreamID): what tells the expiry notices' cursor to
 	// start again in a stream created again since it was written (keptExpiryStart).
 	StreamID(ctx context.Context) (string, error)
+	StoredMessageAt(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, first uint64, err error)
 }
 
 // boundedKeptLanes is the outbox's kept-lane reader: New puts it in front of Deps.KeptLanes, so
@@ -1212,12 +1212,6 @@ type KeptLaneReader interface {
 type boundedKeptLanes struct {
 	reader KeptLaneReader
 	clock  *timerClock
-}
-
-func (b boundedKeptLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
-	defer cancel()
-	return b.reader.NextStoredMessage(ctx, subject, seq)
 }
 
 func (b boundedKeptLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
@@ -1236,6 +1230,12 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.StreamID(ctx)
+}
+
+func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, first uint64, err error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.StoredMessageAt(ctx, subject, seq)
 }
 
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one

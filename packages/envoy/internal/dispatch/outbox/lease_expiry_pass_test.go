@@ -88,12 +88,12 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, err error) {
+func (g gatedLanes) StoredMessageAt(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, first uint64, err error) {
 	err = g.gated(ctx, subject, func() error {
-		stored, err = g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
+		stored, first, err = g.KeptLaneReader.StoredMessageAt(ctx, subject, seq)
 		return err
 	})
-	return stored, err
+	return stored, first, err
 }
 
 func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (stored bus.StoredMessage, crossed bus.KeptSearch, err error) {
@@ -178,7 +178,7 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of an expired copy",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptRoleSubject(expiryPassRole), gate: gate}
+			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptTopicPrefix + ">", gate: gate}
 		},
 		skip:     1,
 		recorded: true,

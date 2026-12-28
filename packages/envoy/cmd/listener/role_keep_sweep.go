@@ -58,32 +58,29 @@ func newKeptRoleSweep() *keptRoleSweep {
 // start, so the walk ends at the mark.
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	end, endErr := cfg.client.NewestKeptPosition(ctx)
-	err := sweep.begin(ctx, cfg)
-	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
+	from, err := sweep.begin(ctx, cfg)
+	if err != nil {
 		return
 	}
-	walked := err == nil
 	var walk keptCopyWalk
-	if walked {
-		if endErr != nil {
-			err = fmt.Errorf("read the newest kept message: %w", endErr)
-		} else {
-			if end.Sequence < sweep.mark.seq {
-				end = sweep.mark.position()
-			}
-			walk, err = walkKeptCopies(ctx, cfg.client, sweep.from, end)
+	if endErr != nil {
+		err = fmt.Errorf("read the newest kept message: %w", endErr)
+	} else {
+		if from != 0 && end.Sequence < sweep.mark.seq {
+			end = sweep.mark.position()
 		}
-		cfg.roleKeptSweepWalked.Add(int64(walk.copies))
-		walked = err == nil
-		if err != nil && ctx.Err() == nil {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the kept copies",
-				slog.Uint64("from", sweep.from),
-				slog.Int("read", walk.copies),
-				slog.String("error", err.Error()))
-		}
-		if walked && walk.end.Sequence != 0 {
-			cfg.roleKeepDrains.walked.Store(&walk)
-		}
+		walk, err = walkKeptCopies(ctx, cfg.client, from, end)
+	}
+	cfg.roleKeptSweepWalked.Add(int64(walk.copies))
+	walked := err == nil
+	if err != nil && ctx.Err() == nil {
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the kept copies",
+			slog.Uint64("from", from),
+			slog.Int("read", walk.copies),
+			slog.String("error", err.Error()))
+	}
+	if walked && walk.end.Sequence != 0 {
+		cfg.roleKeepDrains.walked.Store(&walk)
 	}
 	taken := takenRoles(ctx, cfg)
 	if len(taken) != 0 {
@@ -163,11 +160,14 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if gone, err := hold.readBack(ctx, cfg.client, walk.end); err != nil {
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read back a message its next walk's start would rest on, so the next walk starts where this one did",
-				slog.Uint64("from", sweep.from),
+				slog.Uint64("from", from),
 				slog.Uint64("sequence", gone.Sequence),
 				slog.String("error", err.Error()))
 		}
 		return
+	}
+	if from != sweep.from {
+		sweep.reset()
 	}
 	sweep.advance(cfg, walk, hold)
 }
@@ -240,24 +240,36 @@ type keptSweepHold struct {
 	finishedBy []walkedKeptCopy
 }
 
+// nextKeptCopyOn fails on a copy of the lane that the server cannot read, and goes on without the
+// sweep's walk where the walk's end is what it cannot read: every role's drain rests on that one
+// message, which is on any role's lane.
 func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
-	if walk := cfg.roleKeepDrains.walked.Load(); walk != nil {
-		copies := walk.lanes[lane.role][lane.keepFor]
-		next := slices.IndexFunc(copies, func(c walkedKeptCopy) bool { return c.seq > after })
-		if next >= 0 {
-			owned := bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
-			stored, stands, err := cfg.client.KeptMessageAt(owned, copies[next].position())
-			if stands && stored.Sequence != walk.end.Sequence {
-				_, stands, err = cfg.client.KeptMessageAt(owned, walk.end)
-			}
-			if stands || err != nil {
-				return stored, searched, err
-			}
-		} else if walk.end.Sequence > searched.Through {
-			searched = bus.KeptSearch{After: after, Through: walk.end.Sequence, Witness: walk.end}
-		}
+	walk := cfg.roleKeepDrains.walked.Load()
+	if walk == nil {
+		return cfg.client.NextKeptMessage(ctx, lane.subject(), after, searched)
 	}
-	return cfg.client.NextKeptMessage(ctx, lane.subject(), after, searched)
+	copies := walk.lanes[lane.role][lane.keepFor]
+	next := slices.IndexFunc(copies, func(c walkedKeptCopy) bool { return c.seq > after })
+	if next >= 0 {
+		owned := bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
+		stored, stands, err := cfg.client.KeptMessageAt(owned, copies[next].position())
+		if stands && stored.Sequence != walk.end.Sequence {
+			_, stands, err = cfg.client.KeptMessageAt(owned, walk.end)
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				err = nil
+			}
+		}
+		if stands || err != nil {
+			return stored, searched, err
+		}
+	} else if walk.end.Sequence > searched.Through {
+		searched = bus.KeptSearch{After: after, Through: walk.end.Sequence, Witness: walk.end}
+	}
+	stored, crossed, err := cfg.client.NextKeptMessage(ctx, lane.subject(), after, searched)
+	if errors.Is(err, bus.ErrUnreadableSubject) && crossed.Witness.Sequence == walk.end.Sequence {
+		return cfg.client.NextKeptMessage(ctx, lane.subject(), after, bus.KeptSearch{})
+	}
+	return stored, crossed, err
 }
 
 type keptSweepHeldLane struct {
@@ -347,7 +359,7 @@ func (s *keptRoleSweep) reset() {
 	s.from, s.mark = 0, walkedKeptCopy{}
 }
 
-func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) error {
+func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (from uint64, err error) {
 	stream, err := cfg.client.StreamID(ctx)
 	switch {
 	case errors.Is(err, bus.ErrNoStreamID):
@@ -355,28 +367,35 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 			slog.Uint64("from", s.from))
 		s.reset()
 		s.stream = ""
-		return nil
+		return s.from, nil
 	case err != nil:
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the stream's identity",
 				slog.String("error", err.Error()))
 		}
-		return err
+		return 0, err
 	case stream != s.stream:
 		s.reset()
 		s.stream = stream
-		return nil
+		return s.from, nil
 	case s.from == 0:
-		return nil
+		return s.from, nil
 	}
 	_, stands, err := cfg.client.KeptMessageAt(ctx, s.mark.position())
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep cannot read the message its walk start rests on, so it walks every kept copy",
+			slog.Uint64("from", s.from),
+			slog.Uint64("sequence", s.mark.seq),
+			slog.String("error", err.Error()))
+		return 0, nil
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read back the message its walk start rests on",
 				slog.Uint64("sequence", s.mark.seq),
 				slog.String("error", err.Error()))
 		}
-		return err
+		return 0, err
 	}
 	if !stands {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk start rests on a message the stream no longer holds at its sequence (its sequences went back, or the message left at its age), so it walks every kept copy",
@@ -385,7 +404,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 			slog.String("stream", stream))
 		s.reset()
 	}
-	return nil
+	return s.from, nil
 }
 
 func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopyWalk, hold keptSweepHold) {
