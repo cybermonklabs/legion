@@ -46,8 +46,8 @@ func (t *Taken) PassedBy(position int64) {
 //
 //	id not in (select unnest($n::bigint[]))
 //
-// Postgres hashes that list in every plan. Written id <> all($n), the generic plan of a prepared
-// statement compares each row with each id, so a read above a long open write takes seconds.
+// Postgres hashes that list also in the generic plan of a prepared statement. Written id <> all($n),
+// that plan compares each row with each id, so a read above a long open write takes seconds.
 func (t *Taken) IDs() []int64 { return t.ids }
 
 // Newest is the newest event taken and its created_at, both zero where none was.

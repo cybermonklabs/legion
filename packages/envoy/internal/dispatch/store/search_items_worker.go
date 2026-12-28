@@ -164,9 +164,10 @@ func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form
 }
 
 // RetrySearchItem runs one batch of the search items worker that takes every queue row of item and no
-// other item's, so a statement_timeout that ends it always ends the item alone
-// (SearchItemEndedAloneError). It answers whether it held the worker's lease as
-// TryDrainSearchItemsQueue does, and it leaves the size of that one's batches as it was.
+// other item's, so a statement_timeout that ends it once it holds a row ends the item alone
+// (SearchItemEndedAloneError). One that ends it before that is a failure like any other. It answers
+// whether it held the worker's lease as TryDrainSearchItemsQueue does, and it leaves the size of that
+// one's batches as it was.
 func (s *Store) RetrySearchItem(ctx context.Context, form versions.Form, item SearchItemKey) (held bool, err error) {
 	_, held, _, err = s.drainSearchItemsQueueBatch(ctx, true, func(ctx context.Context, tx pgx.Tx) (SearchItemsBatch, error) {
 		if err := lockSearchItems(ctx, tx); err != nil {

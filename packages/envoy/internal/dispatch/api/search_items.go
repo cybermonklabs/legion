@@ -63,13 +63,13 @@ const (
 // joins it. Each is twice as long as the one before, from searchItemsWorkerRetry up to
 // searchItemsWorkerRetryMax, until the list is empty.
 //
-// The pass after the wait retries the list: one retry holds the search items lock for one time limit
-// at most. It tries the items one at a time, the one listed first before the others, and stops at the
-// first that the limit ends again, which goes to the list's end. Each try is a batch of every queue row
-// of its item and of no other item's (store.RetrySearchItem): a batch of several items that the limit
-// ends is followed by one of fewer rows, which the limit can end as well. An item leaves the list only
-// once its try has ended, so an item whose try another process's batch refuses is tried alone in the
-// next pass too. The batch after each try writes the rows of other items that joined the queue
+// After the wait a pass retries the list, between two full batches too. The limit ends at most one try
+// in a retry: the pass tries the items one at a time, the one listed first before the others, and stops
+// at the first that the limit ends again, which goes to the list's end. Each try is a batch of every
+// queue row of its item and of no other item's (store.RetrySearchItem): a batch of several items that
+// the limit ends is followed by one of fewer rows, which the limit can end as well. An item leaves the
+// list only once its try has ended, so an item whose try another process's batch refuses is tried alone
+// in the next pass too. The batch after each try writes the rows of other items that joined the queue
 // meanwhile.
 //
 // After any other failure of a read or a batch, which is logged, the queue rows stay, since they go
@@ -136,8 +136,7 @@ func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
 }
 
 func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
-	due, retry := !p.clock.Now().Before(p.listedUntil), false
-	for followedUp := false; ctx.Err() == nil; {
+	for retry, followedUp := false, false; ctx.Err() == nil; {
 		queue, err := p.database.SearchItemsQueued(ctx, p.listed...)
 		if err != nil {
 			return p.failed(ctx, err, queue)
@@ -162,28 +161,27 @@ func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
 		if retry {
 			p.listed = p.listed[1:]
 		}
-		if ended {
+		now := p.clock.Now()
+		waited := !now.Before(p.listedUntil)
+		switch {
+		case ended:
 			slog.Error("dispatch: the time limit ended a search item alone; its rows wait for the retry of such items", "error", err)
-			p.listed, due = append(slices.Clip(p.listed), alone.Item), false
-			if now := p.clock.Now(); !now.Before(p.listedUntil) {
+			p.listed, retry = append(slices.Clip(p.listed), alone.Item), false
+			if waited {
 				p.listedUntil = now.Add(p.listedRetry.Next())
 			}
-		}
-		if ended || retry {
+		case retry:
 			retry = false
-			continue
-		}
-		switch {
-		case more:
-		case taken > 0 && !followedUp:
-			followedUp = true
-		case due && len(p.listed) > 0:
-			retry = true
-		default:
 			if len(p.listed) == 0 {
 				p.listedUntil = time.Time{}
 				p.listedRetry.Reset()
 			}
+		case waited && len(p.listed) > 0:
+			retry = true
+		case more:
+		case taken > 0 && !followedUp:
+			followedUp = true
+		default:
 			return searchItemsDrained
 		}
 	}

@@ -664,12 +664,11 @@ func TestRowsThatCannotBeWrittenShareOneWait(t *testing.T) {
 	}
 }
 
-// One retry holds the search items lock for one time limit at most. The limit ends an item alone, four
-// queue rows name the item when its wait ends, and the worker takes up to eight rows a batch by then.
-// The retry has one batch ended, also where a row of another item joins the queue after the pass
-// drained the others, and where another process's batch refuses the first try. The other item's row is
-// written in the same pass. An item of four rows that the limit ends for the first time costs one
-// limit too.
+// The limit ends at most one try in a retry of the list. The limit ends an item alone, four queue rows
+// name the item when its second wait ends, and the worker takes up to eight rows a batch by then. The
+// retry has one batch ended, also where a row of another item joins the queue as its try begins, and
+// where another process's batch refuses that try. The other item's row is written in the same pass. An
+// item of four rows that the limit ends for the first time costs one limit too.
 //
 // Negative controls: a batch that counts its rows and not its items has the batches of four, two and
 // one row ended; a try that takes the rows of other items has two batches ended or more; and an item
@@ -729,6 +728,7 @@ func TestOneRetryHoldsTheSearchItemsLockForOneTimeLimit(t *testing.T) {
 					t.Fatalf("the queue holds %d rows of %s, want 4", rows, body)
 				}
 			}
+			worker.passesThrough(t, worker.fake.Now().Add(time.Second))
 			saveThrice("slow one")
 			if err := searchItemsRun(ctx, joining, []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment that joins the queue late.")}); err != nil {
 				t.Fatalf("write the other item's row behind the listed one's: %v", err)
@@ -737,6 +737,7 @@ func TestOneRetryHoldsTheSearchItemsLockForOneTimeLimit(t *testing.T) {
 			for range written {
 				searchItemsCommit(t, database, "write a comment that can be written", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the numbat.")})
 			}
+			worker.wakeAfter(t, time.Second)
 			atRetry.Store(true)
 			worker.passesThrough(t, worker.fake.Now().Add(time.Second))
 			if c.refused {
@@ -757,21 +758,113 @@ func TestOneRetryHoldsTheSearchItemsLockForOneTimeLimit(t *testing.T) {
 			if n := countRows(t, database, `select count(*) from search_items where kind = 'comment'`); n != written {
 				t.Errorf("the retry's pass left %d comments in search_items, want the %d that can be written", n, written)
 			}
-			if ended := countRows(t, database, batchesTheLimitEnded); ended != 2 {
-				t.Errorf("the limit ended %d batches, want 2: the item's first and one of the retry", ended)
+			if ended := countRows(t, database, batchesTheLimitEnded); ended != 3 {
+				t.Errorf("the limit ended %d batches, want 3: the item's first and one of each retry", ended)
 			}
 
 			searchItemsCommit(t, database, "write another comment that cannot be written", []searchItemsStatement{insertSearchComment(uuid.NewString(), "slow two")})
 			saveThrice("slow two")
 			worker.wakeAfter(t, time.Second)
-			if ended := countRows(t, database, batchesTheLimitEnded); ended != 3 {
-				t.Errorf("the limit ended %d batches, want 3: one more for the four rows of an item that it ended for the first time", ended)
-			}
-			worker.passesThrough(t, worker.fake.Now().Add(time.Second))
 			if ended := countRows(t, database, batchesTheLimitEnded); ended != 4 {
-				t.Errorf("the limit ended %d batches, want 4: one more for the list's next retry", ended)
+				t.Errorf("the limit ended %d batches, want 4: one more for the four rows of an item that it ended for the first time", ended)
+			}
+			worker.passesThrough(t, worker.fake.Now().Add(3*time.Second))
+			if ended := countRows(t, database, batchesTheLimitEnded); ended != 5 {
+				t.Errorf("the limit ended %d batches, want 5: one more for the list's next retry", ended)
 			}
 		})
+	}
+}
+
+const takesAListedItem = "delete from search_items_queue where kind"
+
+// A retry writes the last listed item, and the same pass then ends another item alone, whose row joins
+// the queue as the retry begins. The wait of that one is 1 s, though the list's last wait was 4 s.
+//
+// Negative control: a wait that starts new only at the end of a pass goes on at 8 s.
+func TestARetryThatEmptiesTheListStartsItsWaitNew(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsTheLimitEnds(t, database, 0, "slow one")
+	joining, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer joining.Rollback(ctx)
+	var atRetry atomic.Bool
+	worker := startSteppedSearchWorker(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+			if strings.Contains(sql, takesAListedItem) && atRetry.CompareAndSwap(true, false) {
+				if err := joining.Commit(ctx); err != nil {
+					t.Errorf("commit the other item's row as the retry begins: %v", err)
+				}
+			}
+		}))
+	}))
+	worker.passesThrough(t, worker.fake.Now().Add(3*time.Second))
+	if pause := worker.wait.At.Sub(worker.fake.Now()); pause != 4*time.Second {
+		t.Fatalf("after the third try of the listed item the worker waits %v, want 4s", pause)
+	}
+	searchItemsCommit(t, database, "make the listed comment one that can be written", []searchItemsStatement{searchItemsSQL(`update comments set body = 'quick one' where body = 'slow one'`)})
+	if err := searchItemsRun(ctx, joining, []searchItemsStatement{insertSearchComment(uuid.NewString(), "slow two")}); err != nil {
+		t.Fatalf("write the comment that joins the queue late: %v", err)
+	}
+
+	atRetry.Store(true)
+	worker.passesThrough(t, worker.wait.At)
+	written := countRows(t, database, `select count(*) from search_items where kind = 'comment' and text = 'quick one'`)
+	if ended := countRows(t, database, batchesTheLimitEnded); written != 1 || ended != 4 {
+		t.Fatalf("the retry's pass wrote the listed comment %d times and the limit has ended %d batches, want 1 and 4: three of that comment and one of the other", written, ended)
+	}
+	if pause := worker.wait.At.Sub(worker.fake.Now()); pause != time.Second {
+		t.Errorf("the item that the limit ended after the retry emptied the list waits %v, want 1s", pause)
+	}
+}
+
+// A backlog fills every batch, and the wait of a listed item ends while the first of them runs. The
+// worker tries the item before it takes the rest of the backlog.
+//
+// Negative control: a pass that reads only at its start whether the wait is over tries the item once the
+// backlog is written.
+func TestAListedItemIsTriedBetweenTwoFullBatches(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsTheLimitEnds(t, database, 0, "slow")
+	var worker *steppedSearchWorker
+	var waitEnds atomic.Bool
+	var leftAtTry atomic.Int64
+	worker = startSteppedSearchWorker(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+			switch {
+			case strings.Contains(sql, "insert into search_items ") && waitEnds.CompareAndSwap(true, false):
+				worker.fake.Advance(3 * time.Second)
+			case strings.Contains(sql, takesAListedItem):
+				var left int64
+				if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_queue q join comments c on c.id::text = q.item_id where c.body not like 'slow%'`).Scan(&left); err != nil {
+					t.Errorf("count the backlog as a try begins: %v", err)
+				}
+				leftAtTry.Store(left)
+			}
+		}))
+	}))
+	worker.passesThrough(t, worker.fake.Now().Add(3*time.Second))
+	for range 3 {
+		searchItemsCommit(t, database, "write a comment of the backlog", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the numbat.")})
+	}
+
+	waitEnds.Store(true)
+	worker.wakeAfter(t, time.Second)
+	if left := leftAtTry.Load(); left != 2 || waitEnds.Load() {
+		t.Errorf("the try of the listed item began with %d rows of the backlog left and its wait still to end: %v, want 2, after the first batch of one row, and false", left, waitEnds.Load())
+	}
+	written := countRows(t, database, `select count(*) from search_items where kind = 'comment'`)
+	if ended := countRows(t, database, batchesTheLimitEnded); written != 3 || ended != 4 {
+		t.Errorf("the pass left %d comments in search_items and the limit has ended %d batches, want the 3 of the backlog and 4: one more try of the listed item", written, ended)
+	}
+	if pause := worker.wait.At.Sub(worker.fake.Now()); pause != 8*time.Second {
+		t.Errorf("after its fourth try the listed item waits %v, want 8s", pause)
 	}
 }
 

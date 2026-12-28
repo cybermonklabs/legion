@@ -642,8 +642,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
-//     one PassRetry after a pass that failed and one soon after a pass whose safe horizon held an
-//     event back.
+//     one PassRetry after a pass that failed and one soon after a pass that ended holding an input
+//     back.
 //
 // The other leased names are:
 //   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
@@ -1433,11 +1433,11 @@ const horizonPoolSize = 2
 // marks and the reads beside them, its stall diagnosis and its persist write through. The event
 // stream relay and a references read since a cursor read the event log only up to what an
 // observation has proven safe. Under load the API's requests queue for the shared pool's
-// connections, and an observation queued behind them holds back every live reader of the event
-// log; on a pool of its own it waits for none of them, and holds no connection a request could
-// use. Like the rooms pool it is outside the nested-acquire guard, because a separate pool cannot
-// close the cycle the guard prevents: none of those statements (each one batch or one row) asks
-// for a second connection while it holds one.
+// connections, and an observation queued behind them holds back the live stream and the other
+// readers that read up to the safe horizon; on a pool of its own it waits for none of them, and
+// holds no connection a request could use. Like the rooms pool it is outside the nested-acquire
+// guard, because a separate pool cannot close the cycle the guard prevents: none of those statements
+// (each one batch or one row) asks for a second connection while it holds one.
 func (p *Pool) Horizon() (*pgxpool.Pool, error) {
 	return p.separate(&p.horizon, horizonPool, nil)
 }

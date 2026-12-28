@@ -135,13 +135,13 @@ func TestAPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
-	seed := func(count int, title string) []int64 {
+	seed := func(session string, count int, title string) []int64 {
 		t.Helper()
 		rows, err := pool.Query(ctx, `
 			insert into events (seq, type, actor, payload, notify)
-			select 0, 'test.seeded', jsonb_build_object('kind', 'session', 'id', 'S', 'origin', jsonb_build_object('session_title', $2::text)), '{}', false
+			select 0, 'test.seeded', jsonb_build_object('kind', 'session', 'id', $3::text, 'origin', jsonb_build_object('session_title', $2::text)), '{}', false
 			from generate_series(1, $1::int)
-			returning id`, count, title)
+			returning id`, count, title, session)
 		if err != nil {
 			t.Fatalf("seed %d events: %v", count, err)
 		}
@@ -151,8 +151,8 @@ func TestAPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
 		}
 		return ids
 	}
-	taken := seed(40_000, "before")
-	untaken := seed(3, "after")
+	taken := slices.Concat(seed("S", 40_000, "before"), seed("T", 1, "same"))
+	untaken := slices.Concat(seed("S", 3, "after"), seed("T", 1, "same"))
 	position := slices.Min(taken) - 1
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -173,9 +173,9 @@ func TestAPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
 	if !slices.Equal(read, untaken) {
 		t.Errorf("the page above the taken events holds %v, want the untaken %v", read, untaken)
 	}
-	retitled, err := retitledSessions(ctx, tx, position, taken, map[string]map[string]bool{"S": {"after": true}})
+	retitled, err := retitledSessions(ctx, tx, position, taken, map[string]map[string]bool{"S": {"after": true}, "T": {"same": true}})
 	if err != nil || !slices.Equal(retitled, []string{"S"}) {
-		t.Errorf("the sessions retitled since the taken events = %v, %v; want S, which they call before", retitled, err)
+		t.Errorf("the sessions retitled since the taken events = %v, %v; want S, which they call before, and not T, which they call the same", retitled, err)
 	}
 	if found, err := untakenEventAbove(ctx, tx, position, taken); err != nil || !found {
 		t.Errorf("an untaken event above the taken ones = %v, %v; want one", found, err)

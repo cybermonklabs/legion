@@ -214,8 +214,8 @@ more than one process" in `docs/site/src/content/docs/dispatch/server/processes.
 beside the holder, so the roll that first brings the hold, at more than one replica, runs both
 publishers until the last old pod stops; deploy that release at one replica, which recreates the
 pod, and raise the count afterwards. Event writes on different issues commit out of id order, and
-a process reads the event log for its live readers only up to the safe horizon below which every
-event is final. A build from before that change (#2392) reads past an event still open below the
+the live stream and the other readers that read up to the safe horizon take an event only when every
+event below it is final. A build from before that change (#2392) reads past an event still open below the
 newest one, so during a roll that first brings the change, at more than one replica, an old pod's
 live stream and delivery hub can skip an event a new pod commits out of id order; deploy that
 release at one replica, which recreates the pod, and raise the count afterwards.
