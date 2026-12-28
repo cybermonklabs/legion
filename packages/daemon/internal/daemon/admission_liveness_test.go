@@ -179,16 +179,21 @@ func (r *livenessRig) rerank(key, rank string) {
 	r.check()
 }
 
+// finish applies its architect's close_root to the root, and then delivers Dispatch's close. Since
+// R47 (spec.md:379) Dispatch alone commits done: close_root asks Dispatch's verified close and
+// writes no done of its own (workflow/close_root.go).
 func (r *livenessRig) finish(key string) {
 	r.t.Helper()
+	r.closed[key] = true
+	r.logf("%s finishes", key)
+	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
 	r.board.change(key, func(i *livenessIssue) {
 		i.seq++
 		i.revision++
 		i.status = "done"
 	})
-	r.closed[key] = true
-	r.logf("%s finishes", key)
-	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
+	r.logf("Dispatch closes %s", key)
+	r.publish(key, "issue.closed", "status")
 	r.quiet()
 	r.check()
 }

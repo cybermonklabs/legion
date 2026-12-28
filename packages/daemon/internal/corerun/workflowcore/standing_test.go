@@ -11,11 +11,11 @@ func TestAMoveWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing)
 	r.carry("pass", func(s *workflow.State) { s.Tasks[0].At = 4 })
-	if n := r.count(`select count(*) from issues where key = $1 and phase = 'reviewing' and status = 'needs_review'`, issueKey); n != 1 {
-		t.Errorf("issues in reviewing with the status needs_review = %d, want 1", n)
+	if n := r.count(`select count(*) from issues where key = $1 and phase = 'reviewing' and status = 'in_progress'`, issueKey); n != 1 {
+		t.Errorf("issues in reviewing with the status in_progress = %d, want 1: only the issue architect uses needs_review (R47)", n)
 	}
-	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload::text like '%needs_review%'`, issueKey); n != 1 {
-		t.Errorf("queued Dispatch status writes of needs_review = %d, want 1", n)
+	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'dispatch_status'`, issueKey); n != 0 {
+		t.Errorf("queued Dispatch status writes = %d, want none: Dispatch alone commits issue status (R47)", n)
 	}
 }
 
