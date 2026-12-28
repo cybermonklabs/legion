@@ -60,6 +60,17 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Recovery can use the exact observed wait in a zero-sequence receipt, so a later owed response cannot retarget the input.
   Queue acceptance or removal does not confirm consumption.
 
+- A step that meets a locked journal runs again from its start until the lock is gone, so everything it does before it has the lock must be safe to repeat.
+  A step that also places a file or uses the one request of an acceptance does that once: it commits nothing, or it begins with `BEGIN EXCLUSIVE`, after which its commit cannot meet a lock.
+  `retryLockedUntil` ends the repeat: with the program's input or its stop, and for a `declare_wait` that Codex cancelled, until the daemon has the wait.
+  From then on only the Legion tool's stop ends it, because the daemon's answer must be recorded.
+  After its last lock, a `declare_wait` gives up the thread once and then checks for a cancel or a stop, because neither is seen while SQLite holds the thread.
+  The end of the Legion tool's input ends its waits for the journal only: a completion under way still reaches the daemon.
+  The tool hook does not repeat: Codex stops a hook after 10 seconds and shows nobody what it took, so at a lock the messages go back to the inbox.
+
+- Nothing opens the journal's file beside SQLite once the file exists.
+  On Linux, a close drops every lock that the process holds on the file, so another program could write inside an open transaction, whose commit then fails.
+
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
@@ -68,6 +79,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
+
+- In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
+  The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.
+  A second Codex can use Dispatch without taking over message delivery.
+  A shared app server gives the registration to one loaded thread at a time, preferring its previously registered thread on owner takeover.
+  The inbox, transcript and Codex queue still use the recipient thread's Codex id.
 
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
   From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.

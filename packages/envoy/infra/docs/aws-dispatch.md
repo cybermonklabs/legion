@@ -56,12 +56,20 @@ healthy 0%), so a deploy never starts a second node that would take a suffixed n
 The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
+With `ownReplyInbox`, the task gets the component's name as `ENVOY_MACHINE_ID`, the machine id
+Dispatch runs as. A Dispatch image that reads the variable then takes the replies to its outbox's
+sends under `_INBOX_envoy.dispatch.<N>`. Before you turn it on, let the NATS server grant Dispatch's
+user the subscribe `_INBOX_envoy.dispatch.<N>.>`. Without the grant, the server refuses the
+subscription, no new Dispatch task becomes healthy, and the outbox sends nothing. Without the
+variable, such an image starts, takes those replies under `_INBOX.`, and sends one event at a time.
+
 ### Inputs
 
 | Input | Default | What it is |
 | --- | --- | --- |
 | `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
 | `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `ownReplyInbox` | `false` | gives Dispatch its machine id, `<N>`, so that it takes its outbox's replies under a prefix of its own; the NATS server must grant that prefix first (above) |
 | `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
 | `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
 | `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
