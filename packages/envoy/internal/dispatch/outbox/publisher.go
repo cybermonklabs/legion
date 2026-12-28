@@ -111,11 +111,7 @@ type Deps struct {
 	// sweep (handOverKept) - which is what this package's tests that publish through a stand-in
 	// with no stream behind it leave it to. New bounds each of its calls at probeTimeout
 	// (boundedKeptLanes).
-	KeptLanes KeptLaneReader
-	// KeptExpiryNotices is where the expiry pass reads the listeners' expiry notices
-	// (readKeptExpiries). cmd/dispatch passes envoybus.KeptExpiries, which reads on a connection of
-	// its own. With this reader or KeptLanes nil, the pass reads no notice. New bounds each of its
-	// calls at probeTimeout (boundedKeptExpiryNotices).
+	KeptLanes         KeptLaneReader
 	KeptExpiryNotices KeptExpiryNoticeReader
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it

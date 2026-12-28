@@ -121,6 +121,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("connect the expiry notices' reader: %v", err)
 	}
 	testcleanup.Add(t, notices.Close)
+	bustest.AwaitKeptExpiries(t, notices.Next)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	holders := roles.NewBuckets(client, roles.Windows{})
