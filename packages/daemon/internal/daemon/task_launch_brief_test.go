@@ -2,17 +2,102 @@ package daemon
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
+
+// The reviewer's startup prompt is the same under each review_on_github, so the GitHub review it
+// posts comes from its brief: the composed startup prompt, then the task the daemon sends it, by
+// a task launch or by the daemon's own reviewing phase. An approval or request-changes task whose
+// brief names no approval event fails here; it never falls back to a COMMENT.
+func TestAReviewersBriefNamesTheReviewEventsOfItsProjectsMode(t *testing.T) {
+	t.Parallel()
+	const (
+		head  = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
+		alone = "A review without a pull request reports through `handoff_complete` alone."
+	)
+	startup := make(map[bool]string, 2)
+	for comment, review := range map[bool]prompts.Review{false: prompts.ReviewApprove, true: prompts.ReviewComment} {
+		composer, err := prompts.NewForReview(t.TempDir(), review)
+		if err != nil {
+			t.Fatalf("compose the prompts for %q: %v", review, err)
+		}
+		startup[comment] = composedText(t, composer, claim.RoleReviewer)
+		if events := briefEvents(startup[comment]); len(events) != 0 {
+			t.Fatalf("the reviewer's startup prompt under %q names the review events %v itself, so a brief that names none still leaves it one", review, events)
+		}
+	}
+	launched := func(pull int, comment bool) string {
+		return renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
+			dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}},
+			store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "review", Attempt: "a1", Launch: 1}},
+			report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: pull}}, comment)
+	}
+	phased := func(comment bool) string {
+		return "Continue. Phase: reviewing." + supervise.Claim{Role: claim.RoleReviewer, ReviewLaunchHead: head}.ReviewContract(comment)
+	}
+	for _, tc := range []struct {
+		name    string
+		comment bool
+		task    string
+		posts   string
+	}{
+		{"an approval task", false, launched(17, false), "APPROVE"},
+		{"a request-changes task", false, launched(17, false), "REQUEST_CHANGES"},
+		{"a comment-only task", true, launched(17, true), "COMMENT"},
+		{"a task with no pull request under approve", false, launched(0, false), ""},
+		{"a task with no pull request under comment", true, launched(0, true), ""},
+		{"an approval round of the reviewing phase", false, phased(false), "APPROVE"},
+		{"a request-changes round of the reviewing phase", false, phased(false), "REQUEST_CHANGES"},
+		{"a comment-only round of the reviewing phase", true, phased(true), "COMMENT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			brief := startup[tc.comment] + "\n\n" + tc.task
+			events := briefEvents(brief)
+			switch {
+			case tc.posts == "" && (len(events) != 0 || !strings.Contains(brief, alone)):
+				t.Errorf("the brief names the review events %v, want none and the report through `handoff_complete` alone:\n%s", events, tc.task)
+			case tc.posts == "COMMENT" && !slices.Equal(events, []string{"COMMENT"}):
+				t.Errorf("the brief names the review events %v, want only COMMENT:\n%s", events, tc.task)
+			case tc.posts != "" && tc.posts != "COMMENT" && (!slices.Contains(events, tc.posts) || slices.Contains(events, "COMMENT")):
+				t.Errorf("the brief names the review events %v, want %s and no COMMENT:\n%s", events, tc.posts, tc.task)
+			}
+		})
+	}
+}
+
+// briefEvents lists the GitHub review events a brief tells the reviewer to post: the backquoted
+// words after each "`event` ", joined by " or ".
+func briefEvents(brief string) []string {
+	var events []string
+	for _, after := range strings.Split(brief, "`event` ")[1:] {
+		for {
+			quoted, found := strings.CutPrefix(after, "`")
+			end := strings.IndexByte(quoted, '`')
+			if !found || end <= 0 {
+				break
+			}
+			if word := quoted[:end]; !slices.Contains(events, word) {
+				events = append(events, word)
+			}
+			if after, found = strings.CutPrefix(quoted[end+1:], " or "); !found {
+				break
+			}
+		}
+	}
+	return events
+}
 
 func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 	t.Parallel()

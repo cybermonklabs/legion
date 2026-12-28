@@ -169,6 +169,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The daemon writes the reviewer's round rules into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
   Under those rules the reviewer posts its own GitHub review with `gh api`; Legion posts none.
+  The reviewer's startup prompt is the same in each mode and names no review event: the round rules, and a task launch's brief that assigns the reviewer a pull request (`reviewround.Verdict`), name it.
 
 - The branch belongs to the task and stays stable across plan edits.
   The producer or joiner prepares its checkout and opens or reuses the pull request when its task merges separately.

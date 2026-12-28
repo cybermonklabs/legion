@@ -593,7 +593,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return store.ErrTaskCustodyChanged
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
-		Task: renderTaskLaunchBrief(snapshot, attempt, launch, confirmed), PlanTask: slot.Key,
+		Task: renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, sup.deps.CommentReviews), PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {

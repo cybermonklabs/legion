@@ -85,14 +85,14 @@ func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
 	task := Delivery{ID: "outbox:1", Task: "Continue. Phase: reviewing."}
 	merging := Delivery{ID: "outbox:2", Task: "Continue. Phase: merging.", Phase: phase.Merging}
 	merger := Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}
-	approve := reviewround.Contract(launched, false)
-	if approve == "" || reviewround.Contract(launched, true) != "" {
-		t.Fatal("the reviewer contract must be present only in approve mode")
+	approve, comments := reviewround.Contract(launched, false), reviewround.Contract(launched, true)
+	if approve == "" || comments == "" || strings.Contains(approve, comments) || strings.Contains(comments, approve) {
+		t.Fatal("each review mode must have its own reviewer contract")
 	}
 	for _, comment := range []bool{false, true} {
 		review, _ := task.message(reviewer, comment)
-		if strings.Contains(review, approve) == comment {
-			t.Errorf("under comment=%t the reviewer is sent %q, want approve rules present only in approve mode", comment, review)
+		if strings.Contains(review, approve) == comment || strings.Contains(review, comments) != comment {
+			t.Errorf("under comment=%t the reviewer is sent %q, want the approve rules only in approve mode and the comment rules only in comment mode", comment, review)
 		}
 		if !strings.Contains(review, reviewround.LaunchHeadLabel+": "+launched+".") {
 			t.Errorf("under comment=%t the reviewer is sent %q without its recorded head", comment, review)

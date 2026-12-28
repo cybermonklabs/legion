@@ -97,7 +97,7 @@ func TestCommitIDFormsTaskLaunchBriefNamesTheWholeRevisionAndBase(t *testing.T) 
 			got := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
 				dispatch.WorkflowAttempt{ID: "a1", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}},
 				store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEGION-209", Task: "review", Attempt: "a1", Launch: 1}},
-				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}, ReviewBase: base})
+				report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: head, PullRequest: 17}, ReviewBase: base}, false)
 			for _, want := range []string{
 				"\n\nUse acme/widgets at revision " + head + ".\n\n",
 				"\n\nUse " + base + " as the base commit for this review.\n\n",
