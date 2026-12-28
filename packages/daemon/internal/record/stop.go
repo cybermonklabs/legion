@@ -1,5 +1,44 @@
 package record
 
+import "strings"
+
+// A stop actor names who made the stop that holds an issue (issues.stop_actor). Dispatch decides who
+// may stop work; the actor decides who may clear the stop. Only a person or the project's controller
+// clears a stop whose actor is not a session. A session clears only its own stop of a child
+// (ResumeOwnStop), which is how a managing parent resumes a child it parked (R35).
+const (
+	// StopActorUnnamed is a stop recorded with no actor: one written before the actor was kept, or
+	// by a stop path that names none. It reads as a stop no session made.
+	StopActorUnnamed = ""
+	// StopActorController is the project's controller (Dispatch's status_role controller).
+	StopActorController = "controller"
+	// StopActorDispatch is a stop the daemon took from a read of Dispatch's current facts, which show
+	// that Dispatch accepted the move but not who made it. It reads as a stop no session made, so a
+	// lost notification never lets a session clear a person's or the controller's stop.
+	StopActorDispatch = "dispatch"
+)
+
+const sessionStopPrefix = "session:"
+
+// StopActorOf names the actor of a Dispatch event that stopped an issue: "user:<id>" for a person,
+// StopActorController for the project's controller, and "<kind>:<id>" for any other writer.
+func StopActorOf(kind, id string, controller bool) string {
+	switch {
+	case kind == "user" && id != "":
+		return "user:" + id
+	case controller:
+		return StopActorController
+	case kind == "" || id == "":
+		return StopActorDispatch
+	}
+	return kind + ":" + id
+}
+
+// SessionStop reports whether actor names a session, whose stop that session alone may clear.
+func SessionStop(actor string) bool {
+	return strings.HasPrefix(actor, sessionStopPrefix) && len(actor) > len(sessionStopPrefix)
+}
+
 // StopCause names what stopped an issue, for the reason a stop writes and for a reader of the
 // record. It does not change what a stop does: every cause takes the same stop.
 type StopCause string

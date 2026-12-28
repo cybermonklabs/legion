@@ -809,7 +809,11 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue, recovered bool) (bool, error) {
 	parked := dispatch.Parked(snapshot.Status) || snapshot.Status == "triage"
 	stop := taskLifecycleStops(snapshot, change)
-	resume := change.Resumed && !parked
+	ownResume, err := q.sessionResumesOwnStop(ctx, snapshot, change)
+	if err != nil {
+		return false, err
+	}
+	resume := (change.Resumed || ownResume) && !parked
 	if !snapshot.Open || !stop && !resume {
 		return false, nil
 	}
@@ -836,7 +840,6 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "")
 	event := intake.DispatchEventID(hint.Event)
-	var err error
 	var targets []string
 	var stoppedSources map[string][]string
 	var resumedSources []string
@@ -883,10 +886,13 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				return errTaskRootAdmissionMoved
 			}
 		}
-		if stop {
-			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
-		} else if resumeStopped {
+		switch {
+		case stop:
+			changed, err = records.MarkStoppedBy(ctx, tx, targets, hint.Issue, change.Actor)
+		case resumeStopped && change.Resumed:
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
+		case resumeStopped:
+			changed, err = records.ResumeOwnStop(ctx, tx, hint.Issue, change.Actor)
 		}
 		return err
 	})
@@ -913,6 +919,19 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		q.wakeLifecycleIssue(ctx, key)
 	}
 	return resume, nil
+}
+
+// sessionResumesOwnStop reports whether a session's todo on a child clears a stop: only the stop that
+// session made on that child itself (R35). It clears no stop that reached the child from above it,
+// and none a person, the controller or a read of Dispatch made (R36).
+func (q *taskIssueQueue) sessionResumesOwnStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, change intake.TaskIssueLifecycle) (bool, error) {
+	if !change.SessionResume || !snapshot.Open || snapshot.Parent == nil {
+		return false, nil
+	}
+	return store.ReadOnly(ctx, q.work.pool, "read the stop a session's todo may clear", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		by, actor, err := q.work.records.IssueStop(ctx, tx, snapshot.Issue)
+		return by == snapshot.Issue && actor == change.Actor, err
+	})
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error
