@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -520,7 +521,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	conn, response, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", http.Header{
@@ -619,7 +620,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
@@ -1541,7 +1542,6 @@ type dispatchOptions struct {
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
-	HeldStderr      *os.File
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1629,9 +1629,6 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	if options.HeldStderr != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
-	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	}
@@ -1674,8 +1671,12 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 			return false
 		}
 	}
-	ctx, cancel := testwait.MainContext()
-	defer cancel()
+	ctx := context.Background()
+	if deadline, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
 	var failed error
 	listened := false
 	var nextLook time.Time
@@ -1838,9 +1839,7 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	ctx, cancel := testwait.MainContext()
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, method, p.url(path), strings.NewReader(body))
+	request, err := http.NewRequest(method, p.url(path), strings.NewReader(body))
 	if err != nil {
 		return httpAnswer{}, err
 	}

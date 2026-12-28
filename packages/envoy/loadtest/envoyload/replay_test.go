@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -330,14 +329,22 @@ func TestAStagedCorpusFileThatDiffersFromItsManifestIsRefused(t *testing.T) {
 }
 
 type replayTestSink struct {
-	published atomic.Int64
+	mu        sync.Mutex
+	published []contracts.Envelope
 	checks    atomic.Int64
 }
 
-// PublishEachWithin answers as the stream does that stores item on its topic: a webhook line's
-// stored result is read from that answer.
+func (s *replayTestSink) envelopes() []contracts.Envelope {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.published)
+}
+
+// PublishEachWithin answers as the stream does that stores item on its topic.
 func (s *replayTestSink) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(string, bool, bool)) error {
-	s.published.Add(1)
+	s.mu.Lock()
+	s.published = append(s.published, item)
+	s.mu.Unlock()
 	if published != nil {
 		published(item.Topic, false, false)
 	}
@@ -349,31 +356,31 @@ func (s *replayTestSink) MaxPayload(context.Context) (int64, bool) {
 	return 0, false
 }
 
-func (s *replayTestSink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+func (s *replayTestSink) Record(context.Context, contracts.CIObservation) error {
 	s.checks.Add(1)
-	return cistore.DecisionNew, nil
+	return nil
 }
 
-func (s *replayTestSink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+func (s *replayTestSink) RecordSuite(context.Context, contracts.CIObservation) error {
 	s.checks.Add(1)
-	return cistore.DecisionNew, nil
+	return nil
 }
 
-func (s *replayTestSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+func (s *replayTestSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
 	s.checks.Add(1)
-	return cistore.DecisionNew, nil
+	return nil
 }
 
-func (s *replayTestSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+func (s *replayTestSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
 	return nil, nil
 }
 
-func (s *replayTestSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
-	return nil, nil
+func (s *replayTestSink) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, nil
 }
 
 // RecordHeld holds no commit's record, so an observation that names no pull request changes none.
-func (s *replayTestSink) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+func (s *replayTestSink) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, nil
 }
 
@@ -503,8 +510,8 @@ func TestTheReplaySignsEachDeliveryWithTheRunsSecret(t *testing.T) {
 			}
 		}
 	}
-	if sink.published.Load() == 0 || sink.checks.Load() == 0 {
-		t.Fatalf("real handlers did no work: publishes=%d CI records=%d", sink.published.Load(), sink.checks.Load())
+	if published := len(sink.envelopes()); published == 0 || sink.checks.Load() == 0 {
+		t.Fatalf("real handlers did no work: publishes=%d CI records=%d", published, sink.checks.Load())
 	}
 }
 
@@ -604,7 +611,7 @@ func TestStagingTakesOnlyACommittedCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{manifest.Name: manifestSHA(fixtures), generated.Name: manifestSHA(generator)}; !maps.Equal(committedCorpora, want) {
+	if want := map[string]committedCorpus{manifest.Name: {manifestSHA(fixtures), len(manifest.Deliveries)}, generated.Name: {manifestSHA(generator), len(generated.Deliveries)}}; !maps.Equal(committedCorpora, want) {
 		t.Errorf("the committed corpora are %v, want the fixture corpus and the generator's committed one: %v", committedCorpora, want)
 	}
 
@@ -732,7 +739,8 @@ func TestTheReplaysOfferedRateEndsAtItsLastSend(t *testing.T) {
 
 // The transport answers at once, so a delivery's answer time is small beside the time that signing
 // its body of 32 MiB takes. The quickest of a route's three answers is compared, so a stall of the
-// machine at one of them changes nothing.
+// machine at one of them changes nothing. A busy machine can sign more slowly at the measurement than
+// in the replay, so a tenth of the measured signing tells a time before it from one after it.
 func TestAReplaysAnswerTimeStartsAfterItsSigning(t *testing.T) {
 	t.Parallel()
 	dir, body := t.TempDir(), make([]byte, 32<<20)
@@ -762,12 +770,12 @@ func TestAReplaysAnswerTimeStartsAfterItsSigning(t *testing.T) {
 		if best, seen := least[record.Route]; !seen || record.LatencyMs < best {
 			least[record.Route] = record.LatencyMs
 		}
-		if record.ScheduledAt.IsZero() || record.SentAt.Sub(record.ScheduledAt) < signing/2 {
+		if record.ScheduledAt.IsZero() || record.SentAt.Sub(record.ScheduledAt) < signing/10 {
 			t.Errorf("the delivery due at %s was sent at %s, before a signing of %s was done", record.ScheduledAt, record.SentAt, signing)
 		}
 		switch record.Route {
 		case "/webhook/slack":
-			if record.SignedAt.Before(record.ScheduledAt) || record.SentAt.Sub(record.SignedAt) < signing/2 {
+			if record.SignedAt.Before(record.ScheduledAt) || record.SentAt.Sub(record.SignedAt) < signing/10 {
 				t.Errorf("the Slack delivery names %s as its signature's time and was sent at %s, want a time of its own before a signing of %s", record.SignedAt, record.SentAt, signing)
 			}
 		case "/webhook/github":

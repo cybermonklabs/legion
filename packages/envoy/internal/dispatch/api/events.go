@@ -182,7 +182,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
+	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -279,7 +279,7 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return "", arguments
 	}
 	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
@@ -478,7 +478,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
 		for i := range events {
 			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {

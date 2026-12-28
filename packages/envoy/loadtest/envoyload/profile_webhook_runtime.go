@@ -188,7 +188,7 @@ func (w *loadWorkload) profileSlackWebhook(ctx context.Context, client *listener
 		}
 		message, readErr := w.legacy.GetMsg(bus.Stream, stored[0].StreamSeq, nats.Context(ctx))
 		if readErr != nil {
-			return readErr
+			return namedRequest(fmt.Sprintf("read stored message %d", stored[0].StreamSeq), readErr)
 		}
 		var envelope contracts.Envelope
 		if json.Unmarshal(message.Data, &envelope) != nil || envelope.Validate() != nil || envelope.Source != "slack" || envelope.SourceEventID != original.id || envelope.Topic != attempt.Subject || envelope.DedupeKey != "slack."+original.id {

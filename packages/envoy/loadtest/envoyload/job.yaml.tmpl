@@ -56,9 +56,8 @@ spec:
         fsGroup: 1000
       nodeSelector:
         cloud.google.com/compute-class: {{q .ComputeClass}}
-      # No two harness pods share a node: two runs on one node slowed each other's session
-      # registrations from about 20 to about 5 a second on each listener (2026-12-10), so a run's
-      # measurements would carry the other run's load on the node's disk and network.
+      # No two harness pods share a node: each run's load on the node's disk and network would enter
+      # the other's measurements.
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -244,7 +243,6 @@ spec:
               mkdir -p "$HOME" "$TMPDIR"
               until [ -e /work/bin/ready ]; do
                 [ ! -e /work/control/stop ] || exit 0
-                [ "$SECONDS" -lt {{$.ReadyWaitSeconds}} ] || exit 1
                 sleep 1
               done
               exec /work/bin/loadgen envoy-node -name {{.}} -config /work/nats/{{.}}.conf \

@@ -195,7 +195,11 @@ func (s *profileStateSource) readAdmission(ctx context.Context, connection *pgx.
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer func() {
+		ending, cancel := limitedRequest(context.WithoutCancel(ctx), postgresRequestLimit)
+		defer cancel()
+		_ = tx.Rollback(ending)
+	}()
 	kind := "events"
 	if seq == 1 {
 		kind = "read"

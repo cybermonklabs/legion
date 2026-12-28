@@ -1,5 +1,0 @@
-kind: Changed
-body: 'The issue pod''s test login may now set `deadlock_timeout`: `legion-testpg` grants it `SET` on that one parameter on every start, as it grants `session_replication_role`, so a test that decides which waiter of a deadlock Postgres ends does so in a pod as it does in CI. The login stays a non-superuser. `legion-testpg ensure` also grants it to a test server already running without it, with no restart. The image''s own build sets that parameter as that login, so an image whose script lacks the grant fails its build.'
-time: 2026-12-20T21:56:06Z
-custom:
-    Issue: pr11313
