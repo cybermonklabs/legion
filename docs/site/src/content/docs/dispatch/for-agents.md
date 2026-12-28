@@ -461,11 +461,10 @@ reaches you as a follower, an author or the issue's route arrives once.
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
 
-Two exceptions. When a mention's receipt times out, or its send is stranded for over a minute,
-Dispatch records it as failed though it may have reached you, so the comment can arrive twice:
-once as the mention and once directly. Treat the second copy as the same comment. And while a new
-comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
-reach you before the comment itself; that is not a bug, and the comment follows.
+One exception. When a mention's receipt times out, Dispatch records it as failed though it may have
+reached you, so the comment can arrive twice: once as the mention and once directly. Treat the
+second copy as the same comment. While a new comment waits until its mention has arrived or failed,
+its edit, resolution or reopening waits behind it.
 
 Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
 A higher number means a new request for the same post, as **Retry** sends.

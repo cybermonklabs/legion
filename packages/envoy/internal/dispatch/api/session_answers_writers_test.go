@@ -1248,6 +1248,7 @@ func (rig *writersRig) outboxFor(client *bus.Client) outbox.Deps {
 	return outbox.Deps{
 		Store: rig.database, Publisher: client, Broker: rig.deps.Events, Listen: rig.database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: rig.served.background().RelayIntent,
+		QueueSystemComment: rig.served.background().QueueSystemComment,
 	}
 }
 
@@ -1933,17 +1934,6 @@ func otherWriterRows() []answersWriterRow {
 			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+undeliverableMentionGone)
 			rig.check(t, "the sweep's settlement of the undeliverable attempt")
 		}},
-		{name: "the outbox's settlement of an abandoned mention", run: func(t *testing.T) {
-			rig := newWritersRig(t, writersRigOptions{})
-			rig.route(t, "session:"+rig.session)
-			post := rig.mention(t)
-			rig.check(t, "the comment's own write")
-			asAnOlderBuildsAttempts(t, rig.database, post.id, model.MentionSweepWindow+time.Hour)
-			rig.rebase(t)
-			rig.runOutbox(t, "the outbox to publish the comment and settle its attempt", rig.settled(t, post.id))
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": the outbox published the comment's own copy instead")
-			rig.check(t, "the outbox's settlement of the abandoned attempt")
-		}},
 		{name: "a comment whose event commits with an older created_at than a later message's intent", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.route(t, "session:"+rig.session)
@@ -2121,9 +2111,9 @@ func otherWriterRows() []answersWriterRow {
 
 // Each writer that can change a session's answers list in this build - a post's own write, the
 // relay's settlements, a Retry, the session's error, reply, acceptance and withdrawal, a
-// successor's reply, the delivery sweep, the outbox's lookup path, adoption and abandoned-mention
-// settlement, the kept role copy's expiry and the catch-up pass - driven through its real route or
-// pass, keeps three invariants after each step, for every session the step addresses, as a client
+// successor's reply, the delivery sweep, the outbox's lookup path and adoption, the kept role
+// copy's expiry and the catch-up pass - driven through its real route or pass, keeps three
+// invariants after each step, for every session the step addresses, as a client
 // reads them: one that takes a full read once and then only after reads, each from the cursor of
 // the one before. I1: the client's list after an after read is its list before it with the changed
 // items put in and the removed ones taken out, a delete of a key it does not hold being no change;

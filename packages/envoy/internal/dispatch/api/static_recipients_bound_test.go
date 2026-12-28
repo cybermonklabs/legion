@@ -109,7 +109,12 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 	}
 	requireNoSessionPastTheBound(t, database)
 	requireOneLeftOutWarning(t, logs, replied, model.RecipientReasonFollower, longFollower)
-	awaitOutboxSettled(t, database, issue.Key, reply)
+	testwait.Until(t, "the outbox to publish the reply's event", func() (published, done bool) {
+		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, replied).Scan(&published); err != nil {
+			t.Fatalf("read whether event %d is published: %v", replied, err)
+		}
+		return published, published
+	})
 	if _, sent := published.copiesOf(t, "comment.created", reply)[contracts.LegacyAgentSubject(follower)]; !sent {
 		t.Errorf("the reply was handed on no copy to the follower of %d bytes", len(follower))
 	}
@@ -178,7 +183,8 @@ func newLongRoles(t *testing.T) *longRoles {
 	rig.held = outbox.Deps{
 		Store: database, Publisher: client, Broker: deps.Events, Listen: database.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{}, KeptLanes: client, Intents: served.background().RelayIntent,
-		Logger: slog.New(slog.NewTextHandler(rig.logs, nil)),
+		QueueSystemComment: served.background().QueueSystemComment,
+		Logger:             slog.New(slog.NewTextHandler(rig.logs, nil)),
 	}
 	rig.unheld = rig.held
 	holders := roles.NewBuckets(client, roles.Windows{})

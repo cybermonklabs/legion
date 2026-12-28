@@ -161,23 +161,17 @@ func unrecordedRoles(event *batchEvent) []unrecordedRole {
 }
 
 // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
-func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
+func (d *destinations) addRecipients(rows []eventRecipient) {
 	for _, row := range rows {
 		label, id := recipientLabels[row.Reason], row.Addressee
 		if (row.Kind == model.RecipientKindRole && row.Reason != model.RecipientReasonController) || row.Reason == model.RecipientReasonRoute {
 			id = row.Kind + ":" + row.Addressee
 		}
-		if row.Reason == model.RecipientReasonRoute && !d.hasIntents && suppressesCurrentRoute(event.Payload, &id, d) {
-			continue
-		}
 		added := len(d.list)
-		switch {
-		case row.Kind == model.RecipientKindRole:
+		if row.Kind == model.RecipientKindRole {
 			d.addRole(row.Addressee, label, id, row.Reason)
-		case row.Reason == model.RecipientReasonRoute || row.Reason == model.RecipientReasonClaimant:
-			d.addWorkingSession(row.Addressee, label, id, row.Reason)
-		default:
-			d.addSession(row.Addressee, label, id, row.Reason)
+		} else {
+			d.addDirectSession(row.Addressee, label, id, row.Reason)
 		}
 		if len(d.list) > added {
 			d.list[added].followsThread = row.Follows
