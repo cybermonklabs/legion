@@ -95,12 +95,12 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 	}
 }
 
-func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
+func (p *projectPause) Resumed(ctx context.Context, ended store.Pause, owed []store.PauseLaunch) {
 	for _, m := range p.supervisor.supervised() {
 		token := m.Published().Token
 		p.supervisor.post(token, supervise.ResumePause{Claim: token, Pause: ended.ID})
 	}
-	p.launchOwedWithNoStartRow(ctx, ended)
+	p.launchOwedWithNoStartRow(ended, owed)
 	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID))
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
@@ -110,13 +110,7 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	}
 }
 
-func (p *projectPause) launchOwedWithNoStartRow(ctx context.Context, ended store.Pause) {
-	owed, err := p.store.PauseLaunches(ctx, ended.ID)
-	if err != nil {
-		p.log.Error("pause: the resume could not read the launches its pause owes workers whose issue has no record; each stays queued until it is started",
-			"pause", ended.ID, "error", err)
-		return
-	}
+func (p *projectPause) launchOwedWithNoStartRow(ended store.Pause, owed []store.PauseLaunch) {
 	for _, launch := range owed {
 		if launch.Recorded {
 			continue
