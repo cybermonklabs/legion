@@ -53,11 +53,11 @@ func heldStoreOf(t *testing.T, url string) *heldStore {
 	return s
 }
 
-func (s *heldStore) awaitOneReplica(t *testing.T) {
+func (s *heldStore) awaitReplicas(t *testing.T, left int) {
 	t.Helper()
-	testwait.Until(t, "one replica to be left in the queue", func() ([]string, bool) {
+	testwait.Until(t, fmt.Sprintf("%d replicas to be left in the queue", left), func() ([]string, bool) {
 		held := testnats.Subscriptions(t, s.admin, heartbeatSubject(t, sessionA))
-		return held, len(held) == 1
+		return held, len(held) == left
 	})
 }
 
@@ -161,11 +161,14 @@ func TestAStopSendsTheWritesThatWaitForTheirWave(t *testing.T) {
 	s := startHeldStore(t)
 	r := startReplica(t, s.url)
 	session := signIn(t, s.url, sessionA)
-	r.waits.holdWaves()
+	waves := r.waits.holdWaves()
 	answers := []<-chan asked{session.begin(t, "a1"), session.begin(t, "a2")}
 	r.awaitUnderWay(t, len(answers))
-	require.Empty(t, s.writes)
+	leave := testwait.Receive(t, "the wave to be set", waves)
 	r.end()
+	s.awaitReplicas(t, 0)
+	require.Empty(t, s.writes, "a write left before its wave")
+	leave()
 	for range answers {
 		confirm(t, testwait.Receive(t, "a write that waited for its wave when the stop came", s.writes))
 	}
@@ -222,7 +225,7 @@ func TestAStopLeavesTheQueueBeforeItEndsWhatIsUnderWay(t *testing.T) {
 	staying := startReplica(t, s.url)
 
 	leaving.end()
-	s.awaitOneReplica(t)
+	s.awaitReplicas(t, 1)
 	s.requireStands(t, session, 20)
 	staying.awaitOutcomes(t, "stands", 20)
 	select {
@@ -244,7 +247,7 @@ func TestHeartbeatsGoOnWhereAReplicaIsKilled(t *testing.T) {
 	session := signIn(t, s.url, sessionA)
 	require.Len(t, testnats.Subscriptions(t, s.admin, heartbeatSubject(t, sessionA)), 2)
 	proxy.Cut()
-	s.awaitOneReplica(t)
+	s.awaitReplicas(t, 1)
 	s.requireStands(t, session, 20)
 	staying.awaitOutcomes(t, "stands", 20)
 	proxy.Restore()
