@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // taskFormHold is how long a case watches the parent after a change of its child: several admission passes and task
@@ -244,12 +245,22 @@ func taskFormReopenClosedChild(t *testing.T) {
 	c.noteChild("child-reopened")
 	composedCapture(t, c.name+"-child-reopened-parent-workflow.json", c.workflow("child-reopened-parent", c.parent.Key))
 	c.childBlocksClose("child-reopened")
-	for until := time.Now().Add(taskFormHold); time.Now().Before(until); time.Sleep(time.Second) {
+	c.holds(func() {
 		if got := c.taskLaunches(c.parent.Key); len(got) != len(launched) {
 			t.Fatalf("after the reopen of %s the daemon made %d task launches for the parent, %d before; want none of its completed work run again: %q",
 				c.child.Key, len(got), len(launched), got)
 		}
-	}
+	})
+}
+
+// holds runs check now and then once a second for taskFormHold; check fails the test itself.
+func (c *taskForm) holds(check func()) {
+	c.t.Helper()
+	check()
+	testwait.Holds(taskFormHold, time.Second, func() bool {
+		check()
+		return false
+	})
 }
 
 func (c *taskForm) started(label, issue, task string, role claim.Role) composedWorker {
@@ -271,7 +282,7 @@ func (c *taskForm) reportChild(work composedWorker) {
 func (c *taskForm) waits(label string) {
 	c.t.Helper()
 	launched := c.launchesOf(c.parent.Key, c.waitingRole)
-	for until := time.Now().Add(taskFormHold); ; time.Sleep(time.Second) {
+	c.holds(func() {
 		slot := c.workflow(label+"-waiting", c.parent.Key).slot(c.t, "waiting")
 		if slot.Ready || slot.Attempt != "" {
 			c.t.Fatalf("%s: the parent's task waiting, which needs the task delegated to %s, is ready %t with attempt %q; want it waiting for the child's verified close",
@@ -281,10 +292,7 @@ func (c *taskForm) waits(label string) {
 			c.t.Fatalf("%s: the daemon launched %d %s workers for %s, %d before; want no start of waiting before the verified close of %s",
 				label, got, c.waitingRole, c.parent.Key, launched, c.child.Key)
 		}
-		if time.Now().After(until) {
-			return
-		}
-	}
+	})
 }
 
 // works holds, for taskFormHold, that a started task keeps its attempt in Dispatch, that its launch neither ended
@@ -297,7 +305,7 @@ func (c *taskForm) works(label string, worker composedWorker, task string, role 
 	built.mu.Lock()
 	launchStore := built.store
 	built.mu.Unlock()
-	for until := time.Now().Add(taskFormHold); ; time.Sleep(time.Second) {
+	c.holds(func() {
 		launch, stopped, found := c.launchOf(worker)
 		if !found {
 			c.t.Fatalf("UNKNOWN: %s: the fixture holds no launch of %s attempt %s on claim %s", label, task, worker.start.Attempt, worker.start.Claim)
@@ -313,10 +321,7 @@ func (c *taskForm) works(label string, worker composedWorker, task string, role 
 				"want it still working on its attempt with no other launch", label, task, issue, stopped, recorded, saved.EndedAt,
 				slot.Attempt, worker.start.Attempt, got, role, launched)
 		}
-		if time.Now().After(until) {
-			return
-		}
-	}
+	})
 }
 
 // childBlocksClose holds that the parent's close basis names its child under CLOSE_CHILD_OPEN and that Dispatch
