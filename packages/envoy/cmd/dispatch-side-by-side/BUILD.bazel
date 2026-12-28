@@ -40,6 +40,7 @@ go_test(
         "answers_test.go",
         "db_test.go",
         "main_test.go",
+        "record_test.go",
         "report_test.go",
         "routes_test.go",
         "rows_test.go",
