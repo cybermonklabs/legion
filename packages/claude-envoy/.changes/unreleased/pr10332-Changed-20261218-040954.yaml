@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch envoy-credential` and `dispatch proxy` name the setting that stops a trade for the
+  broker token when they refuse. A failure that quotes a setting's value, or a path a setting
+  names, is now named by its class alone, where those commands printed it in full.
+time: 2026-12-18T04:09:54Z
+custom:
+  Issue: pr10332

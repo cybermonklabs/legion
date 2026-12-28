@@ -12,4 +12,4 @@ body: |-
   nothing was posted. The tool's description and its `channel` argument say so.
 time: 2026-12-25T04:36:55Z
 custom:
-    Issue: INFRA-9936
+    Issue: pr13748

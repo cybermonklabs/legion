@@ -7,4 +7,4 @@ body: |-
   standard output and a script read it as the document. It still exits 2.
 time: 2026-12-28T11:45:00Z
 custom:
-  Issue: INFRA-9238
+  Issue: pr15251

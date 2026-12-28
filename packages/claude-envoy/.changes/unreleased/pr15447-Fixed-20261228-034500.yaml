@@ -4,4 +4,4 @@ body: |-
   Before, it said that no read is recorded, which an empty answer does not show.
 time: 2026-12-28T03:45:00Z
 custom:
-    Issue: INFRA-10020
+    Issue: pr15447

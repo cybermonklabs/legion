@@ -7,4 +7,4 @@ body: |-
   ask's state and link.
 time: 2026-12-28T00:58:03Z
 custom:
-  Issue: INFRA-9400
+  Issue: pr14949
