@@ -785,7 +785,7 @@ func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
 
 func directServer(deps Deps) *server {
 	deps.System = cmp.Or(deps.System, deps.Store)
-	served := &server{deps: deps, lifetime: context.Background(), telemetry: deps.Telemetry}
+	served := &server{deps: deps, lifetime: store.WithSystemWork(context.Background()), telemetry: deps.Telemetry}
 	served.brokerTokenCheck = served.brokerTokenStillLive
 	return served
 }
