@@ -98,22 +98,33 @@ FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`);
 	}
 }
 
-// The runner records when it applied each version: every row of events.legion_schema_versions
-// holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),
-// which is what a version table made with no default held.
+// The runner records when it applied each version: every version a run applies holds an applied_at
+// from the run, never the epoch a column with no default reads (1970-01-01), which is what a
+// version table made with no default held. The target's store holds the versions older than its
+// cutoff (clickhouse_before_starting_state), which Bazel applied with the same runner, so the run
+// applies the rest, and the table then holds the versions the store held and those the run applied.
 func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	held := 0
+	if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == 1 {
+		held = count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL")
+	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	applied := store.Migrate(t)
 	if len(applied) == 0 {
 		t.Fatal("the run applied no version, so there is no applied_at to read")
 	}
-	if recorded := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL"); recorded != len(applied) {
-		t.Fatalf("events.legion_schema_versions holds %d versions, want the %d the run applied", recorded, len(applied))
+	if recorded := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL"); recorded != held+len(applied) {
+		t.Fatalf("events.legion_schema_versions holds %d versions, want the %d the store held and the %d the run applied", recorded, held, len(applied))
 	}
-	before := store.Query(t, telemetrytest.Admin, "SELECT min(applied_at) FROM events.legion_schema_versions FINAL")
-	if early := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != 0 {
-		t.Errorf("%d of %d versions record an applied_at before the run began at %s (the earliest is %s): applied_at takes no time from the insert", early, len(applied), began, before)
+	versions := make([]string, len(applied))
+	for index, version := range applied {
+		versions[index] = strconv.Itoa(version)
+	}
+	ran := "SELECT %s FROM events.legion_schema_versions FINAL WHERE version IN (" + strings.Join(versions, ", ") + ")"
+	before := store.Query(t, telemetrytest.Admin, fmt.Sprintf(ran, "min(applied_at)"))
+	if early := count(t, store, fmt.Sprintf(ran, "count()")+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != 0 {
+		t.Errorf("%d of the %d versions the run applied record an applied_at before the run began at %s (the earliest is %s): applied_at takes no time from the insert", early, len(applied), began, before)
 	}
 }
 
@@ -142,12 +153,13 @@ func ciConnectFailures(log string) int {
 
 // Until a deployment switches its CI lane on, its NATS has no ENVOY_CI_EVENTS stream and no
 // clickhouse-ci durable, and Dispatch applies the migrations at boot all the same. On such a NATS
-// every migration applies, the reader runs and stores the notification lane's rows, and its log
-// shows its CI input's connect failing, again and again; once the stream and the durable appear,
-// the reader reads the CI lane with no restart, and its CI input fails no more. ClickHouse, which
-// reads no NATS, counts no NATS error. Controls: the CI case's rows are none before the stream
-// exists, so the check reads rows the new stream brought; and a query the test makes fail shows in
-// system.errors, so the read of it sees errors.
+// every migration the store lacks applies (the target's store holds those older than its cutoff,
+// which Bazel applied with no NATS running), the reader runs and stores the notification lane's
+// rows, and its log shows its CI input's connect failing, again and again; once the stream and the
+// durable appear, the reader reads the CI lane with no restart, and its CI input fails no more.
+// ClickHouse, which reads no NATS, counts no NATS error. Controls: the CI case's rows are none
+// before the stream exists, so the check reads rows the new stream brought; and a query the test
+// makes fail shows in system.errors, so the read of it sees errors.
 func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
@@ -232,6 +244,9 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
 	versions := runTwo(t, store.Client(telemetrytest.Schema))
+	if versions == 0 {
+		t.Fatal("the store held every version, so the two runners applied none and there is no insert to count")
+	}
 	if inserts := versionInserts(t, store, since); inserts != versions {
 		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
 	}
