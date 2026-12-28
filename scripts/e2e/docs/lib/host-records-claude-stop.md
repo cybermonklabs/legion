@@ -5,6 +5,7 @@ It covers a Stop that comes after the bridge has written a person's message to C
 
 The schedule stops the real Claude Code process with `SIGSTOP`, sends the message, waits until the bridge names its turn, and presses Stop on that turn.
 It continues the process after 200, 700, 1,500, 2,500 and 6,000 ms, because the outcome can depend on how long Claude Code stays silent.
+The rows and the model requests are read once the message has its outcome and the bridge reports no running turn, so that a late echo counts too.
 The message may end as withdrawn, as shown or as not known, and for each of them:
 
 - Dispatch tells the person that the message did not run exactly when the record says that it was withdrawn

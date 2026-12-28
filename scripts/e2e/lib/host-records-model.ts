@@ -5,9 +5,14 @@ import { type Json, record, text } from "./host-records-runtime";
 export class Model {
   readonly requests: Json[] = [];
   readonly held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  private readonly silent = new Set<string>();
+  private readonly working = new Set<string>();
+  private readonly worked = new Set<string>();
   readonly server;
   readonly url: string;
   private summarized = false;
+  private readonly runs: string[] = [];
+  private readonly questions: string[] = [];
   constructor(
     readonly evidence: string,
     hostname = "127.0.0.1",
@@ -18,7 +23,15 @@ export class Model {
       port: 0,
       idleTimeout: 0,
       fetch: async (request) => {
-        if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/messages"))
+        const { pathname } = new URL(request.url);
+        const shell = /^\/shell\/([0-9a-f-]{36})$/.exec(pathname)?.[1];
+        if (shell !== undefined) {
+          this.runs.push(shell);
+          record(evidence, { kind: "shell-run", at: Date.now(), mark: shell });
+          await this.held.get(shell)?.promise;
+          return new Response(`HOST-RECORDS-SHELL-RAN ${shell}\n`);
+        }
+        if (request.method !== "POST" || !pathname.endsWith("/messages"))
           return new Response("Not a Messages request", { status: 404 });
         const body = await request.text();
         const input = JSON.parse(body) as Json;
@@ -43,9 +56,17 @@ export class Model {
           .reverse()
           .find((message: Json) => message.role === "user" && !isToolResult(message));
         const words = text(last?.content);
-        const hold = [...this.held].find(([marker]) => words.includes(marker))?.[1];
+        const asked = text(prompt?.content);
+        const [marker = "", hold] =
+          [...this.held].find(([each]) =>
+            this.working.has(each)
+              ? isToolResult(last) && asked.includes(each)
+              : words.includes(each)
+          ) ?? [];
+        const isSilent = this.silent.has(marker);
+        if (this.working.has(marker)) this.worked.add(marker);
         const tools: Json[] = input.tools ?? [];
-        const setup = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE):(\S+)/.exec(text(prompt?.content));
+        const setup = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE):(\S+)/.exec(asked);
         const { tool: wanted, args } = envoyCall(setup?.[1], setup?.[2] ?? "");
         const isWanted = (name = ""): boolean => name === wanted || name.endsWith(`__${wanted}`);
         const result = isToolResult(last);
@@ -64,7 +85,12 @@ export class Model {
             ? tools.find((item: Json) => item.name === "ToolSearch")
             : undefined;
         const tool = topicTool ?? searchTool;
-        const reply = "HOST-RECORDS-MODEL-ACK";
+        const side = /(?:^|\n)HOST-RECORDS-SIDE:([0-9a-f-]{36})\s*(?:<\/btw>\s*)?$/.exec(
+          words
+        )?.[1];
+        if (side !== undefined) this.questions.push(side);
+        const reply =
+          side === undefined ? "HOST-RECORDS-MODEL-ACK" : `HOST-RECORDS-SIDE-ANSWER-${side}`;
         const toolId = `toolu_${randomUUID()}`;
         const toolInput = topicTool
           ? args
@@ -96,6 +122,7 @@ export class Model {
                 encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
               );
             try {
+              if (hold && isSilent) await hold.promise;
               emit({
                 type: "message_start",
                 message: { ...message, content: [], stop_reason: null },
@@ -137,12 +164,38 @@ export class Model {
       this.summarized = false;
     };
   }
+  /** A shell command that leaves `mark` here once for each run, and ends only when `mark` is not held. */
+  command(mark: string): string {
+    return `curl -fsS ${this.url}/shell/${mark}`;
+  }
+  ran(mark: string): number {
+    return this.runs.filter((run) => run === mark).length;
+  }
+  /** How often the side question `HOST-RECORDS-SIDE:<mark>` was put to this model. */
+  asked(mark: string): number {
+    return this.questions.filter((question) => question === mark).length;
+  }
   hold(marker: string): void {
     this.held.set(marker, Promise.withResolvers<void>());
+  }
+  /** Holds a matching response before its first event, so that the turn has no answer at all until `release`. */
+  holdSilently(marker: string): void {
+    this.silent.add(marker);
+    this.hold(marker);
+  }
+  /** Holds a turn whose prompt names `marker` once the model has called a tool in it. */
+  holdAfterWork(marker: string): void {
+    this.working.add(marker);
+    this.hold(marker);
+  }
+  hasWorked(marker: string): boolean {
+    return this.worked.has(marker);
   }
   release(marker: string): void {
     this.held.get(marker)?.resolve();
     this.held.delete(marker);
+    this.silent.delete(marker);
+    this.working.delete(marker);
   }
   stop(): void {
     for (const marker of this.held.keys()) this.release(marker);
