@@ -46,7 +46,7 @@ At production scale, a scan of every project's vectors alone exceeds `api.Search
 
 **Rebuilding the search table.**
 
-Keep a Dispatch server running while the queue worker rebuilds the rows.
+Keep a Dispatch server with the `worker` role running while the queue worker rebuilds the rows.
 Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
 The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
 It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
@@ -224,7 +224,7 @@ A database that ranks with the built-in text search moves to BM25 once its serve
    Where Dispatch's login may not, the boot logs the statement `CREATE EXTENSION pg_textsearch WITH SCHEMA public`: an administrator runs it in Dispatch's database, then restarts Dispatch once more.
    Where the server refuses the extension for another reason, such as a lock timeout, the boot's line `dispatch: keyword search ranks with PostgreSQL's built-in text search` gives the refusal as its `reason`: mend that, then restart Dispatch again.
 
-3. Wait for `dispatch: keyword search ranks with BM25`, or for `dispatch: this process ranks with BM25 now`, whose move the next boot ends.
+3. Wait, in a `worker` process's log, for `dispatch: keyword search ranks with BM25`, or for `dispatch: this process ranks with BM25 now`, whose move the next boot ends.
    Until every search index is built, a restarted process answers a search of the present that has words to rank from the built-in read, and the answer carries `degraded: indexes_building`, or the mark that its meaning half already set.
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.

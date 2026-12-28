@@ -152,6 +152,7 @@ Postgres can go on refusing a write that repeats a key through that INVALID inde
 
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
+With `roles`, each entry has a Deployment of its own, so two builds can serve at once even at one replica each.
 During a roll the new build's required migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
 Spread a schema change over releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 Stop writing the old shape no earlier than the release after the one that stops reading it, and drop it no earlier than the release after that and once no running build uses it, because a migration runs while an earlier release still serves, and a run applies every migration that is pending.
@@ -473,7 +474,7 @@ To run the first fill:
 3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
    The table refuses an unpause when it requires a backup and no backup is recorded.
 
-4. Watch the log lines that hold `meaning vector fill`, replication lag and free storage.
+4. Watch the `worker` processes' log lines that hold `meaning vector fill`, replication lag and free storage.
    To pause the paced fill and each partition's first index build, run `update meaning_vectors_fill set paused = true;`.
    A sent concurrent index build runs on, and can still fail.
    Set `paused = false` to resume.

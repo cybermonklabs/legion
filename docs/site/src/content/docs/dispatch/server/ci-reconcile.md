@@ -118,7 +118,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - The `ci_results_*` counts on the `ci reconcile pass` line are always 0 in a deployment, which does not mean that no CI-results run was read.
   Its `records` count includes writes that are not repairs.
-  Read the [CI-results repair](/legion/dispatch/server/ci-results-repair/)'s own line, `dispatch: CI-results repair pass`.
+  Read the [CI-results repair](/legion/dispatch/server/ci-results-repair/)'s own line, `dispatch: CI-results repair pass`, in a `worker` process's log.
 
 - `read_requests_read` and `read_request_requests` on the `ci reconcile pass` line count one process's reads alone, and a process that answers read requests and runs no pass writes no such line.
 

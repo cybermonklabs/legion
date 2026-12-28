@@ -112,7 +112,7 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 To roll back the reader, redeploy the previous image and keep its tables and migration record.
 For a database rollback, deploy the previous image first, since a step-off start, `migrate` or a migrating subcommand of this build applies the migration again.
-Then stop every process of this build that serves the merge window, and run the [readiness down migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261223121654_window_github_readiness.down.sql) with [the command for every down file](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
+Then stop every process of this build, and run the [readiness down migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261223121654_window_github_readiness.down.sql) with [the command for every down file](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
 The file removes its migration record in the same transaction as the storage, so a later release can recreate it.
 
 ### The `merge-window` check run
