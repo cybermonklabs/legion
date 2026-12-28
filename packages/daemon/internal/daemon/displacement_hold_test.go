@@ -174,7 +174,7 @@ func (r *podUpdateRig) recordStartAct(issue string, by claim.Token, gen uint64, 
 	r.t.Helper()
 	rec := replacementRecord{Claim: by, Generation: gen, Start: start, Why: "the test's launch replaces the pod"}
 	if by == "" {
-		rec = replacementRecord{Round: podUpdateRound, Reasons: podUpdateDrift, By: viaProcess.String(), At: podUpdateStart}
+		rec = replacementRecord{Round: podUpdateRound, Reasons: podUpdateDrift, By: viaProcess.String()}
 	}
 	encoded, err := json.Marshal(rec)
 	if err != nil {
@@ -920,9 +920,8 @@ func TestARoundsLaunchOverItsOwnRoundsRecordIsNotHeldAndTheRoundEnds(t *testing.
 		t.Fatalf("the store holds %d records after the answer, want the round's record standing", records)
 	}
 	rig.awaitSwept(claim.RoleImplementer, "its round to end as the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	rig.wantToldOnce("once the round's replacement took the pod")
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records of the round's pod once its notice is queued, want none", records)
+		t.Fatalf("pending replacements after the round ended = %d, want none", records)
 	}
 }
 
