@@ -11,7 +11,8 @@
   Read the rules with `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
   If GitHub reports the pull request merged, follow “After GitHub confirms each merge” under “Working with Legion”.
   If the rules read fails, tell the architect what the read showed and end the turn.
-  Do the same if the rules require `merge-bot` alongside `ci` or a `merge_queue` rule.
+  Do the same if `main` both requires `merge-bot` and requires `ci`.
+  Do the same if `main` both requires `merge-bot` and has a `merge_queue` rule.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
 - **Choose the route before handling an open pull request, including one from a fork.**
