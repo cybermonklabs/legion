@@ -118,7 +118,7 @@ func ownerKey(owner string) string {
 }
 
 func (s *passScope) needs(c claimed, owner string) bool {
-	return c.need || (c.topic || c.claim.InstallSeq > 0) && s.tokens.minted[ownerKey(owner)] < s.tokens.seen[c.key].pass
+	return c.need || c.claim.InstallSeq > 0 && s.tokens.minted[ownerKey(owner)] < s.tokens.seen[c.key].pass
 }
 
 func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (context.Context, func() bool) {
