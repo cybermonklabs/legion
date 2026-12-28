@@ -43,7 +43,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
-	case errors.Is(err, bus.ErrWindowDeadline):
+	case errors.Is(err, bus.ErrWindowDeadline), lostToContextEnd(ctx, err):
 		return sendVerdict{outcome: sendReleased}
 	case errors.Is(err, bus.ErrPublishDenied):
 		deps.countPublishFailure("denied")
@@ -55,7 +55,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 		deps.countPublishFailure("holder")
 	case forwardUnanswered(forward != nil, err):
 		deps.countPublishFailure("unanswered")
-	case !lostToContextEnd(ctx, err):
+	default:
 		deps.countPublishFailure("failed")
 	}
 	slog.Error("dispatch outbox: publish "+what, append(attrs, "error", err)...)
