@@ -151,6 +151,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "docker_linux_amd64",
+    build_file_content = 'exports_files(["docker"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "docker",
+    row = "docker",
+)
+
+ci_tools_archive(
+    name = "docker_linux_arm64",
+    build_file_content = 'exports_files(["docker"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "docker",
+    row = "docker-aarch64",
+)
+
+ci_tools_archive(
     name = "duckdb_linux_amd64",
     build_file_content = 'exports_files(["duckdb"])',
     ci_tools = "//bazel/tools:pins.yaml",

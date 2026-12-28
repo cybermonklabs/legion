@@ -97,6 +97,7 @@ TOOLS = {
         "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
         "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",
     }),
+    "docker": struct(path = ["//bazel/tools:docker"]),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
@@ -366,7 +367,7 @@ def race_memory_attributes(limit_kb):
 _TEST_DOCKER = "//bazel/tools:test-docker.sh"
 
 def image_attributes(images):
-    """The env, inherited variables, data and tags with which with-tools.sh loads images, the
+    """The env, inherited variables, data, tags and tools with which with-tools.sh loads images, the
     oci_load targets (bazel/images) of a requires-docker test, before the test runs: with_tools_test's
     public test takes them, and so does the runner of a Go test's service owner (bazel/go/defs.bzl),
     which runs with-tools.sh after svcinit has started the servers. The test inherits DOCKER_ENV and
@@ -374,9 +375,11 @@ def image_attributes(images):
     nothing outlives a test target but what it started, and the reaper's own image would be one more
     pull. The data holds each loader and _TEST_DOCKER, so the rules that close the test's network
     and the daemon's settings are in its key, and the tags one IMAGE_TAG tag for each image, so a
-    part of the test starts the same ones. images are relative to the calling package."""
+    part of the test starts the same ones. The tools hold docker, the pinned client that each loader
+    and some tests run by name: a test that inherits no PATH finds no client of the machine's.
+    images are relative to the calling package."""
     if not images:
-        return struct(env = {}, env_inherit = [], data = [], tags = [])
+        return struct(env = {}, env_inherit = [], data = [], tags = [], tools = [])
     return struct(
         env = {
             "LEGION_TEST_IMAGES": " ".join(["$(rlocationpath %s)" % image for image in images]),
@@ -385,6 +388,7 @@ def image_attributes(images):
         env_inherit = DOCKER_ENV,
         data = images + [_TEST_DOCKER],
         tags = [IMAGE_TAG + str(native.package_relative_label(image)) for image in images],
+        tools = ["docker"],
     )
 
 def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
@@ -403,17 +407,17 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
     before the test, each loading its image into the test's Docker, with image_attributes' env,
-    inherited variables, data and tags. With services, the servers start first, as for tools, and
-    the owner runs in the runner's network namespace (bazel/go/services.bzl's service_test_tags).
+    inherited variables, data, tags and tools. With services, the servers start first, as for tools,
+    and the owner runs in the runner's network namespace (bazel/go/services.bzl's service_test_tags).
 
     race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
     (race_memory_attributes)."""
     docker_images_check("with_tools_test " + name, tags, images, env = env)
     if not tools and not images and race_memory_limit_kb == None:
         fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
-    declared = tool_attributes(tools)
-    capped = race_memory_attributes(race_memory_limit_kb)
     loaded = image_attributes(images)
+    declared = tool_attributes(tools + [tool for tool in loaded.tools if tool not in tools])
+    capped = race_memory_attributes(race_memory_limit_kb)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env.update(capped.env)
