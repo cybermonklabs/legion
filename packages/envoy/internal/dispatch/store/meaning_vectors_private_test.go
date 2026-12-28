@@ -110,6 +110,14 @@ func (p partitionedProject) step(t *testing.T) {
 	}
 }
 
+// attach gives the project its partition. That queues a repair of each vector, which would put back any that a later move
+// loses, so all of them end here.
+func (p partitionedProject) attach(t *testing.T) {
+	t.Helper()
+	p.jobs(t)
+	p.repair(t)
+}
+
 func (p partitionedProject) repair(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "every queued repair of a moved vector's owner to end", func() (int, bool) {
@@ -205,7 +213,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 
 	t.Run("made private by the switch", func(t *testing.T) {
 		p := seedPartitionedProject(t, db, "MVSECRET", 4)
-		p.jobs(t)
+		p.attach(t)
 		p.requireVectors(t, "before the move", p.partition, "", "")
 		p.holdsKey(t, "before the move", true)
 		if err := db.DropMeaningVectorPartition(ctx, p.key); !errors.Is(err, ErrProjectKeyNamed) {
@@ -237,7 +245,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 
 	t.Run("private without a preparation, and the move stopped halfway", func(t *testing.T) {
 		p := seedPartitionedProject(t, db, "MVRESTORED", 6)
-		p.jobs(t)
+		p.attach(t)
 		changeRow(t, db, `update projects set visibility = 'private' where key = $1`, p.key)
 		p.step(t)
 		p.step(t)
@@ -276,7 +284,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 
 	t.Run("cancelled during the move", func(t *testing.T) {
 		p := seedPartitionedProject(t, db, "MVCANCEL", 6)
-		p.jobs(t)
+		p.attach(t)
 		p.record(t, "private", 1, "preparing")
 		p.step(t)
 		p.step(t)
