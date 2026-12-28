@@ -1381,15 +1381,20 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				t.Fatalf("%s: C no longer holds the lock over an unfinished fill", row.name)
 			}
 		case row.durable != "":
-			info := rig.consumer(row.durable)
+			info := testwait.Until(t, row.name+"'s durable to count a pending message", func() (*natsgo.ConsumerInfo, bool) {
+				info := rig.consumer(row.durable)
+				return info, info.NumPending+uint64(info.NumAckPending) > 0
+			})
 			before := rig.bindings[row.durable]
-			if !workerHoldIs(t, database, row.name, before.hold.holder) ||
-				info.Config.DeliverSubject != before.subject || info.NumPending+uint64(info.NumAckPending) == 0 {
+			if !workerHoldIs(t, database, row.name, before.hold.holder) || info.Config.DeliverSubject != before.subject {
 				t.Fatalf("%s: C no longer holds the durable with a pending message: %+v", row.name, info)
 			}
 		case row.pull != "":
-			info := rig.ciCopyConsumer()
-			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) || info.NumPending == 0 {
+			info := testwait.Until(t, row.name+"'s durable to count an undelivered message", func() (*natsgo.ConsumerInfo, bool) {
+				info := rig.ciCopyConsumer()
+				return info, info.NumPending > 0
+			})
+			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) {
 				t.Fatalf("%s: C no longer holds the durable with an undelivered message: %+v", row.name, info)
 			}
 		case row.name == outboxPublisherHold:
