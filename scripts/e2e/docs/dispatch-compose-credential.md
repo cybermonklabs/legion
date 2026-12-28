@@ -25,7 +25,8 @@ The listener-identity token is staged outside that directory.
 The live assertions require a new authenticated `dispatch/` connection and `/healthz` with `"nats": true` for the admitted start.
 The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a new broker `no_credential` refusal.
 The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
-Each wait ends by Bazel's timeout less 13 seconds, and teardown ends by 55 seconds or the timeout less 3 seconds, whichever comes first, so teardown fits within Bazel's 60-second timeout.
+Each wait ends by the test's timeout less 13 seconds, and teardown ends by 55 seconds or the timeout less 3 seconds, whichever comes first, so teardown fits within Bazel's 60-second timeout.
+Both limits count from the start of the test's process, and the test's timeout (`TEST_TIMEOUT`) is what is left of Bazel's after PostgreSQL's start.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
 The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.

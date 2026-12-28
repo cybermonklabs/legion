@@ -1,4 +1,4 @@
-"""Bazel versions of the listener, intake receiver and merge-window release images."""
+"""Bazel versions of the listener, intake receiver and merge-window release images, and of the Dispatch image of a live test."""
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_oci//oci:defs.bzl", "oci_image")
@@ -78,7 +78,7 @@ def _notices(name, binaries, description):
     )
     return ":" + name + "_notices"
 
-def _listener_image():
+def _listener_and_dispatch_proof_images():
     binaries = {
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
@@ -148,52 +148,47 @@ def _listener_image():
         uid = uid,
         home = home,
         owned_dirs = [
-            "home/envoy",
-            "home/envoy/.local",
-            "home/envoy/.local/share",
-            "home/envoy/.local/share/dispatch",
+            home.lstrip("/"),
+            home.lstrip("/") + "/.local",
+            home.lstrip("/") + "/.local/share",
+            home.lstrip("/") + "/.local/share/dispatch",
             "srv/dispatch-web",
         ],
     )
-    debs = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener"))
+    layers = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener")) + [":smoke_account"]
+    image = {
+        "base": _BOOKWORM,
+        "env": env,
+        "labels": _SOURCE,
+        "target_compatible_with": ["@platforms//os:linux"],
+        "user": user,
+    }
     oci_image(
         name = "smoke_image",
-        base = _BOOKWORM,
         entrypoint = ["/usr/local/bin/envoy-listener"],
-        env = env,
         exposed_ports = ["9020/tcp"],
-        labels = _SOURCE,
-        target_compatible_with = ["@platforms//os:linux"],
-        tars = debs + [":smoke_account", ":smoke_application"],
-        user = user,
+        tars = layers + [":smoke_application"],
+        **image
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)
-
-    # //scripts:dispatch_compose_credential_live_test loads its Dispatch image inside the test's own
-    # time and runs only envoy-dispatch from it, so its image is smoke_image with envoy-dispatch as
-    # its only program, beside the web app that Dispatch serves.
     _program_layer(
         name = "dispatch_proof_application",
         binaries = {_DISPATCH: binaries[_DISPATCH]},
-        notice = ":smoke_combined_notice",
+        notice = ":smoke_web_notice",
         uid = uid,
         web = _WEB,
     )
     oci_image(
         name = "dispatch_proof_image",
-        base = _BOOKWORM,
         entrypoint = ["/usr/local/bin/" + binaries[_DISPATCH]],
-        env = env,
-        labels = _SOURCE,
-        target_compatible_with = ["@platforms//os:linux"],
-        tars = debs + [":smoke_account", ":dispatch_proof_application"],
-        user = user,
+        tars = layers + [":dispatch_proof_application"],
+        **image
     )
 
 def envoy_images():
     """Declare the native-platform OCI artifacts in the Envoy package."""
-    _listener_image()
+    _listener_and_dispatch_proof_images()
     for name, base, binary, user, ports, home, dirs in [
         ("merge_window", _TRIXIE, "merge-window", "merge-window", ["8780/tcp"], "/nonexistent", ["var/lib/merge-window"]),
         ("intake_receiver", _BOOKWORM, "intake-receiver", "intake-receiver", ["8080/tcp", "9090/tcp"], "/nonexistent", []),
