@@ -173,8 +173,10 @@ A fact passes through one pipeline:
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
   A separate optional run-level report keeps distinct same-named runs and their own outcomes without entering that ordering fence or required-check policy.
   Its accepted head, generation, snapshot, details, and explicit unknown state survive persistence and replay into CI notices.
-  An accepted newer settlement without readable details makes the report unknown, so no notice shows or counts an earlier run; stale settlements and another head's report cannot replace it.
-  The unknown report still keeps, out of sight, each run of the head that no settlement has accounted for, so the next readable one lists it as unresolved rather than reading as complete because evidence was lost.
+  An accepted newer settlement without readable details makes the report unknown, so no notice shows or counts an earlier report's runs; stale settlements and another head's report cannot replace it.
+  Such a notice says that the result is unknown and lists the name-level results, without each run that the stored report names as replaced: it leaves a run out by its id, and changes neither the stored results nor any decision.
+  The name-level results hold one run of each name, so where that run was replaced the notice names another run of the name that failed or was cancelled and that the report still keeps: no failure the daemon knows goes with a replaced run.
+  The unknown report still keeps, uncounted, each run of the head that no settlement has accounted for, so the next readable one lists it as unresolved rather than reading as complete because evidence was lost.
   One with readable details keeps its runs as it lists them, and each held run it does not account for stays beside them, unresolved, because the listener's record of a head expires and one that began again lists only what ran since.
   A settlement accounts for a held run only by listing its id in `check_run_details` or by naming it in `superseded_run_ids`.
   The listener alone decides what replaced a run: that needs suite membership and execution starts which a settlement does not carry, so the daemon keeps no replacement rule of its own.

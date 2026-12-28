@@ -18,8 +18,8 @@ type CheckRunReport struct {
 	Details []CheckRunDetail `json:"details,omitempty"`
 	// Hidden are, in a settlement's own report, the finished runs that its check_runs_by_app names. In an accepted report
 	// they are the runs of the head that an unknown one keeps, unresolved, for the next readable one; a readable one keeps
-	// in Details each that it does not account for. They are no result: CurrentReport is nil beside them, and nothing shows
-	// or counts them.
+	// in Details each that it does not account for. They are no result: CurrentReport is nil beside them, nothing counts
+	// them, and a notice names a failed or cancelled one only in place of a replaced run of its name.
 	Hidden []CheckRunDetail `json:"hidden,omitempty"`
 	// Superseded are the ids the listener says its rules replaced. A run the daemon holds ends by one of them, or by a
 	// settlement that lists it, and by nothing else.
