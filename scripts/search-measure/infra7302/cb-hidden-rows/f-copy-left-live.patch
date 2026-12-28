@@ -1,3 +1,14 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261212052520_meaning_vectors.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261212052520_meaning_vectors.up.sql
+@@ -168,7 +168,7 @@
+   v_owner record;
+   v_project text;
+ begin
+-  if not exists (
++  if true or not exists (
+     select 1 from deleted d
+      where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+        and d.embedding is not null
 --- a/packages/envoy/internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql
 +++ b/packages/envoy/internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql
 @@ -89,7 +89,7 @@

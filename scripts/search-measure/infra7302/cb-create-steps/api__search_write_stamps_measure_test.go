@@ -31,7 +31,8 @@ import (
 // of a transaction that queued rows of search_items_queue, raises one NOTICE per row to a session
 // that sets keptCountsStampSetting on; the line the process logs once a searchable write's Commit
 // returns; and the line the worker logs once the batch that took a write has committed. Each line
-// carries the write's kind and id and a committed_at.
+// carries the write's kind and id and a committed_at, and the worker's line the read_at of its batch,
+// the moment before the batch read its first item's text.
 const (
 	keptCountsStampMigration = "20261224201702"
 	keptCountsStampTrigger   = "search_items_queue_stamp"
@@ -53,10 +54,12 @@ var keptCountsStampBlock = 5 * time.Minute
 // it, which the process writes once the create's Commit has returned, before or just after its answer.
 const keptCountsStampWait = 5 * time.Second
 
-// keptCountsStamp is one line of a stamp: its item, its committed_at, and when it was logged.
+// keptCountsStamp is one line of a stamp: its item, its committed_at, its read_at (zero on a line that
+// carries none), and when it was logged.
 type keptCountsStamp struct {
 	key       store.SearchItemKey
 	committed time.Time
+	readAt    time.Time
 	logged    time.Time
 }
 
@@ -116,6 +119,8 @@ func (h *keptCountsStampLog) Handle(ctx context.Context, record slog.Record) err
 				stamp.key.ID = attr.Value.Resolve().String()
 			case "committed_at":
 				stamp.committed, read = keptCountsStampTime(attr.Value)
+			case "read_at":
+				stamp.readAt, _ = keptCountsStampTime(attr.Value)
 			}
 			return true
 		}
@@ -163,7 +168,7 @@ func (b *keptCountsStampBook) keep(message string, stamp keptCountsStamp, read b
 		b.unreadable++
 		return
 	}
-	id := message + "\x00" + stamp.key.Kind + "\x00" + stamp.key.ID + "\x00" + stamp.committed.Format(time.RFC3339Nano)
+	id := message + "\x00" + stamp.key.Kind + "\x00" + stamp.key.ID + "\x00" + stamp.committed.Format(time.RFC3339Nano) + "\x00" + stamp.readAt.Format(time.RFC3339Nano)
 	if b.seen[id] {
 		return
 	}
@@ -179,8 +184,9 @@ func (b *keptCountsStampBook) keep(message string, stamp keptCountsStamp, read b
 // lagOf answers a write's two ends: its commit, the earliest committed_at of the process's lines of
 // its item (any of them for a new item, every line of which is its write's or later; at or after
 // the write was sent for a document version); and the worker's taking of it, the earliest of the
-// worker's lines of its item at or after that commit, read at its committed_at, or at the time it
-// was logged where its committed_at is the write's own. Either is zero where no line came.
+// worker's lines of its item whose batch read its text after that commit (read_at), and where there is
+// none, the earliest at or after that commit, read at its committed_at, or at the time it was logged
+// where its committed_at is the write's own. Either is zero where no line came.
 func (b *keptCountsStampBook) lagOf(key store.SearchItemKey, started time.Time, fresh bool) (committed, taken time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -192,14 +198,24 @@ func (b *keptCountsStampBook) lagOf(key store.SearchItemKey, started time.Time, 
 	if committed.IsZero() {
 		return committed, taken
 	}
+	var later time.Time
 	for _, stamp := range b.taken[key] {
 		at := stamp.committed
 		if at.Equal(committed) {
 			at = stamp.logged
 		}
-		if !at.Before(committed) && (taken.IsZero() || at.Before(taken)) {
+		if at.Before(committed) {
+			continue
+		}
+		if stamp.readAt.After(committed) && (taken.IsZero() || at.Before(taken)) {
 			taken = at
 		}
+		if later.IsZero() || at.Before(later) {
+			later = at
+		}
+	}
+	if taken.IsZero() {
+		taken = later
 	}
 	return committed, taken
 }

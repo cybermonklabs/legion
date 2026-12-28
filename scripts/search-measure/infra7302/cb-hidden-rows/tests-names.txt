@@ -2,6 +2,14 @@ TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	the twin walk, the keyword reade
 TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers	the twin walk, the full searches
 TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers	the twin walk, the meaning lists
 TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers	the twin walk, the check, the answerer, the gate, the pick and the replays (g)
+TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute	the twin walk, the keyword readers, the results route
+TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped	the twin walk, the keyword readers, the worker stopped
+TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute	the twin walk, the full searches, the results route
+TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped	the twin walk, the full searches, the worker stopped
+TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes	the twin walk, the meaning lists, the other routes
+TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped	the twin walk, the meaning lists, the worker stopped
+TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped	the twin walk, the check, the answerer, the gate, the pick and the replays, the worker stopped
+TestHiddenRowsMadeReadableAppearInTheReadersAnswers	control of the twin walks: the hidden rows, made readable, are answered with the arms on
 TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth	the depth fixture (b)
 TestHiddenRowsChangeNoCountPastAKindsKeywordDepth	the depth fixture past the depth
 TestTheCountCapCountsOnlyRowsItsReaderMayRead	the cap fixture (b)

@@ -85,6 +85,9 @@ const (
 	// ran beside it (logKeptCountsSlowHolds): between the walk's target for a batch
 	// (store.SearchWordCountsFillBatchTarget) and keptCountsLockHold.
 	keptCountsSlowHold = 200 * time.Millisecond
+	// keptCountsReadBatches is about how many of the walk's batches the report reads the rows of, beside
+	// the slow ones: each read takes tens of milliseconds, and a walk under load has over 20,000 batches.
+	keptCountsReadBatches = 2000
 	// keptCountsWalkSampleEvery is how often the walk's sampler reads every backend of the server:
 	// several times within a batch of keptCountsSlowHold.
 	keptCountsWalkSampleEvery = 50 * time.Millisecond
@@ -3072,7 +3075,7 @@ func readKeptCountsRows(t *testing.T, ctx context.Context, pool *store.Pool, hol
 }
 
 // logKeptCountsHoldCosts prints what the time of a batch follows, its rows, by which the walk sizes
-// it, or their words: over the batches of keptCountsCostRows rows or more, the hold for each row and
+// it, or their words: over the batches it is given the rows of that hold keptCountsCostRows or more, the hold for each row and
 // for each 1,000 words, with its spread and its standard deviation as a share of its mean. The one
 // that varies less is the one the hold follows.
 func logKeptCountsHoldCosts(t *testing.T, holds []keptCountsHold, reads []keptCountsRows) {
@@ -3101,13 +3104,14 @@ func logKeptCountsHoldCosts(t *testing.T, holds []keptCountsHold, reads []keptCo
 		return fmt.Sprintf("p50 %.2f ms, p95 %.2f ms, max %.2f ms, deviation %.0f%% of the mean", at(0.5), at(0.95), at(1),
 			100*math.Sqrt(max(squares/count-mean*mean, 0))/mean)
 	}
-	t.Logf("what the walk's holds follow, over its %d batches of %d rows or more: for each row %s; for each 1,000 words %s",
+	t.Logf("what the walk's holds follow, over the %d batches of %d rows or more whose rows were read: for each row %s; for each 1,000 words %s",
 		len(perRow), keptCountsCostRows, spread(perRow), spread(perWords))
 }
 
 // logKeptCountsSlowHolds prints which batches of the walk held the search items lock for longer than
 // keptCountsSlowHold, so that one run can say why. First, what every batch's hold follows
-// (logKeptCountsHoldCosts). Then how many were slow, and the share of their time each
+// (logKeptCountsHoldCosts), by the rows of each slow batch, of the batch before it and of at least
+// keptCountsReadBatches others spread evenly over the walk. Then how many were slow, and the share of their time each
 // statement took, beside the other batches' shares. Then what every backend was doing in the samples
 // that fall in a slow batch, each with the share of those samples it is in, beside its share of the
 // samples in the other batches: what runs as often beside a fast batch explains no slow one. Then
@@ -3119,12 +3123,17 @@ func logKeptCountsSlowHolds(t *testing.T, ctx context.Context, pool *store.Pool,
 	if !slices.ContainsFunc(holds, func(hold keptCountsHold) bool { return hold.asked > 0 }) {
 		t.Error("no batch of the walk ran the statement that reads its end, so its rows are not known: the walk's statements are not the ones keptCountsWalkStatement names")
 	}
+	slow := func(hold keptCountsHold) bool { return hold.took > keptCountsSlowHold }
 	reads := make([]keptCountsRows, len(holds))
+	every := max(len(holds)/keptCountsReadBatches, 1)
+	var progress keptCountsProgress
 	for at, hold := range holds {
-		reads[at] = readKeptCountsRows(t, ctx, pool, hold)
+		progress.note(t, "the report has passed %d of the walk's %d batches", at, len(holds))
+		if at%every == 0 || slow(hold) || (at+1 < len(holds) && slow(holds[at+1])) {
+			reads[at] = readKeptCountsRows(t, ctx, pool, hold)
+		}
 	}
 	logKeptCountsHoldCosts(t, holds, reads)
-	slow := func(hold keptCountsHold) bool { return hold.took > keptCountsSlowHold }
 	slowest, spent, took := []int{}, map[bool]map[string]time.Duration{true: {}, false: {}}, map[bool]time.Duration{}
 	beside, ticks := map[bool]map[keptCountsBeside]int{true: {}, false: {}}, map[bool]int{}
 	own := make([][]keptCountsSample, len(holds))

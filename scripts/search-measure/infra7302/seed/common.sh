@@ -67,10 +67,10 @@ step() {
 }
 
 # follow_step follows the log of step $1 while its process $2 runs, and prints each PHASE line it
-# finds. It answers 1 where it stopped the step, which printed no PHASE or PROGRESS line for
+# finds, and the newest PROGRESS line every 5 minutes. It answers 1 where it stopped the step, which printed no PHASE or PROGRESS line for
 # stall_seconds.
 follow_step() {
-	local name=$1 pid=$2 log=$out/$1.log seen=0 moved=$SECONDS phase=none tick=0 running=1 line
+	local name=$1 pid=$2 log=$out/$1.log seen=0 moved=$SECONDS phase=none tick=0 running=1 line told=$SECONDS
 	local -a lines
 	while ((running)); do
 		sleep 1
@@ -85,6 +85,10 @@ follow_step() {
 				printf '%s: phase %s at %s\n' "$name" "$phase" "$(date -u +%T)"
 			done
 			seen=${#lines[@]}
+			if [[ $line =~ (^|[[:space:]])(PROGRESS\ .*) ]] && ((SECONDS - told >= 300)); then
+				told=$SECONDS
+				printf '%s: %s at %s\n' "$name" "${BASH_REMATCH[2]}" "$(date -u +%T)"
+			fi
 		elif ((running && SECONDS - moved >= stall_seconds)); then
 			printf '%s: stalled, no PHASE or PROGRESS line for %d s, in its phase %s: stopping it\n' \
 				"$name" "$((SECONDS - moved))" "$phase"
