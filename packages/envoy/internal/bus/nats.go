@@ -23,7 +23,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -431,6 +430,7 @@ type Client struct {
 
 	streamConfig            *nats.StreamConfig
 	retention               retentionHold
+	operatorMade            bool
 	deployedSubjects        atomic.Pointer[subjectsRead]
 	subjectsReadSeq         atomic.Uint64
 	beforeSubjectsKept      func()
@@ -544,21 +544,26 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
+	raw, _ := opts.environment(StreamsOperatorMadeEnvVar)
+	operatorMade, err := ParseStreamsOperatorMade(raw)
+	if err != nil {
+		return nil, err
+	}
 	settings := opts.connectionSettings(credential)
 	if opts.background {
-		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
 		return client, err
 	}
-	client, err := credentialStart(urls, ownsStream, opts, settings, dialer)
+	client, err := credentialStart(urls, ownsStream, opts, settings, dialer, operatorMade)
 	if err == nil && opts.credentialAdmitted != nil {
 		opts.credentialAdmitted()
 	}
 	return client, err
 }
 
-func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
+func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -574,7 +579,7 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 		}
 	}
 	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
-		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, 1, 0)
+		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, 1, 0)
 		if err != nil && failedAt != stepDial && !credentialRefusal(err) {
 			return nil, endsStart{err}
 		}
@@ -590,8 +595,8 @@ const (
 	stepCheck
 )
 
-func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
-	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, tries, wait)
+func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool, tries int, wait time.Duration) (*Client, startStep, error) {
+	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, tries, wait)
 	if err != nil || opts.startCheck == nil {
 		return client, failedAt, err
 	}
@@ -602,7 +607,7 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 	return client, stepCheck, nil
 }
 
-func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool, tries int, wait time.Duration) (*Client, startStep, error) {
 	c := &Client{
 		urls:                        urls,
 		name:                        connectionName(opts.name),
@@ -647,6 +652,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
+		operatorMade:                operatorMade,
 		logger:                      opts.logger,
 	}
 	if opts.publishRefusalsUnlogged {
@@ -726,6 +732,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 	if err != nil {
 		return err
 	}
+	c.keepOperatorMade(nc)
 	if ensure {
 		c.mu.Lock()
 		c.installing = nc
@@ -767,7 +774,14 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
+	ensureCtx := c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()))
+	var subjects []string
+	var err error
+	if c.operatorMade {
+		subjects, err = readOperatorMadeStream(ensureCtx, c.log(), js, at)
+	} else {
+		subjects, err = ensureStreamWithConfig(ensureCtx, c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
+	}
 	if err != nil {
 		return err
 	}
@@ -1176,12 +1190,7 @@ func (c *Client) markHooksDueLocked() {
 	}
 }
 
-// Subscribe binds the durable consumer durable of stream, which it never creates, and delivers
-// its messages on subject to handler: it passes nats.Bind(stream, durable) to nats.go's Subscribe
-// before opts, so nats.go's one JetStream API request there is its read of the consumer, which
-// SkipConsumerLookup among opts leaves out. The client binds it again on each connection that
-// replaces its own.
-func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
+func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
@@ -1189,7 +1198,7 @@ func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHand
 		transport: jetStreamSubscription,
 		subject:   subject,
 		handler:   handler,
-		opts:      append([]nats.SubOpt{nats.Bind(stream, durable)}, opts...),
+		opts:      opts,
 	}, conn, js)
 }
 
@@ -1332,9 +1341,7 @@ func describeSubscription(subject, queue string) string {
 
 func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
-		sub, err := js.Subscribe(registration.subject, registration.handler, registration.opts...)
-		eventline.APIError("bind", "CONSUMER.INFO", err)
-		return sub, err
+		return js.Subscribe(registration.subject, registration.handler, registration.opts...)
 	}
 	var sub *nats.Subscription
 	var err error
@@ -1793,6 +1800,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			nc.Close()
 			return err
 		}
+		c.keepOperatorMade(nc)
 		maxPayload, _ := readWithin(ctx, nc.MaxPayload)
 
 		c.mu.Lock()
@@ -2243,14 +2251,11 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, msg.Subject, c,
 			func() (*nats.StreamInfo, error) {
-				info, err := c.JS().StreamInfo(expected, nats.Context(ctx))
-				eventline.APIError("Client.sendStored", "STREAM.INFO", err)
-				return info, err
+				return c.JS().StreamInfo(expected, nats.Context(ctx))
 			},
 			func(readCtx context.Context) (bool, error) {
 				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
-					eventline.APIError("Client.sendStored", "STREAM.NAMES", err)
 					if err != nil {
 						return false, err
 					}

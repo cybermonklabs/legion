@@ -683,9 +683,13 @@ commit_migration_versions() {
   done <<<"$files"
 }
 
+migration_set() {
+  jq -rs 'if length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor)) then .[0][] else error("not one array of migration versions") end'
+}
+
 check_build_record() {
   local record=$1 binary=${1%.json} digest
-  jq -e 'type == "object"' "$record" >/dev/null ||
+  jq -es 'length == 1 and (.[0] | type == "object")' "$record" >/dev/null ||
     die "cannot read the Dispatch build record $record; run stack.sh setup again"
   jq -e 'has("dispatch_binary_sha256")' "$record" >/dev/null || return 0
   digest=$(jq -r .dispatch_binary_sha256 "$record")
@@ -701,7 +705,8 @@ stack_build_migration_versions() {
   fi
   check_build_record "$record"
   if jq -e 'has("migrations")' "$record" >/dev/null; then
-    jq -r '.migrations[]' "$record" || die "cannot read the migrations in $record; run stack.sh setup again"
+    jq .migrations "$record" | migration_set ||
+      die "cannot read the migrations in $record; run stack.sh setup again"
   else
     local commit
     commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record; run stack.sh setup again"
@@ -736,7 +741,7 @@ seed_template_check() {
   local query=$1 db=$2 build=$3 ledger seed
   ledger=$("$query" "$db" "select coalesce(json_agg(version order by version), '[]'::json) from public.schema_migrations") ||
     die "cannot read database $db's schema_migrations; refusing seed reuse"
-  seed=$(jq -rs 'if length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor)) then .[0][] else error("invalid migration ledger") end' <<<"$ledger") ||
+  seed=$(migration_set <<<"$ledger") ||
     die "database $db returned an invalid schema_migrations ledger; refusing seed reuse"
   seed_reuse_check "$build" "$seed" "database $db"
 }
