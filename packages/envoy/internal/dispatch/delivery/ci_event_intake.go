@@ -119,6 +119,7 @@ type CIIntake struct {
 	open       ciOpenMessages
 	frontier   ciDeliveryFrontier
 	unsaved    []ciGap
+	jumps      []ciJump
 	unjudged   []ciDelivery
 	seen       ciConsumerRead
 	unjudgedOf ciDeliveryFrontier
@@ -854,7 +855,7 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 		}
 		return checked, err
 	}
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.positionKey, read, c.frontier, c.holder, c.unsaved, time.Now())
+	finding, recorded, err := watchCIPositionHolding(ctx, c.pool, c.positionKey, read, c.frontier, c.holder, c.unsaved, c.jumps, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
 		return err
@@ -866,7 +867,7 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 		c.keepUnjudged(from, messages)
 		return fmt.Errorf("watch the position: %w", err)
 	}
-	c.unsaved, c.unjudged, c.unjudgedOf = nil, nil, ciDeliveryFrontier{}
+	c.unsaved, c.unjudged, c.unjudgedOf, c.jumps = nil, nil, ciDeliveryFrontier{}, finding.held
 	c.epoch.Store(finding.position.epoch)
 	c.frontier = finding.frontier
 	if finding.recreated {
@@ -951,9 +952,12 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		delivered: consumer.DeliveredStreamSeq,
 		now:       stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true,
-		proveLoss:    c.stream == cievidence.CopiesStream,
-		filterCovers: covers,
-		quiet:        consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		proveLoss:     c.stream == cievidence.CopiesStream,
+		filterCovers:  covers,
+		startsAtFirst: consumer.Config.DeliverPolicy == nats.DeliverAllPolicy,
+		// Counted after the consumer read: an acknowledgement since then only makes this larger.
+		othersPending: uint64(consumer.NumAckPending) > uint64(len(messages)+c.open.unacknowledged()),
+		quiet:         consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
 	}
 	// A replacement keeps the durable's name, so the batch is this consumer's delivery only if
 	// the read before its fetch named the same consumer.

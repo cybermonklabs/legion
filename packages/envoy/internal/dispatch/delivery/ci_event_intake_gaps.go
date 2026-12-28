@@ -30,6 +30,10 @@ const (
 	ciGapRetentionPrefix   = "retention_prefix"
 	ciGapUnattributedJump  = "unattributed_delivery_jump"
 	ciGapFilterNarrowed    = "consumer_filter_not_the_whole_stream"
+	// ciGapRetentionTail: the durable has nothing left to deliver, and the stream's first sequence
+	// has passed copies after the last one the lane holds. No later delivery proves them lost yet,
+	// and the stream's report alone could be a lagging replica's.
+	ciGapRetentionTail = "retention_tail_unproved"
 )
 
 type ciStreamReading struct {
@@ -42,13 +46,20 @@ type ciStreamReading struct {
 	metadataOnly        bool
 	proveLoss           bool
 	filterCovers        bool
-	consumerCreated     int64
-	now                 time.Time
-	ruleNow             time.Time
-	maxAge              time.Duration
-	quiet               bool
-	oldest              time.Time
-	oldestFound         bool
+	// startsAtFirst: the consumer delivers from the first message the stream holds, so the first
+	// delivery of a replacement proves the copies before it gone. A consumer created to start later
+	// passes over copies the stream still holds.
+	startsAtFirst bool
+	// othersPending: the durable holds unacknowledged deliveries that are not this lane's, which
+	// another reader may still acknowledge or hand back for redelivery.
+	othersPending   bool
+	consumerCreated int64
+	now             time.Time
+	ruleNow         time.Time
+	maxAge          time.Duration
+	quiet           bool
+	oldest          time.Time
+	oldestFound     bool
 }
 
 type ciDelivery struct {
@@ -104,6 +115,69 @@ type ciGapFinding struct {
 	reading            ciStreamReading
 	recoveryFirstSeq   uint64
 	recoveryLastSeq    uint64
+	// jumps are the spans this watch's unattributable deliveries jumped over; held are the spans the
+	// lane still waits on after this watch.
+	jumps []ciGap
+	held  []ciJump
+}
+
+// ciJump is a span an unattributable delivery jumped over. Another reader may still hold some of
+// its copies, so the lane waits until the durable holds no unacknowledged delivery but its own:
+// a copy of the span not delivered by then never will be, and the span is recorded as a gap the
+// durable did not prove.
+type ciJump struct {
+	gap       ciGap
+	delivered map[uint64]bool
+}
+
+// judgeCIJumps adds this watch's jumps to the held ones, counts the deliveries that fill them, and
+// moves each span whose copies another reader can no longer deliver into the finding's gaps.
+func judgeCIJumps(held []ciJump, finding *ciGapFinding, reading ciStreamReading) []ciJump {
+	for _, gap := range finding.jumps {
+		held = append(held, ciJump{gap: gap, delivered: map[uint64]bool{}})
+	}
+	var kept []ciJump
+	for _, jump := range held {
+		if jump.gap.epoch != reading.epoch {
+			continue
+		}
+		for _, d := range reading.deliveries {
+			if d.seq >= jump.gap.firstSeq && d.seq <= jump.gap.lastSeq {
+				jump.delivered[d.seq] = true
+			}
+		}
+		switch {
+		case uint64(len(jump.delivered)) > jump.gap.lastSeq-jump.gap.firstSeq:
+		case !reading.othersPending:
+			finding.gaps = append(finding.gaps, jump.gap)
+		default:
+			kept = append(kept, jump)
+		}
+	}
+	return kept
+}
+
+// ciTailGap is the span between the last copy the lane holds and the stream's first sequence,
+// found while the durable has nothing left to deliver. Nothing after it proves it lost, so it is a
+// gap the durable did not prove: the record reads the heads it may hold as incomplete, and the
+// repair reads only the receipts of its copies that never applied, once the stream has passed it.
+func ciTailGap(stored ciPosition, finding ciGapFinding, reading ciStreamReading, now time.Time) (ciGap, bool) {
+	if !reading.proveLoss || !reading.quiet || finding.recreated || finding.consumerChanged || reading.epoch != stored.epoch {
+		return ciGap{}, false
+	}
+	through := max(stored.fetchedSeq, stored.lastAppliedSeq)
+	if finding.frontier.known && finding.frontier.epoch == stored.epoch {
+		through = max(through, finding.frontier.seq)
+	}
+	if reading.firstSeq <= through+1 || reading.firstSeq > reading.lastSeq+1 {
+		return ciGap{}, false
+	}
+	from := stored.lastAppliedPublishedAt
+	if !stored.behindSince.IsZero() && stored.behindSince.Before(from) {
+		from = stored.behindSince
+	}
+	return ciGap{epoch: stored.epoch, firstSeq: through + 1, lastSeq: reading.firstSeq - 1, count: 1,
+		from: from, to: now, reason: ciGapRetentionTail}, true
 }
 
 func findCIGaps(stored ciPosition, reading ciStreamReading, frontier ciDeliveryFrontier, now time.Time) ciGapFinding {
@@ -148,15 +222,19 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, frontier ciDeliveryF
 	}
 	if reading.proveLoss {
 		judged := stored
-		if createdChanged {
+		if createdChanged && reading.startsAtFirst {
 			judged.deliveredKnown, judged.deliveredSeq, judged.deliveredConsumerSeq = true, stored.fetchedSeq, 0
 			judged.deliveredAt, judged.deliveredEpoch, judged.deliveredCreated = replacedFrom, reading.epoch, reading.consumerCreated
 		}
-		finding.frontier, lost, finding.unattributed = findDeliveredLoss(judged, reading, frontier)
+		finding.frontier, lost, finding.jumps = findDeliveredLoss(judged, reading, frontier)
 		finding.gaps = append(finding.gaps, lost...)
+		finding.unattributed = len(finding.jumps)
 		finding.unattributedReason = ciGapUnattributedJump
 		if !reading.filterCovers {
 			finding.unattributedReason = ciGapFilterNarrowed
+		}
+		for i := range finding.jumps {
+			finding.jumps[i].reason = finding.unattributedReason
 		}
 	}
 	if createdChanged || tooOld && !reading.metadataOnly {
@@ -189,7 +267,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, frontier ciDeliveryF
 // delivering now, since a replacement consumer counts from its own start. The consumer's filters
 // must be the whole stream's subjects, since a narrower filter passes over messages the stream
 // still holds. Where either fails, a jump is counted as unattributable and proves nothing.
-func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDeliveryFrontier) (ciDeliveryFrontier, []ciGap, int) {
+func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDeliveryFrontier) (ciDeliveryFrontier, []ciGap, []ciGap) {
 	f := ciDeliveryFrontier{epoch: stored.epoch, created: reading.consumerCreated}
 	if stored.deliveredKnown && reading.consumerCreated != 0 &&
 		stored.deliveredEpoch == reading.epoch && stored.deliveredCreated == reading.consumerCreated {
@@ -201,8 +279,7 @@ func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDelive
 	deliveries := slices.SortedFunc(slices.Values(reading.deliveries), func(a, b ciDelivery) int {
 		return cmp.Compare(a.consumerSeq, b.consumerSeq)
 	})
-	var gaps []ciGap
-	unattributed := 0
+	var gaps, jumps []ciGap
 	for _, d := range deliveries {
 		followed := f.known && d.consumerSeq == f.consumerSeq+1
 		switch {
@@ -211,7 +288,8 @@ func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDelive
 			gaps = append(gaps, ciGap{epoch: stored.epoch, firstSeq: f.seq + 1, lastSeq: d.seq - 1,
 				count: 1, from: f.at, to: d.published, reason: ciGapRetentionPrefix})
 		default:
-			unattributed++
+			jumps = append(jumps, ciGap{epoch: stored.epoch, firstSeq: f.seq + 1, lastSeq: d.seq - 1,
+				count: 1, from: f.at, to: d.published})
 		}
 		f.epoch, f.created, f.consumerSeq, f.known = stored.epoch, reading.consumerCreated, d.consumerSeq, true
 		if d.seq > f.seq {
@@ -224,7 +302,7 @@ func findDeliveredLoss(stored ciPosition, reading ciStreamReading, held ciDelive
 	if !reading.filterCovers {
 		f.chain = false
 	}
-	return f, gaps, unattributed
+	return f, gaps, jumps
 }
 
 func ciPositionStart(reading ciStreamReading) uint64 {
@@ -249,6 +327,13 @@ var errCIHoldLost = errors.New("the CI intake's hold is no longer this process's
 // successor's checkpoint. carry holds proved losses an earlier watch could not commit.
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
 	frontier ciDeliveryFrontier, holder uuid.UUID, carry []ciGap, now time.Time) (ciGapFinding, []ciGap, error) {
+	return watchCIPositionHolding(ctx, pool, positionKey, read, frontier, holder, carry, nil, now)
+}
+
+// watchCIPositionHolding is watchCIPosition with the jumped spans the lane still holds; the
+// finding's held are the ones it holds after this watch.
+func watchCIPositionHolding(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
+	frontier ciDeliveryFrontier, holder uuid.UUID, carry []ciGap, held []ciJump, now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -300,6 +385,12 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		finding.position.lastAppliedPublishedAt = reading.now
 	}
 	if watchLoss && stored.stored && positionKey == bus.DispatchCICopiesPosition {
+		if tail, ok := ciTailGap(stored, finding, reading, now); ok {
+			finding.gaps = append(finding.gaps, tail)
+			// The next watch judges from the tail's end, so a quiet durable records the span once.
+			finding.position.fetchedSeq = max(finding.position.fetchedSeq, tail.lastSeq)
+		}
+		finding.held = judgeCIJumps(held, &finding, reading)
 		observed := reading.now
 		if observed.IsZero() {
 			observed = now
@@ -310,6 +401,8 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			case ciGapRetentionPrefix:
 			case ciGapConsumerRecreated:
 				capture, last = cievents.CaptureCIUnprovedRange, reading.lastSeq
+			case ciGapRetentionTail, ciGapUnattributedJump, ciGapFilterNarrowed:
+				capture = cievents.CaptureCIUnprovedRange
 			default:
 				continue
 			}

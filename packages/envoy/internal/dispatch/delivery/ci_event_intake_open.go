@@ -67,6 +67,14 @@ func (o *ciOpenMessages) quiet() bool {
 	return len(o.inFlight) == 0 && len(o.handedBack) == 0 && len(o.holding) == 0
 }
 
+// unacknowledged counts this lane's deliveries the durable still holds unacknowledged: those in
+// flight and those held back.
+func (o *ciOpenMessages) unacknowledged() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.inFlight) + len(o.holding)
+}
+
 func (o *ciOpenMessages) publishedAt(seq uint64) time.Time {
 	o.mu.Lock()
 	defer o.mu.Unlock()

@@ -85,14 +85,16 @@ func CaptureCIUnprovedRange(ctx context.Context, tx pgx.Tx, epoch int64, first, 
 	return captureCILossRange(ctx, tx, epoch, first, last, last, earliest, observed, false)
 }
 
-// lossRangeRearmed is an exact range recorded again with a bound inside the receipt window while
-// its own bound is outside it: the receipt window closed the range, or the range still waits and
-// its bound aged out before the repair checked it. $10 is where the window starts at this
-// record. Each bound precedes every copy of the same span, so the later one holds too, and the
-// repair rechecks the receipts from it.
-const lossRangeRearmed = `(excluded.phase = 'waiting' and (ci_loss_recovery.phase = 'unknown'
-	and ci_loss_recovery.unknown_reason = '` + CIReceiptWindowIncomplete + `'
-	or ci_loss_recovery.phase = 'waiting' and ci_loss_recovery.earliest_at <= $10))`
+// lossRangeRearmed is an exact range recorded again with a bound later than the one the repair
+// would check it from: the later of its stored bound and the time its receipt coverage was proved
+// through. Every record of a span bounds the publish time of each copy in it, so the later bound
+// holds too, and the repair checks the receipts from it again. A waiting or ready row takes it
+// whatever its age, since the repair alone judges the receipt window, by the receipt stream's own
+// age limit, incarnation and first message; an unknown row that the receipt window closed takes it
+// only from a record inside the window.
+const lossRangeRearmed = `(excluded.earliest_at > greatest(ci_loss_recovery.earliest_at, ci_loss_recovery.receipt_covered_at)
+	and (ci_loss_recovery.phase in ('waiting', 'ready') or excluded.phase = 'waiting'
+		and ci_loss_recovery.phase = 'unknown' and ci_loss_recovery.unknown_reason = '` + CIReceiptWindowIncomplete + `'))`
 
 func captureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last, retained uint64,
 	earliest, observed time.Time, proved bool) (unknown string, err error) {
@@ -108,9 +110,12 @@ func captureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last
 		phase, unknown = "unknown", CIReceiptWindowIncomplete
 	}
 	var fresh bool
+	// Only unproved spans coalesce: a row marked as the durable's proof names exactly the copies the
+	// durable passed, and extended it would mark copies the durable can still deliver as lost.
 	err = tx.QueryRow(ctx, `with previous as materialized (
 		select id from ci_loss_recovery
-		where $7 = 'unknown' and stream_epoch=$1 and first_seq=$2 and phase=$7 and unknown_reason=$8
+		where $7 = 'unknown' and not $9 and stream_epoch=$1 and first_seq=$2 and phase=$7 and unknown_reason=$8
+			and not durable_proved
 		order by last_seq desc limit 1
 	), extended as (
 		update ci_loss_recovery set last_seq=$3, retained_through=greatest(retained_through,$4)
@@ -122,20 +127,14 @@ func captureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last
 	select $1,$2,$3,$4,$5,$6,$7,$8,$9 where not exists (select 1 from previous)
 	on conflict (stream_epoch, first_seq, last_seq) do update set
 		durable_proved = ci_loss_recovery.durable_proved or excluded.durable_proved,
-		earliest_at = case when `+lossRangeRearmed+` then excluded.earliest_at
-			else least(ci_loss_recovery.earliest_at, excluded.earliest_at) end,
-		receipt_covered_at = case when `+lossRangeRearmed+` or excluded.earliest_at < ci_loss_recovery.earliest_at
-			then null else ci_loss_recovery.receipt_covered_at end,
-		receipt_covered_epoch = case when `+lossRangeRearmed+` or excluded.earliest_at < ci_loss_recovery.earliest_at
-			then 0 else ci_loss_recovery.receipt_covered_epoch end,
-		phase = case when `+lossRangeRearmed+` or excluded.earliest_at < ci_loss_recovery.earliest_at
-			and ci_loss_recovery.phase in ('waiting', 'ready') then 'waiting' else ci_loss_recovery.phase end,
+		earliest_at = case when `+lossRangeRearmed+` then excluded.earliest_at else ci_loss_recovery.earliest_at end,
+		receipt_covered_at = case when `+lossRangeRearmed+` then null else ci_loss_recovery.receipt_covered_at end,
+		receipt_covered_epoch = case when `+lossRangeRearmed+` then 0 else ci_loss_recovery.receipt_covered_epoch end,
+		phase = case when `+lossRangeRearmed+` then 'waiting' else ci_loss_recovery.phase end,
 		unknown_reason = case when `+lossRangeRearmed+` then '' else ci_loss_recovery.unknown_reason end
-	where (not ci_loss_recovery.durable_proved and excluded.durable_proved)
-		or excluded.earliest_at < ci_loss_recovery.earliest_at or `+lossRangeRearmed+`
+	where (not ci_loss_recovery.durable_proved and excluded.durable_proved) or `+lossRangeRearmed+`
 	returning xmax = 0`,
-		epoch, int64(first), int64(last), int64(retained), earliest, observed, phase, unknown, proved,
-		observed.Add(-contracts.GitHubCIReceiptTTL)).Scan(&fresh)
+		epoch, int64(first), int64(last), int64(retained), earliest, observed, phase, unknown, proved).Scan(&fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -544,13 +543,17 @@ func (s *RepairStep) dedicatedReceiptsReady(ctx context.Context, c lossCursor, r
 }
 
 func (s *RepairStep) markLossReady(ctx context.Context, c lossCursor) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='ready' where id=$1 and phase='waiting'`, c.id)
+	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='ready' where id=$1 and phase='waiting' and earliest_at=$2`,
+		c.id, c.earliest)
 	return err == nil && tag.RowsAffected() != 0, err
 }
 
+// unknownLoss marks the range unknown only while it still holds the bound and receipt epoch the
+// pass judged: a record that rearmed it since gave it a bound this verdict is not about.
 func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason string) error {
 	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='unknown', unknown_reason=$2
-		where id=$1 and phase in ('waiting','ready')`, c.id, reason)
+		where id=$1 and phase in ('waiting','ready') and earliest_at=$3 and receipt_covered_epoch=$4`,
+		c.id, reason, c.earliest, c.receiptEpoch)
 	if err == nil && tag.RowsAffected() != 0 {
 		if reason == CIReceiptWindowIncomplete {
 			LogCIReceiptWindowIncomplete(s.log(), c.epoch, uint64(c.first), uint64(c.last))
