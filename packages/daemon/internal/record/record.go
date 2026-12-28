@@ -71,6 +71,7 @@ type Issue struct {
 	ObservedStepRole      claim.Role
 	ClaimLeft             *ClaimLeft
 	StoppedBy             string
+	StopSeq               int64
 }
 
 type IssueState string
@@ -242,6 +243,13 @@ func (i Issue) VerifiedClosedRoot() bool {
 }
 
 // StrandedTodo says the issue is a child left at done with status todo while its tree was not live.
+// TodoClearsHold says a todo at seq, in the issue's own Dispatch event log, is later than the event
+// that holds the issue (StopSeq), so it was made after the stop. A hold whose event is not applied
+// yet (StopSeq 0) clears on no todo.
+func (i Issue) TodoClearsHold(seq int64) bool {
+	return i.StopSeq > 0 && seq > i.StopSeq
+}
+
 func (i Issue) StrandedTodo() bool {
 	return !claim.IsTreeRoot(i.Key, i.Tree) && i.Status == "todo" && i.Phase == phase.Done && i.StoppedBy == ""
 }

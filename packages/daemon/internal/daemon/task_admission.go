@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -236,6 +237,16 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 // This is one order that gives the R36 cross-project-stop result (ACME-2); that run's logs do not
 // prove it was the order there.
 //
+// Only a todo later than the event that holds the child in its own log holds (TodoClearsHold). A
+// todo made before the stop leaves the hold, and the listing goes on. Where the walk marked the
+// child (StopSeq 0) and its own issue.stopped notice of the holding stop is unapplied in the log
+// after the record, the listing holds there and hands that notice to the issue worker, which
+// records its sequence (HoldStopSeq): a listing that took the notice's revision would leave no
+// later todo able to clear the hold. The next listing hands over a todo later than the notice.
+// Where the record names no holding event and the log after the record shows no holding notice
+// before the todo, the listing hands the todo over: the issue worker reads the issue's whole log
+// for the holding event (existingHoldOf) and clears the hold only on a todo after it.
+//
 // Upgrade limit: a record that a read advanced to the todo's revision before this hold existed
 // stays there; a hold cannot step it back. A raw log entry names no asker, so the daemon's own
 // todo a person asked for (PersonAskedOwnStatus) does not hold.
@@ -251,15 +262,42 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range entries {
+	for i, entry := range entries {
 		if entry.seq > upTo {
 			break
 		}
-		if issue := entry.issue; entry.seq > recorded.LastDispatchSeq && issue != nil && workflow.StoppedTodoEvent(recorded, *issue) {
+		if entry.seq <= recorded.LastDispatchSeq {
+			continue
+		}
+		if recorded.StopSeq == 0 {
+			holding, err := holdingStopNotice(w.dispatchProject, recorded, log[i])
+			if err != nil {
+				return nil, err
+			}
+			if holding {
+				return &intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq}, nil
+			}
+		}
+		if issue := entry.issue; issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) && workflow.StoppedTodoEvent(recorded, *issue) {
 			return &intake.IssueHint{Issue: recorded.Key, Kind: issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true}, nil
 		}
 	}
 	return nil, nil
+}
+
+func holdingStopNotice(project string, recorded record.Issue, raw json.RawMessage) (bool, error) {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil || head.Type != intake.StopReachedEventType {
+		return false, err
+	}
+	fact, _, err := intake.DecodeDispatchEvent(project, recorded.Key, raw)
+	if err != nil {
+		return false, fmt.Errorf("decode the stop notice of %s: %w", recorded.Key, err)
+	}
+	stop, ok := fact.(intake.StopReached)
+	return ok && stop.By == recorded.StoppedBy, nil
 }
 
 // replayStoppedTodo hands the stored todo the listing holds at to the issue worker, as the stream
@@ -269,7 +307,9 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 // an ordinary parked child's todo: the snapshot recovery (recoverTaskChildTodo) takes only a reopen
 // with retained check results. The event's id fences the apply (processed_events), so a delivery
 // that also arrives applies nothing more. Where the event cannot be read or applied, the stop and
-// the hold stay, and the issue is read and listed again (deferRead).
+// the hold stay, and the issue is read and listed again (deferRead). The event may also be the
+// child's own unapplied issue.stopped notice of the holding stop, which the worker applies as a
+// delivered notice (applyStopReached).
 func (w *workflowRuntime) replayStoppedTodo(ctx context.Context, todo, listed intake.IssueHint) {
 	queue := w.taskIssues
 	replayed := func(err error) {
