@@ -889,9 +889,8 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 class GoTest(NamedTuple):
     """A public Go test run: its binary's package, effective arguments, race setting, wrapper
-    tag, build options, sources and servers. opt_in marks a by-hand entry point, and a target that
-    an older checkout tags ci-excluded: CI runs neither. A tagged wrapper runs only the tests its
-    tag adds."""
+    tag, build options, sources and servers. opt_in marks a by-hand entry point, and a target
+    tagged ci-excluded: CI runs neither. A tagged wrapper runs only the tests its tag adds."""
 
     package: str
     args: list
