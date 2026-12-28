@@ -708,7 +708,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","holds the rig's restatements of the daemon to the daemon's own functions in this checkout"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","names the listener and NATS servers the profile's envoy.json writes"]	300
-["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","refuses a plan guidance file in a checkout whose daemon has no plan_guidance key"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","refuses a plan guidance file of blank lines, as the daemon's boot does"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","refuses a profile envoy.json whose Envoy has no NATS server"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","refuses a profile envoy.json whose NATS seed Envoy refuses"]	300

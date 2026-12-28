@@ -42,6 +42,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
@@ -49,6 +50,7 @@ import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -1651,6 +1653,65 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
     }
   });
 }
+
+test("Accept hands the focus on when an earlier read of the comments was paused at its landing", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("focus-comment", {
+    anchor: {
+      artifact_id: primaryDocument.id,
+      block_id: "root",
+      mark_id: "mark-1",
+      orphaned: false,
+      quote: "Old words",
+      version: 1,
+    },
+    body: "Comment to close",
+    suggestion: { accepted: null, replace_with: "Replacement words" },
+  });
+  const closed = {
+    ...root,
+    resolved: true,
+    suggestion: root.suggestion === null ? null : { ...root.suggestion, accepted: true },
+  };
+  const stub = stubLists({ comments: [root] });
+  const write = spyOn(api, "acceptComment").mockResolvedValue({ ...closed, lost: false });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    const opener = screen.getByRole("button", { name: "Expand thread" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const control = screen.getByRole("button", { name: "Accept suggestion" });
+    act(() => control.focus());
+    const read = client
+      .getQueryCache()
+      .findAll({ queryKey: ["comments", "CORE-1"], type: "active" })[0];
+    if (read === undefined) throw new Error("no comments read is out");
+    await pauseRead(client, read.queryKey);
+    stub.lists.comments = [closed];
+    await user.keyboard("{Enter}");
+    expect(write).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(control).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(control).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    const survivor = view.container.querySelector('[data-turn="comment:focus-comment"]');
+    const buttons = within(survivor as HTMLElement).getAllByRole("button");
+    expect<(Element | null)[]>(buttons).toContain(document.activeElement);
+  } finally {
+    resumeReads();
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
 
 test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
   const user = userEvent.setup();

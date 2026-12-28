@@ -183,8 +183,8 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/issue_patch.go":                           {"lockGitHubIssueLinks"},
 	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
-	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptSQL", "lockCommentAttemptTx", "queueStamp"},
-	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptSQL", "lockMessageAttemptTx", "queueStamp"},
+	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
+	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
 	"internal/dispatch/api/reply_blocks.go":                          {"queueReplyParentMessageLock"},
 	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
@@ -278,7 +278,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"recordPendingMessageDelivery": {
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
-			{"select first_tried_at is null from delivery_intents where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4 for update", rowLockReadsItsAnswer},
 			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
 			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/project_controller.go": {

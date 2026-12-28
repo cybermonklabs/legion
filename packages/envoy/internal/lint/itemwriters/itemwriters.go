@@ -122,7 +122,6 @@ var ItemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/api/relay_intent.go": {
 		"intentClaimMirrorSQL": relayClaimException,
-		"stampTrySQL":          relayClaimException,
 	},
 	"internal/dispatch/api/reviews.go": {
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
