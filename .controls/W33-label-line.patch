@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+index 75a257c5f36..879a1fd61e8 100644
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -2043,9 +2043,7 @@ function headLines({ head, run, seed }: StoredRun): string[] {
+ const LIST_UNITS: readonly (keyof ListSize)[] = ["wire", "decoded", "plain", "items", "roots"];
+ 
+ function figureText(figure: SizingFigure | undefined, unproved: string): string {
+-  if (figure === undefined) return "no figure";
+-  if (figure.label === "unknown") return `unknown (${figure.reason ?? "no reason"}): ${unproved}`;
+-  return `${figure.value ?? "no value"} ${figure.label ?? "no label"}`;
++  return `(at least ${figure?.value})`;
+ }
+ 
+ function cell(value: unknown): string {

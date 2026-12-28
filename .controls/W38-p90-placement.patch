@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+index 75a257c5f36..5aa146c7453 100644
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -1106,7 +1106,7 @@ function judgeSequence(
+       (press.outcome === "failed" || press.outcome === "abandoned") && press.noFigure === null
+   ).length;
+   const lowerBound = presses.filter((press) => press.byLowerBound).length;
+-  const above = lowerBound + attempts;
++  const above = lowerBound;
+   const noFigure = counted.filter((press) => press.noFigure !== null).length;
+   const unknown = presses.length - values.length - above - noFigure;
+   const aboveTarget = Array<number>(above).fill(Number.POSITIVE_INFINITY);

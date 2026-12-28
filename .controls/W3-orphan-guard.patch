@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadPane.tsx b/packages/dispatch/web/src/features/inbox/ThreadPane.tsx
+index 55e6770c833..66bc0bac52d 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadPane.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadPane.tsx
+@@ -171,7 +171,7 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
+   const anchor = row.anchor;
+   const blockId = anchor?.block_id;
+   const inDocument = row.kind === "comment" && anchor !== undefined;
+-  if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined) {
++  if (inDocument && blockId !== null && blockId !== undefined) {
+     return (
+       <ThreadDocumentBody
+         anchor={{ blockId, markId: anchor.mark_id }}

@@ -1,0 +1,16 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..8e26be57bf 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -359,11 +359,6 @@ export function RetiredContext({
+           The document's current text could not be read.
+         </p>
+       ) : null}
+-      {slots === "missing" ? (
+-        <p className={`mt-2 text-sm ${dangerText}`}>
+-          The document's current text holds no such question.
+-        </p>
+-      ) : null}
+       <div className="dispatch-markdown mt-3" ref={root} />
+       {typeof slots === "object"
+         ? createPortal(<ThreadHost hold={holdQuestion} />, slots.header)

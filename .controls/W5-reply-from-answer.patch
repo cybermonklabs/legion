@@ -1,0 +1,28 @@
+diff --git a/packages/dispatch/web/src/features/conversation/held-sends.ts b/packages/dispatch/web/src/features/conversation/held-sends.ts
+index 0ecc592a2e2..32d2a85778e 100644
+--- a/packages/dispatch/web/src/features/conversation/held-sends.ts
++++ b/packages/dispatch/web/src/features/conversation/held-sends.ts
+@@ -152,7 +152,8 @@ export type HeldSendOutcome =
+ 
+ function refreshAfter(
+   client: QueryClient,
+-  { detail: { focus, mutationKey, request } }: Write<ComposerSend>
++  { detail: { focus, mutationKey, request } }: Write<ComposerSend>,
++  answer: unknown
+ ): Promise<void> | void {
+   const { anchor, owner } = request;
+   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
+@@ -166,7 +167,12 @@ function refreshAfter(
+     if (request.edit === undefined) {
+       keys.push(comments);
+       if (inInbox && request.replyTo?.parentKind === "comment") {
+-        keys.push(commentQuery(request.replyTo.id).queryKey);
++        if (answer !== null && typeof answer === "object") {
++          client.setQueryData<{ readonly replies: readonly unknown[] | null }>(
++            ["comment", request.replyTo.id],
++            (read) => (read === undefined ? read : { ...read, replies: [...(read.replies ?? []), answer] })
++          );
++        }
+       } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
+         keys.push(messageQuery(owner.issueKey, request.replyTo.id).queryKey);
+       }

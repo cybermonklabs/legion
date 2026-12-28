@@ -1,0 +1,20 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -1284,17 +1284,6 @@
+       failures.push(...figureCoverage(list, unit, target[unit], size[unit]));
+     }
+   }
+-  for (const kind of THREAD_FIGURE_KINDS) {
+-    const thread = seed.threads?.[kind];
+-    failures.push(
+-      ...figureCoverage(
+-        `threads.${kind}`,
+-        "replies",
+-        thread?.figure,
+-        thread === undefined ? null : recordedReplies(seed, kind, thread.row)
+-      )
+-    );
+-  }
+   for (const kind of WIRE_FIGURE_KINDS) {
+     const wire = seed.threads?.[kind]?.wire;
+     failures.push(...figureCoverage(`threads.${kind}`, "wire", wire?.figure, wire?.size));

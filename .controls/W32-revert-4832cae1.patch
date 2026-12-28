@@ -1,0 +1,45 @@
+diff --git a/packages/dispatch/web/src/lib/browser-timings.test.ts b/packages/dispatch/web/src/lib/browser-timings.test.ts
+index c8378e6ba98..80fbede1124 100644
+--- a/packages/dispatch/web/src/lib/browser-timings.test.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.test.ts
+@@ -1214,26 +1214,6 @@ test("an Inbox open whose result is drawn again just before its estimate timer w
+   });
+ });
+ 
+-test("an Inbox open whose result is still incomplete at its bound ends over its bound, not at an estimate", async () => {
+-  await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
+-    frame(216);
+-    frame(232);
+-    result.append(pendingReply());
+-    await mutationsDelivered();
+-    frame(250);
+-    to(15_099);
+-    expect(screen.mark).not.toHaveBeenCalled();
+-    to(15_232);
+-    expect(screen.mark).toHaveBeenCalledTimes(1);
+-    const [name, context] = screen.mark.mock.calls[0] ?? [];
+-    expect(name).toBe("dispatch.inbox.open");
+-    expect(context).toMatchObject({ over_bound_ms: 15_000 });
+-    expect(context).not.toHaveProperty("render_source");
+-    expect(context).not.toHaveProperty("missed_paint");
+-  });
+-});
+-
+ test("an Inbox open whose bound is armed a fraction of a millisecond after its press ends over its bound no earlier than the bound", async () => {
+   await withNativeInboxOpen(
+     async ({ screen, to }) => {
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+index 07da4404c71..d29af56ac0f 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -747,9 +747,6 @@ export function waitForInboxOpen(
+           if (more > 0 && left > 0) {
+             waitNative(Math.min(more, left));
+             watch.queue();
+-          } else if (open.drawing) {
+-            finish();
+-            inboxOpen.overBound();
+           } else {
+             endAtEstimate();
+           }

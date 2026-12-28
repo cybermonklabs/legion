@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index a9255fb54ff..6826e5cb420 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -806,7 +806,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+     earlyForm?.kind === "ready" ? readinessAnswer : undefined
+   );
+   const builds =
+-    !retired &&
+     !unreadable &&
+     !fallsBack &&
+     !failed &&

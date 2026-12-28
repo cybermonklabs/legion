@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/api/queries.ts
++++ b/packages/dispatch/web/src/api/queries.ts
+@@ -402,7 +402,7 @@
+         made.queries.set(query, order);
+       }
+       if (action.type === "fetch") order.started = ++made.next;
+-      if (action.type === "success" && action.manual !== true) order.answered = order.started;
++      if (action.type === "success" && action.manual !== true) order.answered = ++made.next;
+       if (action.type === "error" && !isCancelledError(action.error)) {
+         order.refused = order.started;
+       }

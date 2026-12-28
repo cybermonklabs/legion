@@ -1,0 +1,45 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index a9255fb54ff..78e0e337f42 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -763,9 +763,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+   const retired = earlyForm?.kind === "ready" && earlyForm.retired;
+   const unreadable = earlyForm?.kind === "unreadable";
+   const fresh = keptFooter === undefined && earlyItem !== item && lateItem !== item;
+-  if (decision !== undefined && blockFound === true && fresh) {
+-    setLateItem(item);
+-  }
+   if (
+     earlyForm?.kind === "ready" &&
+     keptFooter === undefined &&
+@@ -784,8 +781,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+   const movesFooter =
+     decision !== undefined &&
+     (keptFooter !== undefined || (earlyItem === item && earlyForm?.kind === "ready"));
+-  const fallsBack =
+-    !retired && !unreadable && !earlyReadsOut && (failed || (hasThread && blockFound === false));
++  const fallsBack = false;
+   const fallFrom = useRef<{ readonly item: string; readonly top: number } | undefined>(undefined);
+   if (!fallsBack) {
+     fallFrom.current = undefined;
+@@ -806,6 +802,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+     earlyForm?.kind === "ready" ? readinessAnswer : undefined
+   );
+   const builds =
++    earlyForm?.kind !== "waiting" &&
+     !retired &&
+     !unreadable &&
+     !fallsBack &&
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index 6a779a33014..4160fc072d0 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -66,7 +66,7 @@ function earlyDecisionOf(
+   const retirement = retirementOf(readiness);
+   if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };
+   const node = readinessNode(readiness);
+-  if (node === undefined) return { kind: retirement === undefined ? "ended" : "unreadable" };
++  if (node === undefined) return { kind: retirement === undefined ? "waiting" : "unreadable" };
+   if (retirement === "unknown") return { kind: "unreadable" };
+   if (!ownerRead) return { kind: "waiting" };
+   const served = servedAskOfBlock(

@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/threads/EarlierReplies.tsx b/packages/dispatch/web/src/features/threads/EarlierReplies.tsx
+index 333baeb555..9c2bafc0b2 100644
+--- a/packages/dispatch/web/src/features/threads/EarlierReplies.tsx
++++ b/packages/dispatch/web/src/features/threads/EarlierReplies.tsx
+@@ -35,7 +35,7 @@ export function EarlierReplies({
+     <>
+       <button
+         aria-controls={foldId}
+-        aria-expanded={open}
++        aria-expanded={!open}
+         className={`min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+         onClick={onToggle}
+         type="button"

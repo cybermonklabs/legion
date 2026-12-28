@@ -1,0 +1,33 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index d6c4a314be4..5f38ecd0ce4 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -159,6 +159,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
+   turn: ThreadTurn;
+   unread: boolean;
+ }): ReactNode {
++  const head = useInboxOpenElementTiming();
+   return (
+     <div
+       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+@@ -167,7 +168,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
+       data-inbox-thread-unread={unread ? "" : undefined}
+     >
+       <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
+-        <span>
++        <span {...{ elementtiming: head }}>
+           <AgentName actor={turn.author} inline />
+           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
+           <EditedMark at={turn.edited} deleted={turn.deleted} />
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+index 07da4404c71..b2687c1bc8b 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -332,6 +332,7 @@ function completeContent(
+     if (isOwn(open.prefix, identifier)) witnesses.push(element);
+     if (inboxOpenDemanded(element)) inView.push(element);
+   }
++  inView.splice(1);
+   for (const pending of root.querySelectorAll("[data-markdown-pending]")) {
+     if (pending.closest(selector) !== null && inboxOpenInView(pending, "placed")) {
+       return stopAt(open, INBOX_OPEN_INCOMPLETE.pendingMarkdown, inView);

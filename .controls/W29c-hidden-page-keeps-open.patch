@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+@@ -83,7 +83,6 @@
+   });
+   useLayoutEffect(() => {
+     const onVisibilityChange = () => {
+-      if (document.hidden) select(slot, undefined);
+     };
+     document.addEventListener("visibilitychange", onVisibilityChange);
+     return () => {

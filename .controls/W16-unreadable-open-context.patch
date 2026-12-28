@@ -1,0 +1,13 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1642,9 +1642,7 @@
+           <p className={`mt-1 mb-2 text-sm ${dangerText}`}>
+             This question's facts could not be read.
+           </p>
+-          <InboxOpenContext value={undefined}>
+-            <AskFactsUnknown value>{fallback}</AskFactsUnknown>
+-          </InboxOpenContext>
++          <AskFactsUnknown value>{fallback}</AskFactsUnknown>
+         </div>
+       );
+     }

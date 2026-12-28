@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/AskCard.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskCard.tsx
+@@ -336,7 +336,7 @@
+       owner={askOwner}
+       quote={{ answer: answerQuoteKey, record: settledRef }}
+       renderText={markdownText}
+-      rewritable={!sourceRetired}
++      rewritable
+       rewrite={rewriteAsk}
+       thread={completed === null ? threadNode : undefined}
+     />
