@@ -299,6 +299,6 @@ func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, si
 		return c.storedMessage(ctx, struct {
 			StartTime time.Time `json:"start_time"`
 			NextFor   string    `json:"next_by_subj"`
-		}{StartTime: since.UTC(), NextFor: subject})
+		}{StartTime: since.UTC(), NextFor: subject}, searchReadTry)
 	}, func(end storedEnd) bool { return end.seq != 0 && !end.time.Before(since) })
 }

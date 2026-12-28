@@ -107,7 +107,7 @@ func TestACallThatStopsAnsweringBlocksTheProofWithinItsBound(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			answered := make(chan int, 1)
 			go func() {
-				answered <- command(t.Context(), fake, append([]string{"check", "--nats", uri}, c.args...), &stdout, &stderr, run, http.DefaultClient)
+				answered <- command(t.Context(), fake, os.LookupEnv, append([]string{"check", "--nats", uri}, c.args...), &stdout, &stderr, run, http.DefaultClient)
 			}()
 			if got := testwait.Receive(t, "the proof to run "+c.program, entered); got != c.program {
 				t.Fatalf("the proof ran %s, want %s", got, c.program)
@@ -137,18 +137,28 @@ func server(t *testing.T) (string, natsgo.JetStreamContext) {
 	return uri, js
 }
 
-func runCommand(t *testing.T, w *world, client *http.Client, args ...string) (int, string, string) {
-	t.Helper()
-	return runCommandOn(t, clock.Real(), w, client, args...)
+func testEnv(replicas, seed string) func(string) (string, bool) {
+	seeded := testnats.SeedOnly(seed)
+	return func(name string) (string, bool) {
+		if name == bus.ReplicasEnvVar {
+			return replicas, true
+		}
+		return seeded(name)
+	}
 }
 
-func runCommandOn(t *testing.T, clk clock.Clock, w *world, client *http.Client, args ...string) (int, string, string) {
+func runCommand(t *testing.T, w *world, client *http.Client, args ...string) (int, string, string) {
+	t.Helper()
+	return runCommandOn(t, clock.Real(), os.LookupEnv, w, client, args...)
+}
+
+func runCommandOn(t *testing.T, clk clock.Clock, env func(string) (string, bool), w *world, client *http.Client, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	if client == nil {
 		client = http.DefaultClient
 	}
-	code := command(t.Context(), clk, args, &stdout, &stderr, w.run, client)
+	code := command(t.Context(), clk, env, args, &stdout, &stderr, w.run, client)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -203,7 +213,7 @@ func TestCheckOnceEveryWriterIsProvenEnded(t *testing.T) {
 		t.Run("stdout refuses "+c.name, func(t *testing.T) {
 			w := &world{hostAnswers: map[string][]string{"box-1": {clean(212)}}}
 			var stderr bytes.Buffer
-			code := command(context.Background(), clock.Real(), []string{"check", "--nats", uri, "--bucket", bus.SessionBucket, "--host", "box-1"},
+			code := command(context.Background(), clock.Real(), os.LookupEnv, []string{"check", "--nats", uri, "--bucket", bus.SessionBucket, "--host", "box-1"},
 				&brokenStdout{remaining: c.remaining}, &stderr, w.run, http.DefaultClient)
 			if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
 				t.Fatalf("check with stdout refusing %s = %d, want 1 naming the write failure:\n%s", c.name, code, stderr.String())
@@ -374,7 +384,7 @@ func TestACreateWhoseStdoutRefusesALine(t *testing.T) {
 			run, client := noProof(t)
 			var stderr bytes.Buffer
 			args := append([]string{"create", "--nats", uri}, bucketFlags(bus.SessionBucket, bus.RoleClaimBucket, bus.InterestBucket)...)
-			code := command(context.Background(), clock.Real(), args, &brokenStdout{remaining: c.remaining}, &stderr, run, client)
+			code := command(context.Background(), clock.Real(), os.LookupEnv, args, &brokenStdout{remaining: c.remaining}, &stderr, run, client)
 			if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
 				t.Fatalf("create with stdout refusing %s = %d, want 1 naming the write failure:\n%s", c.name, code, stderr.String())
 			}
@@ -514,7 +524,7 @@ func TestThisMachineRefusesARealWriterProcessUntilItEnds(t *testing.T) {
 	writer := startStandIn(t, "envoy-listener")
 	judged := ownProcesses(func() []*exec.Cmd { return []*exec.Cmd{writer} })
 	var stdout, stderr bytes.Buffer
-	code := command(context.Background(), clock.Real(), []string{"check", "--nats", uri, "--this-machine"}, &stdout, &stderr, judged, http.DefaultClient)
+	code := command(context.Background(), clock.Real(), os.LookupEnv, []string{"check", "--nats", uri, "--this-machine"}, &stdout, &stderr, judged, http.DefaultClient)
 	if want := fmt.Sprintf("this machine: process %d envoy-listener runs", writer.Process.Pid); code != 1 || !strings.Contains(stderr.String(), want) {
 		t.Fatalf("check --this-machine while the stand-in runs = %d, want refused naming %q\n%s%s", code, want, stdout.String(), stderr.String())
 	}
@@ -522,7 +532,7 @@ func TestThisMachineRefusesARealWriterProcessUntilItEnds(t *testing.T) {
 	_ = writer.Wait()
 	stdout.Reset()
 	stderr.Reset()
-	if code := command(context.Background(), clock.Real(), []string{"check", "--nats", uri, "--this-machine"}, &stdout, &stderr, judged, http.DefaultClient); code != 0 || !strings.Contains(stdout.String(), "proven: this machine: none of its") {
+	if code := command(context.Background(), clock.Real(), os.LookupEnv, []string{"check", "--nats", uri, "--this-machine"}, &stdout, &stderr, judged, http.DefaultClient); code != 0 || !strings.Contains(stdout.String(), "proven: this machine: none of its") {
 		t.Fatalf("check --this-machine once the stand-in ended = %d, want proven\n%s%s", code, stdout.String(), stderr.String())
 	}
 }
@@ -536,9 +546,18 @@ func TestTheCommandReachesAServerOnAnotherMachine(t *testing.T) {
 	w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
 	fake := clocktest.New(time.Time{})
 	fake.MoveAtEachArm(t)
-	code, stdout, stderr := runCommandOn(t, fake, w, nil, "check", "--nats", remote, "--host", "box-1")
+	code, stdout, stderr := runCommandOn(t, fake, os.LookupEnv, w, nil, "check", "--nats", remote, "--host", "box-1")
 	if code != 1 || fake.Arms() == 0 || strings.Contains(stderr, bus.ErrRemoteNATS.Error()) || !strings.Contains(stderr, "connect to "+remote) {
 		t.Fatalf("check against a server on another machine = %d, want a connect attempt, not the remote refusal\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestCommandReadsTheOperatorsReplicaCount(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "6")
+	var stdout, stderr bytes.Buffer
+	code := Command(t.Context(), []string{"create", "--nats", "nats://127.0.0.1:1"}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), bus.ReplicasEnvVar+` "6"`) {
+		t.Fatalf("Command with %s=6 = %d, want the usage error that names it\n%s%s", bus.ReplicasEnvVar, code, &stdout, &stderr)
 	}
 }
 
@@ -566,6 +585,12 @@ func TestAUserGrantedOnlyTheCommandsInboxRunsIt(t *testing.T) {
 	code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.SessionBucket)
 	if code != 0 || !strings.Contains(stdout, "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix) {
 		t.Fatalf("create as a user granted only %s.> = %d\n%s%s", InboxPrefix, code, stdout, stderr)
+	}
+
+	var shippedOut, shippedErr bytes.Buffer
+	code = Command(t.Context(), []string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket}, &shippedOut, &shippedErr)
+	if code != 0 || !strings.Contains(shippedOut.String(), "created "+bus.KnownSessionBucket+" (1 copies)"+uncertainCreateSuffix) {
+		t.Fatalf("the shipped Command's create as that user = %d\n%s%s", code, &shippedOut, &shippedErr)
 	}
 }
 
@@ -606,7 +631,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 		if args[0] == "create" {
 			fake := clocktest.New(time.Time{})
 			stdout, stderr := &syncBuffer{}, &syncBuffer{}
-			done := startCreate(t, t.Context(), fake, stdout, stderr, args...)
+			done := startCreate(t, t.Context(), fake, os.LookupEnv, stdout, stderr, args...)
 			advanceRefusalWait(t, fake)
 			code := testwait.Receive(t, "the create with an incomplete grant to fail", done)
 			return code, stdout.String() + stderr.String()
@@ -647,7 +672,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 		step("check", "--first-deployment")
 		step("create")
 		step("check")
-		operatorJS, err := watcher.JetStream()
+		operatorJS, err := watcher.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("the operator's jetstream: %v", err)
 		}
@@ -662,7 +687,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 			if err := operatorJS.DeleteStream(stream); err != nil {
 				t.Fatalf("delete %s before its restore: %v", stream, err)
 			}
-			if err := restoreAs(user, stream, config, state, data); err != nil {
+			if _, err := restoreAs(testwait.Context(t), user, stream, config, state, data); err != nil {
 				t.Fatalf("the restore of %s as a user granted exactly Grant(): %v", stream, err)
 			}
 		}
@@ -739,7 +764,7 @@ func TestTheHostQuerySeesARealWriterProcessUnderEachOfItsNamesUntilItEnds(t *tes
 				t.Fatalf("the host query did not list the running stand-in %q:\n%s", line, out)
 			}
 			var stdout, stderr bytes.Buffer
-			code := command(context.Background(), clock.Real(), []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", ssh}, &stdout, &stderr, execRunner, http.DefaultClient)
+			code := command(context.Background(), clock.Real(), os.LookupEnv, []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", ssh}, &stdout, &stderr, execRunner, http.DefaultClient)
 			if code != 1 || !strings.Contains(stderr.String(), "host this-machine: process "+line+" runs") {
 				t.Fatalf("check while the stand-in runs = %d\n%s%s", code, stdout.String(), stderr.String())
 			}
@@ -860,7 +885,7 @@ func TestBestEffortProofMissesARenamedBinaryUntilTheServerSideHoldLands(t *testi
 	uri, _ := server(t)
 	renamed := startStandIn(t, "renamed-writer")
 	var stdout, stderr bytes.Buffer
-	code := command(context.Background(), clock.Real(), []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", localSSH(t), "--bucket", bus.SessionBucket}, &stdout, &stderr,
+	code := command(context.Background(), clock.Real(), os.LookupEnv, []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", localSSH(t), "--bucket", bus.SessionBucket}, &stdout, &stderr,
 		ownProcesses(func() []*exec.Cmd { return []*exec.Cmd{renamed} }), http.DefaultClient)
 	if !running(renamed, "renamed-writer") {
 		t.Fatal("the renamed stand-in ended during the proof, so the test proves nothing")
@@ -876,7 +901,7 @@ func TestBestEffortCheckHoldsNothingThroughARestoreUntilTheServerSideHoldLands(t
 	var writer *exec.Cmd
 	judged := ownProcesses(func() []*exec.Cmd { return []*exec.Cmd{writer} })
 	var stdout, stderr bytes.Buffer
-	if code := command(context.Background(), clock.Real(), []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", ssh}, &stdout, &stderr, judged, http.DefaultClient); code != 0 {
+	if code := command(context.Background(), clock.Real(), os.LookupEnv, []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", ssh}, &stdout, &stderr, judged, http.DefaultClient); code != 0 {
 		t.Fatalf("check before the writer starts = %d:\n%s%s", code, stdout.String(), stderr.String())
 	}
 	writer = startStandIn(t, "envoy-listener")
@@ -886,7 +911,7 @@ func TestBestEffortCheckHoldsNothingThroughARestoreUntilTheServerSideHoldLands(t
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := command(context.Background(), clock.Real(), []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", ssh}, &stdout, &stderr, judged, http.DefaultClient); code != 1 ||
+	if code := command(context.Background(), clock.Real(), os.LookupEnv, []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", ssh}, &stdout, &stderr, judged, http.DefaultClient); code != 1 ||
 		!strings.Contains(stderr.String(), fmt.Sprintf("process %d envoy-listener runs", writer.Process.Pid)) {
 		t.Fatalf("control: check with the writer running = %d, want refused naming it:\n%s", code, stderr.String())
 	}
@@ -910,7 +935,7 @@ func jetStream(t *testing.T, uri string) (*natsgo.Conn, natsgo.JetStreamContext)
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -1008,7 +1033,7 @@ func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 		{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket},
 		{"create"},
 	} {
-		code, stdout, stderr := runCommandOn(t, fake, &world{}, nil, append(args, "--nats", "user:"+secret+"@"+refusing)...)
+		code, stdout, stderr := runCommandOn(t, fake, os.LookupEnv, &world{}, nil, append(args, "--nats", "user:"+secret+"@"+refusing)...)
 		if code != 1 || !strings.Contains(stderr, "connect to nats://"+refusing+":") {
 			t.Fatalf("%q with a refused credential = %d, want 1 naming the server nats://%s without the credential\n%s%s", args, code, refusing, stdout, stderr)
 		}
@@ -1076,7 +1101,7 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 }
 
 func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	uri := cluster.Servers[0].URL()
 	_, js := jetStream(t, uri)
@@ -1093,9 +1118,8 @@ func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 		{"ENVOY_NATS_REPLICAS=3", "3", []string{"create", "--bucket", bus.KnownSessionBucket}, []string{bus.KnownSessionBucket}, 3},
 		{"--break-glass at ENVOY_NATS_REPLICAS=3", "3", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket}, []string{bus.CIStateBucket}, 3},
 	} {
-		t.Setenv(bus.ReplicasEnvVar, step.replicas)
 		w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
-		if code, stdout, stderr := runCommand(t, w, nil, append(step.args, "--nats", uri)...); code != 0 {
+		if code, stdout, stderr := runCommandOn(t, clock.Real(), testEnv(step.replicas, ""), w, nil, append(step.args, "--nats", uri)...); code != 0 {
 			t.Fatalf("%s: %v = %d\n%s%s", step.name, step.args, code, stdout, stderr)
 		}
 		for _, bucket := range step.buckets {

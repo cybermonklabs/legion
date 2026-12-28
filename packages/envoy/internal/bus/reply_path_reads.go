@@ -58,6 +58,11 @@ func (rp *ReplyPath) NextStoredMessage(ctx context.Context, subject string, seq 
 	return rp.client.NextStoredMessage(ctx, subject, seq)
 }
 
+// NextKeptMessage is Client.NextKeptMessage on the reply path's connection.
+func (rp *ReplyPath) NextKeptMessage(ctx context.Context, subject string, after uint64, searched KeptSearch) (StoredMessage, KeptSearch, error) {
+	return rp.client.NextKeptMessage(ctx, subject, after, searched)
+}
+
 // ReadKeptRoleCursor is Client.ReadKeptRoleCursor on the reply path's connection.
 func (rp *ReplyPath) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKeptRoleCursor, error) {
 	return rp.client.ReadKeptRoleCursor(ctx, role)
