@@ -272,6 +272,7 @@ import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
+import { renderLegionWakeReportGo } from "./gen-go-legion-wake-report";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
@@ -2222,6 +2223,11 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
     rendered: renderLegionProjectTokenGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
+    rendered: renderLegionWakeReportGo(),
     language: "go",
   },
   {

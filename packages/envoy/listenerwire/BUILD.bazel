@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "listenerwire",
     srcs = [
+        "delivery_ready_generated.go",
         "envelope_generated.go",
         "expects_reply.go",
         "legion_project_token_generated.go",
@@ -12,13 +13,17 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/httpoutage"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(
     name = "listenerwire_test",
     size = "small",
     srcs = [
+        "delivery_ready_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_test.go",
@@ -37,6 +42,7 @@ go_test(
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "delivery_ready_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
     ],
