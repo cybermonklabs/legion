@@ -1215,8 +1215,10 @@ this test decides is checked by a reviewer.
   `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
   it links. `TestTheHubImageAnnouncesTheReplacedRelease` holds `testnats.HubImage` to the version
   and the commit of `packages/envoy/go.mod`'s `replace`, and `//bazel/images/nats-hub:nats_hub_image_test`
-  holds the image that this repository builds to the `replace` of all three modules. Both fail
-  without a `replace`, so a move to a stock release changes them too. No test holds `testnats.Image`
+  holds the image that this repository builds to the `replace` of all three modules.
+  `TestTheHubHoldsTheAdmittedUsersCappedExpiry` holds the server in the `ci_nats_hub` pull to
+  Envoy's `replace` too. All three fail without a `replace`, so a move to a stock release changes
+  them too. No test holds `testnats.Image`
   to the module's release, so the reviewer checks that edit. The pull request also ports the
   hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
   the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
