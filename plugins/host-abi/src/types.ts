@@ -11,6 +11,20 @@ export type HostAbiErrorCode =
   | "NO_SUBSCRIBER"
   | "DUPLICATE_DELIVERY";
 
+export type HostAbiDeliveryFailure =
+  | "NO_SUBSCRIBER"
+  | "DUPLICATE_DELIVERY"
+  | "SUBSCRIBER_DISCONNECTED";
+
+export class HostAbiDeliveryError extends Error {
+  readonly code: HostAbiDeliveryFailure;
+  constructor(message: string, code: HostAbiDeliveryFailure) {
+    super(message);
+    this.name = "HostAbiDeliveryError";
+    this.code = code;
+  }
+}
+
 export interface HostAbiRequest {
   readonly method: string;
   readonly session: string;

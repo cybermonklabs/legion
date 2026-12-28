@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
 import { startHostAbiServer, type HostAbiServer } from "./server";
 import type { HostAbiDisposition, HostAbiEvent } from "./types";
-import { HOST_ABI_MAJOR } from "./types";
+import { HOST_ABI_MAJOR, HostAbiDeliveryError } from "./types";
 
 function readPpid(): number {
   const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
@@ -79,8 +79,8 @@ describe("event delivery over host-abi", () => {
       await server.deliver(session, "evt-absent", { type: "noop" });
       expect.unreachable("should have thrown");
     } catch (err) {
-      expect(err).toBeInstanceOf(Error);
-      expect((err as Error).message).toContain("NO_SUBSCRIBER");
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
     }
   });
 
@@ -193,7 +193,8 @@ describe("event delivery over host-abi", () => {
       await server.deliver(session, "evt-disconnect", { type: "noop" });
       expect.unreachable("should have thrown on disconnect");
     } catch (err) {
-      expect(err).toBeInstanceOf(Error);
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
     }
   });
 
@@ -310,8 +311,8 @@ describe("event delivery over host-abi", () => {
       await server.deliver(session, "evt-dup", { type: "noop" });
       expect.unreachable("duplicate in-flight ID should reject");
     } catch (err) {
-      expect(err).toBeInstanceOf(Error);
-      expect((err as Error).message).toContain("evt-dup");
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("DUPLICATE_DELIVERY");
     }
 
     openGate();
@@ -320,6 +321,66 @@ describe("event delivery over host-abi", () => {
     expect(disposition.result).toBe("first");
 
     conn.close();
+  });
+
+  test("same event ID on two different sessions does not collide", async () => {
+    const sessionA = registerSession(uniqueSession("dispatch-a"));
+    const sessionB = registerSession(uniqueSession("dispatch-b"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const connA = await client.connect(sessionA);
+    const connB = await client.connect(sessionB);
+
+    connA.onEvent(async (e) => ({ id: e.id, accepted: true, result: "from-a" }));
+    connB.onEvent(async (e) => ({ id: e.id, accepted: true, result: "from-b" }));
+    await connA.subscribe();
+    await connB.subscribe();
+
+    const [dA, dB] = await Promise.all([
+      server.deliver(sessionA, "shared-id", { type: "noop" }),
+      server.deliver(sessionB, "shared-id", { type: "noop" }),
+    ]);
+
+    expect(dA.result).toBe("from-a");
+    expect(dB.result).toBe("from-b");
+
+    connA.close();
+    connB.close();
+  });
+
+  test("replacement subscriber while delivery is pending rejects old delivery", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const conn1 = await client.connect(session);
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+    conn1.onEvent(async (e) => {
+      await gate;
+      return { id: e.id, accepted: true, result: "conn1" };
+    });
+    await conn1.subscribe();
+
+    const delivery1 = server.deliver(session, "evt-replace", { type: "noop" });
+
+    conn1.close();
+    openGate();
+
+    try {
+      await delivery1;
+      expect.unreachable("old delivery should have been rejected");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
+
+    const conn2 = await client.connect(session);
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true, result: "conn2" }));
+    await conn2.subscribe();
+
+    const d2 = await server.deliver(session, "evt-replace-2", { type: "noop" });
+    expect(d2.result).toBe("conn2");
+
+    conn2.close();
   });
 
   test("disposition from a superseded connection is rejected", async () => {
@@ -340,5 +401,66 @@ describe("event delivery over host-abi", () => {
     expect(disposition.result).toBe("conn2");
 
     conn2.close();
+  });
+
+  test("stop rejects pending deliveries and closes subscriber sockets", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-stop-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+    server2.onMethod("ping", async () => "pong");
+    const session = uniqueSession("dispatch");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["subscribe"],
+    });
+
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const conn = await client.connect(session);
+
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+    conn.onEvent(async (e) => {
+      await gate;
+      return { id: e.id, accepted: true };
+    });
+    await conn.subscribe();
+
+    const delivery = server2.deliver(session, "evt-stop", { type: "noop" });
+
+    await server2.stop();
+    openGate();
+
+    try {
+      await delivery;
+      expect.unreachable("delivery should have been rejected on stop");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
+  });
+
+  test("rebind to different session cannot take another session pending delivery", async () => {
+    const sessionA = registerSession(uniqueSession("dispatch-a"));
+    const sessionB = registerSession(uniqueSession("dispatch-b"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const connA = await client.connect(sessionA);
+    connA.onEvent(async (e) => ({ id: e.id, accepted: true, result: "a-handled" }));
+    await connA.subscribe();
+
+    const connB = await client.connect(sessionB);
+    connB.onEvent(async (e) => ({ id: e.id, accepted: true, result: "b-handled" }));
+    await connB.subscribe();
+
+    const dA = await server.deliver(sessionA, "cross-id", { type: "noop" });
+    expect(dA.result).toBe("a-handled");
+
+    const dB = await server.deliver(sessionB, "cross-id", { type: "noop" });
+    expect(dB.result).toBe("b-handled");
+
+    connA.close();
+    connB.close();
   });
 });
