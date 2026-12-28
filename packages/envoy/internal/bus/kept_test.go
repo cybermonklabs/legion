@@ -267,7 +267,7 @@ func countOriginReads(t *testing.T, client *bus.Client, session string) *atomic.
 
 func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t, append(answeredToTheGiveUp(t), bus.WithStreamSubjectsRefresh(time.Hour))...)
+	client := keptClient(t, append(answeredToTheGiveUp(t), bus.WithStreamSubjectsRefresh(time.Hour), bus.WithKeepInterval(time.Hour))...)
 	ctx := testwait.Context(t)
 	const session = "ses_origin_receipt"
 	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
