@@ -29,4 +29,11 @@ alter table merge_bot_merges
     add column stack_call boolean not null default false,
     add column failure_plan jsonb not null default '{}';
 
-grant select (drain_id, stack_call, failure_plan) on public.merge_bot_merges to dispatch_reader;
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (drain_id, stack_call, failure_plan) on public.merge_bot_merges to dispatch_reader;
+end
+$$;
