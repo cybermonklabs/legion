@@ -43,3 +43,13 @@ for port in "$CLICKHOUSE_RESTORED_NATIVE_PORT" "$CLICKHOUSE_JOINING_NATIVE_PORT"
     exit 1
   fi
 done
+starts=()
+for port in "$CLICKHOUSE_RESTORED_NATIVE_PORT" "$CLICKHOUSE_JOINING_NATIVE_PORT"; do
+  start=$(query "$port" "SELECT (SELECT count() FROM events.legion_schema_versions FINAL) AS migrations, (SELECT cityHash64(groupArray((version, name, checksum, applied_checksum))) FROM (SELECT version, name, checksum, applied_checksum FROM events.legion_schema_versions FINAL ORDER BY version)) AS ledger, (SELECT cityHash64(groupArray((name, create_table_query))) FROM (SELECT name, create_table_query FROM system.tables WHERE database = 'events' ORDER BY name)) AS tables, (SELECT count() FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' AND match(create_table_query, 'fsync_after_insert = 1') AND match(create_table_query, 'fsync_part_directory = 1')) AS synced_tables, (SELECT sum(rows) FROM system.parts WHERE database = 'events' AND active AND table != 'legion_schema_versions') AS data_rows FORMAT TSKV")
+  echo "the replica at native port $port starts with: $start"
+  starts+=("$start")
+done
+if [[ ${starts[0]} != "${starts[1]}" ]]; then
+  echo "the two replicas start apart" >&2
+  exit 1
+fi
