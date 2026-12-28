@@ -272,7 +272,7 @@ function liveRead(runDir: string, skillsDir: string, logsDir: string) {
     }
     const expected =
       file && existsSync(file) ? [...readFileSync(file, "utf8").replace(/\n$/, "")].length : -1;
-    const spilled = got.includes("artifact://");
+    const spilled = /\b(?:artifact:\/\/|local:\/\/\d+\.log\b)/.test(got);
     const ok = !spilled && [...got].length === expected;
     if (ok) whole += 1;
     console.log(`${target}\t${[...got].length}\t${expected}\t${spilled}\t${ok}`);
