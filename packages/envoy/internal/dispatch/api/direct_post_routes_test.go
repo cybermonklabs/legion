@@ -2,12 +2,17 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // directPostRule is how a route that takes a comment's or a message's id answers a post of a
@@ -184,16 +189,22 @@ var ownerlessPostAnswers = map[directPostRule][4]directAnswer{
 // four ways (directCallers), answers by its rule: a read by the session rule, an answer by the
 // reply rule, a Retry and the take by the conversation, and every other write refused with no
 // text. Each row is called again on a carried post to a role that no session owns, which the
-// person scope alone reads, and an id prefix of each post is answered by the same rule as the
+// person scope alone reads. Each read is asked with every option its route declares, and answers
+// whoever reads the post without it. An id prefix of each post is answered by the same rule as the
 // whole id, or as no id at all where the caller may not read the post. Every refusal holds none of
 // the post's text, and a refused write stores nothing. A route the table serves and the list leaves
 // out fails.
 func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 	t.Parallel()
 	served := map[string]bool{}
+	var sessionReads []apiRoute
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		if route.IDs != nil && (route.IDs.Kind == "comment" || route.IDs.Kind == "message") {
-			served[route.Method+" "+route.Pattern] = true
+			name := route.Method + " " + route.Pattern
+			served[name] = true
+			if directPostRoutes[name].rule == ruleSessionRead {
+				sessionReads = append(sessionReads, route)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(served)) {
@@ -207,6 +218,12 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 		}
 	}
 	rig := newDirectPostRig(t)
+	person := directCallers[len(directCallers)-1]
+	written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages", map[string]any{"body": "A post of the issue."}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("alice's post on %s: status=%d body=%s, want 201", rig.issue, written.Code, written.Body.String())
+	}
+	issuePost := decodeBody[model.Message](t, written).ID
 	for _, kind := range []struct {
 		name    string
 		answers map[directPostRule][4]directAnswer
@@ -245,17 +262,35 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 					}
 				})
 			}
-			t.Run("the blocks beside the post", func(t *testing.T) {
-				text := directText("A post read with its blocks")
+			t.Run("each option of a read", func(t *testing.T) {
+				text := directText("A post read with each option")
 				post := kind.post(t, text)
-				for _, read := range []string{"/api/v2/comments/", "/api/v2/messages/"} {
-					for index, caller := range directCallers {
-						response := rig.callAs(t, caller, http.MethodGet, read+post+"?include=blocks", directPostRoute{rule: ruleSessionRead}, text)
-						if want := kind.answers[ruleSessionRead][index]; !want.holds(response) {
-							t.Errorf("%s of %s: status=%d body=%s, want %d %s", read, caller.name, response.Code, response.Body.String(), want.status, want.code)
-						}
-						if response.Code == http.StatusOK && !strings.Contains(response.Body.String(), `"blocks":`) {
-							t.Errorf("%s of %s: the read answers 200 without the blocks it asked for: %s", read, caller.name, response.Body.String())
+				cut := databaseCut(t, rig.database)
+				awaitDatabasePast(t, rig.database, cut.Time())
+				for _, route := range sessionReads {
+					name := route.Method + " " + route.Pattern
+					for _, variant := range directPostReadVariants(t, route, cut.String()) {
+						for _, trees := range []string{"", "1"} {
+							row := directPostRoutes[name]
+							row.header = map[string]string{displayTreesHeader: trees}
+							asked := fmt.Sprintf("%s?%s with %s %q", name, variant.query, displayTreesHeader, trees)
+							onIssue := rig.callAs(t, person, route.Method, withQuery(directPath(route.Pattern, issuePost, rig.issue), variant.query), row, "")
+							if onIssue.Code != http.StatusOK {
+								t.Errorf("%s of an issue's post: status=%d body=%s, want 200: the option compares nothing", asked, onIssue.Code, onIssue.Body.String())
+							}
+							for index, caller := range directCallers {
+								response := rig.callAs(t, caller, route.Method, withQuery(directPath(route.Pattern, post, rig.issue), variant.query), row, text)
+								body := response.Body.String()
+								if want := kind.answers[ruleSessionRead][index]; !want.holds(response) {
+									t.Errorf("%s of %s: status=%d body=%s, want %d %s", asked, caller.name, response.Code, body, want.status, want.code)
+								}
+								if holds := strings.Contains(body, text); holds != (row.text && response.Code == http.StatusOK) && (row.text || response.Code >= 400) {
+									t.Errorf("%s of %s: status=%d holds the post's text %t: %s", asked, caller.name, response.Code, holds, body)
+								}
+								if response.Code == http.StatusOK && strings.Contains(variant.query, "include=blocks") && !strings.Contains(body, `"blocks":`) {
+									t.Errorf("%s of %s: the read answers 200 without the blocks it asked for: %s", asked, caller.name, body)
+								}
+							}
 						}
 					}
 				}
@@ -281,6 +316,60 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 			})
 		})
 	}
+}
+
+// directPostReadVariants is every way a read by the session rule is asked: each one its declaration
+// gives (variantsOf), and these, whose values a declaration does not name. An option the route
+// declares and no way asks fails t.
+func directPostReadVariants(t *testing.T, route apiRoute, cut string) []readVariant {
+	t.Helper()
+	at := url.QueryEscape(cut)
+	variants := variantsOf(route, cut)
+	add := func(query string) { variants = append(variants, readVariant{name: query, query: query}) }
+	declared := queryKeysOf(route)
+	if slices.Contains(declared, "delivery_session") {
+		add("delivery_session=" + directSession + "&delivery_target=" + url.QueryEscape("session:"+directSession) + "&delivery_attempt=1")
+	}
+	if slices.Contains(declared, "limit") {
+		add("limit=1&before=" + at + url.QueryEscape(",1"))
+	} else if slices.Contains(declared, "before") {
+		add("before=" + at)
+	}
+	for _, key := range declared {
+		// A log is paged by position, not by offset, and a direct post, which no route corrects, has
+		// no correction to page after.
+		if route.Kind == kindLog && (key == "offset" || key == "after") {
+			continue
+		}
+		if !slices.ContainsFunc(variants, func(variant readVariant) bool {
+			asked, err := url.ParseQuery(variant.query)
+			return err == nil && asked.Has(key)
+		}) {
+			t.Errorf("%s %s declares the option %s, which directPostReadVariants asks no read with", route.Method, route.Pattern, key)
+		}
+	}
+	return variants
+}
+
+func queryKeysOf(route apiRoute) []string {
+	var keys []string
+	var walk func(shape reflect.Type)
+	walk = func(shape reflect.Type) {
+		for position := range shape.NumField() {
+			field := shape.Field(position)
+			if field.Anonymous {
+				walk(field.Type)
+				continue
+			}
+			if key, _, _ := strings.Cut(field.Tag.Get("query"), ","); key != "" {
+				keys = append(keys, key)
+			}
+		}
+	}
+	if params := route.shape().Params; params != nil {
+		walk(reflect.Indirect(reflect.ValueOf(params)).Type())
+	}
+	return keys
 }
 
 // directPath is pattern with post as its {id}, issue as its {key}, attempt 1 and T as the session
