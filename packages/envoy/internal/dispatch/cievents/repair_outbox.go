@@ -455,7 +455,7 @@ func (s *RepairStep) checkAnswer(ctx context.Context, r storedAnswer, bound time
 				stored_at)
 			values ($1, $2, ''::bytea, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, 'published',
 				now() + $12::bigint * interval '1 microsecond', $13)
-			on conflict (message_id) do update set retry_at = excluded.retry_at where ci_repair_outbox.state = 'published'`,
+			on conflict (message_id) do update set state = 'checked' where ci_repair_outbox.state = 'published'`,
 			r.id, r.subject, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, r.epoch, r.stream, r.through,
 			outboxCheckAfter.Microseconds(), r.storedAt)
 		return err
