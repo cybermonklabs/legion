@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -292,21 +293,38 @@ type Raw struct {
 	Body               []byte
 }
 
+// RawOrJSON is an answer that is JSON or bytes by request: Body holds a value of the operation's
+// JSON answer type (its AnswerSet's Response), which Huma writes through its JSON format, or a
+// []byte, which Huma writes as it is.
+type RawOrJSON struct {
+	Status             int
+	ContentType        string `header:"Content-Type" hidden:"true"`
+	ETag               string `header:"ETag"`
+	CacheControl       string `header:"Cache-Control"`
+	ContentDisposition string `header:"Content-Disposition"`
+	Body               any
+}
+
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
 // each frame through the Huma context's BodyWriter.
 type Stream = huma.StreamResponse
 
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
-// body is the JSON answer decoded into the output type's Body, or a raw answer's bytes.
+// body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
+// stream, its frames, and, from Call, the byte offset at which each read of the answer ended,
+// which is where the server flushed.
 type Answer[O any] struct {
-	Status int
-	Header http.Header
-	Output *O
+	Status  int
+	Header  http.Header
+	Output  *O
+	Frames  [][]byte
+	Flushes []int
 }
 
 // Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
 // answer into O's Body, refusing a member that Body's type lacks; a raw answer's bytes into a
-// Body of []byte with its content type.
+// Body of []byte with its content type; a Body of either by its content type; a stream into its
+// frames, each ending at a blank line.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	answer := Answer[O]{Status: status, Header: header}
 	if status >= http.StatusBadRequest {
@@ -328,15 +346,34 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 		field.SetString(header.Get("Content-Type"))
 	}
 	bodyField := value.FieldByName("Body")
-	switch {
-	case !bodyField.IsValid() || bodyField.Kind() == reflect.Func:
-	case bodyField.Type() == reflect.TypeFor[[]byte]():
-		bodyField.SetBytes(body)
-	default:
+	strict := func(into any) error {
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(bodyField.Addr().Interface()); err != nil {
-			return answer, fmt.Errorf("%s %s: decode its %d answer into %s: %w", op.Huma.Method, op.Huma.Path, status, bodyField.Type(), err)
+		if err := decoder.Decode(into); err != nil {
+			return fmt.Errorf("%s %s: decode its %d answer into %T: %w", op.Huma.Method, op.Huma.Path, status, into, err)
+		}
+		return nil
+	}
+	switch {
+	case !bodyField.IsValid():
+	case bodyField.Kind() == reflect.Func:
+		answer.Frames = splitFrames(body)
+	case bodyField.Type() == reflect.TypeFor[[]byte]():
+		bodyField.SetBytes(body)
+	case bodyField.Kind() == reflect.Interface:
+		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+		if media != "application/json" || op.Answers.Response == nil {
+			bodyField.Set(reflect.ValueOf(body))
+			break
+		}
+		decoded := reflect.New(reflect.TypeOf(op.Answers.Response))
+		if err := strict(decoded.Interface()); err != nil {
+			return answer, err
+		}
+		bodyField.Set(decoded.Elem())
+	default:
+		if err := strict(bodyField.Addr().Interface()); err != nil {
+			return answer, err
 		}
 	}
 	answer.Output = output
@@ -384,11 +421,43 @@ func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base st
 		return refuse("%v", err)
 	}
 	defer response.Body.Close()
-	read, err := io.ReadAll(response.Body)
-	if err != nil {
-		return refuse("read its answer: %v", err)
+	var read []byte
+	var flushes []int
+	buffer := make([]byte, 32<<10)
+	for {
+		n, err := response.Body.Read(buffer)
+		if n > 0 {
+			read = append(read, buffer[:n]...)
+			flushes = append(flushes, len(read))
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return refuse("read its answer: %v", err)
+		}
 	}
-	return op.Decode(response.StatusCode, response.Header, read)
+	answer, err := op.Decode(response.StatusCode, response.Header, read)
+	if answer.Frames != nil {
+		answer.Flushes = flushes
+	}
+	return answer, err
+}
+
+// splitFrames splits a stream's body into its frames, each ending at the blank line that ends
+// it; a last frame with no blank line after it is a frame too.
+func splitFrames(body []byte) [][]byte {
+	var frames [][]byte
+	for len(body) > 0 {
+		end := bytes.Index(body, []byte("\n\n"))
+		if end < 0 {
+			frames = append(frames, body)
+			break
+		}
+		frames = append(frames, body[:end+2])
+		body = body[end+2:]
+	}
+	return frames
 }
 
 func fillPath(pattern string, values []string) (string, error) {
