@@ -18,7 +18,7 @@ import { connectedDot, documentEditor } from "./editor";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
 import { Supervisor } from "./local-instance-support";
-import { dropDatabase, sqlAt } from "./psql";
+import { createServerDatabase, dropDatabase } from "./psql";
 
 const canonical = "https://a.example.test";
 const served = "https://b.example.test";
@@ -293,7 +293,7 @@ servedTest.skip(
   "it starts servers of its own on this stack's Postgres, which a deployed run has none of"
 );
 
-// SLOW(>=2s): it starts a Dispatch server twice, the first on an empty database it migrates, and
+// SLOW(>=2s): it starts a Dispatch server twice.
 servedTest(
   "a link at a served or former address opens at the page's own origin, and is an ordinary link under a server that lists no former address",
   async ({ browser, rig }, testInfo) => {
@@ -305,7 +305,7 @@ servedTest(
     const servers: Supervisor[] = [];
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
-      await sqlAt(stackDatabase, [`create database ${name}`]);
+      await createServerDatabase(stackDatabase, name);
       servers.push(
         await startServer(
           rig,
@@ -343,18 +343,18 @@ servedTest(
       let editor = await openDocument(page, document.key);
       for (const origin of [canonical, served, former]) {
         await expect(
-          paragraphOf(editor, origin).locator("a.dispatch-reference"),
+          paragraphOf(editor, origin).locator(".dispatch-reference"),
           `the link at ${origin} is a reference to ${target.key}`
-        ).toHaveAttribute("data-dispatch-href", `dispatch://${target.key}`);
+        ).toHaveAttribute("data-dispatch-ref", `dispatch://${target.key}`);
       }
       const elsewhere = paragraphOf(editor, other);
       await expect(elsewhere.getByRole("link", { name: `${other}${path}` })).toHaveAttribute(
         "href",
         `${other}${path}`
       );
-      await expect(elsewhere.locator("a.dispatch-reference")).toHaveCount(0);
+      await expect(elsewhere.locator(".dispatch-reference")).toHaveCount(0);
 
-      await paragraphOf(editor, former).locator("a.dispatch-reference").click();
+      await paragraphOf(editor, former).locator(".dispatch-reference").click();
       await expect(page).toHaveURL(`${served}${path}`);
       await expect(page.getByRole("heading", { name: target.title }).first()).toBeVisible();
 
@@ -372,15 +372,15 @@ servedTest(
       const reopened = await context.newPage();
       editor = await openDocument(reopened, document.key);
       await expect(
-        paragraphOf(editor, canonical).locator("a.dispatch-reference"),
+        paragraphOf(editor, canonical).locator(".dispatch-reference"),
         `the link at ${canonical} is still a reference to ${target.key}`
-      ).toHaveAttribute("data-dispatch-href", `dispatch://${target.key}`);
+      ).toHaveAttribute("data-dispatch-ref", `dispatch://${target.key}`);
       const old = paragraphOf(editor, former);
       await expect(old.getByRole("link", { name: `${former}${path}` })).toHaveAttribute(
         "href",
         `${former}${path}`
       );
-      await expect(old.locator("a.dispatch-reference")).toHaveCount(0);
+      await expect(old.locator(".dispatch-reference")).toHaveCount(0);
     } finally {
       await context.close();
       for (const server of servers) await server.stop();
