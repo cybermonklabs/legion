@@ -16,6 +16,7 @@ import {
   DispatchWriteUnsettledError,
   writeOutcomeUnknown,
 } from "../dispatch-http";
+import { reachedNothing } from "../errors";
 
 interface Certificate {
   readonly key: string;
@@ -276,6 +277,77 @@ test.each([
       restore();
       proxy.stop();
       dispatch.stop();
+    }
+  }
+);
+
+function answersThenChangesCertificate(
+  first: Certificate,
+  second: Certificate
+): {
+  readonly port: number;
+  readonly read: string[];
+  stop(): void;
+} {
+  const read: string[] = [];
+  let changed: { stop(closeActiveConnections?: boolean): void } | undefined;
+  const listener = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { key: first.key, cert: first.cert },
+    socket: {
+      data(socket, chunk) {
+        const head = chunk.toString("latin1");
+        if (!/^[A-Z]+ \//.test(head)) return;
+        read.push(head.split("\r\n")[0] ?? "");
+        if (read.length === 1) {
+          socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+          return;
+        }
+        listener.stop();
+        changed = Bun.listen({
+          hostname: "127.0.0.1",
+          port,
+          tls: { key: second.key, cert: second.cert },
+          socket: { data() {} },
+        });
+        socket.end();
+      },
+    },
+  });
+  const port = listener.port;
+  return {
+    port,
+    read,
+    stop: () => {
+      listener.stop(true);
+      changed?.stop(true);
+    },
+  };
+}
+
+test.each(["GET", "HEAD", "PUT", "DELETE", "OPTIONS"])(
+  "Bun sends a %s again after its kept-alive TLS connection closed, so a refused certificate on the new connection can follow a request the server read",
+  async (method) => {
+    const certificate = certificates();
+    const server = answersThenChangesCertificate(certificate.dispatch, certificate.proxyAuthority);
+    const restore = captureEnvironment(["no_proxy", "NO_PROXY"]);
+    process.env.no_proxy = "*";
+    try {
+      const url = `https://localhost:${server.port}/write`;
+      const tls = { ca: certificate.dispatch.cert };
+      expect(await (await fetch(url, { tls })).text()).toBe("ok");
+      const error = await fetch(url, {
+        method,
+        tls,
+        ...(method === "PUT" || method === "DELETE" ? { body: "{}" } : {}),
+      }).catch((caught: unknown) => caught);
+      expect(server.read).toEqual(["GET /write HTTP/1.1", `${method} /write HTTP/1.1`]);
+      expect(error).toMatchObject({ code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+      expect(reachedNothing(error, method)).toBe(false);
+    } finally {
+      restore();
+      server.stop();
     }
   }
 );

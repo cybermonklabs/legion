@@ -108,7 +108,6 @@ describe("reachedNothing", () => {
         expect(server.read).toEqual(["GET /write HTTP/1.1", `${method} /write HTTP/1.1`]);
         expect(error).toMatchObject({ code: "ECONNREFUSED" });
         expect(reachedNothing(error, method)).toBe(false);
-        expect(reachedNothing(bun14("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), method)).toBe(false);
       } finally {
         server.stop();
       }
