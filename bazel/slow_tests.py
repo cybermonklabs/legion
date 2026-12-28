@@ -3,13 +3,14 @@
 
 `slow_tests.py cases [--bep FILE] [--exceptions FILE] DIR...` reads every test.xml under each DIR
 (a bazel-testlogs tree, or ci's collected test-reports and failed-tests) and refuses each Go or Bun
-case that took more than 60 s and that the exceptions file does not name. A listed case may run up
-to its target's Bazel limit. With --bep, Bazel's build event file says which attempts ran, which
-came from the cache and which tests never started. Exit status:
-  0  every case it timed took 60 s or less, or is listed;
+case that took more than 60 s and that the exceptions file does not name, and each listed case that
+took more than the seconds its row gives. With --bep, Bazel's build event file says which attempts
+ran, which came from the cache and which tests never started. Exit status:
+  0  every case it timed took 60 s or less, or no more than its row gives;
   1  it refused a case (the case is named);
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse or
-     holds no case, an attempt that ran and left no test.xml, or no test.xml at all.
+     holds no case, an attempt that ran and left no test.xml, a build event file that ends inside an
+     event, or no test.xml at all.
 
 A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included)
 when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
@@ -17,10 +18,11 @@ so its time is the longest <testcase time> in its suite. A top-level test that c
 is so timed by its longest subtest, not by the wall time its parallel subtests take together.
 
 check(), which bazel/test-inventory.sh runs, compares the tree with the change base and refuses: a
-raise of a test target's size, timeout or deadline; a raise of a --test_timeout value in .bazelrc or
-a workflow; a new test target above 60 s; and a row added to the exceptions file. The one row a
-change may add is a move: it names, in its note, the row or target it replaces, which the same
-change removes, and each removed row has one destination.
+raise of a test target's size, timeout, deadline or shard_count; a raise of a --test_timeout value in
+.bazelrc or a workflow; a new test target above 60 s; a row added to the exceptions file; and a raise
+of a row's seconds. The one row a change may add is a move: it names, in its note, the row or target
+it replaces, which the same change removes, and each removed row has one destination, with no more
+seconds than the row it replaces.
 """
 
 import argparse
@@ -47,17 +49,22 @@ MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of
 
 
 def read_rows(text, source):
-    """{(label, case): note} of the exceptions file's text."""
+    """{(label, case): (seconds, note)} of the exceptions file's text. seconds is the case's limit,
+    None for a row that moves a target's own limit (case -)."""
     rows = {}
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         fields = line.split("\t")
-        if len(fields) != 3 or not re.fullmatch(r"//[^:\s]*:\S+", fields[0]) or not fields[1]:
-            raise ValueError(f"{source}:{number}: expected label, case and note, separated by tabs")
+        if len(fields) != 4 or not re.fullmatch(r"//[^:\s]*:\S+", fields[0]) or not fields[1]:
+            raise ValueError(f"{source}:{number}: expected label, case, seconds and note, separated by tabs")
+        if fields[1] == TARGET and fields[2] != TARGET:
+            raise ValueError(f"{source}:{number}: a row that moves a target's limit gives - for its seconds")
+        if fields[1] != TARGET and not re.fullmatch(r"[1-9]\d*", fields[2]):
+            raise ValueError(f"{source}:{number}: {fields[2]!r} is no whole number of seconds")
         if (fields[0], fields[1]) in rows:
             raise ValueError(f"{source}:{number}: {fields[0]} {fields[1]} is listed twice")
-        rows[fields[0], fields[1]] = fields[2]
+        rows[fields[0], fields[1]] = (None if fields[1] == TARGET else int(fields[2]), fields[3])
     return rows
 
 
@@ -144,29 +151,41 @@ def case_times(xml):
     return "go", list(go_times(root, log))
 
 
-def found_reports(dirs):
-    """({target path: [test.xml]}, {target path: [directory with test.log and no test.xml]})."""
-    reports, bare = defaultdict(list), defaultdict(list)
+def found_reports(dirs, bep=None):
+    """({target path: [test.xml]}, {target path: [directory with test.log and no test.xml]}). A
+    report at the same path under two of the directories is read once: ci copies each attempt into
+    one of them. A directory that is absent is unreadable, except with a build event file, which
+    counts the reports each target must have."""
+    reports, bare, seen = defaultdict(list), defaultdict(list), set()
     for top in dirs:
         if not Path(top).is_dir():
-            raise ValueError(f"{top} is no directory")
+            if not bep:
+                raise ValueError(f"{top} is no directory")
+            print(f"slow tests: {top} is no directory; {bep} says which reports each target must have")
+            continue
         top = Path(top).resolve()
         for directory, subdirectories, files in os.walk(top):
             subdirectories[:] = [name for name in subdirectories if name != "test.outputs"]
-            parts = Path(directory).relative_to(top).parts
+            relative = Path(directory).relative_to(top)
+            parts = relative.parts
             while parts and ATTEMPT_DIR.fullmatch(parts[-1]):
                 parts = parts[:-1]
             target = "/".join(parts)
-            xmls = [name for name in files if REPORT.fullmatch(name)]
-            reports[target].extend(Path(directory, name) for name in sorted(xmls))
+            for name in sorted(name for name in files if REPORT.fullmatch(name)):
+                if (relative, name) in seen:
+                    print(f"slow tests: {relative / name} is under two of the directories; read once")
+                    continue
+                seen.add((relative, name))
+                reports[target].append(Path(directory, name))
             if "test.log" in files and "test.xml" not in files:
                 bare[target].append(directory)
     return {target: paths for target, paths in reports.items() if paths}, bare
 
 
 def read_bep(path):
-    """({target path: [label, attempts, attempts that wrote test.xml, all cached]}, [never started])."""
-    attempts, summaries, read = {}, set(), 0
+    """({target path: [label, attempts, attempts that wrote test.xml, attempts from the cache]},
+    [never started], whether the file ends inside an event)."""
+    attempts, summaries, read, cut = {}, set(), 0, False
     with open(path) as events:
         for line in events:
             try:
@@ -174,7 +193,7 @@ def read_bep(path):
             except json.JSONDecodeError:
                 if line.endswith("\n"):
                     raise
-                print(f"slow tests: {path} ends inside an event; Bazel stopped before it wrote the rest")
+                cut = True
                 break
             read += 1
             try:
@@ -184,26 +203,29 @@ def read_bep(path):
                 if result is None:
                     continue
                 label = event["id"]["testResult"]["label"]
-                outputs = result.get("testActionOutput", [])
-                cached = bool(result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"))
+                wrote = any(output.get("name") == "test.xml" for output in result.get("testActionOutput") or [])
+                cached = bool(result.get("cachedLocally") or (result.get("executionInfo") or {}).get("cachedRemotely"))
             except (AttributeError, KeyError, TypeError) as error:
                 raise ValueError(f"{path}: event {read} is no build event Bazel writes ({error!r})") from error
-            entry = attempts.setdefault(path_of(label), [label, 0, 0, True])
+            entry = attempts.setdefault(path_of(label), [label, 0, 0, 0])
             entry[1] += 1
-            entry[2] += any(output.get("name") == "test.xml" for output in outputs)
-            entry[3] &= cached
+            entry[2] += wrote
+            entry[3] += cached
     if not read:
         raise ValueError(f"{path} holds no build event")
     started = {entry[0] for entry in attempts.values()}
-    return attempts, sorted(summaries - started)
+    return attempts, sorted(summaries - started), cut
 
 
 def judge(dirs, rows, bep=None):
-    listed = {(unshard(path_of(label)), case) for label, case in rows}
-    reports, bare = found_reports(dirs)
-    attempts, never = read_bep(bep) if bep else ({}, [])
+    limits = {(unshard(path_of(label)), case): seconds for (label, case), (seconds, _) in rows.items() if case != TARGET}
+    reports, bare = found_reports(dirs, bep)
+    attempts, never, cut = read_bep(bep) if bep else ({}, [], False)
     refused, unreadable, kinds = [], [], defaultdict(int)
     timed = over = unknown = 0
+    if cut:
+        unreadable.append(f"{bep} ends inside an event: Bazel stopped before it wrote the rest, so the attempts "
+                          "after it are unknown")
     if bep:
         for target, (label, ran, wrote, _) in sorted(attempts.items()):
             held = len(reports.get(target, ()))
@@ -219,9 +241,12 @@ def judge(dirs, rows, bep=None):
     unreadable.extend(f"{label_of(target)}: {directory} holds test.log and no test.xml"
                       for target, directories in sorted(bare.items()) if not bep or target in attempts
                       for directory in directories)
+    cached_targets = 0
     for target, paths in sorted(reports.items()):
-        label = attempts[target][0] if target in attempts else label_of(target)
-        cached = target in attempts and attempts[target][3]
+        label, ran, _, from_cache = attempts.get(target, (label_of(target), 0, 0, 0))
+        cached_targets += from_cache > 0
+        cached = (f" ({from_cache} of {ran} attempt(s) came from the cache: this job did not run it; the time is "
+                  "its earlier run's)") if from_cache else ""
         target_cases = 0
         for xml in paths:
             try:
@@ -244,16 +269,20 @@ def judge(dirs, rows, bep=None):
                         print(f"slow tests: {label} {case}: {how} ({took:.1f} s)")
                     continue
                 over += 1
-                note = f" ({how})" if how else ""
-                note += " (a cached result: this job did not run it; the time is its earlier run's)" if cached else ""
-                if (unshard(target), case) in listed:
-                    print(f"slow tests: {label} {case} took {took:.1f} s and is listed in {EXCEPTIONS}{note}")
-                else:
+                note = (f" ({how})" if how else "") + cached
+                limit = limits.get((unshard(target), case))
+                if limit is None:
                     refused.append(f"{label} {case} took {took:.1f} s, over {LIMIT} s, and {EXCEPTIONS} "
                                    f"does not name it: cut it to {LIMIT} s or less{note}")
+                elif took > limit:
+                    refused.append(f"{label} {case} took {took:.1f} s, over the {limit} s its row in {EXCEPTIONS} "
+                                   f"gives: cut it to {limit} s or less{note}")
+                else:
+                    print(f"slow tests: {label} {case} took {took:.1f} s and is listed in {EXCEPTIONS} "
+                          f"for {limit} s{note}")
         if target_cases == 0:
             unreadable.append(f"{label}: its test.xml holds no case")
-    if not reports and not (bep and not attempts):
+    if not reports and not (bep and not attempts and not cut):
         unreadable.append(f"read no test.xml under {', '.join(map(str, dirs))}")
     annotate = "::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
     for line in refused:
@@ -265,7 +294,8 @@ def judge(dirs, rows, bep=None):
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
           f"(Go {kinds['go']}, Bun {kinds['bun']}; not timed: Bazel's own {kinds['bazel']}, other runners' {kinds['other']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
-          f"{unknown} unknown (a parallel test whose suite took over {LIMIT} s and whose test.log is missing)")
+          f"{unknown} unknown (a parallel test whose suite took over {LIMIT} s and whose test.log is missing); "
+          f"{cached_targets} target(s) with attempts from the cache, which this job did not run")
     return 1 if refused else 2 if unreadable else 0
 
 
@@ -313,6 +343,18 @@ def budgets(graph, caps, problems):
 def above(budget):
     size, timeout, limit = budget
     return size != "small" or timeout != "short" or limit > LIMIT
+
+
+def shard_counts(graph, labels, problems):
+    """{label: shard_count} of the tests, 1 where it sets none."""
+    found = {}
+    for label in labels:
+        value = graph.rules[label].attrs.get("shard_count", {"intValue": 0}).get("intValue")
+        if type(value) is not int:
+            problems.append(f"{label}: cannot read its shard_count")
+            continue
+        found[label] = max(1, value)
+    return found
 
 
 def timeout_caps(tree, problems):
@@ -383,6 +425,8 @@ def check(graph, base_graph, head=None, base=None):
     if base_graph is None or base is None:
         print("slow tests: comparison UNKNOWN (no change base); read the exceptions file only")
         return problems
+    if not base_graph.tests():
+        return ["comparison UNKNOWN: the change base's rule graph holds no test"]
     base_text = base.read(EXCEPTIONS)
     if base_text is None and base.read("bazel/slow_tests.py") is None:
         print(f"slow tests: the change base has no {EXCEPTIONS}; this change brings it, so its rows are its seed")
@@ -402,10 +446,19 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
         elif limit > old_limit:
             problems.append(f"{label}: its limit rose from {old_limit} s to {limit} s (deadline: tag)")
+    shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
+    for label, count in sorted(shards.items()):
+        if count > old_shards.get(label, 1):
+            problems.append(f"{label}: shard_count rose from {old_shards.get(label, 1)} to {count}; each shard "
+                            "gets the whole limit, so use no more shards than the change base")
     moved = set()
-    for (label, case), note in sorted(rows.items() - base_rows.items()):
+    for (label, case), (seconds, note) in sorted(rows.items()):
         if (label, case) in base_rows:
-            continue  # a note changed, not a name
+            old = base_rows[label, case][0]
+            if seconds is not None and old is not None and seconds > old:
+                problems.append(f"{EXCEPTIONS}: {label} {case}: its limit rose from {old} s to {seconds} s; no "
+                                "change may raise a row's limit")
+            continue
         match = MOVED.fullmatch(note)
         source = (match.group(1), TARGET if case == TARGET else match.group(2) or TARGET) if match else None
         if source is None or source in moved:
@@ -425,9 +478,9 @@ def check(graph, base_graph, head=None, base=None):
         elif source not in base_rows.keys() - rows.keys():
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}, which is no row of "
                             "the change base that this change removes")
-        elif label in now and source[0] in before and now[label][2] > before[source[0]][2]:
-            problems.append(f"{EXCEPTIONS}: {label} {case} moves to a target whose limit ({now[label][2]} s) is "
-                            f"above that of {source[0]} ({before[source[0]][2]} s)")
+        elif base_rows[source][0] is None or seconds > base_rows[source][0]:
+            problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
+                            f"{' '.join(source)}")
     for label in sorted(now.keys() - before.keys()):
         if above(now[label]) and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
             size, timeout, limit = now[label]

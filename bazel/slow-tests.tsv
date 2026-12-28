@@ -1,60 +1,62 @@
-# Test cases that may run longer than 60 s, each up to its Bazel target's limit. bazel/slow_tests.py
-# refuses a Go or Bun case over 60 s that no row names, and bazel/test-inventory.sh refuses any row a
-# change adds. The one row a change may add is a move, once per removed row: a renamed case, whose
-# note reads `moved from <label> <case>` and whose old row the same change removes; or a new test
-# that takes over the limit of a test above 60 s that the same change removes or cuts, with case -
+# Test cases that may run longer than 60 s, each up to the seconds its row gives: the limit today's
+# case ledger gave it when this file began. bazel/slow_tests.py refuses a Go or Bun case over 60 s
+# that no row names, and a listed case over its row's seconds. bazel/test-inventory.sh refuses any
+# row a change adds and any raise of a row's seconds. The one row a change may add is a move, once
+# per removed row, with no more seconds than that row: a renamed case, whose note reads
+# `moved from <label> <case>` and whose old row the same change removes; or a new test that takes
+# over the limit of a test above 60 s that the same change removes or cuts, with case - and seconds -
 # and the note `moved from <label>`. Remove a row once its case runs in 60 s or less. The note names
 # the repair under way. A row of //pkg:name also covers the targets //pkg:name_shard_<n> that split it.
-# label	case	note
-//packages/daemon/internal/launcher:launcher_test	TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestControllerDrainRunningHeldPIDOneHelper	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestTheControllerPodsDrainLeavesARunningHeldChildToFinish	no repair named yet
-//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound	no repair named yet
-//packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	no repair named yet
-//packages/envoy/cmd/listener:listener_serverchange_test	TestServerChange	no repair named yet
-//packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	no repair named yet
-//packages/envoy/internal/dispatch/api:api_no_database_test	TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord	no repair named yet
-//packages/envoy/internal/dispatch/api:api_no_database_test	TestTheEarlyStopPrintsWhatWholeTextJudgingPrints	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityListAnswersAsTheMergeBaseAnswers	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageAnswersAsTheGeneralListing	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAProjectionRowCommitsOnlyWithItsNode	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAnAgentsReopenOfAClosedChildIsRefused	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEverySearchStatementReadsEachGrowingTableThroughAnIndex	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestNoListingRequestReadsMoreOnTheGenericPlan	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestPerKindMeaningWalksKeepExactSortReach	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerHoldsAHiddenViewerOnEveryRow	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTour	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	no repair named yet
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	no repair named yet
-//packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	no repair named yet
-//packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	no repair named yet
-//packages/envoy/internal/dispatch/store:store_test	TestTheApplyOrderTestAgreesOnARealPairOfTheSet	no repair named yet
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	TestNoLossControls	INFRA-7852 found-rows-2:414
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	TestNoLoss	INFRA-7852 found-rows-2:414
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_refresh_test	TestTheStoredTimelineFollowsEachChange	INFRA-7852 found-rows-2:414
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_volume_test	TestTheTimelineReadsOneIssueInUnderASecond	INFRA-7852 found-rows-2:414
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test	TestTwoReplicaRig	INFRA-7852 found-rows-2:414
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	TestEachOutcomeTraceDecodes	no repair named yet
+# label	case	seconds	note
+//packages/daemon/internal/launcher:launcher_test	TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns	300	no repair named yet
+//packages/daemon/internal/launcher:launcher_test	TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns	300	no repair named yet
+//packages/daemon/internal/launcher:launcher_test	TestControllerDrainRunningHeldPIDOneHelper	300	no repair named yet
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne	300	no repair named yet
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne	300	no repair named yet
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames	300	no repair named yet
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest	300	no repair named yet
+//packages/daemon/internal/launcher:launcher_test	TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld	300	no repair named yet
+//packages/daemon/internal/launcher:launcher_test	TestTheControllerPodsDrainLeavesARunningHeldChildToFinish	300	no repair named yet
+//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound	120	no repair named yet
+//packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	300	no repair named yet
+//packages/envoy/cmd/listener:listener_serverchange_test	TestServerChange	150	no repair named yet
+//packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet
+//packages/envoy/internal/dispatch/api:api_no_database_test	TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_no_database_test	TestTheEarlyStopPrintsWhatWholeTextJudgingPrints	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestAPriorityListAnswersAsTheMergeBaseAnswers	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageAnswersAsTheGeneralListing	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestAProjectionRowCommitsOnlyWithItsNode	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestEverySearchStatementReadsEachGrowingTableThroughAnIndex	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestPerKindMeaningWalksKeepExactSortReach	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerHoldsAHiddenViewerOnEveryRow	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTour	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	no repair named yet
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
+//packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
+//packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet
+//packages/envoy/internal/dispatch/store:store_test	TestTheApplyOrderTestAgreesOnARealPairOfTheSet	1800	no repair named yet
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	TestNoLossControls	480	INFRA-7852 found-rows-2:414
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	TestNoLoss	840	INFRA-7852 found-rows-2:414
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_refresh_test	TestTheStoredTimelineFollowsEachChange	300	INFRA-7852 found-rows-2:414
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_volume_test	TestTheTimelineReadsOneIssueInUnderASecond	840	INFRA-7852 found-rows-2:414
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test	TestTwoReplicaRig	840	INFRA-7852 found-rows-2:414
+//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	TestEachOutcomeTraceDecodes	300	no repair named yet
