@@ -208,7 +208,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
 
     def take(self, selection, part, test_exit=0):
         self.git(self.tree, "fetch", "-q", "--depth=1", "origin")
-        machine = self.machine(f"{part}-{test_exit}", PART=part, BAZEL_TEST_EXIT=str(test_exit))
+        machine = self.machine(f"{part}-{test_exit}", PART=part, BAZEL_TEST_EXIT=str(test_exit), **JOBS["main-cache"]["env"])
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
         return self.step("main-cache", "Take this part of the selection", machine), machine
 

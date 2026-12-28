@@ -209,7 +209,7 @@ clickhouse_state(
         ("server_before_private_records", "858993459", "", ":state_before_private_records", "256"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
-        ("server_volume_timeline", "1717986918", "", ":state_migrated", "256"),
+        ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
     ]
 ]
 
