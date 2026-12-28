@@ -1,0 +1,49 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/BUILD.bazel b/packages/envoy/internal/dispatch/platform/routing/BUILD.bazel
+index 6a81d905afe750a511ce167e822b73f4e6044401..044a55993cd6a2e5409ec449302198a9dbbf1d43 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/platform/routing/BUILD.bazel
+@@ -6,9 +6,15 @@ go_library(
+         "compare.go",
+         "doc.go",
+         "mount.go",
++        "policy.go",
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
+     visibility = ["//packages/envoy:__subpackages__"],
++    deps = [
++        "//packages/envoy/internal/contracts",
++        "//packages/envoy/internal/dispatch/api/apicode",
++        "//packages/envoy/internal/dispatch/platform/absent",
++    ],
+ )
+ 
+ go_test(
+diff --git a/packages/envoy/internal/lint/errorbody/errorbody.go b/packages/envoy/internal/lint/errorbody/errorbody.go
+index c9aef922e47c37a5cd18738eadc7725c807f6488..bc61ce2b7503fbaa52489cd58030ef3fda9be79c 100644
+--- a/packages/envoy/internal/lint/errorbody/errorbody.go
++++ b/packages/envoy/internal/lint/errorbody/errorbody.go
+@@ -19,10 +19,11 @@ var Analyzer = &analysis.Analyzer{
+ }
+ 
+ const (
+-	apiPackage    = routes.APIPackage
+-	routesPackage = "github.com/sjawhar/envoy/internal/dispatch/routes"
+-	writer        = "writeVersionedError"
+-	hookWriter    = "testHookFailure"
++	apiPackage     = routes.APIPackage
++	routesPackage  = "github.com/sjawhar/envoy/internal/dispatch/routes"
++	routingPackage = "github.com/sjawhar/envoy/internal/dispatch/platform/routing"
++	writer         = "writeVersionedError"
++	hookWriter     = "testHookFailure"
+ )
+ 
+ func run(pass *analysis.Pass) (any, error) {
+@@ -100,7 +101,7 @@ func routeBodyMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast
+ 		return false
+ 	}
+ 	typ, ok := types.Unalias(pass.TypesInfo.TypeOf(answer)).(*types.Named)
+-	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "StatusBody" {
++	if !ok || typ.Obj().Name() != "StatusBody" || typ.Obj().Pkg() != pass.Pkg && typ.Obj().Pkg().Path() != routingPackage {
+ 		return false
+ 	}
+ 	for _, node := range stack[:len(stack)-2] {
