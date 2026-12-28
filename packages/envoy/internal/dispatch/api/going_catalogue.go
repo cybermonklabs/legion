@@ -408,13 +408,6 @@ func goingPlaceholders(pattern string) []string {
 	}
 }
 
-// BuildGoingCatalogue is the /api/v1 catalogue of the server's own route table, with no test
-// hooks: what `envoy-dispatch` serves and what a caller outside a request builds. register builds
-// the server's two from the table it mounts.
-func BuildGoingCatalogue() (GoingCatalogue, error) {
-	return buildGoingCatalogue((&server{}).routes(), apiV1)
-}
-
 func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue, error) {
 	if version == apiV2 {
 		return buildGoingCatalogueFrom(routes, version, goingtools.WritesV2())
