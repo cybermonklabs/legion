@@ -95,20 +95,68 @@ func launcherRig(t *testing.T, connect string) (*rig, runtime.Locator) {
 // whose status has no row for its role container.
 func launcherRigWith(t *testing.T, connect string, statuses []corev1.ContainerStatus) (*rig, runtime.Locator) {
 	t.Helper()
+	g, loc := unadoptedLauncherRig(t, connect, statuses)
+	adoptTester(t, g, loc)
+	return g, loc
+}
+
+// unadoptedLauncherRig is a daemon booted over the tester's pod that has not yet adopted any claim:
+// its launchers can reach it before the boot's adoption does.
+func unadoptedLauncherRig(t *testing.T, connect string, statuses []corev1.ContainerStatus) (*rig, runtime.Locator) {
+	t.Helper()
 	labels := claimLabels(claim.RoleTester)
 	name := SandboxName(workerToken)
 	pod := podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: statuses})
 	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, connect}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(),
 		withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
-	loc := rolesLocator(workerToken, recorded)
+	return g, rolesLocator(workerToken, recorded)
+}
+
+func adoptTester(t *testing.T, g *rig, loc runtime.Locator) {
+	t.Helper()
 	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := g.r.recorded(workerToken); !ok {
-		t.Fatal("the tester is not in the watch before its stop")
+		t.Fatal("the tester is not in the watch after its adoption")
 	}
-	return g, loc
+}
+
+// A launcher can reach a booting daemon before the boot adopts its claim. An exit it reports, then
+// loses contact, still ends the generation once the claim is adopted; a claim the boot does not
+// take up keeps no exit.
+func TestAnExitReportedBeforeTheBootAdoptsItsClaimEndsTheGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		what   string
+		adopt  func(t *testing.T, g *rig, loc runtime.Locator)
+		want   runtime.ObservationKind
+		detail string
+	}{
+		{what: "the boot adopts the claim", adopt: func(t *testing.T, g *rig, loc runtime.Locator) { adoptTester(t, g, loc) },
+			want: runtime.Gone, detail: "then its launcher lost contact with this daemon"},
+		{what: "the boot's whole adoption does not take the claim up, and a later one does", adopt: func(t *testing.T, g *rig, loc runtime.Locator) {
+			g.r.adopt(nil, true)
+			adoptTester(t, g, loc)
+		}, want: runtime.StaleAddress, detail: "role tester's launcher has not reached this daemon"},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			t.Parallel()
+			g, loc := unadoptedLauncherRig(t, movedStreamURL, []corev1.ContainerStatus{{
+				Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}})
+			g.reportLauncher(workerToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation, Code: 1}})
+			g.r.launchers.mu.Lock()
+			reporting := g.r.launchers.sessions[workerToken]
+			g.r.launchers.mu.Unlock()
+			reporting.close()
+			tc.adopt(t, g, loc)
+			if obs := g.observed(loc); obs.Kind != tc.want || !strings.Contains(obs.Detail, tc.detail) {
+				t.Fatalf("observed %s (%s), want %s naming %q", obs.Kind, obs.Detail, tc.want, tc.detail)
+			}
+		})
+	}
 }
 
 func TestARoleWhoseLauncherDialsAMovedStreamWaitsForItsTurnUntilItsGenerationEnds(t *testing.T) {

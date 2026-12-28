@@ -516,6 +516,21 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			detail:   []string{"Running has no status for container " + workerContainer},
 		},
 		{
+			row:     "8 a generation started with a moved daemon URL, with no container status, whose launcher reports it exited and runs a later one is not the recorded process",
+			objects: withRecord(withPod(modeRunning, nil, recorded, sandboxUID, corev1.PodStatus{Phase: corev1.PodRunning}, launchedUnder(unmoved)), recordUnder(movedDaemon, 1)),
+			launcher: &shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 2, PID: 43},
+				LastExit: &shimwire.LauncherExit{Generation: 1, Code: 143, Signal: "terminated"}},
+			want:   runtime.NotRecordedProcess,
+			detail: []string{"runs generation 2, not the recorded 1"},
+		},
+		{
+			row:      "8 a Running pod with no container status whose launcher reports no child is gone",
+			objects:  withPod(modeRunning, nil, recorded, sandboxUID, corev1.PodStatus{Phase: corev1.PodRunning}),
+			launcher: &shimwire.LauncherState{},
+			want:     runtime.Gone,
+			detail:   []string{"launcher reports no child"},
+		},
+		{
 			row:       "9 a moved worker stream whose launcher has not reached this daemon, beside a generation's moved daemon URL, names both and waits for the turn",
 			objects:   withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)), recordUnder(movedDaemon, 1)),
 			want:      runtime.StaleAddress,

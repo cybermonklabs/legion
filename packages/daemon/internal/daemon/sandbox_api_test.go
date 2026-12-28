@@ -1228,14 +1228,11 @@ func TestTheSandboxAPIStandInRefusesTheEvictionOfAStalePod(t *testing.T) {
 	a.mu.Unlock()
 	evict := func(uid string) int {
 		t.Helper()
-		body := fmt.Sprintf(`{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":%q,"namespace":%q},"deleteOptions":{"preconditions":{"uid":%q}}}`,
-			pod, sandboxNamespace, uid)
-		response, err := http.Post(url+"/api/v1/namespaces/"+sandboxNamespace+"/pods/"+pod+"/eviction", "application/json", strings.NewReader(body))
+		code, err := postEviction(url, pod, uid)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = response.Body.Close()
-		return response.StatusCode
+		return code
 	}
 	if code := evict("uid-stale"); code != http.StatusConflict || !a.pod(pod) || len(stops()) != 0 {
 		t.Fatalf("an eviction naming the stale UID answered %d, pod kept %t, pods stopped %v; want 409, the pod kept and nothing stopped", code, a.pod(pod), stops())
@@ -1251,5 +1248,75 @@ func TestTheSandboxAPIStandInRefusesTheEvictionOfAStalePod(t *testing.T) {
 	a.mu.Unlock()
 	if len(unexpected) != 0 {
 		t.Fatalf("the stand-in served %v as unexpected requests, want every eviction served", unexpected)
+	}
+}
+
+func postEviction(url, pod, uid string) (int, error) {
+	body := fmt.Sprintf(`{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":%q,"namespace":%q},"deleteOptions":{"preconditions":{"uid":%q}}}`,
+		pod, sandboxNamespace, uid)
+	response, err := http.Post(url+"/api/v1/namespaces/"+sandboxNamespace+"/pods/"+pod+"/eviction", "application/json", strings.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	_ = response.Body.Close()
+	return response.StatusCode, nil
+}
+
+// Two evictions of one pod that overlap stop it once: the second, which read the same UID, waits
+// for the first, then finds the pod gone or the controller stand-in's next pod in its place, and
+// stops nothing.
+func TestTheSandboxAPIStandInsOverlappingEvictionsStopOnlyThePodTheyRead(t *testing.T) {
+	t.Parallel()
+	const pod = "legion-evicted"
+	a := newIssueSandboxAPI(map[string]any{
+		"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox",
+		"metadata": map[string]any{"name": pod, "namespace": sandboxNamespace, "uid": "sandbox-uid"},
+		"spec":     map[string]any{"podTemplate": map[string]any{"spec": map[string]any{"containers": []any{}}}},
+	})
+	url := a.serve(t)
+	uidOf := func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		meta, _ := a.objects["pods"][pod]["metadata"].(map[string]any)
+		uid, _ := meta["uid"].(string)
+		return uid
+	}
+	var mu sync.Mutex
+	stops := 0
+	second := make(chan int, 1)
+	var first string
+	a.onPodGone = func(string) {
+		mu.Lock()
+		stops++
+		again, read := stops == 1, first
+		mu.Unlock()
+		if !again {
+			return
+		}
+		go func() {
+			code, err := postEviction(url, pod, read)
+			if err != nil {
+				code = -1
+			}
+			second <- code
+		}()
+		time.Sleep(200 * time.Millisecond)
+	}
+	a.run(t)
+	testwait.Eventually(t, "the controller stand-in's first pod", func() bool { return uidOf() != "" })
+	mu.Lock()
+	first = uidOf()
+	mu.Unlock()
+	if code, err := postEviction(url, pod, first); err != nil || code != http.StatusCreated {
+		t.Fatalf("the first eviction answered %d (%v), want 201", code, err)
+	}
+	code := testwait.Receive(t, "the overlapping second eviction", second)
+	testwait.Eventually(t, "the controller stand-in's next pod", func() bool { return uidOf() != "" && uidOf() != first })
+	mu.Lock()
+	stopped := stops
+	mu.Unlock()
+	if (code != http.StatusNotFound && code != http.StatusConflict) || stopped != 1 {
+		t.Fatalf("the second eviction of pod %s answered %d and the pod was stopped %d times, want 404 or 409 and one stop, so the next pod %s runs",
+			first, code, stopped, uidOf())
 	}
 }
