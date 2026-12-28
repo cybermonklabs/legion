@@ -18,11 +18,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// TestGlobalChildEventsConcealPrivateParent: a public issue has a private parent, and an agent of the private project puts
+// another one under a private parent, moves it to a second one and takes it out. Whoever does not see the project reads each
+// event without its parent, and the agent's as Dispatch's.
 func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
 	parent := rig.issue(t, privateTestProject, "Private parent", nil)
 	child := rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": parent})
+	second := rig.issue(t, privateTestProject, "Second private parent", nil)
+	moved := rig.issue(t, brokerTestProject, "Public issue that an agent moves", nil)
+	const moverToken = "a-token-of-the-agent-that-moves"
+	mover := personScopedTokenAnswer(rig.caller.jkt)
+	mover.Session, mover.Projects = agentOfHidden, []string{privateTestProject}
+	rig.broker.Says(moverToken, mover)
+	seedExec(t, rig.database, "an agent of the project that turns private", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, agentOfHidden, privateTestProject)
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	dial := func(t *testing.T, authorized bool) *socketClient {
@@ -43,11 +53,55 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
 	requireTaken(t, "change the public child's status",
 		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}), http.StatusOK)
+	for _, to := range []any{parent, second, nil} {
+		requireTaken(t, fmt.Sprintf("have the agent give the public issue the parent %v", to),
+			rig.send(t, moverToken, http.MethodPatch, "/api/v1/issues/"+moved, map[string]any{"parent": to}), http.StatusOK)
+	}
 	const markerTitle = "End of public child events"
 	last := rig.issue(t, brokerTestProject, markerTitle, nil)
 
+	assertMoves := func(t *testing.T, events []json.RawMessage, authorized bool, want int) {
+		t.Helper()
+		moves := 0
+		for _, raw := range events {
+			var event struct {
+				Type     string      `json:"type"`
+				IssueKey *string     `json:"issue_key"`
+				Actor    model.Actor `json:"actor"`
+				Payload  struct {
+					Child string `json:"child_key"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			itself := event.Type == "issue.updated" && event.IssueKey != nil && *event.IssueKey == moved
+			if !itself && event.Payload.Child != moved {
+				continue
+			}
+			moves++
+			if authorized {
+				if event.Actor.ID != agentOfHidden || event.IssueKey == nil {
+					t.Errorf("a member of the private project lost the agent or the parent of a move: %s", raw)
+				}
+				continue
+			}
+			if event.Actor.Kind != "system" || event.Actor.ID != contracts.DispatchHiddenWorkflowActorID {
+				t.Errorf("%s of the moved issue names %+v, want Dispatch in the place of the hidden agent", event.Type, event.Actor)
+			}
+			for _, name := range []string{parent, second, agentOfHidden} {
+				if strings.Contains(string(raw), name) {
+					t.Errorf("%s of the moved issue holds %s: %s", event.Type, name, raw)
+				}
+			}
+		}
+		if moves != want {
+			t.Errorf("read %d events of the three moves, want %d (authorized=%t): %s", moves, want, authorized, events)
+		}
+	}
 	assert := func(t *testing.T, events []json.RawMessage, authorized bool) {
 		t.Helper()
+		assertMoves(t, events, authorized, 7)
 		for _, raw := range events {
 			var event struct {
 				Type     string          `json:"type"`
@@ -129,6 +183,25 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 					t.Fatal(err)
 				}
 				assert(t, events, authorized)
+			}
+		})
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/issues/" + moved + "/events"
+		t.Run(path, func(t *testing.T) {
+			for _, authorized := range []bool{true, false} {
+				var response *httptest.ResponseRecorder
+				if authorized {
+					response = rig.asPerson(t, http.MethodGet, path, nil)
+				} else {
+					response = rig.send(t, scopedToken, http.MethodGet, path, nil)
+				}
+				requireTaken(t, path, response, http.StatusOK)
+				if version == "v1" {
+					assertMoves(t, decodeBody[[]json.RawMessage](t, response), authorized, 3)
+				} else {
+					assertMoves(t, decodeBody[page[json.RawMessage]](t, response).Items, authorized, 3)
+				}
 			}
 		})
 	}

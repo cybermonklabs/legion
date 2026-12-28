@@ -260,6 +260,8 @@ func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
+// TestIssueEventsConcealPrivateIssueReferences: a public issue and a public document cite documents of a project that turns
+// private. Their events lose those references, and a tag from before is answered anew.
 func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -268,11 +270,62 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 	blocker := rig.issue(t, privateTestProject, "Private dependency", nil)
 	cited := rig.issue(t, privateTestProject, "Private citation", map[string]any{"spec": "A private document.\n"})
 	public := rig.issue(t, brokerTestProject, "Public citation and dependency", map[string]any{"spec": "A public document.\n"})
+	notes := createProjectDocument(t, rig.handler, privateTestProject, "Private notes", "# Notes\n")
+	citedDocuments := []string{notes.ID, decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+cited, nil)).PrimaryArtifactID}
+	toNotes := "dispatch://" + privateTestProject + "/artifact/" + notes.Slug
+	document := createProjectDocument(t, rig.handler, brokerTestProject, "Public document", fmt.Sprintf("Read %s and dispatch://%s/spec.\n", toNotes, cited))
 	issue := rig.issue(t, brokerTestProject, "Issue with relationships", map[string]any{
 		"parent": parent, "blocked_by": []string{blocker, public},
-		"spec": fmt.Sprintf("See %s and %s. Read dispatch://%s/spec and dispatch://%s/spec.\n", cited, public, cited, public),
+		"spec": fmt.Sprintf("See %s and %s. Read dispatch://%s/spec, dispatch://%s/spec and %s.\n", cited, public, cited, public, toNotes),
 	})
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	feeds := map[string]string{
+		"/api/v1/issues/" + issue + "/events": "", "/api/v2/issues/" + issue + "/events": "",
+		"/api/v1/artifacts/" + document.ID + "/events": "", "/api/v2/artifacts/" + document.ID + "/events": "",
+	}
+	requireCited := func(when, login string, response *httptest.ResponseRecorder) {
+		t.Helper()
+		requireTaken(t, when+", "+login+" reads the events", response, http.StatusOK)
+		type row struct {
+			Payload struct {
+				References []model.ChangedReference `json:"references_changed"`
+			} `json:"payload"`
+		}
+		var rows []row
+		if strings.HasPrefix(strings.TrimSpace(response.Body.String()), "[") {
+			rows = decodeBody[[]row](t, response)
+		} else {
+			rows = decodeBody[page[row]](t, response).Items
+		}
+		for _, id := range citedDocuments {
+			if !slices.ContainsFunc(rows, func(event row) bool { return namesReference(event.Payload.References, "artifact", id) }) {
+				t.Errorf("%s, no event that %s reads names the cited document %s: %s", when, login, id, response.Body)
+			}
+		}
+	}
+	for path := range feeds {
+		response := listRead(t, rig.handler, path, listReadOptions{login: "bob"})
+		requireCited("while every project is public", "bob", response)
+		feeds[path] = response.Header().Get("ETag")
+		if feeds[path] != "" {
+			requireNotModified(t, listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: feeds[path]}), feeds[path], "GET "+path+" while nothing changed")
+		} else if !strings.HasPrefix(path, "/api/v1/artifacts/") {
+			t.Errorf("GET %s carries no tag", path)
+		}
+	}
 	rig.makePrivate(t)
+	for path, tag := range feeds {
+		requireCited("once their project is private", "alice", listRead(t, rig.handler, path, listReadOptions{login: "alice"}))
+		response := listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: tag})
+		if response.Code != http.StatusOK {
+			t.Errorf("once the cited documents are private, GET %s with the tag from before answers bob %d, want 200 and the page without them", path, response.Code)
+		}
+		for _, id := range citedDocuments {
+			if strings.Contains(response.Body.String(), id) {
+				t.Errorf("once the cited documents are private, GET %s names %s to bob: %s", path, id, response.Body)
+			}
+		}
+	}
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
