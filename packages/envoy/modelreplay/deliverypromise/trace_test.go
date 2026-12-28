@@ -2,6 +2,7 @@ package deliverypromise
 
 import (
 	"archive/tar"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -31,11 +32,20 @@ var outcomes = []struct {
 	{"forcedRestartTrace", "restartRestore", "delivered", []string{"restartOwner", "restore", "restartOwner", "rebuildStep"}},
 }
 
+type identity struct {
+	srcdir           string
+	model            []byte
+	quint, evaluator string
+}
+
 func TestEachOutcomeTraceDecodes(t *testing.T) {
 	names, archived := os.LookupEnv(tracesEnv)
 	archives := strings.Fields(names)
 	var quint modelreplay.QuintRunner
-	if !archived {
+	var current identity
+	if archived {
+		current = currentIdentity(t)
+	} else {
 		quint = modelreplay.Quint(t)
 	}
 	for _, want := range outcomes {
@@ -45,7 +55,7 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 				opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
 			var traces []modelreplay.Trace
 			if archived {
-				traces = readArchive(t, archives, opts)
+				traces = readArchive(t, archives, current, opts)
 			} else {
 				traces = quint.Run(t, opts)
 			}
@@ -93,7 +103,38 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 	}
 }
 
-func readArchive(t *testing.T, archives []string, opts modelreplay.RunOptions) []modelreplay.Trace {
+func currentIdentity(t *testing.T) identity {
+	t.Helper()
+	srcdir := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(srcdir) {
+		t.Fatalf("%s names archives in the Bazel runfiles, and TEST_SRCDIR %q is not an absolute path", tracesEnv, srcdir)
+	}
+	root, err := modelreplay.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(root, model))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity{srcdir: srcdir, model: content, quint: pinVersion(t, "QUINT_ROW", "quint"), evaluator: pinVersion(t, "QUINT_EVALUATOR_ROW", "quint-evaluator")}
+}
+
+func pinVersion(t *testing.T, env, name string) string {
+	t.Helper()
+	path := os.Getenv(env)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the %s pin row that %s names: %v", name, env, err)
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 3 || fields[0] != name && fields[0] != name+"-aarch64" {
+		t.Fatalf("%s (%s) does not name a %s pin row", env, path, name)
+	}
+	return fields[1]
+}
+
+func readArchive(t *testing.T, archives []string, current identity, opts modelreplay.RunOptions) []modelreplay.Trace {
 	t.Helper()
 	var found []string
 	for _, path := range archives {
@@ -104,18 +145,18 @@ func readArchive(t *testing.T, archives []string, opts modelreplay.RunOptions) [
 	if len(found) != 1 {
 		t.Fatalf("%s names %d archives %s.tar, want one: %q", tracesEnv, len(found), opts.Module, archives)
 	}
-	path := found[0]
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
+	if !filepath.IsLocal(found[0]) {
+		t.Fatalf("%s names %s, want a path inside the Bazel runfiles", tracesEnv, found[0])
 	}
+	path := filepath.Join(current.srcdir, found[0])
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
 	reader := tar.NewReader(f)
-	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s",
-		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
+	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s\nquint %s\nquint-evaluator %s",
+		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed, current.quint, current.evaluator)
 	header, err := reader.Next()
 	if err != nil {
 		t.Fatalf("read %s options.txt, want %q: %v", path, want, err)
@@ -128,7 +169,18 @@ func readArchive(t *testing.T, archives []string, opts modelreplay.RunOptions) [
 		t.Fatalf("read %s options.txt: %v", path, err)
 	}
 	if got := strings.TrimSpace(string(raw)); got != want {
-		t.Fatalf("%s holds a trace of quint run %s, want %s", path, got, want)
+		t.Fatalf("%s holds a trace of %q, want %q", path, got, want)
+	}
+	header, err = reader.Next()
+	if err != nil || header.Name != filepath.Base(model) {
+		t.Fatalf("%s holds no %s after options.txt (%v)", path, filepath.Base(model), err)
+	}
+	built, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read %s %s: %v", path, header.Name, err)
+	}
+	if !bytes.Equal(built, current.model) {
+		t.Fatalf("%s holds a trace of another %s than the current %s", path, header.Name, model)
 	}
 	var traces []modelreplay.Trace
 	for {
@@ -140,7 +192,7 @@ func readArchive(t *testing.T, archives []string, opts modelreplay.RunOptions) [
 			t.Fatalf("read %s: %v", path, err)
 		}
 		if !strings.HasPrefix(header.Name, "trace_") || !strings.HasSuffix(header.Name, ".itf.json") {
-			t.Fatalf("%s holds %s, want only options.txt and trace_*.itf.json", path, header.Name)
+			t.Fatalf("%s holds %s, want only options.txt, %s and trace_*.itf.json", path, header.Name, filepath.Base(model))
 		}
 		trace, err := modelreplay.ReadITF(reader)
 		if err != nil {

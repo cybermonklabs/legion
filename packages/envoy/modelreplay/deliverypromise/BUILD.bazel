@@ -27,16 +27,20 @@ _OUTCOME_TRACES = [
             "$(location //bazel/tools:quint_row)",
             "$(location //bazel/tools:quint_evaluator)",
             "$(location //bazel/tools:quint_evaluator_row)",
+            "$(location //bazel/tools:jq)",
+            "$(location @tar)",
             "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
             module,
             "0x51a7 300 60 $@",
         ]),
         tags = ["block-network"],
         tools = [
+            "//bazel/tools:jq",
             "//bazel/tools:quint",
             "//bazel/tools:quint_evaluator",
             "//bazel/tools:quint_evaluator_row",
             "//bazel/tools:quint_row",
+            "@tar",
         ],
     )
     for module in _OUTCOME_TRACES
@@ -52,10 +56,15 @@ go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
-    data = [":outcome_traces"],  # keep
+    data = [
+        ":outcome_traces",  # keep
+        "//:bazel_pins",  # keep
+        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+    ],
     env = {"LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)"},  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
+    tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
 )
 
