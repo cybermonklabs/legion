@@ -123,7 +123,6 @@
 ["TestLayoutIssueMapSeed"]	300
 ["TestLegionIssueAndBoardKeepEqualDependencySpellings"]	300
 ["TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks"]	300
-["TestMatchingTopics"]	300
 ["TestNewDeliveryRowGivesEveryColourFacetAValue"]	300
 ["TestNewDepsRefusesAnInputWithNoDocumentService"]	300
 ["TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake"]	300

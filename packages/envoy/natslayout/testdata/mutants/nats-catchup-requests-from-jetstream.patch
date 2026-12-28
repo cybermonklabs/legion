@@ -6,8 +6,8 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -346,7 +346,11 @@
- 	// store it targets, a durable's stream for a durable.
+@@ -357,7 +357,11 @@
+ 
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {
 -		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
