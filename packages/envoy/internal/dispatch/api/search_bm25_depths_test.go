@@ -3,17 +3,30 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
+func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDNOT", 3)
+	excluded := []string{
+		"comment " + w.comment(t, "lantern keeper harbour "+bm25Padding(17)),
+		"comment " + w.comment(t, "the harbour keeper lit a lantern"),
+	}
+	requireExcluded := func(tb testing.TB, name string, answer []string) {
+		tb.Helper()
+		for _, item := range excluded {
+			if slices.Contains(answer, item) {
+				tb.Errorf("%s answers %s, which holds harbour: %v", name, item, answer)
+			}
+		}
+	}
 	ctx := context.Background()
 	parameters := conditionSearch("lantern keeper -harbour")
 	drainSearchItems(t, ctx, w.database)
@@ -31,45 +44,65 @@ func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
 	}
 	want := answer(bm25ReadWithoutConditionFirst(t, kinds, searchBM25ProductionDepths))
 	if len(want) < 23 {
-		t.Fatalf("the read without condition-first rows answers %d rows, want the 23 comments that hold the words: %v", len(want), want)
+		t.Fatalf("the read without condition-first rows answers %d rows, want the 23 comments that hold the words and not harbour: %v", len(want), want)
+	}
+	requireExcluded(t, "the read without condition-first rows", want)
+	if t.Failed() {
+		t.FailNow()
+	}
+	var bound int
+	if err := w.database.Pool.QueryRow(ctx, `select count(*) from search_items where search @@ 'lantern & keeper'::tsquery`).Scan(&bound); err != nil {
+		t.Fatal(err)
 	}
 	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
-	requireOrderedBody(t, "the read of a negation", plan, "comment")
-	if got := bm25ConditionCandidatesRead(t, plan); got != 0 {
-		t.Errorf("the read of a negation reads %v candidates of its words, want none", got)
+	requireWordsReadByTheFunction(t, "the read of a negation", plan)
+	requireConditionFirstByCtid(t, "the read of a negation", plan, kinds)
+	if got := bm25ConditionCandidatesRead(t, plan); got != float64(bound) {
+		t.Errorf("the read of a negation reads %v candidates of its words, want the %d rows that hold lantern and keeper", got, bound)
 	}
-	requireNoWords := func(tb testing.TB, name string, plan json.RawMessage) {
-		tb.Helper()
-		for _, node := range explaintest.Nodes(tb, plan) {
-			if node.Type == "Function Scan" && node.FunctionName == searchConditionWordsFunction && node.Loops > 0 {
-				tb.Errorf("%s runs %s %v times, want never: its bound is a literal Postgres folds to false", name, searchConditionWordsFunction, node.Loops)
-			}
-		}
-	}
-	requireNoWords(t, "the read of a negation", plan)
-	if got := answer(read); !slices.Equal(got, want) {
+	got := answer(read)
+	if !slices.Equal(got, want) {
 		t.Errorf("the read of a negation answers %v, want the read without condition-first rows' %v", got, want)
 	}
+	requireExcluded(t, "the read of a negation", got)
+	planted := append(slices.Clone(got), excluded[0])
+	explaintest.RequireControlFails(t, "an answer that holds an excluded comment", "the control",
+		"an answer that keeps the excluded comments out from one that holds one", json.RawMessage(strings.Join(planted, "\n")),
+		func(tb testing.TB) { requireExcluded(tb, "the control", planted) })
 
 	must := searchParam(searchBM25ReadParams(searchSince).must)
-	bound := " and strpos(" + must + ", '!') = 0 and (select count(*) <= "
-	drifted := strings.ReplaceAll(read, bound, " and (select count(*) <= ")
-	if drifted == read {
-		t.Fatalf("the read's gate holds no %q to drop the negation from:\n%s", bound, read)
+	control := strings.ReplaceAll(read, searchBM25ConditionBounded(must), fmt.Sprintf(`%[1]s <> '' and strpos(%[1]s, '!') = 0`, must))
+	if control == read {
+		t.Fatalf("the read holds no bound %q to plant the control in:\n%s", searchBM25ConditionBounded(must), read)
 	}
-	unbounded := strings.Replace(drifted, "   where "+searchBM25ConditionBounded(must)+")", "   where true)", 1)
-	if unbounded == drifted {
-		t.Fatal("the read's candidates hold no bound the control knows, so the control plants nothing")
+	controlPlan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, searchBM25Narrow, parameters)
+	explaintest.RequireControlFails(t, "the read whose bound lets no negation through", "the control",
+		"a read that reads a negation's required words first from one that never reads them", controlPlan,
+		func(tb testing.TB) { requireWordsReadByTheFunction(tb, "the control", controlPlan) })
+}
+func TestAConditionWithNoRequiredWordRunsNoWordsScan(t *testing.T) {
+	t.Parallel()
+	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	must := store.QuoteLiteral(`'lantern' | !'harbour'`)
+	statement := "with " + searchBM25ConditionCandidates(must, 10) + "\nselect count(*) from " + searchBM25ConditionCandidatesName
+	requireNoWordsScan(t, "the bound of a condition with no required word",
+		explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, nil))
+	control := strings.Replace(statement, searchBM25ConditionBounded(must), must+" <> ''", 1)
+	if control == statement {
+		t.Fatalf("the candidates hold no bound %q to plant the control in:\n%s", searchBM25ConditionBounded(must), statement)
 	}
-	unboundedPlan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", unbounded, searchBM25Narrow, parameters)
-	explaintest.RequireControlFails(t, "the read whose gate and candidates drop their bound", "the control",
-		"a read that never runs the words function from one that runs it", unboundedPlan,
-		func(tb testing.TB) { requireNoWords(tb, "the control", unboundedPlan) })
-	explaintest.RequireControlFails(t, "the read with the negation dropped from its gate alone", "the control",
-		"a read whose gate and words scan hold one rule from one whose gate lets a negation through",
-		json.RawMessage(drifted), func(tb testing.TB) {
-			if got := answer(drifted); !slices.Equal(got, want) {
-				tb.Errorf("the control answers %v, want %v", got, want)
-			}
-		})
+	controlPlan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, control, nil)
+	explaintest.RequireControlFails(t, "the bound without its querytree test", "the control",
+		"a bound that runs no words scan of a condition with no required word from one that runs it", controlPlan,
+		func(tb testing.TB) { requireNoWordsScan(tb, "the control", controlPlan) })
+}
+
+func requireNoWordsScan(tb testing.TB, name string, plan json.RawMessage) {
+	tb.Helper()
+	for _, node := range explaintest.Nodes(tb, plan) {
+		if node.Type == "Function Scan" && node.FunctionName == searchConditionWordsFunction && node.Loops > 0 {
+			tb.Errorf("%s runs %s %v times, want never: its bound is a literal Postgres folds to false", name, searchConditionWordsFunction, node.Loops)
+		}
+	}
 }
