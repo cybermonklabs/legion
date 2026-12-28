@@ -23,7 +23,7 @@ func directGetAnswerOnto(t *testing.T, conn *nats.Conn, bucket, key, reply strin
 	if err := conn.PublishRequest("$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key, reply, nil); err != nil {
 		t.Fatalf("send the direct get of %s with its reply on %s: %v", key, reply, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the direct get of %s: %v", key, err)
 	}
 }
