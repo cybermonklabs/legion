@@ -22,13 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// G is a done root at 1. A stop of OTHER-1 reached G at 2, a person moved G back to todo at 3, a
-// newer stop of OTHER-1 reached G at 4, and the person commented at 5. The issue reconcile lists G
-// at todo at 5 on the native route (reconcileTaskAdmission), its stream delivery of 3 given up.
+// G is a done root at 1. A stop of OTHER-1 reached G at 2, a person moved G back to todo at 3, and
+// the person commented at 5. The issue reconcile lists G at todo at 5 on the native route
+// (reconcileTaskAdmission), its stream delivery of 3 given up. A newer stop of OTHER-1 reaches G at 6.
 const (
 	nativeReadmitKey, nativeReadmitSource                             = "LEGION-208", "OTHER-1"
 	nativeReadmitEarlySeq, nativeReadmitMoveSeq, nativeReadmitLateSeq = 2, 3, 4
-	nativeReadmitListedSeq                                            = 5
+	nativeReadmitListedSeq, nativeReadmitAfterSeq                     = 5, 6
 )
 
 var nativeReadmitPerson = dispatch.Actor{Kind: "user", ID: "alice"}
@@ -49,8 +49,8 @@ func nativeReadmitLog(moved bool) []json.RawMessage {
 	if moved {
 		third = nativeStatusMove(nativeReadmitKey, nativeReadmitMoveSeq, nativeReadmitPerson, "todo", nil)
 	}
-	return []json.RawMessage{nativeReadmitStop(nativeReadmitEarlySeq, 14), third, nativeReadmitStop(nativeReadmitLateSeq, 15),
-		nativeReadmitNote(nativeReadmitListedSeq)}
+	return []json.RawMessage{nativeReadmitStop(nativeReadmitEarlySeq, 14), third, nativeReadmitNote(nativeReadmitListedSeq),
+		nativeReadmitStop(nativeReadmitAfterSeq, 15)}
 }
 
 // nativeReadmitRig is the native route: taskSynchronize's engine and admission behind the listing,
@@ -154,7 +154,7 @@ func (r *nativeReadmitRig) requireReadmitted(got record.Issue) {
 // TestANativeListingReadmissionOutdatesOnlyAStopBeforeTheReopeningMove is the native route's
 // TestAListingReadmissionOutdatesOnlyAStopBeforeTheReopeningMove (workflow). The native listing
 // re-admits G at its move back to todo at 3, which it reads from G's event log, not at the
-// listing's 5. So the stop sent at 4, after the move, stops the new run, and the stop sent at 2,
+// listing's 5. So the stop sent at 6, after the move, stops the new run, and the stop sent at 2,
 // before it, applies nothing (settleStopReached against readmitted_seq).
 func TestANativeListingReadmissionOutdatesOnlyAStopBeforeTheReopeningMove(t *testing.T) {
 	t.Parallel()
@@ -163,7 +163,7 @@ func TestANativeListingReadmissionOutdatesOnlyAStopBeforeTheReopeningMove(t *tes
 		seq      int64
 		wantStop bool
 	}{
-		{name: "stop_after_the_reopening_move_stops_the_new_run", seq: nativeReadmitLateSeq, wantStop: true},
+		{name: "stop_after_the_reopening_move_stops_the_new_run", seq: nativeReadmitAfterSeq, wantStop: true},
 		{name: "stop_before_the_reopening_move_applies_nothing", seq: nativeReadmitEarlySeq},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
