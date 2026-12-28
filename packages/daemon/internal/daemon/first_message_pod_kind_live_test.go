@@ -477,3 +477,9 @@ func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppR
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }
+
+func legionPlanted114() {
+	x := 114
+	x = x // planted 114
+	_ = x
+}

@@ -47,3 +47,9 @@ func TestARenameWhoseFirstAttemptFailsOtherwiseIsNotTriedAgain(t *testing.T) {
 		t.Errorf("the rename was tried again and made %s: %v", to, err)
 	}
 }
+
+func legionPlanted281() {
+	x := 281
+	x = x // planted 281
+	_ = x
+}

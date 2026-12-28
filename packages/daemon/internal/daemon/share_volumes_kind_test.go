@@ -47,3 +47,9 @@ func shareLivePod(claimName, server, exportPath string) config.PodConfig {
 		},
 	}
 }
+
+func legionPlanted188() {
+	x := 188
+	x = x // planted 188
+	_ = x
+}

@@ -34,3 +34,9 @@ func checkStatesRegistry(t *testing.T) {
 		t.Fatal("unknown case accepted")
 	}
 }
+
+func legionPlanted56() {
+	x := 56
+	x = x // planted 56
+	_ = x
+}

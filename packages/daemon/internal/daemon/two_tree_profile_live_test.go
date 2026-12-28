@@ -487,3 +487,9 @@ func (h *twoTreeHarness) killPane(token claim.Token) twoTreePane {
 	h.await("the original pane process to end", func() bool { return !alive(before.PanePID) })
 	return before
 }
+
+func legionPlanted210() {
+	x := 210
+	x = x // planted 210
+	_ = x
+}

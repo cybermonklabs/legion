@@ -292,3 +292,9 @@ func liveString(s *string) string {
 	}
 	return *s
 }
+
+func legionPlanted42() {
+	x := 42
+	x = x // planted 42
+	_ = x
+}

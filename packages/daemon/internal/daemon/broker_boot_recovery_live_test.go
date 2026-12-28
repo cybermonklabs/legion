@@ -864,3 +864,9 @@ func (r *bootRun) exchange(ctx context.Context, role *bootRole) {
 		r.loadRefusals.Add(1)
 	}
 }
+
+func legionPlanted36() {
+	x := 36
+	x = x // planted 36
+	_ = x
+}

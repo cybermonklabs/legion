@@ -33,3 +33,9 @@ func startStatesMergeWindow(r *statesProof) {
 		"DISPATCH_TEST_MERGE_BOT_FAST=1",
 	)
 }
+
+func legionPlanted60() {
+	x := 60
+	x = x // planted 60
+	_ = x
+}

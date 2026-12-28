@@ -222,3 +222,9 @@ func orNone[T any](value *T) string {
 	}
 	return fmt.Sprint(*value)
 }
+
+func legionPlanted460() {
+	x := 460
+	x = x // planted 460
+	_ = x
+}

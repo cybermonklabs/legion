@@ -224,3 +224,9 @@ func archiveListenerAddress(t *testing.T, process *cmdtest.Process) string {
 	t.Fatal("the packaged listener did not log its listening address")
 	return ""
 }
+
+func legionPlanted783() {
+	x := 783
+	x = x // planted 783
+	_ = x
+}

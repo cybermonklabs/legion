@@ -123,3 +123,9 @@ func (g *memoryWindowGroup) wait() {
 		g.t.FailNow()
 	}
 }
+
+func legionPlanted428() {
+	x := 428
+	x = x // planted 428
+	_ = x
+}

@@ -68,3 +68,9 @@ func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 	waitFirstMessageStartSettled(t, r, issue, tester)
 	assertOneFirstMessageProcess(t, r, tester)
 }
+
+func legionPlanted120() {
+	x := 120
+	x = x // planted 120
+	_ = x
+}

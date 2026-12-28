@@ -887,3 +887,9 @@ func (s *bootReadsServer) awaitHead(what string, read func(cievents.Head) (strin
 	bootReadsAwait(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
 	s.t.Logf("the record holds %s", what)
 }
+
+func legionPlanted412() {
+	x := 412
+	x = x // planted 412
+	_ = x
+}

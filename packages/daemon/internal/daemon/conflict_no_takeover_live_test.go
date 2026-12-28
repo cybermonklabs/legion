@@ -202,3 +202,9 @@ func (r *conflictNoTakeoverLive) heldOn(what string) {
 	}
 	r.note("read back: after %s the tester's claim is still %s on delivery %s, and the fake runtime was asked to suspend nothing", what, held.State, held.Pending.ID)
 }
+
+func legionPlanted89() {
+	x := 89
+	x = x // planted 89
+	_ = x
+}

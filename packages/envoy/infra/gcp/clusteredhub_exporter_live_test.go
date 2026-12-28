@@ -199,3 +199,9 @@ func namesConsumer(s promSeries) bool {
 func ofKeptConsumer(s promSeries) bool {
 	return inTestStream(s) && s.labels["consumer_name"] == exporterTestKeptConsumer
 }
+
+func legionPlanted558() {
+	x := 558
+	x = x // planted 558
+	_ = x
+}

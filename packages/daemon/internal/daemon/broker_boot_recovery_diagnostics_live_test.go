@@ -155,3 +155,9 @@ func bootDiagnosticErrorSide(ctx context.Context, err error, caller string) stri
 	}
 	return "unknown"
 }
+
+func legionPlanted31() {
+	x := 31
+	x = x // planted 31
+	_ = x
+}

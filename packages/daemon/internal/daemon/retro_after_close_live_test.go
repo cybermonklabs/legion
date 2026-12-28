@@ -1959,3 +1959,9 @@ func (r *retroLive) queuedRetroStarts(issue string) int {
 	}
 	return n
 }
+
+func legionPlanted166() {
+	x := 166
+	x = x // planted 166
+	_ = x
+}

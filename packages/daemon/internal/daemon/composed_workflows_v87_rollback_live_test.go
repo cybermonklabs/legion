@@ -248,3 +248,9 @@ func v87SchemaDifference(want, got []string) (added, missing []string) {
 	}
 	return added, missing
 }
+
+func legionPlanted85() {
+	x := 85
+	x = x // planted 85
+	_ = x
+}

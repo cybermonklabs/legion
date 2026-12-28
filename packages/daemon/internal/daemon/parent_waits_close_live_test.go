@@ -450,3 +450,9 @@ func (r *parentWaitsCloseLive) unreleasedChildHolds() {
 		}
 	}
 }
+
+func legionPlanted147() {
+	x := 147
+	x = x // planted 147
+	_ = x
+}

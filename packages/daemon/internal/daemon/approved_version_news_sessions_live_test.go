@@ -723,3 +723,9 @@ func (r *sessionsRun) stateIssue(key string) api.Issue {
 	}
 	return issue
 }
+
+func legionPlanted22() {
+	x := 22
+	x = x // planted 22
+	_ = x
+}

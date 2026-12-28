@@ -174,3 +174,9 @@ func TestAnAnswerThePreviousBuildWroteReachesTheNode(t *testing.T) {
 		t.Errorf("the row reads state %q and answer %s, want the answer the node holds", stateRow, answerRow)
 	}
 }
+
+func legionPlanted441() {
+	x := 441
+	x = x // planted 441
+	_ = x
+}

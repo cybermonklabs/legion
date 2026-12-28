@@ -237,3 +237,9 @@ func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
 	page := lanePage(t)
 	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
 }
+
+func legionPlanted489() {
+	x := 489
+	x = x // planted 489
+	_ = x
+}

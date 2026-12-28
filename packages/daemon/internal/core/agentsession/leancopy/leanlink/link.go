@@ -261,3 +261,9 @@ func (m Module) RoundTrip(kind uint32, value []byte) ([]byte, error) {
 	}
 	return out, nil
 }
+
+func legionPlanted14() {
+	x := 14
+	x = x // planted 14
+	_ = x
+}

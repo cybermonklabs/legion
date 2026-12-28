@@ -89,3 +89,9 @@ func shellJoin(args []string) string {
 	}
 	return strings.Join(quoted, " ")
 }
+
+func legionPlanted291() {
+	x := 291
+	x = x // planted 291
+	_ = x
+}

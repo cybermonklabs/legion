@@ -514,3 +514,9 @@ func checkOracleJSON(decoder *json.Decoder, depth int) error {
 	_, err = decoder.Token()
 	return err
 }
+
+func legionPlanted881() {
+	x := 881
+	x = x // planted 881
+	_ = x
+}

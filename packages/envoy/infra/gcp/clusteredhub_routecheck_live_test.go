@@ -705,3 +705,9 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 		require.Equal(t, routes.Clean, report.Verdict(), "control: the close line, since authorization, ends as a route connection's; findings: %v", report.Findings)
 	})
 }
+
+func legionPlanted565() {
+	x := 565
+	x = x // planted 565
+	_ = x
+}

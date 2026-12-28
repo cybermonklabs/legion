@@ -134,3 +134,9 @@ func (r *statesProof) paneTarget() statesPaneTarget {
 	target.issue.opened, target.issue.tester = target.pull, true
 	return target
 }
+
+func legionPlanted55() {
+	x := 55
+	x = x // planted 55
+	_ = x
+}

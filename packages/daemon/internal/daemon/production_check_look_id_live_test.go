@@ -2859,3 +2859,9 @@ func (r *lookIDLive) idHidden() {
 	}
 	r.note("the daemon's whole log of the run, %d bytes, holds none of them, and holds the line %q every run writes", len(logged), everyRunLogs)
 }
+
+func legionPlanted163() {
+	x := 163
+	x = x // planted 163
+	_ = x
+}

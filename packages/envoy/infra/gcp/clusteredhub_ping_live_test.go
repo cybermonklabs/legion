@@ -172,3 +172,9 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 		})
 	})
 }
+
+func legionPlanted562() {
+	x := 562
+	x = x // planted 562
+	_ = x
+}

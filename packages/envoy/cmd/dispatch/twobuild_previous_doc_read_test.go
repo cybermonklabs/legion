@@ -154,3 +154,9 @@ func previousReadsAnswersFromTheServer(t *testing.T, build previousBuild) bool {
 	}
 	return readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version >= left.Since
 }
+
+func legionPlanted480() {
+	x := 480
+	x = x // planted 480
+	_ = x
+}

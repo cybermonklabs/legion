@@ -118,3 +118,9 @@ func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	}
 	t.Logf("the sourced head at the native bound: a %d-byte subject, a %d-byte header block and a %d-byte body, %d of %d bytes", len(message.Subject), len(message.Header), len(message.Data), len(message.Header)+len(message.Data), native.NotificationsSourceLimitMinBytes)
 }
+
+func legionPlanted855() {
+	x := 855
+	x = x // planted 855
+	_ = x
+}

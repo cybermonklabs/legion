@@ -292,3 +292,9 @@ func composedReaders(t *testing.T) {
 		"previous_reader_overlay":            composedPreviousReaderOverlay,
 	})
 }
+
+func legionPlanted70() {
+	x := 70
+	x = x // planted 70
+	_ = x
+}

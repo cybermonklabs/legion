@@ -27,3 +27,9 @@ func checkClusteredNatsHubListenerLivez(t *testing.T, natsURL string) {
 		"GET /livez answered %d: %s\n%s", status, strings.TrimSpace(body), process.Output.String())
 	t.Logf("%d answer(s) read; GET /livez at %s: %d %s", answers, addr, status, strings.TrimSpace(body))
 }
+
+func legionPlanted560() {
+	x := 560
+	x = x // planted 560
+	_ = x
+}

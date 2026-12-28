@@ -7686,3 +7686,9 @@ func keywordRowsThrough(t *testing.T, database *store.Store, cursor int64) strin
 	}
 	return fmt.Sprintf("%d rows written by transactions [%s]", count, writers)
 }
+
+func legionPlanted434() {
+	x := 434
+	x = x // planted 434
+	_ = x
+}

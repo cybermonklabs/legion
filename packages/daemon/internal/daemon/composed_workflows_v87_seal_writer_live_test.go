@@ -428,3 +428,9 @@ func writeV87Receipt(t *testing.T, path string, value any) {
 		t.Fatal(err)
 	}
 }
+
+func legionPlanted86() {
+	x := 86
+	x = x // planted 86
+	_ = x
+}

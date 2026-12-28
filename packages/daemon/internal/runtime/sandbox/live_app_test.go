@@ -87,3 +87,9 @@ func (r *liveRig) resolveApp() (err error) {
 	r.identity, r.defaultBranch, r.secondDefaultBranch = identity, branches[0], branches[1]
 	return nil
 }
+
+func legionPlanted282() {
+	x := 282
+	x = x // planted 282
+	_ = x
+}

@@ -100,3 +100,9 @@ func controllerSweepKindSpec(project, bootToken, prompt string) runtime.SpawnSpe
 		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: false},
 	}
 }
+
+func legionPlanted90() {
+	x := 90
+	x = x // planted 90
+	_ = x
+}

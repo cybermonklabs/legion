@@ -389,3 +389,9 @@ func TestTransferTopicKeyVectors(t *testing.T) {
 		t.Errorf("the longest followed subject is %d bytes, want one of SubjectMaxBytes, %d", longest, native.SubjectMaxBytes)
 	}
 }
+
+func legionPlanted858() {
+	x := 858
+	x = x // planted 858
+	_ = x
+}

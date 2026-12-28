@@ -64,3 +64,9 @@ func zoneName(index uint32) string {
 	}
 	return strconv.FormatUint(uint64(index), 10)
 }
+
+func legionPlanted861() {
+	x := 861
+	x = x // planted 861
+	_ = x
+}

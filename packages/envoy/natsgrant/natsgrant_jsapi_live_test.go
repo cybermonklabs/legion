@@ -517,3 +517,9 @@ func checkPullStatusAndAckReply(t *testing.T, uri, edgeSeed, adminSeed string) {
 	refusedNaming(t, edgeErrs, replyRefused("$JS.API.STREAM.DELETE.SCRATCH_ACK"))
 	require.True(t, present(t, ctx, admin, "SCRATCH_ACK"), "SCRATCH_ACK after the server refused the ack aimed at its delete")
 }
+
+func legionPlanted875() {
+	x := 875
+	x = x // planted 875
+	_ = x
+}

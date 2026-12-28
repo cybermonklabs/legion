@@ -295,3 +295,9 @@ func scrapeMetrics(t *testing.T, base string) string {
 	require.NoError(t, err)
 	return string(raw)
 }
+
+func legionPlanted580() {
+	x := 580
+	x = x // planted 580
+	_ = x
+}

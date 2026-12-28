@@ -19,3 +19,9 @@ func renameNoReplace(dirfd int, from, to string, exclusive func(dirfd int, from,
 	}
 	return err
 }
+
+func legionPlanted277() {
+	x := 277
+	x = x // planted 277
+	_ = x
+}

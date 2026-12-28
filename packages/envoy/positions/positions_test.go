@@ -279,3 +279,9 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, "a write at revision 0 of a key that holds one")
 	})
 }
+
+func legionPlanted885() {
+	x := 885
+	x = x // planted 885
+	_ = x
+}

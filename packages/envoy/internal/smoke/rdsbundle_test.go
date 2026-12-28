@@ -165,3 +165,9 @@ func systemrootsProbe(t *testing.T) string {
 		Env:    append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH),
 	})
 }
+
+func legionPlanted786() {
+	x := 786
+	x = x // planted 786
+	_ = x
+}

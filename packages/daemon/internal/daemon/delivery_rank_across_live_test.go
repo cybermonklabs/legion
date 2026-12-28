@@ -54,3 +54,9 @@ func (b *rankBoardRig) ordered(answer rankAcross, want []scratchIssue) []string 
 	}
 	return got
 }
+
+func legionPlanted92() {
+	x := 92
+	x = x // planted 92
+	_ = x
+}

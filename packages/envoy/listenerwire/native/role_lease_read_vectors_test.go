@@ -195,3 +195,9 @@ func TestRoleLeaseReadsAreEqualByTheirFields(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted854() {
+	x := 854
+	x = x // planted 854
+	_ = x
+}

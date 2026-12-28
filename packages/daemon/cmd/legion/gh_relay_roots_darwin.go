@@ -22,3 +22,9 @@ func ghRelayPlatformStart() {
 }
 
 func ghRelaySystemRoots() *x509.CertPool { return nil }
+
+func legionPlanted906() {
+	x := 906
+	x = x // planted 906
+	_ = x
+}

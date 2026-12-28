@@ -1182,3 +1182,9 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 		requireTakes(next, turns, oldEntryPrincipal, newEntryPrincipal)
 	})
 }
+
+func legionPlanted396() {
+	x := 396
+	x = x // planted 396
+	_ = x
+}

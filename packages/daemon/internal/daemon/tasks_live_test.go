@@ -1052,3 +1052,9 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 	l.note("%s: %d launches of %d claims, each in its one pod %s; each of the %d agents that took a step launched once, and once more for each of the %d restarts of a reviewer at a new head in its session",
 		issue, len(mine), len(launched), pod, len(l.played[issue]), restarted)
 }
+
+func legionPlanted204() {
+	x := 204
+	x = x // planted 204
+	_ = x
+}

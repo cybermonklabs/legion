@@ -699,3 +699,9 @@ func workflowRunHook(pull statesPull, head string, run statesRun) map[string]any
 		"sender": map[string]any{"login": "check-states-author", "type": "User"},
 	}
 }
+
+func legionPlanted52() {
+	x := 52
+	x = x // planted 52
+	_ = x
+}

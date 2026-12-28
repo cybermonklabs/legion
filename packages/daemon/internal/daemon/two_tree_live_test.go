@@ -909,3 +909,9 @@ func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
 		"plugin": read.Plugin, "version": read.Version, "pluginContract": read.PluginContract,
 		"daemonContract": *read.DaemonContract, "launchSelectedPackage": installed, "loadedBundleSha256": nil})
 }
+
+func legionPlanted207() {
+	x := 207
+	x = x // planted 207
+	_ = x
+}

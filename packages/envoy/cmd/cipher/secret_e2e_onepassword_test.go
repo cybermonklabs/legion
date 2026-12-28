@@ -68,3 +68,9 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 		restores: false,
 	}, stores
 }
+
+func legionPlanted370() {
+	x := 370
+	x = x // planted 370
+	_ = x
+}

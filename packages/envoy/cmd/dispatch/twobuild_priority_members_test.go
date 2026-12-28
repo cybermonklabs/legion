@@ -401,3 +401,9 @@ func requireTheNewestEventIsTheAppended(t *testing.T, builds *twoBuilds, previou
 	t.Logf("c-members-rollback: the %s appended event %d to %s at %s, the newest under %s; this build's read answers it, as that build's does",
 		builds.previousName(), got.events.seq, appended, got.events.at.UTC().Format(time.RFC3339Nano), priority)
 }
+
+func legionPlanted482() {
+	x := 482
+	x = x // planted 482
+	_ = x
+}

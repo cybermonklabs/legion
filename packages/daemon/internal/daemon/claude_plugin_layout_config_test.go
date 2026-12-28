@@ -112,3 +112,9 @@ exec "$real" --debug --debug-file "$capture/debug.log" "$@"
 WRAPPER
 chmod 700 "$bin"
 `
+
+func legionPlanted64() {
+	x := 64
+	x = x // planted 64
+	_ = x
+}

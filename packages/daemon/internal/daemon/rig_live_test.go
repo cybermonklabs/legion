@@ -631,3 +631,9 @@ func clockAt(at time.Time) string {
 	}
 	return at.UTC().Format("15:04:05.000Z")
 }
+
+func legionPlanted171() {
+	x := 171
+	x = x // planted 171
+	_ = x
+}

@@ -31,3 +31,9 @@ roles:
 	r.file("agents/worker.md", fmt.Sprintf("---\nname: worker\ndescription: The smoke turn's agent.\nmodel: %q\n---\nYou are a careful assistant. Use the tools you are given.\n", "gateway/"+model))
 	smokeTurn(t, r, 5*time.Minute)
 }
+
+func legionPlanted5() {
+	x := 5
+	x = x // planted 5
+	_ = x
+}

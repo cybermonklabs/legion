@@ -92,3 +92,9 @@ func (f *dispatchFront) end(at int) {
 	defer f.mu.Unlock()
 	f.seen[at].Ended = time.Now()
 }
+
+func legionPlanted106() {
+	x := 106
+	x = x // planted 106
+	_ = x
+}

@@ -41,3 +41,9 @@ func TestContextIDVectors(t *testing.T) {
 		t.Errorf("ContextID of a project that is not UTF-8 = %q, want a refusal", got)
 	}
 }
+
+func legionPlanted840() {
+	x := 840
+	x = x // planted 840
+	_ = x
+}

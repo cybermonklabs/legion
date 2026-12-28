@@ -186,3 +186,9 @@ func TestPromptSignalKeys(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted381() {
+	x := 381
+	x = x // planted 381
+	_ = x
+}

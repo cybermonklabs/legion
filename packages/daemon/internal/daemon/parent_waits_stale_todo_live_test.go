@@ -304,3 +304,9 @@ func (r *parentWaitsCloseLive) assertAppliedTodoHolds(seq int64) {
 		r.heldOn(r.child, "the applied todo still holds its parent")
 	}
 }
+
+func legionPlanted152() {
+	x := 152
+	x = x // planted 152
+	_ = x
+}

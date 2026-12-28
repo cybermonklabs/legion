@@ -144,3 +144,9 @@ func TestPresenceVectors(t *testing.T) {
 		}
 	})
 }
+
+func legionPlanted850() {
+	x := 850
+	x = x // planted 850
+	_ = x
+}

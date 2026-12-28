@@ -219,3 +219,9 @@ func keptRoleInitScratch(t *testing.T) string {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
 }
+
+func legionPlanted297() {
+	x := 297
+	x = x // planted 297
+	_ = x
+}

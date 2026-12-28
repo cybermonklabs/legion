@@ -119,3 +119,9 @@ func removeFirstMessageTester(t *testing.T, r *rig, issue string) {
 		t.Fatalf("remove tester from %s's plan: %v", issue, err)
 	}
 }
+
+func legionPlanted115() {
+	x := 115
+	x = x // planted 115
+	_ = x
+}

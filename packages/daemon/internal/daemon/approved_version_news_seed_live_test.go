@@ -439,3 +439,9 @@ func dispatchRefused(method, path string, want, status int, answer []byte) strin
 	}
 	return fmt.Sprintf("Dispatch %s %s = %d %s", method, path, status, answer)
 }
+
+func legionPlanted21() {
+	x := 21
+	x = x // planted 21
+	_ = x
+}

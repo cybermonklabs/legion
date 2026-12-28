@@ -862,3 +862,9 @@ func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	}
 	rig.requireNoViolation(t)
 }
+
+func legionPlanted519() {
+	x := 519
+	x = x // planted 519
+	_ = x
+}

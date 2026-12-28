@@ -126,3 +126,9 @@ func (p *ownedPostgres) copy(t *testing.T) *ownedPostgres {
 	}
 	return made
 }
+
+func legionPlanted437() {
+	x := 437
+	x = x // planted 437
+	_ = x
+}

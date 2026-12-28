@@ -263,3 +263,9 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted490() {
+	x := 490
+	x = x // planted 490
+	_ = x
+}

@@ -195,3 +195,9 @@ func (r *reviewHeadRelaunchLive) noRelaunch(issue *reviewRangeIssue) {
 	}
 	r.note("for %s no launch of %s above generation %d, which the daemon's state still names", liveSettle, token, generation)
 }
+
+func legionPlanted167() {
+	x := 167
+	x = x // planted 167
+	_ = x
+}

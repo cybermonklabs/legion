@@ -21,3 +21,9 @@ func init() {
 		accountForm:         kubernetes.AccountForm,
 	})
 }
+
+func legionPlanted644() {
+	x := 644
+	x = x // planted 644
+	_ = x
+}

@@ -676,3 +676,9 @@ func (r *statesProof) appUnnamedGates() {
 			fmt.Sprintf("after the named merges: %s groups %+v; %s groups %+v", c.repo, first, d.repo, second)
 	})
 }
+
+func legionPlanted46() {
+	x := 46
+	x = x // planted 46
+	_ = x
+}

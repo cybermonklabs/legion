@@ -773,3 +773,9 @@ func (l *ownerStepsRig) awaitSettlementTold(c *stepClaimant, number int) listene
 	})
 	return told[0]
 }
+
+func legionPlanted146() {
+	x := 146
+	x = x // planted 146
+	_ = x
+}

@@ -14,3 +14,9 @@ func init() {
 		load: func(getenv func(string) string) (identity.ProviderConfig, error) { return github.LoadConfig(getenv) },
 	})
 }
+
+func legionPlanted642() {
+	x := 642
+	x = x // planted 642
+	_ = x
+}

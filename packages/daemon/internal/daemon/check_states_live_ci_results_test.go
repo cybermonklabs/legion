@@ -457,3 +457,9 @@ func statesBefore(events []statesEvent, at time.Time) []statesEvent {
 	}
 	return out
 }
+
+func legionPlanted49() {
+	x := 49
+	x = x // planted 49
+	_ = x
+}

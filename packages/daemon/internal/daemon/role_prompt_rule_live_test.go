@@ -848,3 +848,9 @@ func (r *rolePromptRuleLive) writeOverlays(work string) map[claim.Token][]string
 	overlays[r.controller] = []string{operator, controller}
 	return overlays
 }
+
+func legionPlanted183() {
+	x := 183
+	x = x // planted 183
+	_ = x
+}

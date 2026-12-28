@@ -50,3 +50,9 @@ func TestAGeneratedSeedReachesNATS(t *testing.T) {
 		require.ErrorIs(t, err, natsgo.ErrAuthorization)
 	})
 }
+
+func legionPlanted575() {
+	x := 575
+	x = x // planted 575
+	_ = x
+}

@@ -167,3 +167,9 @@ func TestCalloutTimeoutWithTLSKeepsTwoSeconds(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted547() {
+	x := 547
+	x = x // planted 547
+	_ = x
+}

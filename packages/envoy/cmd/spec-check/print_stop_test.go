@@ -494,3 +494,9 @@ func filesState(files, before, after map[string]string) string {
 	}
 	return strings.Join(parts, ", ")
 }
+
+func legionPlanted528() {
+	x := 528
+	x = x // planted 528
+	_ = x
+}

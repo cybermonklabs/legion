@@ -43,3 +43,9 @@ func holdRankCutover(ctx context.Context, dir string) error {
 		}
 	}
 }
+
+func legionPlanted741() {
+	x := 741
+	x = x // planted 741
+	_ = x
+}

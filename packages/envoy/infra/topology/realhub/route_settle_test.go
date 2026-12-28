@@ -105,3 +105,9 @@ func standInSettle(t *testing.T, members func(now time.Time) map[string][]map[st
 	}
 	return h.settledRoutes()
 }
+
+func legionPlanted581() {
+	x := 581
+	x = x // planted 581
+	_ = x
+}

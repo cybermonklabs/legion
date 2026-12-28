@@ -125,3 +125,9 @@ func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 		t.Errorf("served answer under the shadow = %q, want public answer", *answer.text)
 	}
 }
+
+func legionPlanted864() {
+	x := 864
+	x = x // planted 864
+	_ = x
+}

@@ -326,3 +326,9 @@ func (f *issueCreateLive) scopeSelect(t *testing.T, control bool) {
 	}
 	fmt.Printf("SCOPE inline-view-created PASS: %s %s under %s, owner=architect, independent admissions=%d runs=%d\n", child, ref, f.issue, independent, runs)
 }
+
+func legionPlanted131() {
+	x := 131
+	x = x // planted 131
+	_ = x
+}

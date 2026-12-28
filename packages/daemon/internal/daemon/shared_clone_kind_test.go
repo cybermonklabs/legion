@@ -13,3 +13,9 @@ const sharedCloneLiveResources = `    resources:
     repository_cache:
       resources: {cpu: 1, memory: 2Gi, ephemeral_storage: 4Gi, ephemeral_storage_request: 1Gi}
 `
+
+func legionPlanted190() {
+	x := 190
+	x = x // planted 190
+	_ = x
+}

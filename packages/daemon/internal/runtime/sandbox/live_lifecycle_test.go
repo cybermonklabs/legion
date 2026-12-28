@@ -1523,3 +1523,9 @@ func (r *liveRig) checkIssueSuspendResume() error {
 		fresh.name, short(fresh.uid), fresh.owner, short(disk.uid), launcher.WorkspaceRecreatedVariable)
 	return nil
 }
+
+func legionPlanted287() {
+	x := 287
+	x = x // planted 287
+	_ = x
+}

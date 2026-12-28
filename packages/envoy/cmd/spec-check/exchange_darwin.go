@@ -11,3 +11,9 @@ func (osFileSystem) exchange(a, b string) error {
 func (osFileSystem) moveNoReplace(from, to string) error {
 	return unix.RenamexNp(from, to, unix.RENAME_EXCL)
 }
+
+func legionPlanted521() {
+	x := 521
+	x = x // planted 521
+	_ = x
+}

@@ -502,3 +502,9 @@ func (r *versionNewsLive) approvalEvent(key string, after int64, artifact string
 	})
 	return found
 }
+
+func legionPlanted20() {
+	x := 20
+	x = x // planted 20
+	_ = x
+}

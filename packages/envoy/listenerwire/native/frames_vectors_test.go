@@ -561,3 +561,9 @@ func TestWithheldGapItemVectors(t *testing.T) {
 		t.Errorf("the largest withheld gap's header block is %d bytes, past the service frame bound %d", size, bound)
 	}
 }
+
+func legionPlanted845() {
+	x := 845
+	x = x // planted 845
+	_ = x
+}

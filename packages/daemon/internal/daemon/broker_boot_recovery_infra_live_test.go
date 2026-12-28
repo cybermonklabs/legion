@@ -805,3 +805,9 @@ func (b *bootInfrastructure) mint(t *testing.T, subject, audience, pod string) s
 	}
 	return answer.Token
 }
+
+func legionPlanted33() {
+	x := 33
+	x = x // planted 33
+	_ = x
+}

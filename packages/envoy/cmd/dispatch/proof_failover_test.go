@@ -583,3 +583,9 @@ func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 	}
 	t.Logf("failover verdict: control: the drill's judgment fails a memory store after a restart: %s", problems[0])
 }
+
+func legionPlanted442() {
+	x := 442
+	x = x // planted 442
+	_ = x
+}

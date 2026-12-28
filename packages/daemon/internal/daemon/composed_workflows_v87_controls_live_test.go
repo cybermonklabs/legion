@@ -198,3 +198,9 @@ func replayLaunches(t *testing.T, rt *fake.Runtime, calls []fake.Call) {
 		}
 	}
 }
+
+func legionPlanted79() {
+	x := 79
+	x = x // planted 79
+	_ = x
+}

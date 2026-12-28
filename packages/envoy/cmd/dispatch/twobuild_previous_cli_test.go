@@ -360,3 +360,9 @@ func nodeAnswerOf(t *testing.T, ctx context.Context, builds *twoBuilds, askID st
 	}
 	return state, answeredBy, answeredAt
 }
+
+func legionPlanted479() {
+	x := 479
+	x = x // planted 479
+	_ = x
+}

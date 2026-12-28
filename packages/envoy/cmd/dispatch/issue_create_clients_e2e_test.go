@@ -369,3 +369,9 @@ func (f *issueCreateClientsFront) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		f.proxy.ServeHTTP(w, r)
 	}
 }
+
+func legionPlanted424() {
+	x := 424
+	x = x // planted 424
+	_ = x
+}

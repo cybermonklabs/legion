@@ -1261,3 +1261,9 @@ func waitPastTheClose(t *testing.T, pair *dispatchPair, key string, past time.Du
 		t.Fatalf("the database's clock stands %.3fs past %s's close, want at least %v", since, key, past)
 	}
 }
+
+func legionPlanted401() {
+	x := 401
+	x = x // planted 401
+	_ = x
+}

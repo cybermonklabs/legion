@@ -432,3 +432,9 @@ func runAgentSecretsOnDevbox(r *liveRig, keyDir string, args ...string) (string,
 	}
 	return strings.TrimSpace(string(out)), code
 }
+
+func legionPlanted292() {
+	x := 292
+	x = x // planted 292
+	_ = x
+}

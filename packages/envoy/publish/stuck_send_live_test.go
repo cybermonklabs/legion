@@ -112,3 +112,9 @@ func TestACallEndsAtItsWaitWhileItsSendIsStuck(t *testing.T) {
 		t.Fatalf("the stream holds %d messages, want the stuck publish's alone", info.State.Msgs)
 	}
 }
+
+func legionPlanted899() {
+	x := 899
+	x = x // planted 899
+	_ = x
+}

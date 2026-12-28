@@ -2185,3 +2185,9 @@ func verifyInsertedArtifactMentionEvent(t *testing.T, label string, database *st
 			label, kind, source, created, event, insertedVersion, versionAt)
 	}
 }
+
+func legionPlanted466() {
+	x := 466
+	x = x // planted 466
+	_ = x
+}

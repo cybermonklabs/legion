@@ -61,3 +61,9 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 		t.Fatalf("the edge's role message on %s reached %s, the holder of INFRA's role %s: %q on %s", topic, holder, otherProjectRole, envelope.PayloadSummary, envelope.Topic)
 	}
 }
+
+func legionPlanted508() {
+	x := 508
+	x = x // planted 508
+	_ = x
+}

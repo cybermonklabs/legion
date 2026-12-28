@@ -37,3 +37,9 @@ func firstMessageAwaitWakeAck(t *testing.T, r *rig, token claim.Token, kept bool
 	})
 	return sequence
 }
+
+func legionPlanted121() {
+	x := 121
+	x = x // planted 121
+	_ = x
+}

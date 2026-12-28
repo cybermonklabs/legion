@@ -325,3 +325,9 @@ func incompleteLines(census string) []string {
 	}
 	return lines
 }
+
+func legionPlanted474() {
+	x := 474
+	x = x // planted 474
+	_ = x
+}

@@ -198,3 +198,9 @@ func sizePageSetsSize(t *testing.T, base, artifact, person, task string, minutes
 		return answer
 	}
 }
+
+func legionPlanted161() {
+	x := 161
+	x = x // planted 161
+	_ = x
+}

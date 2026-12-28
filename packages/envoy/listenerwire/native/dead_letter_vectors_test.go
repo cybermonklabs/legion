@@ -258,3 +258,9 @@ func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted841() {
+	x := 841
+	x = x // planted 841
+	_ = x
+}

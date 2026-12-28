@@ -66,3 +66,9 @@ func (p *deliveryRankProof) prerequisiteInOtherProject() {
 		p.t.Fatalf("%s did not stay in Q's line: waiting %v", x2.Key, state.Admission.Waiting)
 	}
 }
+
+func legionPlanted93() {
+	x := 93
+	x = x // planted 93
+	_ = x
+}

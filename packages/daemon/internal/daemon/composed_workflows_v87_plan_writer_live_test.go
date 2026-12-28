@@ -218,3 +218,9 @@ func newV87SharedOwner(t *testing.T, proof liveProof, board *scratchDispatch, pr
 	r.worker(claim.RoleArchitect)
 	return r
 }
+
+func legionPlanted82() {
+	x := 82
+	x = x // planted 82
+	_ = x
+}

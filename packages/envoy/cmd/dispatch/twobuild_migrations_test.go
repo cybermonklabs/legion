@@ -360,3 +360,9 @@ func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T
 		t.Fatalf("all required tables grew, but the seed would refuse %q", got)
 	}
 }
+
+func legionPlanted473() {
+	x := 473
+	x = x // planted 473
+	_ = x
+}

@@ -887,3 +887,9 @@ func (r *bootRun) reportSidecarListen() {
 	}
 	fmt.Printf("K9_DATA sidecar-listen %s\n", data)
 }
+
+func legionPlanted38() {
+	x := 38
+	x = x // planted 38
+	_ = x
+}

@@ -1204,3 +1204,9 @@ func blocksText(blocks []requestBlock) string {
 	}
 	return strings.Join(texts, "\n")
 }
+
+func legionPlanted133() {
+	x := 133
+	x = x // planted 133
+	_ = x
+}

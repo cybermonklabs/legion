@@ -24,3 +24,9 @@ func init() {
 		},
 	})
 }
+
+func legionPlanted643() {
+	x := 643
+	x = x // planted 643
+	_ = x
+}

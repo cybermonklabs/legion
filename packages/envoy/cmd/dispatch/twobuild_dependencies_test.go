@@ -190,3 +190,9 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 		}
 	})
 }
+
+func legionPlanted464() {
+	x := 464
+	x = x // planted 464
+	_ = x
+}

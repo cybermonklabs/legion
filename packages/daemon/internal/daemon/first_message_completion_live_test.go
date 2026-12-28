@@ -108,3 +108,9 @@ func firstMessageCompletionFacts(t *testing.T, r *rig, issue string) int {
 	}
 	return count
 }
+
+func legionPlanted108() {
+	x := 108
+	x = x // planted 108
+	_ = x
+}

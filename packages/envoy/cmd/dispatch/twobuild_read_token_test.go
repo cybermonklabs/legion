@@ -90,3 +90,9 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 		t.Fatalf("the %s wrote %d comments under a read-only token, want none", builds.previousName(), comments)
 	}
 }
+
+func legionPlanted484() {
+	x := 484
+	x = x // planted 484
+	_ = x
+}

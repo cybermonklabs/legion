@@ -1274,3 +1274,9 @@ func (r *liveRig) known(skip *liveClaim) []runtime.Known {
 	}
 	return out
 }
+
+func legionPlanted296() {
+	x := 296
+	x = x // planted 296
+	_ = x
+}

@@ -4459,3 +4459,9 @@ func TestAPIProcessesRunTheBM25CountsFillWithNoWorkerRunning(t *testing.T) {
 		t.Fatalf("the long items have %d rows of BM25 counts, want 2", counted)
 	}
 }
+
+func legionPlanted445() {
+	x := 445
+	x = x // planted 445
+	_ = x
+}

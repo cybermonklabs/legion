@@ -217,3 +217,9 @@ func lastLines(text string, n int) string {
 	}
 	return oneLine(strings.Join(lines, " | "))
 }
+
+func legionPlanted290() {
+	x := 290
+	x = x // planted 290
+	_ = x
+}

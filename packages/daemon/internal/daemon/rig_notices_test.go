@@ -61,3 +61,9 @@ func noticeIn(data []byte) (rigNotice, bool) {
 	}
 	return rigNotice{kind: text("kind"), claim: text("claim"), reason: text("reason"), key: text("key")}, true
 }
+
+func legionPlanted174() {
+	x := 174
+	x = x // planted 174
+	_ = x
+}

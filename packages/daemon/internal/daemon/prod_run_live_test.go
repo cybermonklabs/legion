@@ -218,3 +218,9 @@ Test both fixtures and review both changes at the same joined head, then accept 
 :::
 `, issue, issue)
 }
+
+func legionPlanted162() {
+	x := 162
+	x = x // planted 162
+	_ = x
+}

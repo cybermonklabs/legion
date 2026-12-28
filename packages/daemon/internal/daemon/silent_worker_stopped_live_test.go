@@ -1184,3 +1184,9 @@ func (r *silentProofRow) ownTurnResets() {
 	r.notFailed(checkpoint, p)
 	r.serve(p)
 }
+
+func legionPlanted193() {
+	x := 193
+	x = x // planted 193
+	_ = x
+}

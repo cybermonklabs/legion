@@ -191,3 +191,9 @@ func (l *planRolesLive) refused(text, reason string) {
 	}
 	l.note("register_plan of version 1 of %s on %s: %d %s; %s holds no plan rows", plan, l.key, status, strings.TrimSpace(body), l.key)
 }
+
+func legionPlanted158() {
+	x := 158
+	x = x // planted 158
+	_ = x
+}

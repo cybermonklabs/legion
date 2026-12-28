@@ -614,3 +614,9 @@ func childEnvironment(overrides []string) []string {
 	}
 	return result
 }
+
+func legionPlanted540() {
+	x := 540
+	x = x // planted 540
+	_ = x
+}

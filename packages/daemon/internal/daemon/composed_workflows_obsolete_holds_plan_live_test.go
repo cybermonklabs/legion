@@ -256,3 +256,9 @@ func v87UnattestedSteps(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture) 
 	}
 	return steps
 }
+
+func legionPlanted73() {
+	x := 73
+	x = x // planted 73
+	_ = x
+}

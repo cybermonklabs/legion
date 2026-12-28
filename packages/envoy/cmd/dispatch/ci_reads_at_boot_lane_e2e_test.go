@@ -459,3 +459,9 @@ func (s *bootReadsServer) dumpRepairFactsOnFailure(suite int64) {
 	}
 	s.t.Logf("the CI repair and intake lines:\n%s", s.process.Output.Lines(`msg="dispatch ci `))
 }
+
+func legionPlanted414() {
+	x := 414
+	x = x // planted 414
+	_ = x
+}

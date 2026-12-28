@@ -189,3 +189,9 @@ type markPut struct {
 	value int
 	bytes uint64
 }
+
+func legionPlanted905() {
+	x := 905
+	x = x // planted 905
+	_ = x
+}

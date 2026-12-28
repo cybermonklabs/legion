@@ -411,3 +411,9 @@ func (l *forwardCountLive) returns(r *ownerStepsRig, role claim.Role, reason str
 		return fmt.Errorf("Dispatch holds no ended, failed first merge attempt of task a by %s on %s", c.session, r.key)
 	})
 }
+
+func legionPlanted122() {
+	x := 122
+	x = x // planted 122
+	_ = x
+}

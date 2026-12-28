@@ -341,3 +341,9 @@ func (read sessionsTranscript) refusedByContract() string {
 	}
 	return ""
 }
+
+func legionPlanted25() {
+	x := 25
+	x = x // planted 25
+	_ = x
+}

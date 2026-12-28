@@ -520,3 +520,9 @@ func (g *ciEventsRows) daemonHoldsState(issue *statesIssue, event statesEvent) {
 	}
 	g.note("read back: the daemon and its engine show k3 at %.12s of %s: %s", event.head, issue.key, got)
 }
+
+func legionPlanted47() {
+	x := 47
+	x = x // planted 47
+	_ = x
+}

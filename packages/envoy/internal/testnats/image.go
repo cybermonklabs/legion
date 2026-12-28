@@ -124,3 +124,9 @@ func imageURL(t testing.TB, ctr *tcnats.NATSContainer) string {
 	}
 	return "nats://" + net.JoinHostPort(host, binding.HostPort)
 }
+
+func legionPlanted804() {
+	x := 804
+	x = x // planted 804
+	_ = x
+}

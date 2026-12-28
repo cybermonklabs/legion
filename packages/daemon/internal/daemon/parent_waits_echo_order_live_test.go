@@ -161,3 +161,9 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 	}
 	r.parentKeeps(before, mark, "equal-sequence todo listing of closed own-tree child interrupted the parent")
 }
+
+func legionPlanted148() {
+	x := 148
+	x = x // planted 148
+	_ = x
+}

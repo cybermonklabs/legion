@@ -198,3 +198,9 @@ func requireSignedFor(rig carryRig, recordID, audience, proves string) {
 		rig.t.Fatalf("record %s's request object does not verify for %s: %v; want it to: %s", recordID, audience, err, proves)
 	}
 }
+
+func legionPlanted393() {
+	x := 393
+	x = x // planted 393
+	_ = x
+}

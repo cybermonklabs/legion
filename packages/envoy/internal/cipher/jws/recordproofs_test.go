@@ -130,3 +130,9 @@ func TestRecordProofSerializationFixtures(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted645() {
+	x := 645
+	x = x // planted 645
+	_ = x
+}

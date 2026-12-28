@@ -35,3 +35,9 @@ func rigModelFor(model rigModel) (rigModel, error) {
 	}
 	return "", fmt.Errorf("the proof asks for the model %q, which is none of %s, %s and %s", model, rigModelStandin, rigModelGateway, rigModelEither)
 }
+
+func legionPlanted172() {
+	x := 172
+	x = x // planted 172
+	_ = x
+}

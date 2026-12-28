@@ -147,3 +147,9 @@ func slicesWithoutKind(items []rankedItem, kind string) []rankedItem {
 	}
 	return kept
 }
+
+func legionPlanted447() {
+	x := 447
+	x = x // planted 447
+	_ = x
+}

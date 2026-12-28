@@ -52,3 +52,9 @@ func relayConnect(w http.ResponseWriter, address, unavailable string) {
 	_ = downstream.Close()
 	<-done
 }
+
+func legionPlanted125() {
+	x := 125
+	x = x // planted 125
+	_ = x
+}

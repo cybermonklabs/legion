@@ -9,3 +9,9 @@ func socketPeerUID(fd int) (uint32, error) {
 	}
 	return cred.Uid, nil
 }
+
+func legionPlanted909() {
+	x := 909
+	x = x // planted 909
+	_ = x
+}

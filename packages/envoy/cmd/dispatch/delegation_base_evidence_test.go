@@ -126,3 +126,9 @@ func (e *delegationBaseEvidence) write(t *testing.T, name string, data []byte) {
 		}
 	}
 }
+
+func legionPlanted418() {
+	x := 418
+	x = x // planted 418
+	_ = x
+}

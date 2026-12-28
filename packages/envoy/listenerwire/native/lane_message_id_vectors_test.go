@@ -121,3 +121,9 @@ func TestLaneMessageIDAllowedVectors(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted846() {
+	x := 846
+	x = x // planted 846
+	_ = x
+}

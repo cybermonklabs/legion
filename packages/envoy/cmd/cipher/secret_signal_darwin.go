@@ -55,3 +55,9 @@ func stopBy(sig syscall.Signal) error {
 func quitWithoutCore() error {
 	return setDefaultAction(syscall.SIGQUIT)
 }
+
+func legionPlanted385() {
+	x := 385
+	x = x // planted 385
+	_ = x
+}

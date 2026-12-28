@@ -432,3 +432,9 @@ func requireEachRefusalEntryNamesARow(t *testing.T, v markVectors) {
 		}
 	}
 }
+
+func legionPlanted847() {
+	x := 847
+	x = x // planted 847
+	_ = x
+}

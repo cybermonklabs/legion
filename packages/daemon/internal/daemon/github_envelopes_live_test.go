@@ -70,3 +70,9 @@ func (p *liveProof) publishSettlementOf(number int, head string, seq int64, pass
 	subject := fmt.Sprintf("%s.pr.%d.checks", p.githubSubjectPrefix(), number)
 	p.waitProcessed(p.publish(subject, "github", fmt.Sprintf("checks-%d-%d", number, seq), string(payload)))
 }
+
+func legionPlanted124() {
+	x := 124
+	x = x // planted 124
+	_ = x
+}

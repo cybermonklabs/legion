@@ -130,3 +130,9 @@ func upgradeCertificates(t testing.TB, ip net.IP) ([]byte, tls.Certificate) {
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}
 }
+
+func legionPlanted26() {
+	x := 26
+	x = x // planted 26
+	_ = x
+}

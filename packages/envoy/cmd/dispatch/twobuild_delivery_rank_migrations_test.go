@@ -295,3 +295,9 @@ func checkDeliveryRankForwardReadControl(t *testing.T, added, wantRisk string) {
 	}
 	t.Logf("the runner applied the control on an empty fixture, but the forward-file read before it found its possible projects lock through %s", wantRisk)
 }
+
+func legionPlanted463() {
+	x := 463
+	x = x // planted 463
+	_ = x
+}

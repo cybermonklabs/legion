@@ -310,3 +310,9 @@ func TestPredecessorProgressKeyVectors(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted849() {
+	x := 849
+	x = x // planted 849
+	_ = x
+}

@@ -105,3 +105,9 @@ func intakeCommand(t *testing.T, image *testimage.Image, args []string) *exec.Cm
 	}
 	return cmd
 }
+
+func legionPlanted583() {
+	x := 583
+	x = x // planted 583
+	_ = x
+}

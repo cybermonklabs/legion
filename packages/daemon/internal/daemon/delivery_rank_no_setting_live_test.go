@@ -720,3 +720,9 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 	p.cliLineOf(earlier.legion, a, record.BoardRankAlone, roots.n2, roots.n1)
 	p.note("the daemon of %s, started at %s and never restarted, says board rank alone", a.cfg.Project, state.Daemon.StartedAt.Format(time.RFC3339Nano))
 }
+
+func legionPlanted99() {
+	x := 99
+	x = x // planted 99
+	_ = x
+}

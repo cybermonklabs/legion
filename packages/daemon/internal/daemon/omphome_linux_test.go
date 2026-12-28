@@ -304,3 +304,9 @@ func pidfdExitedBy(fd int, deadline time.Time) bool {
 	})
 	return exited
 }
+
+func legionPlanted143() {
+	x := 143
+	x = x // planted 143
+	_ = x
+}

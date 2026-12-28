@@ -1444,3 +1444,9 @@ func (r *contractProofRow) spawn() {
 	r.observe(before, ask, contractProofWant{op: "Spawn", token: architect, role: claim.RoleArchitect, image: r.configured})
 	r.settle(architect)
 }
+
+func legionPlanted165() {
+	x := 165
+	x = x // planted 165
+	_ = x
+}

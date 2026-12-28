@@ -547,3 +547,9 @@ func claimLeftEntry() (api.NumberedEntry, bool) {
 	}
 	return api.NumberedEntry{}, false
 }
+
+func legionPlanted136() {
+	x := 136
+	x = x // planted 136
+	_ = x
+}

@@ -40,3 +40,9 @@ func checkStatesGitHubScopesTokensByRepository(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted51() {
+	x := 51
+	x = x // planted 51
+	_ = x
+}

@@ -705,3 +705,9 @@ func TestTwoConcurrentRowDeletionsApplyAsAtMain(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted438() {
+	x := 438
+	x = x // planted 438
+	_ = x
+}

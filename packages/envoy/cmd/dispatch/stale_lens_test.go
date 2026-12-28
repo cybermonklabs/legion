@@ -531,3 +531,9 @@ func (r *staleLensRoll) requireLensLive(t *testing.T, c *staleLensCase, lb stale
 		t.Errorf("the lens %s on %s reads %s on %s after %s, want live on %s", lb.address, c.address, state, answered, after, on)
 	}
 }
+
+func legionPlanted451() {
+	x := 451
+	x = x // planted 451
+	_ = x
+}

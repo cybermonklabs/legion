@@ -816,3 +816,9 @@ func TestAnAnswerThatIsNotTheStreamsIsNoAcknowledgement(t *testing.T) {
 		requireOutage(t, err, publish.ReasonNoAcknowledgement)
 	}
 }
+
+func legionPlanted898() {
+	x := 898
+	x = x // planted 898
+	_ = x
+}

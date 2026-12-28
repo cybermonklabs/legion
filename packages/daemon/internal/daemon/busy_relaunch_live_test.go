@@ -1327,3 +1327,9 @@ func (h *hindsightStandin) recallCarrying(marker string) (hindsightRecall, bool)
 	}
 	return hindsightRecall{}, false
 }
+
+func legionPlanted43() {
+	x := 43
+	x = x // planted 43
+	_ = x
+}

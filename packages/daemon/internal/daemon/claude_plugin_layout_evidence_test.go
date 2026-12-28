@@ -507,3 +507,9 @@ func layoutEvidenceAPI(a layoutAPIAnswer, c layoutLaunchCapture, m layoutWrapper
 	return !a.Unparsed && a.Method == "POST" && a.Claim == c.Claim && a.Session == c.Session &&
 		a.Generation == c.Generation && !a.At.IsZero() && !a.At.Before(m.StartedAt) && !a.At.After(c.CapturedAt)
 }
+
+func legionPlanted65() {
+	x := 65
+	x = x // planted 65
+	_ = x
+}

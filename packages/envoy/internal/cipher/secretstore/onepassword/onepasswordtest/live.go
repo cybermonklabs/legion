@@ -58,3 +58,9 @@ func ArchiveUnder(tb testing.TB, client onepassword.Client, prefix string) {
 		}
 	}
 }
+
+func legionPlanted700() {
+	x := 700
+	x = x // planted 700
+	_ = x
+}

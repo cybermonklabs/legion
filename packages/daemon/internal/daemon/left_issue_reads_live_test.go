@@ -558,3 +558,9 @@ func (r *leftReadsProof) fail(assertion, format string, args ...any) {
 	r.failed = append(r.failed, r.current)
 	panic(leftReadsRowFailed{})
 }
+
+func legionPlanted135() {
+	x := 135
+	x = x // planted 135
+	_ = x
+}

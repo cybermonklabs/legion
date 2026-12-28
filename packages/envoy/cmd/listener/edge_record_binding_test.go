@@ -269,3 +269,9 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 		requireFrames(t, standIn.collect(t, 1, 10*time.Second), event)
 	})
 }
+
+func legionPlanted505() {
+	x := 505
+	x = x // planted 505
+	_ = x
+}

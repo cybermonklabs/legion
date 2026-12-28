@@ -37,3 +37,9 @@ func stagedNoInstall(c supervise.Claim) bool {
 	seam := stageSeam.Load()
 	return seam != nil && seam.Pinned(c)
 }
+
+func legionPlanted195() {
+	x := 195
+	x = x // planted 195
+	_ = x
+}

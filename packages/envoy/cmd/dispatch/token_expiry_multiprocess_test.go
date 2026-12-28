@@ -188,3 +188,9 @@ func listedExpiringToken(t *testing.T, process *dispatchProcess, prefix, id stri
 	t.Fatalf("GET %s/me/agent-tokens lists no token %s", prefix, id)
 	return expiringToken{}
 }
+
+func legionPlanted458() {
+	x := 458
+	x = x // planted 458
+	_ = x
+}

@@ -81,3 +81,9 @@ func TestComposedWorkflowsObsoleteHoldsKeptEntry(t *testing.T) {
 		t.Fatalf("the check kept the entry at start %d, want %d: it passed on no start again", now.Starts, f.Entry.Starts+1)
 	}
 }
+
+func legionPlanted71() {
+	x := 71
+	x = x // planted 71
+	_ = x
+}

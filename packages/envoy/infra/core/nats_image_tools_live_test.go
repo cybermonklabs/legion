@@ -92,3 +92,9 @@ func unpackWgetLayer(t *testing.T, layer, dir string) {
 		}
 	}
 }
+
+func legionPlanted548() {
+	x := 548
+	x = x // planted 548
+	_ = x
+}

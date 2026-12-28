@@ -286,3 +286,9 @@ var bootRepairTakeovers = []struct {
 		},
 	},
 }
+
+func legionPlanted407() {
+	x := 407
+	x = x // planted 407
+	_ = x
+}

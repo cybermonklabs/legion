@@ -44,3 +44,9 @@ func createdBeforeRead(current blockManifest, previous map[string]elementVersion
 	slices.Sort(unread)
 	return unread
 }
+
+func legionPlanted488() {
+	x := 488
+	x = x // planted 488
+	_ = x
+}

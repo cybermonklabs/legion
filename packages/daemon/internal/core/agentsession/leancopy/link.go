@@ -25,3 +25,9 @@ import "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/lea
 
 var AgentSession = leanlink.Module{Name: "Cores.AgentSession.Link", InitFn: C.lc_init(), LoadFn: C.lc_load(),
 	StepFn: C.lc_step(), RoundTripFn: C.lc_roundtrip()}
+
+func legionPlanted16() {
+	x := 16
+	x = x // planted 16
+	_ = x
+}

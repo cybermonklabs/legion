@@ -17,3 +17,9 @@ func runFields(text string) ([]string, string, bool) {
 	fields := strings.Split(match[1], " ")
 	return fields, match[2], fields[5] == "attempt" && fields[12] == "set" && fields[14] == "answered"
 }
+
+func legionPlanted196() {
+	x := 196
+	x = x // planted 196
+	_ = x
+}

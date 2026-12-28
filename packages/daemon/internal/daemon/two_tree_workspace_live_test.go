@@ -140,3 +140,9 @@ func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
 	}
 	r.note("pane backend claim=%s backend=%s role=%s model endpoint and launch environment verified", token, want, role)
 }
+
+func legionPlanted212() {
+	x := 212
+	x = x // planted 212
+	_ = x
+}

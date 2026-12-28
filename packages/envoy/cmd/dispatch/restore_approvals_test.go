@@ -674,3 +674,9 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 	t.Logf("spec F: %s", lineF)
 }
+
+func legionPlanted444() {
+	x := 444
+	x = x // planted 444
+	_ = x
+}

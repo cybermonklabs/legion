@@ -86,3 +86,9 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted499() {
+	x := 499
+	x = x // planted 499
+	_ = x
+}

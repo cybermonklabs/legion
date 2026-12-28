@@ -203,3 +203,9 @@ func runPersonDropRestore(t *testing.T, ctx context.Context, databaseURL string)
 	}
 	return out.String() + errOut.String()
 }
+
+func legionPlanted440() {
+	x := 440
+	x = x // planted 440
+	_ = x
+}

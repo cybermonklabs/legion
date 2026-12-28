@@ -433,3 +433,9 @@ func sizeArtifactCount(t *testing.T, conn *pgx.Conn, issue string) int {
 	}
 	return count
 }
+
+func legionPlanted159() {
+	x := 159
+	x = x // planted 159
+	_ = x
+}

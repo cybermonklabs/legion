@@ -801,3 +801,9 @@ func (g *mergeWaitGitHub) write(w http.ResponseWriter, value any) {
 		g.t.Errorf("write the GitHub stand-in's answer: %v", err)
 	}
 }
+
+func legionPlanted140() {
+	x := 140
+	x = x // planted 140
+	_ = x
+}

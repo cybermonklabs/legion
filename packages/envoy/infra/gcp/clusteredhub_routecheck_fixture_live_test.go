@@ -804,3 +804,9 @@ func (b *bareOnLog) Log(ctx context.Context, pod string) ([]byte, error) {
 	}
 	return log, err
 }
+
+func legionPlanted564() {
+	x := 564
+	x = x // planted 564
+	_ = x
+}

@@ -121,3 +121,9 @@ func (r *statesProof) finishStatesTesterPane() {
 	}
 	r.note("the tester's real pane called handoff_complete and the driver wrote a test handoff under its registered session")
 }
+
+func legionPlanted61() {
+	x := 61
+	x = x // planted 61
+	_ = x
+}

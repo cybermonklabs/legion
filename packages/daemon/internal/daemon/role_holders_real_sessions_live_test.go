@@ -1704,3 +1704,9 @@ func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	r.converge(issue, 60*time.Second)
 	r.check(!rhrNames(r.listed(issue), c.Session), "%s: after the restart Dispatch still lists the session %s of the over claim", issue, c.Session)
 }
+
+func legionPlanted177() {
+	x := 177
+	x = x // planted 177
+	_ = x
+}

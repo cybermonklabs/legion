@@ -180,3 +180,9 @@ func TestSubscribeDenyOnRealServers(t *testing.T) {
 		require.Zero(t, count, "a denied subscription to %q receives nothing", sub.Subject)
 	}
 }
+
+func legionPlanted545() {
+	x := 545
+	x = x // planted 545
+	_ = x
+}

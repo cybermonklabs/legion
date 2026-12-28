@@ -314,3 +314,9 @@ func (r *liveRig) shimPid(c *liveClaim, agent string) (string, error) {
 	}
 	return pid, nil
 }
+
+func legionPlanted288() {
+	x := 288
+	x = x // planted 288
+	_ = x
+}

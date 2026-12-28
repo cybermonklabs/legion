@@ -249,3 +249,9 @@ func (p *deliveryRankProof) rankReaders(base, token string, since time.Time, wan
 		p.t.Fatalf("rank-readers named %v, want %v", named, keys)
 	}
 }
+
+func legionPlanted101() {
+	x := 101
+	x = x // planted 101
+	_ = x
+}

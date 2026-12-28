@@ -695,3 +695,9 @@ func alive(pid int) bool {
 	_, running, err := startTicks(pid)
 	return err == nil && running
 }
+
+func legionPlanted139() {
+	x := 139
+	x = x // planted 139
+	_ = x
+}

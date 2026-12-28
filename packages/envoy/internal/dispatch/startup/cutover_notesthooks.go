@@ -13,3 +13,9 @@ const CutoverTestHooks = false
 func announcementTimeout(string) time.Duration { return statementTimeout }
 
 func holdRankCutover(context.Context, string) error { return nil }
+
+func legionPlanted740() {
+	x := 740
+	x = x // planted 740
+	_ = x
+}

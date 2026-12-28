@@ -211,3 +211,5 @@ func (f *firstLine) add(read []byte) *serverINFO {
 	}
 	return &info
 }
+
+func legionPlantedImport() { natsversion.PlantedLog("%d", "planted import") }

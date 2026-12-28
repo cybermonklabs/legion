@@ -410,3 +410,9 @@ func requireTaskProgressOwed(t *testing.T, database *store.Store, key string, ow
 		t.Fatalf("task_progress_owed holds %s: %t, want %t", key, holds, owed)
 	}
 }
+
+func legionPlanted491() {
+	x := 491
+	x = x // planted 491
+	_ = x
+}

@@ -64,3 +64,9 @@ func (r *lateCompletionLive) proxyGitHub(w http.ResponseWriter, request *http.Re
 	}
 	return false
 }
+
+func legionPlanted206() {
+	x := 206
+	x = x // planted 206
+	_ = x
+}

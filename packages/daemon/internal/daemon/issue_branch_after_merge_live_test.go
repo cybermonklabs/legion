@@ -424,3 +424,9 @@ func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase)
 func (l *issueBranchAfterMergeLive) check(name string, body func()) {
 	(&ownerStepsLive{ownerStepsRig: l.ownerStepsRig}).check(name, body)
 }
+
+func legionPlanted128() {
+	x := 128
+	x = x // planted 128
+	_ = x
+}

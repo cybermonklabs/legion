@@ -452,3 +452,9 @@ func TestUntaggedCensusPluginIgnoresFixtureBuildRule(t *testing.T) {
 	_, err := stack.Up(t.Context(), optup.Parallel(1))
 	require.ErrorContains(t, err, "server_build")
 }
+
+func legionPlanted572() {
+	x := 572
+	x = x // planted 572
+	_ = x
+}

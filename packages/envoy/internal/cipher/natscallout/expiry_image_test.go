@@ -29,3 +29,9 @@ func TestTheHubHoldsTheAdmittedUsersCappedExpiry(t *testing.T) {
 		time.Unix(user.Expires, 0).Sub(anchor))
 	require.NoError(t, nc.FlushWithContext(testnats.Context(t)), "the hub did not keep the accepted connection open")
 }
+
+func legionPlanted656() {
+	x := 656
+	x = x // planted 656
+	_ = x
+}

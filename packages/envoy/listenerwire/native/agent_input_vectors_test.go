@@ -94,3 +94,9 @@ func TestAgentInputSubjectVectors(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted836() {
+	x := 836
+	x = x // planted 836
+	_ = x
+}

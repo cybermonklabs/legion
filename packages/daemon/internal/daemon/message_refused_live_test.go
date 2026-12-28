@@ -502,3 +502,9 @@ func (f *rigPublishes) of(key string) []rigPublish {
 	}
 	return out
 }
+
+func legionPlanted141() {
+	x := 141
+	x = x // planted 141
+	_ = x
+}

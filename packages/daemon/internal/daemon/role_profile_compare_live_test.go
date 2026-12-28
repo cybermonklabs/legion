@@ -55,3 +55,9 @@ func latestSessionText(m roleProfileMessages) string {
 	}
 	return strings.Join(texts[from:], "\n")
 }
+
+func legionPlanted178() {
+	x := 178
+	x = x // planted 178
+	_ = x
+}

@@ -444,3 +444,9 @@ func logRevokeTable(t *testing.T, rows []*revokeRow) {
 	}
 	t.Logf("c-c-revoke, the time from each revocation to its socket's close on B and to B's first refused request, each row timed from its revocation's answer (A's to the sign-out and to the personal token's revoke, GroupRule.End's for the Membership row, the broker's to a broker token's revoke), or from the token's expiry for that row:\n%s", table.String())
 }
+
+func legionPlanted416() {
+	x := 416
+	x = x // planted 416
+	_ = x
+}

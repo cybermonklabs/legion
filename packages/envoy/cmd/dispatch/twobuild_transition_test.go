@@ -174,3 +174,9 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 			alone.minVersion, alone.maxCreatable, this.manifest.Version, this.page.creatable)
 	}
 }
+
+func legionPlanted493() {
+	x := 493
+	x = x // planted 493
+	_ = x
+}

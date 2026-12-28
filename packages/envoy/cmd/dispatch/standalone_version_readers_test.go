@@ -460,3 +460,9 @@ func standaloneAbsent(path string) bool {
 func standaloneVersionPath(id string, number int) string {
 	return "/api/v1/artifacts/" + id + "/versions/" + strconv.Itoa(number)
 }
+
+func legionPlanted454() {
+	x := 454
+	x = x // planted 454
+	_ = x
+}

@@ -619,3 +619,9 @@ func (g *rankWindowGitHub) answerGraphQL(w http.ResponseWriter, body rankWindowQ
 	}
 	g.encode(w, http.StatusOK, answer)
 }
+
+func legionPlanted103() {
+	x := 103
+	x = x // planted 103
+	_ = x
+}

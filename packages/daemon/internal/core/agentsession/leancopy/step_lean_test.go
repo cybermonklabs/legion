@@ -490,3 +490,9 @@ func TestLeanEncodeFreesStrings(t *testing.T) {
 			grown, calls, size, bound)
 	}
 }
+
+func legionPlanted17() {
+	x := 17
+	x = x // planted 17
+	_ = x
+}

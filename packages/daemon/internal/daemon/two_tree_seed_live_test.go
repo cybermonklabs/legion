@@ -100,3 +100,9 @@ func (r *lateCompletionLive) seedWithRelease(build twoTreeBuild) {
 	r.note("release-owned seed ref=%s commit=%s archive-tree=%s source-sha256=%s binary-sha256=%s; architect and implementer queued and initial project pause committed through native store APIs, no H migrations or seeded boot credentials",
 		build.Ref, build.Commit, build.Tree, build.Digests["seed-source"], build.Digests["seed-binary"])
 }
+
+func legionPlanted211() {
+	x := 211
+	x = x // planted 211
+	_ = x
+}

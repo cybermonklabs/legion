@@ -60,3 +60,9 @@ func TestAnIssuePodGetsOneRepositoryLive(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func legionPlanted191() {
+	x := 191
+	x = x // planted 191
+	_ = x
+}

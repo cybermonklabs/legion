@@ -754,3 +754,9 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 		t.Fatalf("a refused edit changed the plan: %s", text)
 	}
 }
+
+func legionPlanted446() {
+	x := 446
+	x = x // planted 446
+	_ = x
+}

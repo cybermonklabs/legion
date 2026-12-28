@@ -350,3 +350,9 @@ func (r *sessionsRun) answers() (sessionsOutcome, string) {
 	}
 	return sessionsPassed, ""
 }
+
+func legionPlanted24() {
+	x := 24
+	x = x // planted 24
+	_ = x
+}

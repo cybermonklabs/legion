@@ -353,3 +353,9 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	}
 	t.Logf("pane A's accepted writes: %v", proven)
 }
+
+func legionPlanted205() {
+	x := 205
+	x = x // planted 205
+	_ = x
+}

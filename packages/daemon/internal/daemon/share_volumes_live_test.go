@@ -109,3 +109,9 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func legionPlanted189() {
+	x := 189
+	x = x // planted 189
+	_ = x
+}

@@ -448,3 +448,9 @@ func (s *server) snapshotRows(t *testing.T, ids map[string]string) map[string]in
 	}
 	return counts
 }
+
+func legionPlanted553() {
+	x := 553
+	x = x // planted 553
+	_ = x
+}

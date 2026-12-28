@@ -925,3 +925,9 @@ func TestContextChangeCodecSizes(t *testing.T) {
 		t.Errorf("a part request body a byte past its maximum decoded to %d items, want a refusal", len(r.Items))
 	}
 }
+
+func legionPlanted839() {
+	x := 839
+	x = x // planted 839
+	_ = x
+}

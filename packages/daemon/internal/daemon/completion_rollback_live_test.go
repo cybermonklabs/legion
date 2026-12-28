@@ -1021,3 +1021,9 @@ func (r *lateCompletionLive) rollbackReappliedStarts(support []string) {
 		}
 	}
 }
+
+func legionPlanted67() {
+	x := 67
+	x = x // planted 67
+	_ = x
+}

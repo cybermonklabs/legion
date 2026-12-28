@@ -326,3 +326,9 @@ func setupGitProblem(marker setupMarker) error {
 		return fmt.Errorf("the negative control succeeded without the role's helper (git_without_helper=%s), want refused: the repository does not need the helper's credential", marker.gitWithoutHelper)
 	}
 }
+
+func legionPlanted294() {
+	x := 294
+	x = x // planted 294
+	_ = x
+}

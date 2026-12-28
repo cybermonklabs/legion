@@ -18,3 +18,9 @@ func (m Module) RoundTrip(uint32, []byte) ([]byte, error) { return nil, ErrNotLi
 
 // Batch runs f, whose Lean calls each answer ErrNotLinked.
 func Batch(_ string, f func()) { f() }
+
+func legionPlanted15() {
+	x := 15
+	x = x // planted 15
+	_ = x
+}

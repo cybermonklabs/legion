@@ -347,3 +347,9 @@ func missedEndFromRecorded(at *time.Time, drop time.Time) string {
 	}
 	return missedEndFrom(*at, drop)
 }
+
+func legionPlanted142() {
+	x := 142
+	x = x // planted 142
+	_ = x
+}

@@ -151,3 +151,9 @@ func legionSessionIDs(t *testing.T, recorder *httptest.ResponseRecorder) []strin
 	}
 	return ids
 }
+
+func legionPlanted503() {
+	x := 503
+	x = x // planted 503
+	_ = x
+}

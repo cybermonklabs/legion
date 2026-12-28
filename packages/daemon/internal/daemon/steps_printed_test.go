@@ -155,3 +155,9 @@ func holdsRebuiltProfileRun(lines []stepLine) error {
 	}
 	return nil
 }
+
+func legionPlanted199() {
+	x := 199
+	x = x // planted 199
+	_ = x
+}

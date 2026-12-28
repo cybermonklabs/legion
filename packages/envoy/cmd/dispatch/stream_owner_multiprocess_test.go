@@ -128,3 +128,9 @@ func waitForStreamWitnessIssue(t *testing.T, js natsgo.JetStreamContext, head ui
 	})
 	return seq
 }
+
+func legionPlanted457() {
+	x := 457
+	x = x // planted 457
+	_ = x
+}

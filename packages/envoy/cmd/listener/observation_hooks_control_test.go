@@ -91,3 +91,9 @@ func TestAHeldObservationMoveEndsWhenItsLatestRunReturns(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted518() {
+	x := 518
+	x = x // planted 518
+	_ = x
+}

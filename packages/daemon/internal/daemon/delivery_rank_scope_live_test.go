@@ -54,3 +54,9 @@ type rankCaptureRequest struct{}
 func (rankCaptureRequest) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Request: r}, nil
 }
+
+func legionPlanted102() {
+	x := 102
+	x = x // planted 102
+	_ = x
+}

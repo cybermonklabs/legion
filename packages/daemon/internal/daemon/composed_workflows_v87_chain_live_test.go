@@ -240,3 +240,9 @@ func cloneV87Database(t *testing.T, source, prefix string) string {
 	}
 	return dsn
 }
+
+func legionPlanted78() {
+	x := 78
+	x = x // planted 78
+	_ = x
+}

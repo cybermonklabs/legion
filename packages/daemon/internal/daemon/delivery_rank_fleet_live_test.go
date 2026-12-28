@@ -489,3 +489,9 @@ func (p *deliveryRankProof) startEarlierDaemon(r *rankProject) func() {
 func (p *deliveryRankProof) unstampedBranch() string {
 	return testbuild.EnvoyBinary(p.t, "./cmd/dispatch")
 }
+
+func legionPlanted96() {
+	x := 96
+	x = x // planted 96
+	_ = x
+}

@@ -57,3 +57,9 @@ func checkBurstableLiveStopEviction(t *testing.T, name string, pod *corev1.Pod, 
 			name, pod.Name, liveSafeToEvictAnnotation, got)
 	}
 }
+
+func legionPlanted41() {
+	x := 41
+	x = x // planted 41
+	_ = x
+}

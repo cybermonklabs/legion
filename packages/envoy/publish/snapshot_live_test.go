@@ -41,3 +41,9 @@ func TestAnotherSubjectsSnapshotKeepsTheOriginalWaitPointer(t *testing.T) {
 	ack.Release()
 	require.NoError(t, testwait.Receive(t, "the other subject's acknowledgement", second))
 }
+
+func legionPlanted897() {
+	x := 897
+	x = x // planted 897
+	_ = x
+}

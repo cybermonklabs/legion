@@ -148,3 +148,9 @@ func loadRoleProfileConfig(t testing.TB, path string) config.Config {
 	}
 	return cfg
 }
+
+func legionPlanted179() {
+	x := 179
+	x = x // planted 179
+	_ = x
+}

@@ -29,3 +29,9 @@ func TestPublisherSourceVectors(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted851() {
+	x := 851
+	x = x // planted 851
+	_ = x
+}

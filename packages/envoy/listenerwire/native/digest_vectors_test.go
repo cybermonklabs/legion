@@ -224,3 +224,9 @@ func TestSessionContextsHeaderVectors(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted842() {
+	x := 842
+	x = x // planted 842
+	_ = x
+}

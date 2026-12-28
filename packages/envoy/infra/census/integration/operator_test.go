@@ -217,3 +217,9 @@ func TestOperatorLocalKeysStillRefuseABrokerTrustedRow(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted541() {
+	x := 541
+	x = x // planted 541
+	_ = x
+}

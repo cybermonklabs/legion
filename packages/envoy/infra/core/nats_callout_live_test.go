@@ -318,3 +318,9 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		rig.requireRequests(t, 0, "the session user is in auth_users, so a client becoming it reaches no callout")
 	})
 }
+
+func legionPlanted546() {
+	x := 546
+	x = x // planted 546
+	_ = x
+}

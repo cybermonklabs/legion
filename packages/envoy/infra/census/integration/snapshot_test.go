@@ -182,3 +182,9 @@ func TestProductionSnapshotErrorsNeverAcknowledge(t *testing.T) {
 		})
 	}
 }
+
+func legionPlanted542() {
+	x := 542
+	x = x // planted 542
+	_ = x
+}

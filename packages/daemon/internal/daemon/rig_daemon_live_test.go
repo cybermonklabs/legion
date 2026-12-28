@@ -659,3 +659,9 @@ func (l *rigDaemonLive) watchGitHub() {
 		}
 	}
 }
+
+func legionPlanted169() {
+	x := 169
+	x = x // planted 169
+	_ = x
+}

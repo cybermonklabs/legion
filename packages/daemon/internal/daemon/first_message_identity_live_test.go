@@ -109,3 +109,9 @@ func firstMessageIdentity(t *testing.T) (string, string) {
 	writeProofFile(t, path, unsigned+"."+base64.RawURLEncoding.EncodeToString(signature))
 	return server.URL, path
 }
+
+func legionPlanted110() {
+	x := 110
+	x = x // planted 110
+	_ = x
+}

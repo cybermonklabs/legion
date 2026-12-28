@@ -629,3 +629,9 @@ func (s *laneReadStream) finish(t *testing.T, bound time.Duration) {
 		t.Errorf("%s: longest read %s exceeded %s", s.p.url(s.path), longest, bound)
 	}
 }
+
+func legionPlanted472() {
+	x := 472
+	x = x // planted 472
+	_ = x
+}

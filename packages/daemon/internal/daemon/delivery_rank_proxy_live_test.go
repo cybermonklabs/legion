@@ -351,3 +351,9 @@ func (p *deliveryRankProof) waitProjectSubject(js jetstream.JetStream, a *rankPr
 	})
 	p.note("%s listens to %s", name, subject)
 }
+
+func legionPlanted100() {
+	x := 100
+	x = x // planted 100
+	_ = x
+}

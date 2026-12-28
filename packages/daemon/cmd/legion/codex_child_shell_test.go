@@ -548,3 +548,9 @@ for line in sys.stdin:
             result = {}
     print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
 `
+
+func legionPlanted0() {
+	x := 0
+	x = x // planted 0
+	_ = x
+}

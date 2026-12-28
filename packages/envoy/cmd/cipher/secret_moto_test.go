@@ -220,3 +220,9 @@ func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 		}
 	})
 }
+
+func legionPlanted375() {
+	x := 375
+	x = x // planted 375
+	_ = x
+}

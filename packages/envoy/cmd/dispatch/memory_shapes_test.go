@@ -321,3 +321,9 @@ func heaviestAdmitted(build admittedBuild) (_ string, _ int, err error) {
 		text = text[:len(text)-over]
 	}
 }
+
+func legionPlanted431() {
+	x := 431
+	x = x // planted 431
+	_ = x
+}

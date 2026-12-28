@@ -162,3 +162,9 @@ func TestRefusedMsgIDVectors(t *testing.T) {
 		t.Fatalf("absent message id = %+v, %v", got, refused)
 	}
 }
+
+func legionPlanted843() {
+	x := 843
+	x = x // planted 843
+	_ = x
+}

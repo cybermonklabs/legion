@@ -254,3 +254,9 @@ func (r *lateCompletionLive) unrelatedTasks() string {
 	}
 	return strings.Join(kept, "\n")
 }
+
+func legionPlanted208() {
+	x := 208
+	x = x // planted 208
+	_ = x
+}

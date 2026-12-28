@@ -108,3 +108,9 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 		}
 	}
 }
+
+func legionPlanted476() {
+	x := 476
+	x = x // planted 476
+	_ = x
+}

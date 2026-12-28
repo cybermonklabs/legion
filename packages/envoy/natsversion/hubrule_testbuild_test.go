@@ -80,3 +80,9 @@ func TestATestBuildCopiesMarkedMembers(t *testing.T) {
 		t.Fatal("the test build did not retain its decoded member mark")
 	}
 }
+
+func legionPlanted884() {
+	x := 884
+	x = x // planted 884
+	_ = x
+}

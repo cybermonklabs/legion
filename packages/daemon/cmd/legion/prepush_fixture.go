@@ -59,3 +59,9 @@ func configurePrepushFixture(invoked string) error {
 	prepushCheckPath = filepath.Join(dir, "hooks", "prepush-check")
 	return nil
 }
+
+func legionPlanted4() {
+	x := 4
+	x = x // planted 4
+	_ = x
+}

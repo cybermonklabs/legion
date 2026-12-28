@@ -273,3 +273,9 @@ func writeXML(w http.ResponseWriter, body any) {
 	_, _ = io.WriteString(w, xml.Header)
 	_ = xml.NewEncoder(w).Encode(body)
 }
+
+func legionPlanted554() {
+	x := 554
+	x = x // planted 554
+	_ = x
+}

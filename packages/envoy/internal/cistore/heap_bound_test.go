@@ -651,3 +651,9 @@ func heapSeed(i int, legacy bool, eventTime int64, shape *heapShape) []byte {
 	}
 	return value
 }
+
+func legionPlanted704() {
+	x := 704
+	x = x // planted 704
+	_ = x
+}

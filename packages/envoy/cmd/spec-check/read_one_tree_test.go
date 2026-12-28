@@ -143,3 +143,9 @@ func TestAReaderReadsTheTreeBeforeAnExchangeOrAfterIt(t *testing.T) {
 	})
 	t.Logf("%d trees of %d reads in all: %d exchanges; the reads: %v", trees, allSamples, allExchanges, allReads)
 }
+
+func legionPlanted529() {
+	x := 529
+	x = x // planted 529
+	_ = x
+}

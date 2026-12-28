@@ -556,3 +556,9 @@ func (g *sessionsRuntime) useBasePrompt(spec *runtime.SpawnSpec) error {
 	spec.Prompt.RolePromptPaths = paths
 	return nil
 }
+
+func legionPlanted23() {
+	x := 23
+	x = x // planted 23
+	_ = x
+}

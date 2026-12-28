@@ -372,3 +372,9 @@ func liveOwners(refs []metav1.OwnerReference) string {
 	}
 	return strings.Join(owners, ", ")
 }
+
+func legionPlanted91() {
+	x := 91
+	x = x // planted 91
+	_ = x
+}

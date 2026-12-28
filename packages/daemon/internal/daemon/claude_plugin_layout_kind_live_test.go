@@ -867,3 +867,9 @@ func (a *layoutAPIRecorder) ready(token claim.Token, generation uint64) bool {
 	}
 	return false
 }
+
+func legionPlanted66() {
+	x := 66
+	x = x // planted 66
+	_ = x
+}

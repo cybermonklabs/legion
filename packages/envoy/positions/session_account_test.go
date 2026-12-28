@@ -463,3 +463,9 @@ func TestPositionWriteCarriesNoPublicationID(t *testing.T) {
 		holdsA(t, &w, key, string(encoded))
 	})
 }
+
+func legionPlanted886() {
+	x := 886
+	x = x // planted 886
+	_ = x
+}
