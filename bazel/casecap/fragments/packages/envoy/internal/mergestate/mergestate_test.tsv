@@ -10,7 +10,7 @@
 ["TestRereviewMoveBackMustBecomeReadable"]	300
 ["TestReviewAmbiguousTopicDiscoveryTellsEveryRepository"]	300
 ["TestReviewAnOpenIdentityNeverExpires"]	300
-["TestReviewBaseTriggerRenewsReadInterest"]	300
+["TestReviewBaseTriggerReadsAfterTheScan"]	300
 ["TestReviewCanonicalAndTopicRepositoryHaveSeparateIdentity"]	300
 ["TestReviewCloseWithoutSubscriberBlocksStaleStandingCopy"]	300
 ["TestReviewClosedRetirementKeepsHeadSessionIdentityAcrossRestart"]	300
@@ -25,7 +25,7 @@
 ["TestReviewLaterChunksHaveFreshClaims"]	300
 ["TestReviewLaterSessionRefreshesCanonicalDiscovery"]	300
 ["TestReviewLaterSubscriberRefreshesCleanRecord"]	300
-["TestReviewMergeIdentityRetentionAndScanRefresh"]	300
+["TestReviewMergeIdentityRetentionAndQuietScan"]	300
 ["TestReviewMergedIdentityIsDeletedAndNotRescannedWhileSubscribed"]	300
 ["TestReviewNewGenerationDuringTopicResolution"]	300
 ["TestReviewObservedReopenWinsAgainstClosedCompaction"]	300

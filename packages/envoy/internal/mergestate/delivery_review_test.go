@@ -134,6 +134,7 @@ func TestReviewSubscribeDuringPublicationHasNoBroadcastRace(t *testing.T) {
 	}
 }
 
+// A record the previous release's listener wrote keeps its lease: retries stop when it expires.
 func TestReviewInterestExpiryStopsUnknownAndFailedReads(t *testing.T) {
 	for _, unknown := range []bool{false, true} {
 		t.Run(fmt.Sprint(unknown), func(t *testing.T) {

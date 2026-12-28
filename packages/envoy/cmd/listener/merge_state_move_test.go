@@ -88,6 +88,10 @@ func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			reader.Pass(t.Context())
+			// The first look proves nothing; the scan after it changes the heartbeat.
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
 			reader.Pass(t.Context())
 			now = now.Add(mergestate.ConfirmWait)
 			reader.Pass(t.Context())

@@ -277,7 +277,9 @@ func (w *world) step(state modelreplay.State) error {
 		}
 	case "readPass":
 		w.readStarted, w.readRelease, w.readDone = make(chan struct{}), make(chan struct{}), make(chan struct{})
-		reader := Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: w, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)}
+		// The model has no listener stop (interest_clocks.qnt checks the stopped-listener bound), so
+		// the reader reads as one that saw the listeners' heartbeat change now.
+		reader := listening(&Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: w, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)}, w.clock)
 		go func() { reader.Pass(ctx); close(w.readDone) }()
 		select {
 		case <-w.readStarted:
