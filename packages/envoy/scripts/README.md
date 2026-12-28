@@ -1203,6 +1203,9 @@ Every target runs race-test binaries built in a build action (`forced_order_bina
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
+Each Bazel test that runs `forced-order.sh -binaries` or `forced-order-run.sh` writes its own `test.xml` from those events (`go-test-report.sh`), a case for each test and subtest that ran.
+It leaves the report to Bazel, whose one case fails with the target, where the run failed and each Go test passed or was skipped.
+A run that passes and cannot write its report fails.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.
 
@@ -1316,8 +1319,9 @@ Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test
 own (`go test -c` once per package of the unpatched copy and once per run of a mutant, then the
 binary with `-test.run '^<Test>$'`), in each run it is held to, under a deadline of its own:
 `-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole seconds or minutes above `30s` (`90s` by
-default; a wait of `internal/testwait` gives up 30 s before the deadline, so a row caught by a
-give-up fails 60 s into its run), with a kill a minute past it.
+default; a wait of `internal/testwait` gives up a quarter of that time before the deadline, at most
+30 s, so by default a row caught by a give-up fails 67.5 s into its run), with a kill a minute past
+it.
 For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
 makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. One
 `go test` of all the named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends
