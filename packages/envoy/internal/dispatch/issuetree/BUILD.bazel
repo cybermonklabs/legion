@@ -33,7 +33,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":issuetree"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tags = [
         "cpu:16",
         "exclusive-if-local",
