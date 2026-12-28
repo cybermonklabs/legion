@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
 )
 
 const (
@@ -19,8 +21,6 @@ const (
 	latencyP99LimitMs = 1000
 	slowRequestMs     = 1000
 )
-
-const requestLineMarker = `msg="dispatch: request"`
 
 type routeKey struct{ method, route string }
 
@@ -35,58 +35,6 @@ type requestLine struct {
 	aborted   bool
 }
 
-func isRequestLine(line string) bool {
-	for rest := line; ; {
-		i := strings.Index(rest, requestLineMarker)
-		if i < 0 {
-			return false
-		}
-		end := i + len(requestLineMarker)
-		if (i == 0 || rest[i-1] == ' ') && (end == len(rest) || rest[end] == ' ') {
-			return true
-		}
-		rest = rest[end:]
-	}
-}
-
-func eachField(line string, fn func(key, value string, quoted bool) error) error {
-	rest := strings.TrimSpace(line)
-	for rest != "" {
-		eq := strings.IndexByte(rest, '=')
-		if sp := strings.IndexByte(rest, ' '); eq <= 0 || (sp >= 0 && sp < eq) {
-			return fmt.Errorf("%q is no key=value field", clipField(rest))
-		}
-		key, value := rest[:eq], rest[eq+1:]
-		var raw string
-		quoted := strings.HasPrefix(value, `"`)
-		if quoted {
-			q, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				return fmt.Errorf("field %s has an unterminated quoted value", key)
-			}
-			raw = q
-		} else {
-			raw, _, _ = strings.Cut(value, " ")
-		}
-		rest = value[len(raw):]
-		if rest != "" && rest[0] != ' ' {
-			return fmt.Errorf("field %s runs into the next one", key)
-		}
-		if err := fn(key, raw, quoted); err != nil {
-			return err
-		}
-		rest = strings.TrimLeft(rest, " ")
-	}
-	return nil
-}
-
-func clipField(s string) string {
-	if len(s) > 40 {
-		return s[:40] + "..."
-	}
-	return s
-}
-
 type requestLineField struct {
 	key      string
 	optional bool
@@ -95,20 +43,17 @@ type requestLineField struct {
 var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true}}
 
-func parseRequestLine(line string) (requestLine, error) {
+func parseRequestLine(read dispatchlog.Line, readErr error) (requestLine, error) {
 	var r requestLine
-	var have uint8
-	err := eachField(line, func(key, value string, quoted bool) error {
-		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
-		if field < 0 {
-			return nil
-		}
-		if quoted {
-			unquoted, err := strconv.Unquote(value)
-			if err != nil {
-				return fmt.Errorf("field %s: %w", key, err)
+	var missing []string
+	for _, field := range requestLineFields {
+		key := field.key
+		value, found := read.Field(key)
+		if !found {
+			if !field.optional {
+				missing = append(missing, key)
 			}
-			value = unquoted
+			continue
 		}
 		var err error
 		switch key {
@@ -131,19 +76,11 @@ func parseRequestLine(line string) (requestLine, error) {
 			if key == "time" {
 				r.at = time.Time{}
 			}
-			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
+			return r, fmt.Errorf("%s=%q does not parse", key, clipField(value))
 		}
-		have |= 1 << field
-		return nil
-	})
-	if err != nil {
-		return r, err
 	}
-	var missing []string
-	for field, f := range requestLineFields {
-		if !f.optional && have&(1<<field) == 0 {
-			missing = append(missing, f.key)
-		}
+	if readErr != nil {
+		return r, readErr
 	}
 	if len(missing) > 0 {
 		return r, fmt.Errorf("no %s", strings.Join(missing, ", no "))
@@ -205,11 +142,18 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 	sc.Buffer(make([]byte, 1<<16), 1<<22)
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
-		if !isRequestLine(line) {
+		if !strings.Contains(line, requestLineMessage) {
 			out.other++
 			continue
 		}
-		req, err := parseRequestLine(line)
+		read, readErr := readServerLine(line)
+		if read.Message != requestLineMessage {
+			if readErr == nil || read.Message != "" || !dispatchlog.HasRawMessage(line, requestLineMessage) {
+				out.other++
+				continue
+			}
+		}
+		req, err := parseRequestLine(read, readErr)
 		if !req.at.IsZero() && (req.at.Before(from) || (!to.IsZero() && req.at.After(to))) {
 			out.outside++
 			continue
