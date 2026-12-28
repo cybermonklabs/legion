@@ -151,6 +151,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "duckdb_linux_amd64",
+    build_file_content = 'exports_files(["duckdb"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "duckdb",
+    row = "duckdb",
+)
+
+ci_tools_archive(
+    name = "duckdb_linux_arm64",
+    build_file_content = 'exports_files(["duckdb"])',
+    ci_tools = "//bazel/tools:pins.yaml",
+    executable = "duckdb",
+    row = "duckdb-aarch64",
+)
+
+ci_tools_archive(
     name = "gh_linux_amd64",
     build_file_content = 'exports_files(["gh"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -399,6 +415,14 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "pulumi_kubernetes_linux_amd64",
+    build_file_content = 'filegroup(name = "plugin", srcs = ["pulumi-resource-kubernetes-v{version}-linux-amd64/pulumi-resource-kubernetes"], visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "pulumi-resource-kubernetes-v{version}-linux-amd64",
+    row = "pulumi-kubernetes",
+)
+
+ci_tools_archive(
     name = "shellcheck_linux_amd64",
     build_file_content = 'exports_files(["shellcheck"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -523,9 +547,9 @@ pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_a
 pinned_release_archive(
     name = "omp_linux_amd64",
     build_file_content = 'exports_files(["bin/omp"])',
-    digest_arg = "OMP_SHA256",
-    digest_file = "//packages/daemon:docker/worker.Dockerfile",
+    ci_tools = "//:.github/ci-tools.yaml",
     pin = "//:.omp-pin",
+    row = "omp",
     strip_prefix = "omp-v{version}-linux-x64",
     url = "https://github.com/{owner}/{repo}/releases/download/v{version}/omp-v{version}-linux-x64.tar.gz",
 )
