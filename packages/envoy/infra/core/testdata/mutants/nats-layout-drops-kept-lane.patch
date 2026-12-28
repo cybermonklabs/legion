@@ -1,0 +1,14 @@
+# nats-layout-drops-kept-lane: the first hold's crossing of the kept lanes leaves out the kept expiry notices.
+# package: ./infra/core/
+# must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/kept-lane
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -387,7 +387,7 @@
+ 	for _, subject := range bus.StreamCarriedSubjects() {
+ 		switch subject {
+ 		case bus.KeptTopicPrefix + ">":
+-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
++			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">")
+ 		case contracts.LegionNoticeTopicPrefix + ">":
+ 			families = append(families,
+ 				bus.LegionWakeTopic,

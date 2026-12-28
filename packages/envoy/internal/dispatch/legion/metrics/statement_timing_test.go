@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -35,11 +33,6 @@ func benchCommit(t *testing.T) string {
 	}
 	return commit
 }
-
-const (
-	fillBatchMessage    = "dispatch: issue_sessions fill committed a batch"
-	fillFinishedMessage = "dispatch: issue_sessions fill finished"
-)
 
 type measuredRead struct {
 	name              string
@@ -152,7 +145,7 @@ func TestStatementTimings(t *testing.T) {
 	}
 
 	applyHeadMigrations(t, ctx, database)
-	fillIssueSessionsTimed(t, ctx, database)
+	writeIssueSessions(t, ctx, database)
 	started := time.Now()
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
 		t.Fatalf("analyze events, issue_sessions: %v", err)
@@ -320,92 +313,18 @@ func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Stor
 	t.Logf("this head's %d migrations: %v wall in all", len(migrations), total.Round(time.Millisecond))
 }
 
-type fillLog struct {
-	t        *testing.T
-	recorder logtest.Recorder
-}
-
-func (h *fillLog) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *fillLog) Handle(ctx context.Context, record slog.Record) error {
-	if err := h.recorder.Handle(ctx, record); err != nil {
-		return err
-	}
-	var line strings.Builder
-	line.WriteString(record.Message)
-	record.Attrs(func(attr slog.Attr) bool {
-		fmt.Fprintf(&line, " %s=%v", attr.Key, attr.Value)
-		return true
-	})
-	h.t.Logf("fill log %s %s", record.Time.UTC().Format(time.RFC3339Nano), line.String())
-	return nil
-}
-
-func (h *fillLog) WithAttrs([]slog.Attr) slog.Handler { return h }
-
-func (h *fillLog) WithGroup(string) slog.Handler { return h }
-
-type fillBatch struct {
-	retries  int64
-	duration time.Duration
-}
-
-func fillBatches(records []slog.Record) []fillBatch {
-	var batches []fillBatch
-	for _, record := range records {
-		if record.Message != fillBatchMessage {
-			continue
-		}
-		var batch fillBatch
-		record.Attrs(func(attr slog.Attr) bool {
-			switch attr.Key {
-			case "retries":
-				batch.retries = attr.Value.Int64()
-			case "duration":
-				batch.duration = attr.Value.Duration()
-			}
-			return true
-		})
-		batches = append(batches, batch)
-	}
-	return batches
-}
-
-func fillIssueSessionsTimed(t *testing.T, ctx context.Context, database *store.Store) {
+// writeIssueSessions writes the pairs of the seed's events in one statement: the seed wrote those
+// events before issue_sessions and its triggers existed, so no trigger wrote a pair of them.
+func writeIssueSessions(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	database.IssueSessionsFillRows = store.IssueSessionsFillBatch
-	log := &fillLog{t: t}
-	restore := logtest.Swap(t, log)
-	started := time.Now()
-	written, err := database.FillIssueSessions(ctx)
-	took := time.Since(started)
-	restore()
+	written, err := database.Pool.Exec(ctx, `insert into issue_sessions (issue_key, session_id, first_at) `+mainIssueSessionsSQL)
 	if err != nil {
-		t.Fatalf("fill issue_sessions: %v", err)
+		t.Fatalf("write issue_sessions from the seed's events: %v", err)
 	}
-	batches := fillBatches(log.recorder.Records())
-	if written == 0 || len(batches) == 0 {
-		t.Fatalf("the fill wrote %d rows in %d batches: its progress row was not there, so the events the seed wrote were not read", written, len(batches))
+	if written.RowsAffected() == 0 {
+		t.Fatal("the seed's events name no pair, so the new statements would read an empty issue_sessions")
 	}
-	var longest time.Duration
-	var retries int64
-	for _, batch := range batches {
-		longest = max(longest, batch.duration)
-		retries += batch.retries
-	}
-	var finished bool
-	for _, record := range log.recorder.Records() {
-		finished = finished || record.Message == fillFinishedMessage
-	}
-	if !finished {
-		t.Errorf("the fill's log holds no %q line", fillFinishedMessage)
-	}
-	var pairs int64
-	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_sessions`).Scan(&pairs); err != nil {
-		t.Fatalf("count issue_sessions: %v", err)
-	}
-	t.Logf("the issue_sessions fill at N = %d: %v wall, %d rows written, %d rows in the table, %d batches that read rows (the last one that reads none and ends the fill not counted), the longest %v, %d retries for the table lock",
-		store.IssueSessionsFillBatch, took.Round(time.Millisecond), written, pairs, len(batches), longest.Round(time.Millisecond), retries)
+	t.Logf("issue_sessions holds %d pairs of the seed's events", written.RowsAffected())
 }
 
 const insertCostSessionPrefix = "bench-insert-cost-"

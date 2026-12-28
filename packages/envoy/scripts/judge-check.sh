@@ -94,7 +94,7 @@ cleanup() {
 		echo "judge-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	stack_stop
+	stack_stop "$STACK_PID" "$STACK_LOG"
 	if [ "$KEEP_STACK" = true ]; then
 		echo "judge-check: work directory kept at $WORK_DIR" >&2
 	else
@@ -186,7 +186,7 @@ stop_stack() {
 	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
 		echo "judge-check: stopping the stack..." >&2
 	fi
-	stack_stop
+	stack_stop "$STACK_PID" "$STACK_LOG"
 	STACK_PID=""
 }
 
