@@ -203,7 +203,7 @@ clickhouse_state(
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
-        ("server_volume_timeline", "1717986918", "", ":state_migrated", "256"),
+        ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
     ]
 ]
 

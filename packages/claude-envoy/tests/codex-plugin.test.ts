@@ -207,4 +207,8 @@ describe("the built Codex plugin", () => {
     expect(pkg.name).toBe("@sjawhar/codex-envoy")
     expect(pkg.version).toBe(manifest.version)
   })
+
+  test("hands the Envoy server SLACK_POST_SECRET_NAME, without which slack_post refuses", () => {
+    expect(manifest.mcpServers.envoy.env_vars).toContain("SLACK_POST_SECRET_NAME")
+  })
 })
