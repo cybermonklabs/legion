@@ -119,10 +119,6 @@ func (w *cutWindow) touch(minutes int) {
 	w.h.GitHub.Edit(20, func(pull *mergewindowtest.Pull) { pull.UpdatedAt = cutAt(minutes) })
 }
 
-// envelope is the payload the intake takes for e: for a `pull_request` event, the listener's own
-// (contracts.GithubEnvelope) over the webhook body GitHub sends for p, which cuts a long body and
-// carries the inputs of the whole one; with noInputs, without them, as a listener of an earlier
-// release sends it.
 func (w *cutWindow) envelope(t *testing.T, id string, e cutEvent, p cutPull) map[string]string {
 	t.Helper()
 	head := w.heads[p.head]

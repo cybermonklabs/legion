@@ -9,10 +9,13 @@ import {
   COMPLETE,
   expectOwedAnswers,
   expectRemindedOfNothing,
+  lastActivityReport,
   NEVER,
   OWES_NOTHING,
   PANE_ROW_GUARD_MS,
   QUICK_LIMITS,
+  READY_ROUTE,
+  REGISTER_ROUTE,
   SETTLED_WITH_NO_WAKE,
   STALL_WORK,
   type StallRecord,
@@ -93,12 +96,19 @@ test.skipIf(skip)(
       [relaunched("role planner reports generation 5 exited (code 1)")]
     );
 
-    expect(
-      pane.requests.filter((request) => request.path === "/legion/v1/claims/register")
-    ).toHaveLength(2);
+    expect(pane.requests.filter((request) => request.path === REGISTER_ROUTE)).toHaveLength(2);
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    const relaunchRoutes = [REGISTER_ROUTE, READY_ROUTE];
+    expectOwedAnswers(
+      {
+        requests: pane.requests.filter((request) => !relaunchRoutes.includes(request.path)),
+        turns: () => pane.turns(),
+      },
+      pane.owedAnswers(),
+      { 2: { turnEnd: OWES_NOTHING }, 4: { turnEnd: OWES_NOTHING } }
+    );
     await expectRemindedOfNothing(pane);
   },
   60_000
@@ -145,6 +155,10 @@ test.skipIf(skip)(
     expect(pane.turns()).toHaveLength(5);
     expect(pane.completions()).toHaveLength(1);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      2: { turnEnd: OWES_NOTHING },
+      5: { turnEnd: OWES_NOTHING },
+    });
     await expectRemindedOfNothing(pane);
   },
   60_000
@@ -177,6 +191,11 @@ test.skipIf(skip)(
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      2: { turnEnd: OWES_NOTHING },
+      3: { turnEnd: OWES_NOTHING },
+      4: { turnEnd: OWES_NOTHING },
+    });
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -220,6 +239,10 @@ test.skipIf(skip)(
       expect.stringContaining("The CI time")
     );
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      1: { turnEnd: OWES_NOTHING },
+      4: { turnEnd: OWES_NOTHING },
+    });
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -289,11 +312,14 @@ test.skipIf(skip)(
     expect(pane.turns()).toHaveLength(1);
     expect(pane.completions()).toEqual([]);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      0: { firstTimerRead: OWES_NOTHING },
+      1: { turnEnd: OWES_NOTHING },
+    });
     await expectRemindedOfNothing(pane);
-    const reports = pane.requests
-      .filter((request) => request.path === ACTIVITY_ROUTE)
-      .map((request) => request.body);
-    expect(reports.at(-1)).toMatchObject({ activity: { phase: { nextReminderAt: null } } });
+    expect(lastActivityReport(pane)).toMatchObject({
+      activity: { phase: { nextReminderAt: null } },
+    });
   },
   COLD_PANE_GUARD_MS
 );
@@ -331,8 +357,8 @@ test.skipIf(skip)(
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
     expectOwedAnswers(pane, pane.owedAnswers(), {
       0: { firstTimerRead: owed },
-      1: { turnEnd: [], firstTimerRead: owed },
-      3: { turnEnd: [OWES_NOTHING] },
+      1: { turnEnd: "reported, no read", firstTimerRead: owed },
+      3: { turnEnd: OWES_NOTHING },
     });
     expect(pane.completions()).toHaveLength(1);
     expect(record.phase).toBe("testing");
