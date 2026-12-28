@@ -1,0 +1,178 @@
+File reviewer-probes-at-3234f019.txt: text/plain;charset=utf-8, version 1, 6,836 bytes.
+Document token: sha256:da8f57d29c1fc20cdadd9bd8b636df07fa2340ff535c1b963f9034f4c734e569
+
+Probes of INFRA-9351's reviewer at 3234f01944bc3c23ddb5e1513de57539a08730b3 (#15027).
+
+sessionpath_probe_test.go (internal/cipher/sessionpath, PostgreSQL):
+  swept=false row=legacy | person:example-owner | {legacy,native} | true; the move: native refused=<nil>
+  swept=true  row=legacy | - | - | false; the move: refused program_too_old
+  place 9223372036854775807 is stored; each next move: violates check constraint "session_path_changes_place_check" (SQLSTATE 23514)
+
+keeper-switch-probe.test.ts (packages/envoy-client/src/__tests__), a switch from ses_a to ses_b at second 0, renewals asked at:
+  the new token says try_again: 0, 8, 450
+  the new token has no problem and is refused: 0, 8, 8, 31
+  In both, followNatsCredential fails after 8 s and its second call returns although the hub admitted nobody since.
+
+natscred, a server that sends INFO with a nonce, reads CONNECT and closes the socket (sessionCredential.option on each of three connects):
+  connect 1: EOF; tokens dropped so far 0
+  connect 2: EOF; tokens dropped so far 0
+  connect 3: EOF; tokens dropped so far 1
+
+===== sessionpath_probe_test.go
+package sessionpath
+
+import (
+	"math"
+	"testing"
+)
+
+func TestProbeOperatorsStepOverALapsedRow(t *testing.T) {
+	for _, swept := range []bool{false, true} {
+		s := fixture(t)
+		const session = "example-session"
+		connect(t, s, session, Legacy)
+		tell(t, s, offered, TokenRequest{Session: session, Holder: owner, Programs: []Path{Legacy, Native}, Actor: true})
+		exec(t, s, `update session_paths set used_at = used_at - interval '32 days', set_at = set_at - interval '32 days' where session = $1`, session)
+		if swept {
+			exec(t, s, `delete from session_paths where path = 'legacy' and used_at <= now() - interval '31 days'`)
+		}
+		if _, refused, err := s.Change(t.Context(), offered, ChangeRequest{Session: session, From: FromNone, To: "legacy", By: "example-operator", Operator: true}); refused != nil || err != nil {
+			t.Fatal(refused, err)
+		}
+		var row string
+		scan(t, s, &row, `select concat_ws(' | ', path, coalesce(holder,'-'), coalesce(programs::text,'-'), actor::text) from session_paths`)
+		changed, refused, err := s.Change(t.Context(), offered, change(session, 1, Legacy, Native))
+		t.Logf("swept=%t row=%s; the move: %+v refused=%+v err=%v", swept, row, changed.Path, refused, err)
+	}
+}
+
+func TestProbePlaceOverflow(t *testing.T) {
+	s := fixture(t)
+	const session = "example-session"
+	connect(t, s, session, Legacy)
+	got, refused, err := s.Change(t.Context(), restoring, restore(session, 1, math.MaxInt64, Native))
+	t.Logf("restore: %+v %+v %v", got.Change, refused, err)
+	_, refused, err = s.Change(t.Context(), offered, change(session, 2, Native, Legacy))
+	t.Logf("next move at once: %+v %v", refused, err)
+	endTheWindow(t, s, session)
+	_, refused, err = s.Change(t.Context(), offered, change(session, 2, Native, Legacy))
+	t.Logf("next move later: %+v %v", refused, err)
+}
+===== keeper-switch-probe.test.ts
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import type { Status } from "nats";
+import { brokerNatsCredential, followNatsCredential, keepNatsCredential } from "../nats-credential";
+import { natsBrokerStandIns } from "./broker-stand-ins";
+
+const { podEnvironment, stubBroker } = natsBrokerStandIns("probe-review");
+
+function statusReader() {
+  const queued: Status[] = [];
+  let wake: (() => void) | undefined;
+  let stopped = false;
+  return {
+    push: (type: string, data = "") => {
+      queued.push({ type, data } as Status);
+      wake?.();
+    },
+    stop: () => {
+      stopped = true;
+      wake?.();
+    },
+    async *[Symbol.asyncIterator](): AsyncGenerator<Status> {
+      for (;;) {
+        const next = queued.shift();
+        if (next !== undefined) {
+          yield next;
+          continue;
+        }
+        if (stopped) return;
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+    },
+  };
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+for (const problem of ["try_again", ""]) {
+  test(`a session switch whose token says "${problem}" and is refused`, async () => {
+    const broker = stubBroker(900);
+    let session = "ses_a";
+    const real = brokerNatsCredential(podEnvironment(broker.url), () => session);
+    const asked: number[] = [];
+    const t0 = Date.now();
+    const credential = {
+      ...real,
+      renew: (signal?: AbortSignal, wait?: boolean) => {
+        asked.push(Math.round((Date.now() - t0) / 1000));
+        return real.renew(signal, wait);
+      },
+    };
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    credential.admitted();
+    const readers: ReturnType<typeof statusReader>[] = [];
+    const dials: string[] = [];
+    let hubAdmits = false;
+    const everyone = (type: string, data = "") => {
+      for (const reader of readers) reader.push(type, data);
+    };
+    const connection = {
+      reconnect: async () => {
+        dials.push(`dial at ${Date.now() % 10_000_000}`);
+        credential.authenticator("nonce-n");
+        if (hubAdmits) everyone("reconnect");
+        else everyone("error", "AUTHORIZATION_VIOLATION");
+      },
+      isClosed: () => false,
+      closed: () => new Promise<undefined>(() => {}),
+      status: () => {
+        const reader = statusReader();
+        readers.push(reader);
+        return reader;
+      },
+    };
+    const warnings: string[] = [];
+    const start = Date.now();
+    const stop = keepNatsCredential(connection as never, credential, (text) => warnings.push(text));
+    try {
+      session = "ses_b";
+      broker.state.pathProblem = problem;
+      const said: string[] = [];
+      const follow = (n: number) =>
+        followNatsCredential(connection as never, credential).then(
+          () => said.push(`follow ${n}: returned, admissions=${credential.admissions().count}`),
+          (error: Error) => said.push(`follow ${n}: ${error.message}`)
+        );
+      const first = follow(1);
+      await turnsUntil("dialled", () => dials.length > 0);
+      await turn();
+      jest.advanceTimersByTime(8_000);
+      await first;
+      await follow(2);
+      const before = broker.state.trades;
+      for (let s = 0; s < 500 && broker.state.trades === before; s += 1) {
+        if (s % 4 === 0) {
+          credential.authenticator("nonce-r");
+          everyone("error", "AUTHORIZATION_VIOLATION");
+          await turn();
+        }
+        jest.advanceTimersByTime(1_000);
+        for (let n = 0; n < 60; n += 1) await turn();
+      }
+      console.log(JSON.stringify({ problem, asked, said, trades: broker.state.trades, before, waited: Math.round((Date.now() - start) / 1000), dials: dials.length, warnings }));
+      expect(true).toBe(true);
+    } finally {
+      stop();
+    }
+  });
+}
