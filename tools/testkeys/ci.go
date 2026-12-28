@@ -12,12 +12,14 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
@@ -26,6 +28,10 @@ import (
 )
 
 const passFormat = 2
+
+// passState is the state of every pass this writes: a candidate, which a later reader promotes or
+// drops. A record of any other state is no pass of this program.
+const passState = "candidate"
 
 type passRecord struct {
 	Format  int       `json:"format"`
@@ -36,10 +42,81 @@ type passRecord struct {
 	Binary  string    `json:"binary"`
 	Commit  string    `json:"commit"`
 	Run     string    `json:"run"`
+	Event   string    `json:"event"`
+	Ref     string    `json:"ref"`
+	Tree    string    `json:"tree"`
 	Shard   int       `json:"shard"`
 	Attempt int       `json:"attempt"`
 	Inputs  any       `json:"inputs"`
 	At      time.Time `json:"at"`
+}
+
+// runOf names the run a record comes from, as the runner states it and with nothing read into it:
+// GITHUB_EVENT_NAME and GITHUB_REF. It says which runs are alike and not which to trust: any job
+// that can write the store can write any event and ref into a record.
+type runOf struct {
+	event string
+	ref   string
+}
+
+// refKind is the kind of ref a run tested, so that two runs of one kind are equal while the
+// number of the pull request or of the merge bot's staging group is not. A ref of no kind this
+// names is its own kind.
+func refKind(ref string) string {
+	switch {
+	case strings.HasPrefix(ref, "refs/pull/"):
+		return "refs/pull/*"
+	case strings.HasPrefix(ref, "refs/heads/automation/merge-bot/"):
+		return "refs/heads/automation/merge-bot/*"
+	default:
+		return ref
+	}
+}
+
+// sameKind reports whether the run that wrote the stored pass and this run are of one kind: the
+// same event, on the same kind of ref. A record that names no run is unknown — every record
+// stored before this field is — and is of no kind, so the next run writes over it once.
+func sameKind(stored, mine runOf) bool {
+	return stored.event != "" && stored.ref != "" && stored.event == mine.event && refKind(stored.ref) == refKind(mine.ref)
+}
+
+// treeOf is the tree of the commit the job tested, as git writes it: the content the tests ran
+// on. The merge bot squashes a staging group again when it lands it, so the commit on main is
+// never the commit a job tested, while the tree can be the same tree.
+//
+// It answers for the checkout whose root is root and for no other: git would take the repository
+// that GIT_DIR or GIT_WORK_TREE names in place of root's, and from a directory inside a checkout
+// it would answer for that whole checkout.
+func treeOf(ctx context.Context, root string) (string, error) {
+	revParse := func(arg string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", arg)
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+			return strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_WORK_TREE=")
+		})
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("git rev-parse %s: %w: %s", arg, err, strings.TrimSpace(stderr.String()))
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	inside, err := revParse("--show-prefix")
+	if err != nil {
+		return "", err
+	}
+	if inside != "" {
+		return "", fmt.Errorf("%s is the directory %s of a checkout and not its root", root, inside)
+	}
+	return revParse("HEAD^{tree}")
+}
+
+// treeCell is the tree of the checkout as one cell of the table, or why it is unknown.
+func (r *report) treeCell() string {
+	if r.treeErr != nil {
+		return "unknown: " + strings.NewReplacer("|", "\\|", "\n", " ").Replace(r.treeErr.Error())
+	}
+	return r.tree
 }
 
 func passKey(target, test, key string) string {
@@ -175,6 +252,7 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root string
 	if err := r.outcomes(b.run.attempts, reports, r.target); err != nil {
 		return err
 	}
+	r.tree, r.treeErr = treeOf(ctx, root)
 	r.compare(ctx, st, r.target, commit)
 	return nil
 }
@@ -197,6 +275,8 @@ func labelPackage(label string) (string, error) {
 
 type report struct {
 	target   string
+	tree     string
+	treeErr  error
 	store    string
 	keys     *keys.Result
 	differ   map[string]string
@@ -208,6 +288,7 @@ type report struct {
 	covered  []string
 	wrong    []string
 	written  int
+	kept     int
 	local    bool
 	failures int
 	err      error
@@ -460,39 +541,101 @@ func readJUnit(path string) (map[string]string, error) {
 	return out, nil
 }
 
+// storeWorkers is how many store calls compare makes at once. A job's store is the bazel-remote
+// cache on the job's own loopback, which reads from the R2 bucket whatever its disk lacks, and
+// its disk is empty when the job starts; so a call waits on the network far longer than it
+// computes, and the count is not bounded by the processors. Twelve takes the gain that counts for
+// a step whose limit is five minutes, and six jobs then ask the bucket for 72 requests at once,
+// where twenty-four workers would ask for 144. Pull request #14525 has the measurements.
+const storeWorkers = 12
+
+// compared is what the store said about one test, as the table counts it. Each worker fills its
+// own, and compare folds them in the order of the tests, so the report does not turn on which
+// worker answered first.
+type compared struct {
+	covered  bool
+	wrong    bool
+	written  bool
+	kept     bool
+	failures int
+}
+
 func (r *report) compare(ctx context.Context, st store.Store, target, commit string) {
 	if r.local {
 		return
 	}
 	run := strings.Join([]string{os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT")}, "/")
-	for _, t := range r.keys.Tests {
+	mine := runOf{event: os.Getenv("GITHUB_EVENT_NAME"), ref: os.Getenv("GITHUB_REF")}
+	said := make([]compared, len(r.keys.Tests))
+	sem := make(chan struct{}, storeWorkers)
+	var wg sync.WaitGroup
+	for i, t := range r.keys.Tests {
 		if t.Key == "" {
 			continue
 		}
-		o, ran := r.outcome[t.Name]
-		b, ok, err := st.Get(ctx, passKey(target, t.Name, t.Key))
-		if err != nil {
-			r.failures++
-		}
-		var prev passRecord
-		if ok && json.Unmarshal(b, &prev) == nil && prev.Format == passFormat && prev.Key == t.Key && prev.Test == t.Name {
-			r.covered = append(r.covered, t.Name)
-			if ran && o.fresh && o.result == "failed" {
-				r.wrong = append(r.wrong, t.Name)
-			}
-		}
-		if !ran || !o.fresh || !o.whole || o.result != "passed" {
-			continue
-		}
-		rec := passRecord{Format: passFormat, State: "candidate", Target: target, Test: t.Name, Key: t.Key, Binary: r.keys.Binary, Commit: commit,
-			Run: run, Shard: o.shard, Attempt: o.attempt, At: time.Now().UTC()}
-		value, _ := json.Marshal(rec)
-		if err := st.Put(ctx, passKey(target, t.Name, t.Key), value); err != nil {
-			r.failures++
-			continue
-		}
-		r.written++
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			said[i] = r.pass(ctx, st, target, commit, run, mine, t)
+		})
 	}
+	wg.Wait()
+	for i, c := range said {
+		name := r.keys.Tests[i].Name
+		if c.covered {
+			r.covered = append(r.covered, name)
+		}
+		if c.wrong {
+			r.wrong = append(r.wrong, name)
+		}
+		if c.written {
+			r.written++
+		}
+		if c.kept {
+			r.kept++
+		}
+		r.failures += c.failures
+	}
+}
+
+// pass reads the store's pass for one test and writes this job's where the store holds none from
+// a run of this kind. It only reads r, so the workers of compare share nothing they write.
+func (r *report) pass(ctx context.Context, st store.Store, target, commit, run string, mine runOf, t keys.TestKey) compared {
+	var c compared
+	o, ran := r.outcome[t.Name]
+	key := passKey(target, t.Name, t.Key)
+	b, ok, err := st.Get(ctx, key)
+	if err != nil {
+		c.failures++
+	}
+	var prev passRecord
+	// Every field the record names of itself is checked, as each analysis record of internal/keys
+	// checks its own: the store key binds the target and the key, so a record that names another
+	// target, or no candidate state, is a read that went wrong rather than this test's pass. It
+	// covers nothing and this run writes its own over it, since a pass of a run of this kind is
+	// written again no more.
+	held := ok && json.Unmarshal(b, &prev) == nil && prev.Format == passFormat && prev.Key == t.Key &&
+		prev.Test == t.Name && prev.Target == target && prev.State == passState
+	if held {
+		c.covered = true
+		c.wrong = ran && o.fresh && o.result == "failed"
+	}
+	if !ran || !o.fresh || !o.whole || o.result != "passed" {
+		return c
+	}
+	if held && sameKind(runOf{event: prev.Event, ref: prev.Ref}, mine) {
+		c.kept = true
+		return c
+	}
+	rec := passRecord{Format: passFormat, State: passState, Target: target, Test: t.Name, Key: t.Key, Binary: r.keys.Binary, Commit: commit,
+		Run: run, Event: mine.event, Ref: mine.ref, Tree: r.tree, Shard: o.shard, Attempt: o.attempt, At: time.Now().UTC()}
+	value, _ := json.Marshal(rec)
+	if err := st.Put(ctx, key, value); err != nil {
+		c.failures++
+		return c
+	}
+	c.written = true
+	return c
 }
 
 func (r *report) groupRows(b *strings.Builder) []keys.Join {
@@ -577,7 +720,8 @@ func (r *report) markdown() string {
 	fmt.Fprintf(&b, "| An unchanged key would have covered | %d |\n", len(r.covered))
 	fmt.Fprintf(&b, "| Of those, failed in this job | %d |\n", len(r.wrong))
 	joins := r.groupRows(&b)
-	fmt.Fprintf(&b, "| Candidate passes written | %d |\n\n", r.written)
+	fmt.Fprintf(&b, "| Candidate passes written | %d |\n", r.written)
+	fmt.Fprintf(&b, "| Already stored, not written again | %d |\n\n", r.kept)
 	fmt.Fprintf(&b, "| Packages in the test binary | %d |\n|---|---:|\n", s.Packages)
 	fmt.Fprintf(&b, "| Of our own modules | %d |\n", s.Own)
 	fmt.Fprintf(&b, "| Analysed in this job | %d |\n", s.Analysed)
@@ -592,6 +736,7 @@ func (r *report) markdown() string {
 	}
 	fmt.Fprintf(&b, "| Test keys | %s |\n", keysFrom)
 	fmt.Fprintf(&b, "| Store | %s |\n", r.storeKind())
+	fmt.Fprintf(&b, "| Tree of the checkout the job tested | %s |\n", r.treeCell())
 	fmt.Fprintf(&b, "| Store calls that failed | %d |\n", s.StoreErrors+r.failures)
 	fmt.Fprintf(&b, "| Seconds of analysis | %.1f |\n\n", s.Seconds)
 	fmt.Fprintf(&b, "Bazel ran %d shard attempts of the target, %d of them copied from its cache.\n\n", r.shards, r.cached)
