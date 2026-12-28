@@ -662,6 +662,7 @@ go_test_part(
     ],
     deadline = 60,
     env = {
+        "GODEBUG": "checkfinalizers=1",
         "PMDOC_COUNTED_BINARY": "$(rootpath :pmdoc_counted_binary)",
         "PMDOC_COUNTED_MODULES": "$(rootpath :pmdoc_counted_modules.txt)",
     },

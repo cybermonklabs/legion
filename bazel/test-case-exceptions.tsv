@@ -24542,7 +24542,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceAtBlockBoundariesAndDeletes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceBlockReplacementDoesNotFlattenIntoParagraph"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceCrossListItemsReplacesOnlySelectedItems"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceDeclinesADeletionThatRemovesAFootnoteLabel"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceDeclinesADeletionThatRemovesAFootnoteLabel"]	300	["//packages/envoy/internal/dispatch/pmdoc:pmdoc_test","go",["TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal"]]
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceDoesNotJoinTextblocksWithDifferentAttrs"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceFixturesHaveRequiredCoverage"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceInlineKeepsNeighbourMarks"]	300	-
