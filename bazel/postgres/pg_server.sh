@@ -32,14 +32,8 @@ for locale in en_US.utf8 en_US.UTF8 en_US.UTF-8 C.utf8 C.UTF8 C.UTF-8; do
   done
 done
 data=$TEST_TMPDIR/pg-$PORT
-locale_bin="$TEST_TMPDIR/pg-$PORT-locale-bin"
-mkdir -p "$locale_bin"
-rm -f -- "$locale_bin/locale"
-printf '%s\n' '#!/bin/sh' \
-  '[ "$#" -eq 1 ] && [ "$1" = "-a" ] || exit 2' \
-  "printf '%s\\n' C C.utf8 en_US.utf8 POSIX" >"$locale_bin/locale"
-chmod 0555 "$locale_bin/locale"
-if [ "$("$locale_bin/locale" -a)" != "$(printf '%s\n' C C.utf8 en_US.utf8 POSIX)" ]; then
+locale_bin="$(dirname "$0")/bin"
+if [ ! -x "$locale_bin/locale" ]; then
   echo "pg_server.sh: cannot enumerate the pinned locales" >&2
   exit 1
 fi
@@ -76,7 +70,7 @@ began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
   --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -c dynamic_shared_memory_type=mmap \
   -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
-  echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
+  echo "pg_server.sh: initdb failed; its output is above, or in ${log##*/}" >&2
   if [ "$log" != /dev/stderr ]; then
     tail -n 20 -- "$log" >&2
   fi
@@ -87,7 +81,7 @@ timing initdb "$began"
 if [ -n "${INIT_SQL:-}" ]; then
   if ! "$bin/postgres" --single -D "$data" -c exit_on_error=on -c fsync=off template1 \
     <"$runfiles/$INIT_SQL" >>"$log" 2>&1; then
-    echo "pg_server.sh: a statement of $INIT_SQL failed; its output is above, or in $log" >&2
+    echo "pg_server.sh: a statement of $INIT_SQL failed; its output is above, or in ${log##*/}" >&2
     if [ "$log" != /dev/stderr ]; then
       tail -n 20 -- "$log" >&2
     fi
