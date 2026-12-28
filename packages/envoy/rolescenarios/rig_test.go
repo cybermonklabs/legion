@@ -155,7 +155,14 @@ func (r *rig) serve(small, rest roles.Group) {
 
 func (r *rig) dropSmallGroup() {
 	r.t.Helper()
-	rolestoretest.Drop(r.t, r.admin, bus.RoleGroupsBucket, bus.RoleGroupSmall)
+	js, err := r.admin.JetStream()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	record := &nats.StreamPurgeRequest{Subject: "$KV." + bus.RoleGroupsBucket + "." + bus.RoleGroupSmall}
+	if err := js.PurgeStream("KV_"+bus.RoleGroupsBucket, record); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *rig) privateProjects(projects ...string) {
