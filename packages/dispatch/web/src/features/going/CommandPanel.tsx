@@ -20,10 +20,12 @@ import { ReviewChoice, type ReviewMode } from "./ReviewMode";
 const runs = "/api/v2/going-runs";
 const runPath = "/api/v2/going-runs/{id}";
 const reviewPath = "/api/v2/going-runs/{id}/plan-review";
+const revisions = "/api/v2/going-runs/{id}/plan-revisions";
 const reversal = "/api/v2/going-runs/{id}/reversal";
 type Run = Result<typeof runPath, "get">;
 type Plan = NonNullable<Run["plan"]>;
 type Review = Body<typeof reviewPath, "put">;
+type Revision = Body<typeof revisions, "post">;
 type Receipt = Result<typeof reversal, "put">;
 export type CommandInput = Body<typeof runs, "post"> & { line: "ask" | "do" };
 
@@ -40,6 +42,7 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: (error?: un
   const rows = plan.rows ?? [];
   const [omitted, setOmitted] = useState(new Set<number>());
   const [edits, setEdits] = useState<Record<number, Record<string, string>>>({});
+  const [draft, setDraft] = useState<{ row: number; replacement: string }>();
   const [notice, setNotice] = useState("");
   const selected = new Set<number>();
   for (const row of rows) {
@@ -62,6 +65,17 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: (error?: un
       refresh(error);
     },
   });
+  const revise = useKeyedWrite<Plan, Revision>({
+    inline: true,
+    label: () => "Save revised draft",
+    request: (input) => writeRequest("post", revisions, { id: plan.run }, input),
+    target: () => plan.run,
+    onSuccess: () => refresh(),
+    onError: (error) => {
+      setNotice(apiErrorMessage(error, "The draft revision did not reach Dispatch."));
+      refresh(error);
+    },
+  });
   const waiting = plan.state === "waiting";
   const version = { plan: plan.plan, version: plan.version };
   return (
@@ -70,7 +84,7 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: (error?: un
       className="space-y-3"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!waiting || review.isPending || selected.size === 0) return;
+        if (!waiting || draft || review.isPending || selected.size === 0) return;
         review.mutate({
           ...version,
           decision: "approve",
@@ -85,6 +99,8 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: (error?: un
         const args = row.arguments as Record<string, unknown> | null;
         const editable = (row.fields ?? (row.class === "create_plain" ? ["title"] : []))
           .filter((name) => typeof args?.[name] === "string" && row.class !== "document");
+        const replacement = row.tool === "dispatch_suggest" && typeof args?.replace_with === "string"
+          ? args.replace_with : undefined;
         const after = row.after as { diff?: string; summary?: string; target?: string; delivery?: string; body?: string } | null;
         return (
           <fieldset className={`space-y-2 rounded border p-3 ${borderDefault}`} key={row.row}>
@@ -92,7 +108,7 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: (error?: un
               {waiting && row.state === "waiting" ? (
                 <input
                   checked={selected.has(row.row)}
-                  disabled={review.isPending || (row.needs ?? []).some((i) => !selected.has(i) && rows[i]?.state !== "done")}
+                  disabled={!!draft || review.isPending || (row.needs ?? []).some((i) => !selected.has(i) && rows[i]?.state !== "done")}
                   onChange={(event) => {
                     const next = new Set(omitted);
                     if (event.target.checked) next.delete(row.row);
@@ -114,6 +130,40 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: (error?: un
               <>
                 {after.summary && after.summary !== plan.summary && <p>{after.summary}</p>}
                 <details><summary>Show changes</summary><pre className="whitespace-pre-wrap">{after.diff}</pre></details>
+                {waiting && row.state === "waiting" && replacement !== undefined && (
+                  draft?.row === row.row ? (
+                    <div className="space-y-2">
+                      <label className="block">
+                        Proposed replacement
+                        <textarea
+                          className={`block w-full rounded border p-2 ${inputClasses(false)}`}
+                          disabled={revise.isPending || revise.isSuccess}
+                          onChange={(event) => setDraft({ row: row.row, replacement: event.target.value })}
+                          rows={6}
+                          value={draft.replacement}
+                        />
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          refused={revise.isSuccess ? "Loading the revised draft." : draft.replacement === replacement ? "Change the proposed wording first." : undefined}
+                          onClick={() => revise.mutate({ ...version, row: row.row, replace_with: draft.replacement })}
+                          pending={revise.isPending}
+                          type="button"
+                          variant="secondary-compact"
+                        >Save revised draft</Button>
+                        <Button pending={revise.isPending} refused={revise.isSuccess ? "Loading the revised draft." : undefined} onClick={() => setDraft(undefined)} type="button" variant="secondary-compact">Cancel</Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <Button
+                      refused={draft ? "Finish the open revision first." : undefined}
+                      pending={review.isPending}
+                      onClick={() => { setNotice(""); setDraft({ row: row.row, replacement }); }}
+                      type="button"
+                      variant="secondary-compact"
+                    >Revise draft</Button>
+                  )
+                )}
               </>
             ) : (
               <div className="grid grid-cols-2 gap-3 break-words text-xs">
@@ -126,7 +176,7 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: (error?: un
                 Edit {name}
                 <input
                   className={inputClasses(false)}
-                  disabled={review.isPending}
+                  disabled={!!draft || review.isPending}
                   onChange={(event) => setEdits({ ...edits, [row.row]: { ...edits[row.row], [name]: event.target.value } })}
                   value={edits[row.row]?.[name] ?? String(args?.[name])}
                 />
@@ -138,8 +188,8 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: (error?: un
       {notice && <p role="alert">{notice}</p>}
       {waiting && (
         <div className="flex gap-2">
-          <Button pending={review.isPending} {...(selected.size ? {} : { refused: "Select a change first." })} type="submit" variant="secondary-compact">Approve selected</Button>
-          <Button pending={review.isPending} onClick={() => review.mutate({ ...version, decision: "reject" })} type="button" variant="secondary-compact">Reject</Button>
+          <Button pending={review.isPending} refused={draft ? "Finish the open revision first." : selected.size ? undefined : "Select a change first."} type="submit" variant="secondary-compact">Approve selected</Button>
+          <Button pending={review.isPending} refused={draft ? "Finish the open revision first." : undefined} onClick={() => review.mutate({ ...version, decision: "reject" })} type="button" variant="secondary-compact">Reject</Button>
         </div>
       )}
     </form>

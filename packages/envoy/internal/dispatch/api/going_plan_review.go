@@ -23,6 +23,13 @@ type goingReviewInput struct {
 	Rows     []goingplan.Tick `json:"rows,omitempty"`
 }
 
+type goingRevisionInput struct {
+	Plan        int     `json:"plan" required:"true"`
+	Version     string  `json:"version" required:"true"`
+	Row         *int    `json:"row" required:"true" nullable:"false"`
+	ReplaceWith *string `json:"replace_with" required:"true" nullable:"false"`
+}
+
 func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (string, model.Actor, goingGrant, bool) {
 	person, ok := s.actingPersonWithCredential(w, r)
 	if !ok {
@@ -140,7 +147,30 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
-	plan, err := s.keepGoingReview(s.withGoingSignIn(r.Context(), signIn), id, person, signIn, input)
+	plan, err := s.keepGoingReview(s.withGoingSignIn(r.Context(), signIn), id, person, signIn, input, nil)
+	s.sendGoingPlanChange(w, r, id, plan, http.StatusOK, err)
+}
+
+func (s *server) reviseGoingPlan(w http.ResponseWriter, r *http.Request) {
+	id, person, signIn, ok := s.signedGoingPerson(w, r)
+	if !ok {
+		return
+	}
+	var input goingRevisionInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if input.Plan < 1 || input.Version == "" || input.Row == nil || input.ReplaceWith == nil {
+		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan, version, row and new replacement text")
+		return
+	}
+	review := goingReviewInput{Plan: input.Plan, Version: input.Version}
+	plan, err := s.keepGoingReview(s.withGoingSignIn(r.Context(), signIn), id, person, signIn, review, &input)
+	s.sendGoingPlanChange(w, r, id, plan, http.StatusCreated, err)
+}
+
+func (s *server) sendGoingPlanChange(w http.ResponseWriter, r *http.Request, id string, plan *goingplan.Plan, status int, err error) {
 	var refused goingplan.Refusal
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -160,11 +190,11 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusOK, plan)
+		WriteJSON(w, status, plan)
 	}
 }
 
-func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput, revision *goingRevisionInput) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -187,6 +217,9 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	}
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
+	}
+	if revision != nil && state != "waiting" {
+		return nil, errorf(apicode.GoingPlanChanged, "wait for the draft to be ready for review")
 	}
 	// A new owner sign-in can replace an older cookie. A token-started run
 	// must still pass the original token's scope, owner, expiry and revocation
@@ -226,7 +259,14 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		return nil, err
 	}
 	next, refreshed := *plan, false
-	if input.Decision == "reject" {
+	switch {
+	case revision != nil:
+		next, err = goingplan.ReviseSuggestion(ctx, *plan, *revision.Row, *revision.ReplaceWith, reader)
+		if errors.Is(err, goingplan.ErrDraftChanged) {
+			return nil, errorf(apicode.GoingPlanChanged, "the document changed after this draft was shown")
+		}
+		refreshed = true
+	case input.Decision == "reject":
 		next.State = "rejected"
 		for i := range next.Rows {
 			if next.Rows[i].State == "waiting" || next.Rows[i].State == "approved" {
@@ -234,7 +274,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 			}
 		}
 		next.Version, err = goingplan.Version(next)
-	} else {
+	default:
 		next, refreshed, err = goingplan.Review(ctx, *plan, input.Rows, reader)
 	}
 	if err != nil {

@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "plan": {
+      "type": "integer"
+    },
+    "replace_with": {
+      "type": "string"
+    },
+    "row": {
+      "type": "integer"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "plan",
+    "version",
+    "row",
+    "replace_with"
+  ],
+  "type": "object"
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 
@@ -115,6 +116,50 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 	var err error
 	next.Version, err = Version(next)
 	return next, changed, err
+}
+
+var ErrDraftChanged = errors.New("the document changed after this draft was shown")
+
+// ReviseSuggestion changes the wording of one waiting draft and recomputes
+// its diff. Its target, quote and dependencies stay bound to the proposal.
+func ReviseSuggestion(ctx context.Context, plan Plan, index int, replacement string, backend Backend) (Plan, error) {
+	if plan.State != agentwire.StateWaiting || index < 0 || index >= len(plan.Rows) {
+		return Plan{}, refusal("choose a waiting document suggestion")
+	}
+	row := plan.Rows[index]
+	if row.State != agentwire.StateWaiting || row.Tool != "dispatch_suggest" {
+		return Plan{}, refusal("choose a waiting document suggestion")
+	}
+	tool, args, err := fieldArguments(row)
+	if err != nil {
+		return Plan{}, err
+	}
+	if args["replace_with"] == replacement {
+		return Plan{}, refusal("change the proposed replacement before saving it")
+	}
+	args["replace_with"] = replacement
+	if err := checkArguments(tool, args); err != nil {
+		return Plan{}, err
+	}
+	row.Arguments, err = json.Marshal(args)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := backend.Authorize(ctx, row.Change(), plan.Rows[:index]); err != nil {
+		return Plan{}, err
+	}
+	shown, err := backend.Observe(ctx, row.Change())
+	if err != nil {
+		return Plan{}, err
+	}
+	if !SameBefore(row.Observation, shown) {
+		return Plan{}, ErrDraftChanged
+	}
+	row.Observation = shown
+	plan.Rows = append([]Row(nil), plan.Rows...)
+	plan.Rows[index] = row
+	plan.Version, err = Version(plan)
+	return plan, err
 }
 
 func blockedByOmitted(row Row, earlier []Row) bool {

@@ -1652,7 +1652,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
-	if strings.HasPrefix(route.Pattern, "/api/v2/going-runs") && route.Kind != kindStream && route.Method != http.MethodPost {
+	startingGoingRun := route.Pattern == "/api/v2/going-runs" && route.Method == http.MethodPost
+	if strings.HasPrefix(route.Pattern, "/api/v2/going-runs") && route.Kind != kindStream && !startingGoingRun {
 		served = s.serveGoingResponse(served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)
