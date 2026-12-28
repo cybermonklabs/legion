@@ -3702,6 +3702,58 @@ test.each(
   }
 );
 
+test.each(["comments", "asks"] as const)(
+  "the margin's Retry of a refused read of its document's %s is held with busy words while that read is out, and gives the focus to a control of the margin once it answers",
+  async (of) => {
+    const user = userEvent.setup();
+    const restoreWidth = stubViewport(1280);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const open: Ask = { ...anchoredAsk, issue_key: null };
+    const root = documentComment("root-retry", "A comment to review");
+    const getAsk = answerAskThreads(open);
+    const margin = renderDocumentMargin([root], [open]);
+    const read = of === "comments" ? margin.listArtifactComments : margin.listArtifactAsks;
+    const again = Promise.withResolvers<never>();
+    const answers = Promise.withResolvers<never[]>();
+    try {
+      await screen.findByTestId(`ask-${open.id}`);
+      read.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+      await act(() =>
+        margin.queryClient.refetchQueries({ queryKey: ["artifact", documentArtifact.id, of] })
+      );
+      const alert = screen
+        .getByText(`Could not load this document's ${of}.`)
+        .closest("[role=alert]");
+      const retry = within(alert as HTMLElement).getByRole("button", { name: "Retry" });
+      for (const [held, end] of [
+        [again.promise, () => again.reject(noAnswer())],
+        [answers.promise, () => answers.resolve([])],
+      ] as const) {
+        const before = read.mock.calls.length;
+        read.mockReturnValue(held);
+        await pressFromKeys(user, retry);
+        expect(retry).toHaveAccessibleName("Retrying…");
+        expect(retry).toHaveAttribute("aria-disabled", "true");
+        await user.keyboard("{Enter}");
+        expect(read.mock.calls.length).toBe(before + 1);
+        expect(focusAt(retry, "Retry")).toBe("Retry");
+        await act(async () => end());
+        await afterFrameAndTasks();
+        if (held === again.promise) expect(focusAt(retry, "Retry")).toBe("Retry");
+      }
+      expect(retry).not.toBeInTheDocument();
+      expect(screen.getByRole("complementary", { name: "Review margin" })).toContainElement(
+        document.activeElement as HTMLElement
+      );
+    } finally {
+      margin.restore();
+      getAsk.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    }
+  }
+);
+
 const ASK_PRESSES = {
   Answer: async (user, card) => {
     await user.click(await within(card).findByRole("radio", { name: /^Ship/ }));

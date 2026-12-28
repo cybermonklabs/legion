@@ -1,7 +1,10 @@
 import { hashKey } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { usePageRead } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
+import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
+import { retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 
 import { linkHoverText, linkText } from "../../theme/shell-classes";
@@ -63,22 +66,26 @@ export function AskThreadDisclosure({
   });
   const unsentReply = useUnsentReply(ask);
   const read = usePageRead(askThreadQuery(ask.id).queryKey, thread);
+  const { retrying } = retryOver([read]);
+  const retryPress = useRef<WritePress>(null);
+  useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
   if (read.replaced) {
     const message = read.error instanceof Error ? read.error.message : "Unable to load replies.";
     return (
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
         <button
           aria-expanded="false"
-          className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-          onClick={() => {
-            retried();
+          className={`mt-3 min-h-11 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
+          {...heldPress(retrying, () => {
+            retryPress.current = pressOfWrite();
             void thread.refetch();
-          }}
+          })}
+          onClickCapture={retried}
           ref={retry}
           title={message}
           type="button"
         >
-          Replies unavailable — retry
+          {retrying ? "Replies unavailable — retrying…" : "Replies unavailable — retry"}
         </button>
       </QuoteRecoveryPlace>
     );

@@ -748,7 +748,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const mainRef = useRef<HTMLElement | null>(null);
   const takeMain = useCallback((main: HTMLElement | null) => {
     mainRef.current = main;
-    takeFocusOfReplaced(main);
+    if (main !== null) takeFocusOfReplaced(main);
   }, []);
   useKeyboardFit(mainRef, fillsViewport);
   useColumnEdges(mainRef, true);

@@ -757,20 +757,36 @@ test("outside NoTooltips, closing the dialog in the same moment as Request chang
   }
 });
 
-test.each([
+const UNREAD_DOCUMENTS = [
+  [
+    "may be old",
+    noAnswer,
+    "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.",
+  ],
+  [
+    "can no longer be read",
+    refusal,
+    "This document can no longer be read. You can review it once it can be read again.",
+  ],
+] as const;
+
+const REVIEW_PAGES = [
   ["a page with tooltips", false],
   ["the new issue page", true],
-])(
-  "while the document may be old, Approve and Request changes on %s send nothing by pointer or key, and say why in sight",
-  async (_where, page) => {
+] as const;
+
+test.each(
+  UNREAD_DOCUMENTS.flatMap(([state, error, why]) =>
+    REVIEW_PAGES.map(([where, page]) => [state, where, page, error, why] as const)
+  )
+)(
+  "while the document %s, Approve and Request changes on %s send nothing by pointer or key, and say why in sight",
+  async (_state, _where, page, error, why) => {
     const user = userEvent.setup();
     const target = artifact({ latest_version: 1, state: "awaiting" });
     const queryKey = ["artifact", target.id];
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(queryKey, target);
-    await queryClient
-      .fetchQuery({ queryFn: () => Promise.reject(noAnswer()), queryKey })
-      .catch(() => undefined);
     const review = answerArtifactReviews();
     const chip = <ApprovalChip artifact={target} read={queryKey} variant="header" />;
     const view = render(
@@ -778,9 +794,10 @@ test.each([
         {page ? <NoTooltips>{chip}</NoTooltips> : chip}
       </QueryClientProvider>
     );
+    const read = (queryFn: () => Promise<Artifact>) =>
+      act(() => queryClient.fetchQuery({ queryFn, queryKey }).catch(() => undefined));
     try {
-      const why =
-        "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.";
+      await read(() => Promise.reject(error()));
       expect(screen.getByText(why).closest(".sr-only")).toBeNull();
       for (const name of ["Approve", "Request changes"]) {
         const button = screen.getByRole("button", { name });
@@ -792,6 +809,54 @@ test.each([
       }
       expect(review).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).toBeNull();
+
+      await read(async () => target);
+      expect(screen.queryByText(why)).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      expect(review).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      review.mockRestore();
+    }
+  }
+);
+
+test.each(UNREAD_DOCUMENTS)(
+  "while the document %s, the Retry beside a refused Approve and the open Request changes dialog send nothing, and say why",
+  async (_state, error, why) => {
+    const user = userEvent.setup();
+    const target = artifact({ latest_version: 3, state: "awaiting" });
+    const queryKey = ["artifact", target.id];
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(queryKey, target);
+    const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <ApprovalChip artifact={target} read={queryKey} variant="header" />
+      </QueryClientProvider>
+    );
+    const read = (queryFn: () => Promise<Artifact>) =>
+      act(() => queryClient.fetchQuery({ queryFn, queryKey }).catch(() => undefined));
+    try {
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await read(() => Promise.reject(error()));
+      expect(retry).toHaveAccessibleDescription(why);
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      expect(retry).toHaveFocus();
+      expect(review).toHaveBeenCalledTimes(1);
+
+      await read(async () => target);
+      await user.click(screen.getByRole("button", { name: "Request changes" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+      await user.type(dialog.getByLabelText("Reason"), "Name the tests.");
+      await read(() => Promise.reject(error()));
+      const send = dialog.getByRole("button", { name: "Request changes" });
+      expect(send).toHaveAccessibleDescription(why);
+      await user.click(send);
+      expect(review).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
       queryClient.clear();

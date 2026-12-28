@@ -22,7 +22,7 @@ export type ItemLanding =
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn"; read: PageRead }
-  | { kind: "missing" }
+  | { kind: "missing"; read?: PageRead }
   | { kind: "unavailable"; read: PageRead };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
@@ -32,7 +32,7 @@ export function isItemRoute(route: IssueRoute): route is ItemRoute {
 function unreadLanding(read: PageRead): ItemLanding {
   const { error } = read;
   const dead = error instanceof ApiError && (error.status === 404 || error.status === 400);
-  return dead ? { kind: "missing" } : { kind: "unavailable", read };
+  return { kind: dead ? "missing" : "unavailable", read };
 }
 
 export function useItemLanding(

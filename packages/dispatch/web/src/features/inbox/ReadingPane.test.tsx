@@ -14,10 +14,15 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
-import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerAskHandOns,
+  answerAskSnoozes,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -1195,6 +1200,97 @@ test("an approval keeps the document's text when its version's read gets no answ
     await versionReads();
     expect(text()).toBeNull();
     screen.getByText("Could not load this document version.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval whose document Dispatch then refuses sends nothing by Approve or Request changes, and says why in sight, until the document can be read again", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  defaultGetArtifactVersion.mockResolvedValue(versionText(4, "# Spec\n"));
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const review = answerArtifactReviews();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    client,
+    seed: (seeded) => seedPhoneSpec(seeded, "awaiting"),
+  });
+  const readDocument = () =>
+    act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-1"] }));
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    getArtifact.mockRejectedValue(refusal());
+    await readDocument();
+    expect(screen.queryByRole("region", { name: "Document version 4" })).toBeNull();
+    for (const [name, why] of [
+      ["Approve", /This document can no longer be read\. You can approve it/],
+      ["Request changes", /This document can no longer be read\. You can review it/],
+    ] as const) {
+      const button = screen.getByRole("button", { name });
+      expect(screen.getByText(why).closest(".sr-only")).toBeNull();
+      expect(button).toHaveAccessibleDescription(why);
+      await user.click(button);
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      expect(button).toHaveFocus();
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect([answerAsk.mock.calls, review.mock.calls]).toEqual([[], []]);
+
+    getArtifact.mockResolvedValue(phoneSpec("awaiting"));
+    await readDocument();
+    expect(screen.queryByText(/can no longer be read/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    review.mockRestore();
+  }
+});
+
+test("an approval whose compared older version Dispatch then refuses draws the text with no change marked", async () => {
+  await warmMarkdownRenderer();
+  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  const marks = recordMarks(latest, [], { paintMarks: true });
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const { view } = renderPane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    client,
+    createEditor: (inner) => async (root, options) => {
+      const handle = await marks(inner)(root, options);
+      const destroy = handle.destroy.bind(handle);
+      handle.destroy = () => {
+        root.querySelector(`.${CHANGED_BLOCK_CLASS}`)?.remove();
+        destroy();
+      };
+      return handle;
+    },
+    seed: (seeded) =>
+      seedDocument(
+        seeded,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          versions: [version(3), version(4)],
+        }),
+        { 3: baseline, 4: latest }
+      ),
+  });
+  try {
+    await screen.findByRole("button", { name: "Next change" });
+    defaultGetArtifactVersion.mockRejectedValue(refusal());
+    await act(() =>
+      client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-1", "version", 3] })
+    );
+    await screen.findByRole("region", { name: "Document version 4" });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Next change" })).toBeNull());
   } finally {
     view.unmount();
   }

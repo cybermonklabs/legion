@@ -1,8 +1,9 @@
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 
+import type { PageRead } from "../../api/page-error";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { takeFocusOfReplaced } from "../../components/focus-place";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
@@ -41,8 +42,7 @@ interface CommentsTabProps {
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
-  commentsError: boolean;
-  commentsFetching: boolean;
+  commentsFailure: PageRead | undefined;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
   expandedThreadKey: string | undefined;
@@ -61,7 +61,6 @@ interface CommentsTabProps {
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
   onRetryAnsweredAsk: (() => void) | undefined;
-  onRetryComments: () => void;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
@@ -211,8 +210,7 @@ export function CommentsTab({
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsError,
-  commentsFetching,
+  commentsFailure,
   commentsPending,
   decisions,
   expandedThreadKey,
@@ -231,7 +229,6 @@ export function CommentsTab({
   onEdit,
   onRetryAction,
   onRetryAnsweredAsk,
-  onRetryComments,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
@@ -243,9 +240,10 @@ export function CommentsTab({
   threads,
   viewerLogin,
 }: CommentsTabProps): ReactNode {
-  const decided = commentsError
-    ? []
-    : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
+  const decided =
+    commentsFailure !== undefined
+      ? []
+      : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
   const askRows: ReactNode[] = [];
   if (needsYou.length > 0) {
     askRows.push(
@@ -286,15 +284,14 @@ export function CommentsTab({
           <QueryError
             message="Could not load this document's asks."
             onRetry={onRetryAnsweredAsk}
+            retryLabel={answeredAsksPending ? "Retrying…" : "Retry"}
             retrying={answeredAsksPending}
           />
         )}
-        {commentsError ? (
-          <QueryError
+        {commentsFailure !== undefined ? (
+          <PageError
             message="Could not load this document's comments."
-            onRetry={onRetryComments}
-            retryRef={takeFocusOfReplaced}
-            retrying={commentsFetching}
+            reads={[{ ...commentsFailure, replaced: true }]}
           />
         ) : (
           <>

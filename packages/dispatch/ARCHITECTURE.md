@@ -50,6 +50,7 @@ Each concern goes through one module (paths under `web/src/`):
   `DispatchQueryClient` records how each query's last read ended, since the query itself names only its newest error and clears that when a write puts its answer into the data; nothing but a read changes the record.
   A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; a version's text that is not text counts as no answer, since that read accepts any content type and a proxy's page can come with status 200.
   Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is refused only where the request names another version than the one shown.
+  Once Dispatch refuses the document, none of them sends anything until it can be read again.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or document everything of it in the margin, but not the reader's unsent words (`useMarginItems`).
@@ -73,6 +74,7 @@ Each concern goes through one module (paths under `web/src/`):
   A box or a form that sends its text on Enter arms a press too (`heldField`, `ARM_ON_PRESS` or `armAcceptedPress`); the browser then clicks the form's submit button itself, and that click is no press of the button, since the reader's focus is in the box.
   So does a write that no press starts by itself, as it begins: a box that saves once typing rests, a list that saves as it closes, and a file that arrives after the reader chose it.
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
+  A Priority pick on the Board follows its card until each lane of the card's status has answered a read begun after the write ended, and then through the pages that the lane reads by itself (`features/project/board-pick.ts`).
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
 
 - Where the focus goes once a press's control has left the page: the press goes on at the control that the app then gives the focus, however the app gives it (`armPress` in `components/focus-place.ts`), since every act of the reader ends the press or is a Tab, and a control that the reader reaches with Tab is theirs.

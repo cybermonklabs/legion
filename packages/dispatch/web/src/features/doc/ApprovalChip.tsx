@@ -85,6 +85,7 @@ const REVIEW_WORDS = Object.freeze({
   request_changes_anew: "Request changes sends a new review.",
   may_be_old:
     "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.",
+  unreadable: "This document can no longer be read. You can review it once it can be read again.",
   what: "your review",
 } as const);
 
@@ -240,22 +241,22 @@ function ReviewsDialog({
 }
 
 function RequestChangesDialog({
+  documentRefusal,
   error,
   initialReason = "",
   issueKey,
   late,
-  mayBeOld,
   onClose,
   onStop,
   onSubmit,
   project,
   saving,
 }: {
+  documentRefusal: string | null;
   error: Error | null;
   initialReason?: string;
   issueKey?: string;
   late?: LateWrite;
-  mayBeOld: string | null;
   onClose: () => void;
   onStop?: () => void;
   onSubmit: (reason: string) => void;
@@ -268,7 +269,7 @@ function RequestChangesDialog({
   const page = usePageWords();
   const trimmed = reason.trim();
   const refusalId = useId();
-  const refusal = mayBeOld ?? (trimmed === "" ? "Say what needs to change." : null);
+  const refusal = documentRefusal ?? (trimmed === "" ? "Say what needs to change." : null);
 
   return (
     <>
@@ -434,7 +435,13 @@ export function ApprovalChip({
   const chipRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const refusal = useReadState(read).kind === "old" ? REVIEW_WORDS.may_be_old : null;
+  const { kind: documentRead } = useReadState(read);
+  const refusal =
+    documentRead === "old"
+      ? REVIEW_WORDS.may_be_old
+      : documentRead === "refused"
+        ? REVIEW_WORDS.unreadable
+        : null;
   const refusalId = useId();
   const refusalProps = refusal === null ? {} : { "aria-describedby": refusalId };
   const tooltips = useTooltips();
@@ -759,11 +766,11 @@ export function ApprovalChip({
       ) : null}
       {requestChangesOpen ? (
         <RequestChangesDialog
+          documentRefusal={refusal}
           error={changeRequestRefused ? review.error : null}
           initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
-          mayBeOld={refusal}
           onClose={() => {
             clearChangeRequestRefusal();
             if (page === null) {

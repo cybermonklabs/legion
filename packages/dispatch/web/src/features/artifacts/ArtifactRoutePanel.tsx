@@ -5,8 +5,7 @@ import { Link } from "react-router-dom";
 import { ApiError, isArtifactDeleted } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
-import { takeFocusOfReplaced } from "../../components/focus-place";
-import { PageError } from "../../components/PageError";
+import { PageError, useErrorControl } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -49,6 +48,7 @@ export function ArtifactRoutePanel({
   showDiff: boolean;
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
+  const wayBack = useErrorControl(artifactRead === undefined ? [] : [artifactRead]);
   const error = artifactRead?.error;
   const gone = (error instanceof ApiError && error.status === 404) || isArtifactDeleted(error);
   return (
@@ -84,7 +84,7 @@ export function ArtifactRoutePanel({
                   </p>
                   <Link
                     className={`font-medium underline ${linkText} ${linkHoverText}`}
-                    ref={takeFocusOfReplaced}
+                    ref={wayBack}
                     to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
                   >
                     View artifacts

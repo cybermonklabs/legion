@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
+import type { PageRead } from "../../api/page-error";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -63,7 +64,6 @@ export interface MarginSheetModel {
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
     onRetryAnsweredAsk: (() => void) | undefined;
-    onRetryComments: () => void;
     onRetryIssue: () => void;
     onToggleThread: (key: string) => void;
     onEditingChange: (id: string | undefined) => void;
@@ -74,8 +74,7 @@ export interface MarginSheetModel {
     actionFailure: CommentActionFailure | undefined;
     answeredAsksPending: boolean;
     arriving: boolean;
-    commentsError: boolean;
-    commentsFetching: boolean;
+    commentsFailure: PageRead | undefined;
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
@@ -156,8 +155,7 @@ export function MarginSheet({
       actionFailure,
       answeredAsksPending,
       arriving,
-      commentsError,
-      commentsFetching,
+      commentsFailure,
       commentsPending,
       decisions,
       historicalAsks,
@@ -473,8 +471,7 @@ export function MarginSheet({
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
-              commentsError={commentsError}
-              commentsFetching={commentsFetching}
+              commentsFailure={commentsFailure}
               commentsPending={commentsPending}
               decisions={decisions}
               expandedThreadKey={selection.expandedThreadKey}
@@ -493,7 +490,6 @@ export function MarginSheet({
               onEdit={actions.onEdit}
               onRetryAction={actions.onRetryAction}
               onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
-              onRetryComments={actions.onRetryComments}
               onSelectCard={onSelectCard}
               onToggleResolved={actions.onToggleResolved}
               onToggleThread={actions.onToggleThread}

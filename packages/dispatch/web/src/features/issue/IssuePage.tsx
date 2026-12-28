@@ -112,6 +112,7 @@ function ItemLandingFailure({
       <NotFoundPage
         backLabel={`Back to ${route.key}`}
         backTo={`/issues/${route.key}`}
+        reads={landing.read === undefined ? [] : [landing.read]}
         detail={`That link doesn't name ${route.kind === "ask" ? "an" : "a"} ${noun.toLowerCase()} on ${route.key} — it may have been deleted.`}
         title={`${noun} not found`}
       />

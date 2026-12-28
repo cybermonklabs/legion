@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { noAnswer } from "../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -451,9 +451,9 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       feed.start();
       failure = noAnswer();
     },
-    readAgain: async (ending: ApiError | undefined) => {
+    readAgain: async (ending: ApiError | undefined, queryKey: QueryKey = []) => {
       failure = ending;
-      await act(() => client.refetchQueries());
+      await act(() => client.refetchQueries({ queryKey }));
       return view.container.querySelectorAll("article").length;
     },
     restore: () => {
@@ -507,6 +507,21 @@ test("a refused read takes the pinned items off the margin until a read succeeds
     expect(await tab.readAgain(new ApiError(404, { error: "Issue not found" }))).toBe(0);
     expect(await tab.readAgain(noAnswer())).toBe(0);
     expect(await tab.readAgain(undefined)).toBe(3);
+  } finally {
+    tab.restore();
+  }
+});
+
+test("a pinned comment whose own read alone is refused leaves the margin until a read succeeds, and one with no answer stays", async () => {
+  const tab = openPinnedTab([`comment:${PINNED_COMMENT}`], []);
+  const own = ["comment", PINNED_COMMENT];
+  try {
+    await waitFor(() => expect(tab.cards()).toHaveLength(1));
+    expect(await tab.readAgain(refusal(), own)).toBe(0);
+    expect(await tab.readAgain(noAnswer(), own)).toBe(0);
+    expect(await tab.readAgain(undefined, own)).toBe(1);
+    expect(await tab.readAgain(noAnswer(), own)).toBe(1);
+    expect(await tab.readAgain(refusal(), own)).toBe(0);
   } finally {
     tab.restore();
   }

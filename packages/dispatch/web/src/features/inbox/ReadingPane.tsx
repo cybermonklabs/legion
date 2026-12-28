@@ -241,7 +241,7 @@ function ApprovalBody({
 
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(approval, artifact !== undefined);
-  const baselineText = baselineRead.data;
+  const baselineText = baselineRead.replaced ? undefined : baselineRead.data;
   const changeBaseline =
     baselineText === undefined
       ? undefined

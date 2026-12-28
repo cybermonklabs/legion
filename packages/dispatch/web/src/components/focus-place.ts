@@ -498,6 +498,10 @@ export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): 
   armed.follow(target);
 }
 
+export function stopFollowing(press: WritePress): void {
+  pressOf(press)?.unfollow();
+}
+
 export function focusOnPressLandingFrom(dialog: HTMLElement): boolean {
   const press = armed;
   const landing = press?.redraw;
@@ -861,6 +865,7 @@ interface ArmedPress {
   sight: Sight | null;
   takenFrom: Element | null;
   readonly saved: () => void;
+  readonly unfollow: () => void;
   readonly wrote: () => void;
   readonly watchControl: () => void;
   yieldsTo: (() => boolean) | null;
@@ -1547,6 +1552,11 @@ function armPress(
     roots,
     sight: null,
     takenFrom: null,
+    unfollow: () => {
+      followed = null;
+      redraw.stop();
+      changed();
+    },
     watchControl: () => {
       if (held.active || pastBound) return;
       held.start();
@@ -1648,14 +1658,7 @@ function pressOfLostFocus(): ArmedPress | null {
   return causedByReader(lost) ? armed : null;
 }
 
-export function takeFocusOfReplaced(
-  control: HTMLElement | null,
-  answered: () => boolean = () => true
-): void {
-  if (control === null) {
-    giveFocusBack(answered);
-    return;
-  }
+export function takeFocusOfReplaced(control: HTMLElement): void {
   const path = window.location.pathname;
   const press = pressOfLostFocus();
   if (press !== null) {
@@ -1672,13 +1675,15 @@ export function takeFocusOfReplaced(
   focusOfError = { back: returnFromPlaceOf(control), control, path, until: () => kept.until };
 }
 
-function giveFocusBack(answered: () => boolean): void {
+export function giveFocusBack(control: HTMLElement, answered: () => boolean): void {
   const from = focusOfError;
+  if (from?.control !== control) return;
   focusOfError = null;
-  if (from === null || document.activeElement !== from.control) return;
+  if (document.activeElement !== control) return;
   if (Date.now() > from.until() || !answered()) return;
   queueMicrotask(() => {
-    if (from.control.isConnected || !focusLost()) return;
+    if (control.isConnected || !focusLost()) return;
+    if (resolveHeldControlLoss(control) !== "unhandled") return;
     if (from.path === window.location.pathname) from.back();
   });
 }

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
-import { takeFocusOfReplaced } from "../../components/focus-place";
+import { useErrorControl } from "../../components/PageError";
 import { QueryError, retryOver } from "../../components/QueryError";
 import {
   linkHoverText,
@@ -25,6 +25,7 @@ export function IssueLoadError({
   issueKey: string;
   reads: readonly PageRead[];
 }): ReactNode {
+  const control = useErrorControl(reads);
   const notFound = error instanceof ApiError && error.status === 404;
   return (
     <section className={className}>
@@ -51,7 +52,7 @@ export function IssueLoadError({
       )}
       <Link
         className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-        ref={takeFocusOfReplaced}
+        ref={control}
         to="/"
       >
         Back to inbox

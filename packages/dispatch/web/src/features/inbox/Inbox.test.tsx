@@ -81,6 +81,7 @@ import {
   myAnswersQuery,
   projectsQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   ApprovalGateLine,
@@ -8075,6 +8076,84 @@ test("a live update that takes the open item away after the press redraw settled
     getInbox.mockRestore();
   }
 });
+
+test.each([
+  ["whose read then fails", false],
+  ["whose read had failed before", true],
+])(
+  "beside the list, another person's removal of the thread that the reader's own dismiss had opened, while that dismiss is out, leaves the focus on the body when the next thread, %s, draws its error",
+  async (_what, failedBefore) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const rows = [
+      replyRow("c1"),
+      replyRow("c5", { subject: "Second thread" }),
+      replyRow("c9", { subject: "Third thread" }),
+    ];
+    let served = rows;
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const getReplies = spyOn(api, "listMyReplies").mockImplementation(async () => ({
+      as_of: "2026-10-12T02:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: served,
+      total: served.length,
+    }));
+    const getIssue = mockIssueReads();
+    const getComment = mockCommentThreadReads([]);
+    const sent = Promise.withResolvers<void>();
+    const dismiss = answerInboxDismisses().mockImplementation(async () => {
+      await sent.promise;
+      return { dismissed: 1 };
+    });
+    const stopFixup = emulateChromiumFocusFixup();
+    const { queryClient, unmount } = renderInbox("/?item=reply:c1", {
+      client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+      main: true,
+    });
+    try {
+      const first = await screen.findByTestId("inbox-pane-scroller");
+      if (failedBefore) {
+        const failed = { queryFn: () => api.getComment("c9"), queryKey: ["comment", "c9"] };
+        await act(() => queryClient.fetchQuery(failed).catch(() => undefined));
+      }
+      act(() => first.focus());
+      await user.keyboard("e");
+      await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(selectedIds()).toEqual(["reply:c5"]));
+      for (const _ of [0, 1]) await afterFrameAndTasks();
+      expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+
+      served = [rows[2] as MyReplyRow];
+      const event = {
+        actor: { id: "alice", kind: "user" },
+        created_at: "2026-10-12T02:01:00Z",
+        id: 1,
+        issue_key: null,
+        notify: false,
+        payload: { login: "alice" },
+        seq: 1,
+        type: "user_thread_state.updated",
+      } as DispatchEvent;
+      await act(async () => refreshQueries(queryClient, eventRefreshTargets(event, "alice")));
+      await waitFor(() => expect(selectedIds()).toEqual(["reply:c9"]));
+      await screen.findByText("Could not load this thread.");
+      for (const _ of [0, 1]) await afterFrameAndTasks();
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      await act(async () => sent.resolve());
+      unmount();
+      queryClient.clear();
+      stopFixup();
+      narrow();
+      dismiss.mockRestore();
+      getReplies.mockRestore();
+      getComment.mockRestore();
+      getIssue.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 function retracted(row: InboxRow): AskRead {
   return {

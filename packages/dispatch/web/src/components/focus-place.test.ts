@@ -30,6 +30,7 @@ import {
   FOCUS_ENDS_WITH_PRESS,
   focusOnHeldControlLanding,
   holdHandOff,
+  keepFocusThroughRedraw,
   landNearest,
   pressArmed,
   pressLive,
@@ -39,6 +40,7 @@ import {
   resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
+  stopFollowing,
   takeFocusOfReplaced,
   useFocusLossOwner,
   useFocusPlace,
@@ -1223,6 +1225,26 @@ test.each([
     }
   }
 );
+
+test("a landing whose site says that somebody else took it away leaves the focus on the page, also when an error is drawn next while the press lasts", async () => {
+  const landed = await inMain(["Dismiss", "Next"], async (main) => {
+    const [dismiss, next] = main.querySelectorAll("button");
+    if (dismiss === undefined || next === undefined) throw new Error("the page draws two buttons");
+    dismiss.focus();
+    armHandOff(dismiss);
+    const press = pressOfWrite();
+    const answered = pressWriteOut(press);
+    lose(dismiss, () => dismiss.remove());
+    next.focus();
+    keepFocusThroughRedraw(press, next);
+    lose(next, () => next.remove());
+    stopFollowing(press);
+    takeFocusOfReplaced(buttonIn(main, "Retry"));
+    answered();
+    return landing();
+  });
+  expect(landed).toBe("the page");
+});
 
 const HELD_READ = ["issues"] as const;
 
