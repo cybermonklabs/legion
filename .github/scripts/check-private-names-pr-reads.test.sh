@@ -37,12 +37,12 @@ check "reads the reset off the rate_limit route once" "$(is "$(grep -c '^api rat
 check "asks the same read again after the wait" \
   "$(is "$(grep -c '^graphql PrText {"full":true,' "$work/calls")" 2)"
 check "after the reset" "$(is "$([ "$seconds" -ge 3 ] && echo true || echo false)" true)"
-check "marks the refusal it waited out for the job-log reader, as the GraphQL budget's, with the job's token" \
-  "$(contains "$out" '^github-rate-refusal class=graphql credential=actions-job-token$')"
+check "marks the refusal it waited out for the job-log reader, as a spent budget (primary, GraphQL's too), with the job's token" \
+  "$(contains "$out" '^github-rate-refusal class=primary credential=actions-job-token$')"
 check "and sets the flag the job's github-rate-refusal step runs on" \
   "$(is "$(cat "$GITHUB_ENV" 2> /dev/null)" GITHUB_RATE_REFUSAL=1)"
 check "and keeps the line for that step to print" \
-  "$(is "$(cat "$RUNNER_TEMP/github-rate-refusals" 2> /dev/null)" 'github-rate-refusal class=graphql credential=actions-job-token')"
+  "$(is "$(cat "$RUNNER_TEMP/github-rate-refusals" 2> /dev/null)" 'github-rate-refusal class=primary credential=actions-job-token')"
 rm -f "$GITHUB_ENV" "$RUNNER_TEMP/github-rate-refusals"
 
 # GitHub's words for it are "API rate limit already exceeded"; neither the words nor the error's
@@ -76,12 +76,57 @@ check "names the read it could not make, with gh's words" \
   "$(contains "$out" "^::error::GitHub's GraphQL API did not answer the PrText read of #7 (gh: API rate limit already exceeded for installation ID 1.)")"
 check "asks that read once" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 1)"
 check "marks the refusal it could not wait for" \
-  "$(contains "$out" '^github-rate-refusal class=graphql credential=actions-job-token$')"
+  "$(contains "$out" '^github-rate-refusal class=primary credential=actions-job-token$')"
 rm -f "$GITHUB_ENV" "$RUNNER_TEMP/github-rate-refusals"
 clean_pr
 run_pr_text_in_job 1
 check "a read GitHub answers leaves no refusal mark" \
   "$(is "$(contains "$out" 'github-rate-refusal')|$([ -e "$GITHUB_ENV" ] || [ -e "$RUNNER_TEMP/github-rate-refusals" ] && echo set || echo unset)" 'false|unset')"
+
+echo "case: an answer with no limit header is marked by gh's words, and a permission 403 not at all"
+# A stand-in gh writes the GH_DEBUG trace of one answer (its status, any header, an empty body)
+# and then gh's own words for it, and fails as gh fails on an answer it refuses.
+mkdir -p "$work/fake-gh"
+cat > "$work/fake-gh/gh" << 'SH'
+#!/usr/bin/env bash
+echo call >> "${FAKE_GH_CALLS:?}"
+{
+  printf '* Request at 2026-12-28 03:00:00.000000000 +0000 UTC\n'
+  printf '* Request to https://api.github.com/repos/example/widgets\n'
+  printf '< HTTP/2.0 %s\n' "$FAKE_GH_STATUS"
+  [ -z "${FAKE_GH_HEADER:-}" ] || printf '< %s\n' "$FAKE_GH_HEADER"
+  printf '< Content-Type: application/json\n\n{}\n* Request took 1ms\n'
+  printf 'gh: %s\n' "$FAKE_GH_WORDS"
+} >&2
+exit 1
+SH
+chmod +x "$work/fake-gh/gh"
+# fake_read <status> <header or ''> <words>: one gh_wait_reset read of the stand-in, in a job.
+fake_read() {
+  rm -rf "$RUNNER_TEMP" "$GITHUB_ENV" "$work/fake-gh/calls"
+  mkdir -p "$RUNNER_TEMP"
+  status=0
+  out=$(FAKE_GH_CALLS="$work/fake-gh/calls" FAKE_GH_STATUS=$1 FAKE_GH_HEADER=$2 FAKE_GH_WORDS=$3 \
+    PATH="$work/fake-gh:$PATH" bash -c 'source "$1" && gh_wait_reset gh api repos/example/widgets' _ \
+    "$script_dir/gh-read.sh" 2>&1) || status=$?
+  marks=$(cat "$RUNNER_TEMP/github-rate-refusals" 2> /dev/null || :)
+  calls=$(wc -l < "$work/fake-gh/calls")
+}
+export GITHUB_ENV="$work/github-env" RUNNER_TEMP="$work/runner-temp" GITHUB_ACTIONS=true GH_TOKEN=fixture-actions-token
+fake_read '429 Too Many Requests' '' 'Too Many Requests (HTTP 429)'
+check "a 429 with no limit header and no words of a limit fails as gh failed, asked once" "$(is "$status|$calls" '1|1')"
+check "and is marked unclassified" "$(is "$marks" 'github-rate-refusal class=unclassified credential=actions-job-token')"
+fake_read '429 Too Many Requests' '' 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 429)'
+check "a 429 with no limit header and a secondary limit's words is marked secondary, asked once" \
+  "$(is "$marks|$calls" 'github-rate-refusal class=secondary credential=actions-job-token|1')"
+fake_read '403 Forbidden' '' 'API rate limit exceeded for installation ID 1. (HTTP 403)'
+check "a 403 with no limit header and the limit's sentence is marked primary, asked once" \
+  "$(is "$marks|$calls" 'github-rate-refusal class=primary credential=actions-job-token|1')"
+fake_read '403 Forbidden' 'Retry-After: 1' 'Resource not accessible by integration (HTTP 403)'
+check "a permission 403 with a retry-after is no refusal: no mark, no wait, asked once" \
+  "$(is "$status|$marks|$calls|$(contains "$out" 'waiting')" '1||1|false')"
+fake_read '403 Forbidden' '' 'Must have admin rights to Repository. (HTTP 403)'
+check "a permission 403 with no header is no refusal either" "$(is "$status|$marks" '1|')"
 unset GITHUB_ENV RUNNER_TEMP GITHUB_ACTIONS GH_TOKEN
 
 echo "case: a comment list the script cannot read whole"

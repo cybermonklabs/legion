@@ -5,19 +5,24 @@ body: |-
   named `github-rate-refusal`. A workflow runs that step after a script marked a refusal, and in
   each job its own check finds taking a GitHub App token the infrastructure mints; a passing job
   whose mint that check cannot see, such as one inside a script the job runs, is not read. Dispatch
-  writes one JSON line `github_job_log_refusal` for each GitHub rate refusal the log holds, with its
-  class (primary, secondary, graphql or git_transport, or `unclassified` for a script's mark of a
-  403 or 429 it could not classify, which a census reads as that credential's hour unknown), the
-  job's repository and ids, and the credential the refusal names. A line counts only in the shape a
-  client prints GitHub's answer in, or with the request ID GitHub's answer carries; Bazel's test
-  output, shell traces, diffs and go test's own lines are skipped, and a script's
-  `github-rate-refusal` mark line counts only in the output of the job's last step, which prints
-  `$RUNNER_TEMP/github-rate-refusals`. The copy of a mark a script prints where it met the refusal
-  stands for one line of GitHub's words of its class in that step, so a marked refusal counts once,
-  under the mark's credential. A refusal of an Actions job token, or of an App token a job mints, is
+  writes one JSON line `github_job_log_refusal` for each refused answer the log holds, with its
+  class (primary, secondary, git_transport or unclassified), the job's repository and ids, and the
+  credential the refusal names. A log holds no headers, so the words decide the class: the limit's
+  sentence ("API rate limit exceeded", or GraphQL's "API rate limit already exceeded") is primary,
+  a secondary limit's words are secondary, and a refusal whose words name no limit (a bare 429,
+  "Too Many Requests", a GraphQL error of the type RATE_LIMITED alone) is unclassified, which a
+  census reads as that credential's hour unknown. A line counts only in the shape a client prints
+  GitHub's answer in, with the request ID GitHub's answer carries, as an action's annotation, or as
+  actions/checkout's message before it retries; Bazel's test output, shell traces, diffs and go
+  test's own lines are skipped, and a script's `github-rate-refusal` mark line counts only in the
+  output of the job's last step, which prints `$RUNNER_TEMP/github-rate-refusals`. One refused
+  answer counts once: lines with one request ID count once, a mark (which may name the request,
+  `request=<id>`) takes the place of GitHub's words for it, and an action's second print of an
+  answer counts nothing more. A refusal of an Actions job token, or of an App token a job mints, is
   written only in the job's log, so these lines are how such a refusal is counted.
-  `envoy_dispatch_job_log_reads_total{result}` counts the logs read; a rise of `gone`, `too_large` or
-  `unread` means refusals Dispatch could not count, so a census reads UNKNOWN for that window. Each
+  `envoy_dispatch_job_log_reads_total{result}` counts the logs read; a rise of `gone`, `too_large`,
+  `unread` or `marks_lost` (the mark step found no marks file or failed, or a script could not keep
+  a mark) means refusals Dispatch could not count, so a census reads UNKNOWN for that window. Each
   read is one GitHub call under the caller kind `ci_job_log`. A read waits, with the other logs of
   its repository's owner, for a rate limit's end, and for the reset of its installation's REST
   budget while 60% or more of it is used. The release adds the table `ci_job_logs_owed`.

@@ -143,20 +143,16 @@ _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH
 # $RUNNER_TEMP/github-rate-refusals, which that step prints, so the line reaches the log where a
 # caller keeps this helper's stderr to itself; and GITHUB_RATE_REFUSAL in the job's environment, on
 # which that step runs. A job its time limit cancels during the wait is read where the step runs
-# too. The class is the budget the answer names (graphql for GraphQL's, primary for the REST one),
-# secondary for a retry-after; the credential is the budget's token (_gh_read_budget), in the
-# reader's words.
+# too. The class is the header's: primary for a spent budget (REST's or GraphQL's), secondary for a
+# retry-after. An answer with neither header is marked by gh's words for it (`words <class>`, from
+# _gh_read_refusal): secondary or primary, and unclassified for a 429 whose words name no limit,
+# the class the census reads as that credential's hour unknown. The credential is the budget's
+# token (_gh_read_budget), in the reader's words.
 _gh_read_mark() {
   local class=primary credential line
   case $1 in
-    secondary*) class=secondary ;;
-    *)
-      case $(sed -n 1p "$2/answer") in
-        'unread graphql') class=graphql ;;
-        unread\ *) ;;
-        *) [ "$(_gh_read_header x-ratelimit-resource "$2/answer")" != graphql ] || class=graphql ;;
-      esac
-      ;;
+    secondary* | 'words secondary') class=secondary ;;
+    'words unclassified') class=unclassified ;;
   esac
   credential=$(_gh_read_budget)
   case $credential in
@@ -174,7 +170,7 @@ _gh_read_mark() {
 # `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first
 # refused run.
 gh_wait_reset() {
-  local into='' dir status=0 kind reset=0 seconds until wake now pause limit deadline why failure=''
+  local into='' dir status=0 kind again reset=0 seconds until wake now pause limit deadline why failure=''
   if [ "${1:-}" = --stderr ]; then
     into=$2
     shift 2
@@ -184,6 +180,14 @@ gh_wait_reset() {
   _gh_read_run "$dir" "$@" || status=$?
   _gh_read_note "$dir" || :
   kind=$(_gh_read_refusal "$status" "$dir")
+  case $kind in
+    words\ *)
+      # Marked by its words alone: no header says when GitHub answers again, so the helper waits
+      # for nothing, and the failure stays the command's own.
+      _gh_read_mark "$kind" "$dir"
+      kind=''
+      ;;
+  esac
   if [ -n "$kind" ]; then
     _gh_read_mark "$kind" "$dir"
     case $kind in
@@ -231,15 +235,21 @@ gh_wait_reset() {
       status=0
       _gh_read_run "$dir" "$@" || status=$?
       _gh_read_note "$dir" || :
-      if [ -n "$(_gh_read_refusal "$status" "$dir")" ]; then
-        if [ "$kind" = budget ] && [ "$reset" -gt 0 ]; then
-          failure="the API budget is still spent after the wait for its reset at $(_gh_read_utc "$reset"); re-run the job once GitHub's rate_limit route shows it back"
-        elif [ "$kind" = secondary ]; then
-          failure="GitHub refused this call for its rate limit again after the wait ($until); re-run the job"
-        else
-          failure="GitHub refused this call for its API rate limit twice, and its rate_limit route showed neither the core nor the graphql budget at 0 between the two; re-run the job"
-        fi
-      fi
+      again=$(_gh_read_refusal "$status" "$dir")
+      # The refused second run is an answer of its own, and is marked as one.
+      [ -z "$again" ] || _gh_read_mark "$again" "$dir"
+      case $again in
+        '' | words\ *) ;;
+        *)
+          if [ "$kind" = budget ] && [ "$reset" -gt 0 ]; then
+            failure="the API budget is still spent after the wait for its reset at $(_gh_read_utc "$reset"); re-run the job once GitHub's rate_limit route shows it back"
+          elif [ "$kind" = secondary ]; then
+            failure="GitHub refused this call for its rate limit again after the wait ($until); re-run the job"
+          else
+            failure="GitHub refused this call for its API rate limit twice, and its rate_limit route showed neither the core nor the graphql budget at 0 between the two; re-run the job"
+          fi
+          ;;
+      esac
     fi
   fi
   if [ -n "$into" ]; then
@@ -642,18 +652,22 @@ _gh_read_permanent() {
 }
 
 # _gh_read_refusal <status> <dir>: what a failed run's answer (<dir>/answer) says, by its status
-# and headers alone (the header above): `secondary <seconds>` for a 403 or a 429, or a 200 from
+# and headers (the header above): `secondary <seconds>` for a 403 or a 429, or a 200 from
 # GraphQL (the path /graphql, or GitHub Enterprise Server's /api/graphql; a REST route such as
 # repos/o/graphql only ends in it), with a retry-after; `budget` for one with
 # x-ratelimit-remaining: 0; nothing for any other answer (a REST 200 that spent the last unit
-# before gh failed on its own, say), or where no gh ran by name (an empty answer). An unread
+# before gh failed on its own, say), or where no gh ran by name (an empty answer). Such an answer
+# with neither header is told by gh's words for it (<dir>/err, _gh_read_words): `words secondary`
+# or `words primary`, and `words unclassified` for a 429 whose words name no limit; these are
+# marked and never waited for. A 403 whose words are a documented answer other than a rate limit
+# (_gh_read_permission) is no refusal, whatever its headers say. An unread
 # answer is decided by GitHub's rate_limit route: `budget <reset>` when it shows a budget the
 # command spends at 0, nothing when it shows none or does not answer. It is asked only when the
 # command exited 1, which is how gh exits on an answer it refuses: a command its caller's timeout
 # ended (124) or a signal killed was answered nothing, and the read would add its 30 s bound to
 # every such attempt of an outage that holds connections open.
 _gh_read_refusal() {
-  local code url path reset
+  local code url path reset words limit
   [ "$1" -ne 0 ] || return 0
   [ ! -s "${GH_READ_PERMANENT:-/dev/null}" ] || return 0
   code=$(sed -n 1p "$2/answer")
@@ -674,7 +688,36 @@ _gh_read_refusal() {
     200) [ "$path" = /graphql ] || [ "$path" = /api/graphql ] || return 0 ;;
     *) return 0 ;;
   esac
-  _gh_read_limit "$2/answer"
+  words=$(_gh_read_words "$2/err")
+  if [ -z "$words" ] && [ "$code" = 403 ] && _gh_read_permission "$2/err"; then
+    return 0
+  fi
+  limit=$(_gh_read_limit "$2/answer")
+  if [ -n "$limit" ]; then
+    echo "$limit"
+  elif [ -n "$words" ]; then
+    echo "words $words"
+  elif [ "$code" = 429 ]; then
+    echo 'words unclassified'
+  fi
+}
+
+# _gh_read_words <err>: the limit gh's words for an answer name, as Dispatch's job-log reader
+# reads them: secondary for a secondary limit's words, primary for the limit's sentence ("API rate
+# limit exceeded", or GraphQL's "API rate limit already exceeded"), else nothing. "API rate limit"
+# alone names none.
+_gh_read_words() {
+  if grep -qE 'exceeded a secondary rate limit|triggered an abuse detection mechanism' "$1" 2> /dev/null; then
+    echo secondary
+  elif grep -qE 'API rate limit (already )?exceeded' "$1" 2> /dev/null; then
+    echo primary
+  fi
+}
+
+# _gh_read_permission <err>: whether gh's words for a 403 are GitHub's documented answer to a token
+# that lacks a permission, which is no rate limit whatever its headers say.
+_gh_read_permission() {
+  grep -qE 'Resource not accessible by (integration|personal access token)|Must have admin rights' "$1" 2> /dev/null
 }
 
 # Header-only calculation shared by rate recovery and permanent classification. No network.
