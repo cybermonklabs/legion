@@ -33,8 +33,9 @@ body: |-
   a scope token's check. A refusal of no rate, a 401 or a 403 of one of the non-rate messages,
   writes `github_quota_non_rate_refusal` instead, with its `kind` (`unauthorized`, `permission`,
   `saml_enforcement`, `ip_allow_list` or `suspended_installation`), status, credential, App,
-  request id and arrival moment, in Dispatch and the broker alike, a scope token's check's 401 and
-  the App relay's 401 of a token it signs again among them; it is never `github_quota_refusal`, so
+  request id and arrival moment, in Dispatch and the broker alike, a scope token's check's 401,
+  the App relay's 401 of a token it signs again and a 401 to Dispatch's uncharged read of
+  `/rate_limit` among them; it is never `github_quota_refusal`, so
   no count of rate refusals counts it. `broker_mint_attempts_total` names the App (`app`) of a
   GitHub App mint, and serves that App's `rate_limited` attempts at 0 from its first mint. The
   airlock's call line
@@ -45,7 +46,9 @@ body: |-
   none is a gap; a call its grant cuts after GitHub answered names GitHub's status, class and gap
   on its one refusal line; every body reaches the command unchanged. A call GitHub refuses for no
   rate names `non_rate_refusal` with its kind, as `github_quota_non_rate_refusal` does, and no
-  class or gap.
+  class or gap. An owner lookup's line (`owner_lookup`) names the same `class`, `inspection_gap`
+  or `non_rate_refusal`, and the moment GitHub's answer to it arrived
+  (`observed_timestamp_seconds`), as a carried call's line does.
 time: 2026-12-24T22:48:02Z
 custom:
   Issue: INFRA-3663

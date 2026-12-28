@@ -4115,7 +4115,9 @@ message, once trimmed of the space around it, names its limit, or makes a `403` 
 and text in which no line starts with one names `inspection_gap` `true`. The rule does not read
 the pack of a `200` there. A call to any other host names no `class`. An owner lookup's line
 (`owner_lookup`) names the caller of the call it was sent for, the route `/repositories/{id}`,
-the rate headers GitHub answered the lookup with, and its `class` and `inspection_gap`. Like every
+the rate headers GitHub answered the lookup with, `observed_timestamp_seconds`, the moment that
+answer arrived, and what the rule reads in it, as a carried call's line names them: `class` and
+`inspection_gap`, or `non_rate_refusal` for a `401` or a `403` of a non-rate message. Like every
 text field of the line, `route` is cut to its first 256 bytes.
 
 A carried call whose answer stopped before its end still writes its one call line, with
