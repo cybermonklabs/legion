@@ -577,7 +577,19 @@ type liveWriteRegistration struct {
 	// past its commit (crdt.Transaction.PendingDeleteRanges). The drain's logged entry carries
 	// the parked bytes, so the kind is settled there (takeEntries, kindForLiveWrite), and a
 	// commit no drain reached is counted by what its note saw (kindTheRest).
-	unkinded []registeredCommit
+	unkinded    []registeredCommit
+	deletes     int64
+	deletesRead bool
+}
+
+func (held *liveWriteRegistration) readAt(deletes int64) {
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	held.deletes, held.deletesRead = deletes, true
+}
+
+func (r *roomRendering) outlivedRead(held *liveWriteRegistration) bool {
+	return held.deletesRead && r.instance != nil && r.instance.cursor.outlivedDelete(held.deletes)
 }
 
 // registerLiveWrite makes held the registration this room instance adds its commits to and
@@ -654,6 +666,9 @@ func (r *roomRendering) recordForLiveWrite(note *commitNote, fragmentChanged, in
 	}
 	held.mu.Lock()
 	defer held.mu.Unlock()
+	if r.outlivedRead(held) {
+		return
+	}
 	held.commits++
 	for _, block := range note.touched {
 		if block.id == "" && !block.placed {
@@ -763,8 +778,10 @@ func (r *roomRendering) forgetLiveWriteCommit() {
 	defer r.registrationMu.Unlock()
 	if held := r.writeRegistration; held != nil {
 		held.mu.Lock()
-		held.commits++
-		held.unknown = true
+		if !r.outlivedRead(held) {
+			held.commits++
+			held.unknown = true
+		}
 		held.mu.Unlock()
 	}
 }

@@ -424,6 +424,9 @@ func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 	}
 }
 
+// An upload clears the pending author of each edit its fork held and keeps the one of an edit that
+// landed after its read. Alice types into a paragraph the upload leaves as it was: an append of
+// hers would change the fragment the upload changes too, which releases the upload.
 func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -442,7 +445,7 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 			return
 		}
 		edited = true
-		editAsConnectedPeer(t, service, artifactID, 2, alice, appendBlocks(t, "Alice's paragraph.\n"))
+		editAsConnectedPeer(t, service, artifactID, 2, alice, replaceRun("First.", "First, alice."))
 		awaitAppendLandedOrQueued(t, service, artifactID)
 	}
 	ctx := context.Background()
@@ -472,6 +475,9 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 		t.Fatalf("commit the upload: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
+	if stored := storedMarkdown(t, service.store, artifactID); stored != "First, alice.\n\nSecond, uploaded.\n" {
+		t.Fatalf("the stored document after the upload = %q, want alice's edit and the upload's both", stored)
+	}
 	if owed := pendingAuthorRows(t, service.store, artifactID); slices.Contains(owed, bob) {
 		t.Fatalf("pending authors after the upload = %+v, want no bob: his edit was in its fork", owed)
 	}

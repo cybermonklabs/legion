@@ -333,6 +333,7 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) error {
 		return err
 	}
 	write.deletes = deletes
+	write.registration.readAt(deletes)
 	// Do not wait for catchUpRoom here while holding the document lock and the
 	// transaction's shared-pool connection. The follower takes instance.catchUp
 	// before acquiring a shared-pool connection in readCatchUp. If the pool is
