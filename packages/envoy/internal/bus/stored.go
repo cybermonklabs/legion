@@ -149,21 +149,40 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	if *info.Total == 0 {
 		return storedEnd{}, nil
 	}
+	return c.storedTime(ctx, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+}
+
+func (c *Client) storedTime(ctx context.Context, request any) (storedEnd, error) {
 	type sequenceAndTime struct {
 		Sequence uint64    `json:"seq"`
 		Time     time.Time `json:"time"`
 	}
-	last, err := requestStoredMessage[sequenceAndTime](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+	stored, err := requestStoredMessage[sequenceAndTime](ctx, c, request)
 	if err != nil {
 		return storedEnd{}, err
 	}
-	if last.Sequence == 0 {
+	if stored.Sequence == 0 {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
 	}
-	if last.Time.IsZero() {
+	if stored.Time.IsZero() {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid timestamp", Stream)
 	}
-	return storedEnd{seq: last.Sequence, time: last.Time}, nil
+	return storedEnd{seq: stored.Sequence, time: stored.Time}, nil
+}
+
+func (c *Client) storedAt(ctx context.Context, seq uint64) (storedEnd, error) {
+	return c.storedTime(ctx, struct {
+		Seq      uint64 `json:"seq"`
+		NoHeader bool   `json:"no_hdr"`
+	}{Seq: seq, NoHeader: true})
+}
+
+func (c *Client) firstStoredAfter(ctx context.Context, at time.Time) (storedEnd, error) {
+	return c.storedTime(ctx, struct {
+		StartTime time.Time `json:"start_time"`
+		NextFor   string    `json:"next_by_subj"`
+		NoHeader  bool      `json:"no_hdr"`
+	}{StartTime: at.Add(time.Nanosecond).UTC(), NextFor: ">", NoHeader: true})
 }
 
 // StoredSubjects is each subject under filter that the stream holds a message on, and the stream's
@@ -200,7 +219,18 @@ func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset i
 	if err != nil {
 		return filteredStreamInfo{}, err
 	}
-	reply, err := c.requestRead(ctx, streamInfoSubject, data)
+	info, err := c.leaderStreamInfo(ctx, data)
+	if err != nil {
+		return filteredStreamInfo{}, err
+	}
+	if info.Total == nil || *info.Total < 0 {
+		return filteredStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	return info, nil
+}
+
+func (c *Client) leaderStreamInfo(ctx context.Context, request []byte) (filteredStreamInfo, error) {
+	reply, err := c.requestRead(ctx, streamInfoSubject, request)
 	if err != nil {
 		return filteredStreamInfo{}, err
 	}
@@ -213,9 +243,6 @@ func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset i
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
 		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
-	}
-	if info.Total == nil || *info.Total < 0 {
-		return filteredStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
 	}
 	return info, nil
 }

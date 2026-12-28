@@ -26,14 +26,20 @@ func SessionResumeSubject(sessionID string) string {
 // the position that the record ends, and EndsAt is the stream's last sequence when that position was
 // taken: a record of the session that is stored after EndsAt ended the session too, so the next create
 // reads those records, and the lowest floor among them counts. FromFirst marks a floor that stands for
-// the stream's first message, whose sequence can go down until the next create. A record of an older
-// listener has none of the three, and is read alone.
+// the stream's first message, whose sequence can go down until the next create. ConsumerCreated dates
+// the position: it is when the consumer that reached it was created. Losses holds, oldest first, the
+// stored time of one lost message for each loss of the stream's newest messages that the writer knows
+// of. A position dated before the first message stored after a loss, and above that message, starts
+// again at that message. A record of an older listener has none of the five: it is read alone, and its
+// position counts as older than every loss.
 type SessionResumeRecord struct {
-	Floor     uint64 `json:"floor"`
-	StreamID  string `json:"stream_id"`
-	Ends      string `json:"ends,omitempty"`
-	EndsAt    uint64 `json:"ends_at,omitempty"`
-	FromFirst bool   `json:"from_first,omitempty"`
+	Floor           uint64      `json:"floor"`
+	StreamID        string      `json:"stream_id"`
+	Ends            string      `json:"ends,omitempty"`
+	EndsAt          uint64      `json:"ends_at,omitempty"`
+	FromFirst       bool        `json:"from_first,omitempty"`
+	ConsumerCreated recordTime  `json:"consumer_created,omitzero"`
+	Losses          recordTimes `json:"losses,omitempty"`
 }
 
 type storedResumeRecord struct {
@@ -56,18 +62,19 @@ const (
 type endedPosition struct {
 	floor     uint64
 	ends      string
+	created   time.Time
 	streamEnd uint64
 	held      *heldStart
 }
 
 func consumerPosition(floor uint64, created time.Time) endedPosition {
-	return endedPosition{floor: floor, ends: fmt.Sprintf("consumer/%s/%d", created.UTC().Format(time.RFC3339Nano), floor), streamEnd: math.MaxUint64}
+	return endedPosition{floor: floor, ends: fmt.Sprintf("consumer/%s/%d", created.UTC().Format(time.RFC3339Nano), floor), created: created, streamEnd: math.MaxUint64}
 }
 
 func (h heldStart) ends() string { return "start/" + h.ID }
 
 func (h heldStart) position() endedPosition {
-	return endedPosition{floor: h.Seq - 1, ends: h.ends(), streamEnd: h.StreamEnd, held: &h}
+	return endedPosition{floor: h.Seq - 1, ends: h.ends(), created: h.Created, streamEnd: h.StreamEnd, held: &h}
 }
 
 func (s *SessionConsumers) recordFreshFloor(ctx context.Context, sessionID string, floor uint64, created time.Time) (uint64, error) {
@@ -83,20 +90,28 @@ func (s *SessionConsumers) recordResumeFloor(ctx context.Context, sessionID stri
 	if err != nil {
 		return 0, false, err
 	}
-	record := SessionResumeRecord{Floor: position.floor, StreamID: state.id, Ends: position.ends, EndsAt: min(position.streamEnd, state.lastSeq)}
+	record := SessionResumeRecord{Floor: position.floor, StreamID: state.id, Ends: position.ends, EndsAt: min(position.streamEnd, state.lastSeq), ConsumerCreated: recordTime{position.created.UTC()}}
 	var last storedResumeRecord
 	if position.held != nil {
 		last = s.lastRecordWithin(ctx, sessionID, state.id)
 		if last.sequence > 0 && last.endedAfter(position.held) {
-			record.Floor, record.FromFirst = min(record.Floor, last.Floor), last.FromFirst
+			if last.Floor < record.Floor {
+				record.Floor, record.ConsumerCreated = last.Floor, last.ConsumerCreated
+			}
+			record.FromFirst = last.FromFirst
 		}
 	}
 	state, pastTheEnd, err := s.pastStreamEnd(ctx, sessionID, state, record.Floor+1)
 	if err != nil {
 		return 0, false, err
 	}
-	if pastTheEnd {
-		record.Floor, record.FromFirst = state.firstStart()-1, true
+	judged := s.judge(state, pastTheEnd, record.Floor+1, record.Floor+1, record.ConsumerCreated.Time)
+	if position.floor > record.Floor {
+		judged.lowerTo(s.judge(state, pastTheEnd, position.floor+1, position.floor+1, position.created))
+	}
+	record.Floor = judged.start - 1
+	if pastTheEnd && !judged.lost {
+		record.FromFirst = true
 	} else if position.held == nil {
 		last = s.lastRecordWithin(ctx, sessionID, state.id)
 	}
@@ -107,7 +122,8 @@ func (s *SessionConsumers) recordResumeFloor(ctx context.Context, sessionID stri
 	if err := s.storeResumeRecord(ctx, sessionID, record, nil); err != nil {
 		return 0, false, err
 	}
-	if pastTheEnd {
+	s.logLoss("session resume floor moved by a loss of the stream's newest messages", sessionID, judged)
+	if judged.clamped() {
 		s.logger.Warn("session resume floor past the stream's end, recorded at the sequence before the stream's first",
 			slog.String("session_id", sessionID),
 			slog.Uint64("floor", position.floor),
@@ -119,6 +135,7 @@ func (s *SessionConsumers) recordResumeFloor(ctx context.Context, sessionID stri
 }
 
 func (s *SessionConsumers) storeResumeRecord(ctx context.Context, sessionID string, record SessionResumeRecord, condition nats.Header) error {
+	record.Losses = s.carriedLosses()
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -140,7 +157,7 @@ func (s *SessionConsumers) storeResumeRecord(ctx context.Context, sessionID stri
 	return nil
 }
 
-func (s *SessionConsumers) recordRestart(ctx context.Context, sessionID string, cause recreateCause, info *jetstream.ConsumerInfo, stream *streamRead) (streamEnd uint64) {
+func (s *SessionConsumers) recordRestart(ctx context.Context, sessionID string, cause recreateCause, info *jetstream.ConsumerInfo, stream *streamRead) (streamEnd uint64, judged *judgedEnd) {
 	within, cancel := s.client.ownClock().WithTimeout(ctx, restartRecordWait)
 	defer cancel()
 	floor, past := ackFloor(info), false
@@ -150,9 +167,14 @@ func (s *SessionConsumers) recordRestart(ctx context.Context, sessionID string, 
 		streamEnd = state.lastSeq
 		state, past, err = s.pastStreamEnd(within, sessionID, state, max(floor, info.Delivered.Stream)+1)
 	}
-	if err == nil && !past {
+	if err == nil {
 		position := consumerPosition(floor, info.Created)
-		err = s.storeRestartRecord(within, sessionID, SessionResumeRecord{Floor: floor, StreamID: state.id, Ends: position.ends, EndsAt: streamEnd})
+		if found := s.judge(state, past, floor+1, floor+1, info.Created); found.lost {
+			judged, floor = &found, found.start-1
+		}
+		if !past {
+			err = s.storeRestartRecord(within, sessionID, SessionResumeRecord{Floor: floor, StreamID: state.id, Ends: position.ends, EndsAt: streamEnd, ConsumerCreated: recordTime{info.Created.UTC()}})
+		}
 	}
 	if err != nil && ctx.Err() == nil {
 		s.logger.Warn("a relay restart deletes the session's consumer without a record of its floor",
@@ -161,7 +183,7 @@ func (s *SessionConsumers) recordRestart(ctx context.Context, sessionID string, 
 			slog.Uint64("floor", floor),
 			slog.String("error", err.Error()))
 	}
-	return streamEnd
+	return streamEnd, judged
 }
 
 func (s *SessionConsumers) storeRestartRecord(ctx context.Context, sessionID string, record SessionResumeRecord) error {

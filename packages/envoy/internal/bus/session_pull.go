@@ -79,6 +79,7 @@ type SessionPull struct {
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
 	beforeNextPull func(sessionID string)
+	remember       func(seq uint64, stored time.Time)
 
 	drain func() error
 
@@ -199,7 +200,7 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
-		observer: observer,
+		observer: observer, remember: s.rememberPulled,
 	}
 	if observer != nil {
 		p.origin, _ = PullOriginOf(ctx)
@@ -311,7 +312,11 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		switch status, description := pullStatus(msg); {
 		case status == "":
 			p.remaining--
-			return sessionMessageOf(msg)
+			message, err := sessionMessageOf(msg)
+			if err == nil && p.remember != nil {
+				p.remember(message.StreamSeq, message.StoredAt)
+			}
+			return message, err
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
 			p.remaining = 0
 		case status == pullStatusNoResponders:

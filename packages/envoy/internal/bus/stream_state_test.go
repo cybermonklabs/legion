@@ -313,7 +313,7 @@ func TestCaptureTheStreamInfoAnswerWithAHole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stream's info: %v", err)
 	}
-	if state, err := decodeStreamState(reply.Data); err != nil || state.numDeleted != 1 {
+	if state, _, err := decodeStreamState(reply.Data); err != nil || state.numDeleted != 1 {
 		t.Fatalf("the answer %s decodes as %+v, %v; want one message deleted from inside the stream", reply.Data, state, err)
 	}
 	writeFixture(t, conn, holeFixtureFile, holeFixture{
@@ -346,7 +346,7 @@ func TestTheStreamStateReadsItsNumberOfHoles(t *testing.T) {
 	if err := json.Unmarshal(fixture.Reply, &captured); err != nil {
 		t.Fatalf("decode the fixture's stream info: %v", err)
 	}
-	state, err := decodeStreamState(fixture.Reply)
+	state, _, err := decodeStreamState(fixture.Reply)
 	if err != nil {
 		t.Fatalf("decode the captured answer: %v", err)
 	}

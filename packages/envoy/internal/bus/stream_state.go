@@ -29,8 +29,10 @@ const sessionStreamReadOverlap = 250 * time.Millisecond
 
 type streamRead struct {
 	client *Client
+	number uint64
 	done   chan struct{}
 	state  sessionStreamState
+	lastAt time.Time
 	err    error
 }
 
@@ -42,7 +44,8 @@ func (s *SessionConsumers) joinStreamRead() *streamRead {
 	s.streamMu.Lock()
 	read := s.streamNext
 	if read == nil {
-		read = &streamRead{client: s.client, done: make(chan struct{})}
+		s.streamReads++
+		read = &streamRead{client: s.client, number: s.streamReads, done: make(chan struct{})}
 		s.streamNext = read
 	}
 	start := !s.streamReading
@@ -87,8 +90,9 @@ func (s *SessionConsumers) readStreamStates() {
 func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
 	defer cancel()
-	read.state, read.err = s.client.readStreamState(ctx)
+	read.state, read.lastAt, read.err = s.client.readStreamState(ctx)
 	if read.err == nil {
+		s.checkLosses(ctx, read.number, read.state, read.lastAt)
 		read.state = s.trailed(read.state)
 	}
 	close(read.done)
@@ -105,38 +109,39 @@ func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState 
 	return state
 }
 
-func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
+func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, time.Time, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
-		return sessionStreamState{}, err
+		return sessionStreamState{}, time.Time{}, err
 	}
 	return decodeStreamState(reply.Data)
 }
 
-func decodeStreamState(data []byte) (sessionStreamState, error) {
+func decodeStreamState(data []byte) (state sessionStreamState, lastAt time.Time, err error) {
 	var response struct {
 		Config struct {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
-			FirstSeq   uint64 `json:"first_seq"`
-			LastSeq    uint64 `json:"last_seq"`
-			NumDeleted uint64 `json:"num_deleted"`
+			FirstSeq   uint64    `json:"first_seq"`
+			LastSeq    uint64    `json:"last_seq"`
+			LastTime   time.Time `json:"last_ts"`
+			NumDeleted uint64    `json:"num_deleted"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(data, &response); err != nil {
-		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
+		return sessionStreamState{}, time.Time{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
 	}
 	if response.Error != nil {
-		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
+		return sessionStreamState{}, time.Time{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
 	}
 	return sessionStreamState{
 		id:         response.Config.Metadata[StreamIDMetadataKey],
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
-	}, nil
+	}, response.State.LastTime, nil
 }
 
 func (c *Client) StreamID(ctx context.Context) (string, error) {
@@ -145,7 +150,7 @@ func (c *Client) StreamID(ctx context.Context) (string, error) {
 }
 
 func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
-	state, err := c.readStreamState(ctx)
+	state, _, err := c.readStreamState(ctx)
 	if err != nil {
 		return "", 0, err
 	}
@@ -154,7 +159,7 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 }
 
 func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
-	state, err := c.readStreamState(ctx)
+	state, _, err := c.readStreamState(ctx)
 	if err != nil {
 		return 0, err
 	}
