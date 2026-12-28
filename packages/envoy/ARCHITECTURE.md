@@ -388,6 +388,9 @@ The four share one module, which pins their dependency versions, and one image; 
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
   It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.
 
+- What is in a role's mailbox is unread, also after its holder has read it: only a receipt, a refusal or its age takes a message out, and nothing records how far a reader got.
+  So a new holder starts at the oldest message, and a message whose push was lost is still there for the next read.
+
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
 
