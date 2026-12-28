@@ -77,7 +77,7 @@ func countedBinary(t *testing.T) string {
 		return filepath.Join(root, filepath.FromSlash(rel))
 	}
 	binary := filepath.Join(t.TempDir(), "specform.test")
-	countedGo(t, "the build of the counted test binary", "test", "-c", "-o", binary,
+	countedGo(t, "the build of the counted test binary", "test", "-c", "-tags", testcheckout.Tags, "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
 	return binary
 }
@@ -88,7 +88,7 @@ func countedBinary(t *testing.T) string {
 // (text), golang.org/x/text and the rest.
 func countedPackages(t *testing.T) []string {
 	t.Helper()
-	listed := countedGo(t, "go list of the packages this one imports", "list", "-deps",
+	listed := countedGo(t, "go list of the packages this one imports", "list", "-tags", testcheckout.Tags, "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
 	var packages []string
 	for _, line := range strings.Split(listed, "\n") {
