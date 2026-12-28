@@ -76,21 +76,21 @@ func (p *StoredPlan) ReadStandsOnPull(task PlanTask, pr *PullRequest, evidence [
 }
 
 // IndependentPassForDelivery keeps a pass at its implementation source when its joined read
-// still covers delivery. Otherwise the task owes a pass at its own delivered pull request head.
-func (p *StoredPlan) IndependentPassForDelivery(task PlanTask, pr *PullRequest, evidence []Attestation) (head string, stands bool) {
+// still covers delivery. At the same delivered head, any pass also needs that joined read.
+func (p *StoredPlan) IndependentPassForDelivery(task PlanTask, pr *PullRequest, evidence []Attestation) (head string, stands, joinedReadHeld bool) {
 	head = task.PassedHead
 	stands = p.IndependentPassStandsAt(task.Task, head, evidence)
 	if IssueMerged(pr) && pr.Task == task.Task {
 		readStands := p.ReadStandsOnPull(task, pr, evidence)
 		if pr.HeadSHA == head {
-			return head, stands && readStands
+			return head, stands, !readStands
 		}
 		if !stands || !readStands {
 			head = pr.HeadSHA
 			stands = p.IndependentPassStandsAt(task.Task, head, evidence)
 		}
 	}
-	return head, stands
+	return head, stands, false
 }
 
 // WaitsAtMergeGate distinguishes the final-step gate from waits after failed earlier steps.

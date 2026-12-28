@@ -70,14 +70,14 @@ func IndependentPassesOwedForPlan(ctx context.Context, tx pgx.Tx, records Store,
 			IssueMerged(delivery) && !slices.Contains(included, task.Task) {
 			continue
 		}
-		head, stands := plan.IndependentPassForDelivery(task, pr, evidence)
-		if !stands {
+		head, stands, joinedReadHeld := plan.IndependentPassForDelivery(task, pr, evidence)
+		if !stands && !joinedReadHeld {
 			stands, err = AssignedReviewStands(ctx, records, tx, issue, plan, task.Task, head)
 			if err != nil {
 				return nil, err
 			}
 		}
-		if !stands {
+		if !stands || joinedReadHeld {
 			owed = append(owed, IndependentPassRequirement{Task: task.Task, Head: head})
 		}
 	}

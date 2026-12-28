@@ -193,6 +193,124 @@ func TestMergeGateAndCheckedCloseReadTheSameIndependentEvidence(t *testing.T) {
 	}
 }
 
+func TestAssignedApprovalWaitsForTheNativeJoinedReadAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	const head = "d111111111111111111111111111111111111111"
+	const merge = "d222222222222222222222222222222222222222"
+	f := independentMergeFixture(t, head, true, false)
+	key, pr := f.issue.Key, f.pulls["d"]
+	ctx, records := t.Context(), record.NewStore()
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		inputs, ready := stored.JoinInputs("d")
+		if !ready || inputs["a"] != "head-a" {
+			t.Fatalf("d has no join input at head-a: %v, ready %t", inputs, ready)
+		}
+		if err := records.SetPassedHead(ctx, tx, key, 1, "d", head); err != nil {
+			return err
+		}
+		if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "d", Attester: "d",
+			Position: 2, Entry: 1, SourceHead: head, ReadHead: head, Verdict: "pass", Report: "rev-d-d"}); err != nil {
+			return err
+		}
+		return records.SetJoinedHeads(ctx, tx, key, 1, "d", head, inputs)
+	})
+	f.signOff()
+	proveTaskHead(t, f.pool, f.engine, key, "d")
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "the observed merge", apply("merged-assigned-d", intake.PullRequestMerged{
+		Repo: pr.Repo, Number: pr.Number, HeadSHA: head, MergeSHA: merge, Base: pr.Base, MergedAt: stepClock.Add(20 * time.Minute),
+	}))
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "d", Attester: "d",
+			Position: 2, Entry: 2, SourceHead: head, ReadHead: head, Verdict: "read", Report: "d's ordinary pass was withdrawn"}); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		assignment := record.ReviewAssignment{Issue: key, Generation: 1, TreeGeneration: issue.TreeRun(), Repo: pr.Repo,
+			Number: pr.Number, Head: head}
+		assignment.Delivered, err = record.ReviewOfDelivery(ctx, records, tx, *issue, assignment, f.engine.cfg.RepositoryRenames)
+		if err != nil {
+			return err
+		}
+		if assignment.Delivered == nil || assignment.Delivered.Targets["d"].Head != head {
+			t.Fatalf("d has no eligible assigned review at %s: %+v", head, assignment.Delivered)
+		}
+		assignment.Delivered.Entry = 4001
+		kept, err := record.RecordAssignedReview(ctx, tx, assignment, "session-of-assigned-review", 81, "retained-report", "pass")
+		if err == nil && !kept {
+			t.Fatal("did not save the assigned approval report")
+		}
+		return err
+	})
+
+	setInputRead := func(entry int64, read string, nativeStands bool) {
+		t.Helper()
+		seedRecord(t, f.pool, func(tx pgx.Tx) error {
+			if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "a", Attester: "a",
+				Position: 2, Entry: entry, SourceHead: "head-a", ReadHead: read, Verdict: "pass", Report: "independent input check"}); err != nil {
+				return err
+			}
+			issue, err := records.Issue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			stored, err := records.Plan(ctx, tx, key, 1)
+			if err != nil {
+				return err
+			}
+			evidence, err := records.Attestations(ctx, tx, key, 1)
+			if err != nil {
+				return err
+			}
+			pull, err := records.PullRequestRowByNumber(ctx, tx, pr.Repo, pr.Number)
+			if err != nil {
+				return err
+			}
+			assigned, err := record.AssignedReviewStands(ctx, records, tx, *issue, stored, "d", head)
+			if err != nil {
+				return err
+			}
+			task, found := stored.TaskOf("d")
+			if !found || task.PassedHead != head || pull == nil || pull.HeadSHA != head ||
+				stored.IndependentPassStands("d", evidence) || !assigned || stored.ReadStandsOnPull(task, pull, evidence) != nativeStands {
+				t.Fatalf("fixture at %s: need assigned approval, no ordinary pass, and native read standing = %t", read, nativeStands)
+			}
+			return nil
+		})
+	}
+	check := func(id string, minute time.Duration) record.Issue {
+		t.Helper()
+		answer := answerOf(key, nil, passing("goal", merge))
+		mustTake(t, "the passing goal check read", apply(id, intake.CloseChecksRead{
+			Issue: key, Generation: 1, ReadAt: stepClock.Add(minute * time.Minute), Answer: &answer,
+		}))
+		return issueOf(t, f.pool, f.engine, key)
+	}
+	setInputRead(2, "a-reread-on-later-head", false)
+	issue := check("goal-while-native-read-is-stale", 21)
+	wait, err := storedWaitOf(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issue.Phase != phase.Verifying || issue.ClosedOnChecksAt != nil ||
+		!slices.Contains(wait.IndependentPassesOwed, "d") || wait.IndependentPassHeads["d"] != head {
+		t.Fatalf("assigned approval bypassed the stale equal-head joined read: phase %s, closed %v, debt %v at %v",
+			issue.Phase, issue.ClosedOnChecksAt, wait.IndependentPassesOwed, wait.IndependentPassHeads)
+	}
+	setInputRead(3, "head-a", true)
+	if issue = check("goal-after-native-read-stands", 22); issue.Phase != phase.Done || issue.ClosedOnChecksAt == nil {
+		t.Errorf("the assigned approval with a standing native joined read should close on checks: phase %s, closed %v",
+			issue.Phase, issue.ClosedOnChecksAt)
+	}
+}
+
 func independentMergeFixture(t *testing.T, reviewed string, shared, protectedInput bool) *mergesOfMainGate {
 	t.Helper()
 	ship := planTask{id: "d", steps: []string{"implementer", "reviewer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "rev-d", "owner"},
