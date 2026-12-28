@@ -38,6 +38,10 @@
 -- None of the three has a foreign key or a trigger of its own; the triggers of
 -- 20261223090101_event_recipients_truncated empty them with events.
 --
+-- The last block grants the read role the tables' columns where the role exists. A database that ran
+-- 20261224052013_dispatch_reader_columns before this migration gets no other grant of them. Where
+-- this migration runs first, 20261224052013 makes the role if it is absent and grants the columns.
+--
 -- Expand only: three new tables with their indexes, and no change to an existing table, so this
 -- migration locks no existing table. The release before this one neither reads nor writes any of
 -- them (cmd/dispatch/README.md, "Database migrations"). Rolling back past it is an image rollback
@@ -73,3 +77,15 @@ create table event_recipients_catch_up (
     published_at timestamptz not null,
     event_id bigint not null
 );
+
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (event_id, addressee_kind, addressee, reason, place, person_words, at_commit,
+    event_at, follows_thread) on event_recipients to dispatch_reader;
+  grant select (event_id) on event_recipients_written to dispatch_reader;
+  grant select (one, published_at, event_id) on event_recipients_catch_up to dispatch_reader;
+end
+$$;

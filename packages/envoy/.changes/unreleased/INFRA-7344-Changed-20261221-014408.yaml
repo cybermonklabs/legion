@@ -81,7 +81,8 @@ body: |-
   the indexes `delivery_intents_session_target` and `events_person_words_published` (each built
   concurrently), and the guard; migration `20261224210000` adds `events_delivery_receipts`, built
   concurrently, through which an after read finds a touched post's delivery receipts. The build
-  before this one reads none of them.
+  before this one reads none of them. The read role `dispatch_reader` can read every column of the
+  three tables, also in a database that gave the role its columns before this release.
 
   The recipient-parity latency harness distinguishes missing measurements from measured breaches.
   Its conditional judgment applies absolute limits first and preserves each family's earlier breach
