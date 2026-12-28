@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"reflect"
@@ -50,6 +51,7 @@ type codeOwnersGitHub struct {
 	noCommit          bool
 	base              string
 	comparison        string
+	lostCommits       bool
 	comparisons       []string
 	slow              func()
 	slowFiles         func(number int)
@@ -186,6 +188,16 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		defer g.mu.Unlock()
 		g.comparisons = append(g.comparisons, req.PathValue("basehead"))
 		answerWindowComparison(t, w, g.comparison)
+	})
+	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.lostCommits {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			mustEncode(t, w, map[string]any{"message": "No commit found for SHA: " + req.PathValue("sha")})
+			return
+		}
+		_, _ = io.WriteString(w, req.PathValue("sha"))
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
 		g.mu.Lock()

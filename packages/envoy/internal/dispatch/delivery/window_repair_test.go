@@ -436,6 +436,7 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, comparison string
+		lost             bool
 		reads            []int
 		records          int
 		base             string
@@ -444,7 +445,8 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 		{name: "an ordinary merge", comparison: "behind", reads: []int{1, 1}, base: "base-2"},
 		{name: "a force push", comparison: "diverged", reads: []int{2, 2}, records: 1, base: "base-2"},
 		{name: "a base reset to an older commit", comparison: "ahead", reads: []int{2, 2}, records: 1, base: "base-2"},
-		{name: "an old base GitHub no longer holds", comparison: "gone", reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "an old base GitHub no longer holds", comparison: "gone", lost: true, reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "a new base GitHub does not compare yet", comparison: "gone", reads: []int{1, 1}, base: "base", fails: true},
 		{name: "a comparison GitHub fails", comparison: "refused", reads: []int{1, 1}, base: "base", fails: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -452,7 +454,7 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 			r, g := codeOwnersRepairRig(t)
 			ctx := t.Context()
 			g.mu.Lock()
-			g.base, g.comparison = "base-2", row.comparison
+			g.base, g.comparison, g.lostCommits = "base-2", row.comparison, row.lost
 			g.mu.Unlock()
 			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); (err != nil) != row.fails {
 				t.Fatalf("the pass that finds the base moved: %v, want a failure %t", err, row.fails)

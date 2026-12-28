@@ -645,7 +645,13 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		// Most moves found here are merges whose push event is still on its way. Those keep every
 		// changed-file list. Only a base that no longer contains its old head was rewritten.
 		contained, err := askGitHubCommitOnBranch(ctx, r.github, full, queue.base, prior)
-		if err != nil && !errors.Is(err, githubapp.ErrCompareNotFound) {
+		if errors.Is(err, githubapp.ErrCompareNotFound) {
+			// GitHub gives this answer for a new head its compare does not know yet too, so only an
+			// old head GitHub no longer holds counts as rewritten.
+			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, prior); held || heldErr != nil {
+				return whole, errors.Join(err, heldErr)
+			}
+		} else if err != nil {
 			return whole, err
 		}
 		if !contained {
