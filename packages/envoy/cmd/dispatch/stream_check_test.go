@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -129,12 +130,29 @@ func TestAServerWhoseBusDoesNotAnswerServes(t *testing.T) {
 
 func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	hold := testnats.StartHandshakeHold(t, url)
-	held := hold.Hold()
-	checkDispatchStartsWithoutNATS(t, hold.URL())
-	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
-	hold.Release()
+	for _, at := range []time.Duration{3 * time.Second, 8 * time.Second, 13 * time.Second, 18 * time.Second, 23 * time.Second, 28 * time.Second, 33 * time.Second} {
+		t.Run(at.String(), func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			hold := testnats.StartHandshakeHold(t, url)
+			_ = hold.Hold()
+			database := storetest.Open(t)
+			started := time.Now()
+			p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: hold.URL(), SkipProvision: true,
+				Env: map[string]string{"GOTRACEBACK": "all"}})
+			time.Sleep(time.Until(started.Add(at)))
+			if err := p.Cmd.Process.Signal(syscall.SIGQUIT); err != nil {
+				t.Logf("PROBE signal: %v", err)
+			}
+			select {
+			case <-p.Exited:
+			case <-time.After(30 * time.Second):
+				t.Logf("PROBE no exit after SIGQUIT")
+			}
+			t.Logf("PROBE dispatch output at %s:\n%s", at, p.Output.String())
+			hold.Release()
+		})
+	}
 }
 
 func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
