@@ -117,6 +117,14 @@ func (s *server) tryIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
+	if intent.FirstTriedAt == nil {
+		if _, err := s.deps.Store.Pool.Exec(ctx, stampFirstTrySQL, intent.ID); err != nil {
+			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+				return model.IntentOutcome{}, undoErr
+			}
+			return model.IntentOutcome{}, err
+		}
+	}
 	outcome := s.sendResolvedDelivery(ctx, send)
 	fence.Answered()
 
@@ -168,7 +176,7 @@ type relayedAttempt interface {
 	post() listenerwire.DispatchPost
 	ownerEvent() model.Event
 	settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error)
-	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (row settledAttempt, mine bool, err error)
+	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (state string, failure *string, err error)
 }
 
 func (s *server) relayedAttemptOf(intent model.DeliveryIntent) relayedAttempt {
@@ -216,8 +224,6 @@ type listenerAnswered struct {
 
 type settledAttempt struct {
 	state     string
-	error     *string
-	replied   bool
 	sessionID string
 	createdAt time.Time
 	receipt   model.Event
@@ -234,7 +240,6 @@ func (s *server) settleRelayIntent(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var receipt *settledAttempt
-	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
@@ -254,19 +259,16 @@ func (s *server) settleRelayIntent(
 		}
 		switch {
 		case err == nil:
-			wrote, receipt = true, &row
+			receipt = &row
 		case errors.Is(err, pgx.ErrNoRows):
-			existing, mine, readErr := attempt.readRow(ctx, tx, in.claim)
+			settled, settledError, readErr := attempt.readRow(ctx, tx, in.claim)
 			if readErr != nil {
 				return model.IntentOutcome{}, readErr
 			}
-			if existing.state == model.DeliveryStatePending {
+			if settled == model.DeliveryStatePending {
 				return model.IntentOutcome{}, nil
 			}
-			intentState, lastError = attemptStateToIntentState(existing.state), existing.error
-			if mine && existing.replied {
-				receipt = &existing
-			}
+			intentState, lastError = attemptStateToIntentState(settled), settledError
 		default:
 			return model.IntentOutcome{}, err
 		}
@@ -278,7 +280,7 @@ func (s *server) settleRelayIntent(
 			if err := s.deps.Events.QueueAppend(b, receipt.receipt, func(written model.Event) { event = written }); err != nil {
 				return err
 			}
-			if wrote && receipt.reached {
+			if receipt.reached {
 				if err := graphstore.QueueReached(b, receipt.state, receipt.sessionID, receipt.receipt.Actor, receipt.createdAt, graphstore.LatestEvent); err != nil {
 					return err
 				}
@@ -292,7 +294,7 @@ func (s *server) settleRelayIntent(
 	if receipt != nil {
 		receiptID = &event.ID
 	}
-	if err := commitSettledIntent(ctx, tx, intent.ID, intentState, lastError, receiptID, fence); err != nil {
+	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, receipt == nil, fence); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {
@@ -319,19 +321,26 @@ func (s *server) endUnreadableIntent(
 		return model.IntentOutcome{}, nil
 	}
 	intentState := attemptStateToIntentState(state)
-	if err := commitSettledIntent(ctx, tx, intent.ID, intentState, lastError, nil, fence); err != nil {
+	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, nil, true, fence); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
 
+// commitSettledIntent ends an intent and commits. An attempt that failed before its intent did shows
+// its times from this moment, so attemptEnded asks for the mark that the attempt's own write gives
+// the comment list.
 func commitSettledIntent(
-	ctx context.Context, tx pgx.Tx, intentID, state string, lastError *string, receiptID *int64, fence model.Fence,
+	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, state string, lastError *string, receiptID *int64,
+	attemptEnded bool, fence model.Fence,
 ) error {
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("settle delivery intent", settleIntentSQL, intentID, state, lastError, receiptID)
+		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, state, lastError, receiptID)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
-			model.DeliverySettledChannel, intentID)
+			model.DeliverySettledChannel, intent.ID)
+		if attemptEnded && intent.PostKind == model.IntentPostComment && state == model.IntentFailed {
+			b.Queue("mark the comment whose attempt failed before its intent ended", markCommentListSQL, intent.PostID)
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -367,8 +376,23 @@ const settleIntentSQL = `
 		    last_error = $3,
 		    settled_at = now(),
 		    next_attempt_at = null,
-		    receipt_event_id = $4
+		    receipt_event_id = coalesce($4, receipt_event_id)
 		where id = $1 and state = 'pending'`
+
+const stampFirstTrySQL = `
+		update delivery_intents set first_tried_at = now()
+		where id = $1 and state = 'pending' and first_tried_at is null`
+
+const markCommentListSQL = `
+		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`
+
+func queueIntentReceipt(b *store.WriteBatch, postKind, postID, target string, attempt int) {
+	b.Queue("name the receipt on the attempt's pending intent", `
+		update delivery_intents set receipt_event_id = `+store.LatestEventID+`
+		where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4
+		  and state = 'pending' and receipt_event_id is null`,
+		postKind, postID, target, attempt)
+}
 
 func attemptStateToIntentState(state string) string {
 	switch state {
@@ -516,8 +540,7 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 		),
 		upd as (
 			update delivery_intents
-			set claimed_at = (select claimed_at from att),
-			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))
+			set claimed_at = (select claimed_at from att)
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
 		)
 		select ` + columns + ` from att`
