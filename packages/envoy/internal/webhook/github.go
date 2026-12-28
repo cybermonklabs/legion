@@ -351,7 +351,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		var original contracts.Envelope
 		for i, item := range items {
 			var ok bool
-			if original, ok = publish(item, (bodyCopy != nil || owed) && i == len(items)-1); !ok {
+			if original, ok = publish(item, bodyCopy != nil && i == len(items)-1); !ok {
 				return
 			}
 		}
