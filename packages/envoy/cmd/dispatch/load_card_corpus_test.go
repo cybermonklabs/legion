@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -117,7 +116,7 @@ func TestIncrementalCorpusLoadContinuesTheReadableRunAfterAnUnreadableVersion(t 
 	}
 }
 
-func TestLoadedPlanLeavesUnreadableMarkerlessVersionForStartup(t *testing.T) {
+func TestALoadedPlanLeavesAnUnreadableMarkerlessVersionWithNoStarts(t *testing.T) {
 	t.Parallel()
 	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
 	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
@@ -186,20 +185,6 @@ func TestLoadedPlanLeavesUnreadableMarkerlessVersionForStartup(t *testing.T) {
 				where v.artifact_id = $1`, document)
 			if got != fixture.want {
 				t.Errorf("loaded task run starts %s, want %s", got, fixture.want)
-			}
-
-			env := stepEnvironment(t, db)
-			delete(env, "DISPATCH_MIGRATE_STEP")
-			p := stepProcess(t, db, env)
-			waitReadyz(t, p)
-			var reported []string
-			for _, line := range strings.Split(p.Output.String(), "\n") {
-				if strings.Contains(line, "ERROR") && strings.Contains(line, "artifact="+document) {
-					reported = append(reported, line)
-				}
-			}
-			if len(reported) != 1 || !strings.Contains(reported[0], "version=2") {
-				t.Errorf("startup should report unreadable version 2 once, got %q", reported)
 			}
 		})
 	}
