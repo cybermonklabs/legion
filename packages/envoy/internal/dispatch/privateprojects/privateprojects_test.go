@@ -97,9 +97,14 @@ func (r *rig) writer(interval time.Duration, wake <-chan struct{}) *Writer {
 
 func (r *rig) run(t *testing.T, interval time.Duration, wake <-chan struct{}) {
 	t.Helper()
+	start(t, r.writer(interval, wake))
+}
+
+func start(t *testing.T, writer *Writer) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup
-	running.Go(func() { r.writer(interval, wake).Run(ctx) })
+	running.Go(func() { writer.Run(ctx) })
 	t.Cleanup(func() {
 		cancel()
 		running.Wait()
@@ -245,4 +250,22 @@ func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
 	writer.pass(t.Context())
 	require.Equal(t, 2, strings.Count(r.logs.String(), missing))
+}
+
+// With the timed pass an hour away, a pass that found no connection is followed by one as soon as
+// the connection is there.
+func TestANewConnectionStartsAPassAtOnce(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	proxy := testnats.StartProxy(t, r.server)
+	r.server = proxy.URL()
+	bucket := r.connect(t, "late")
+	r.bucket = bucket
+	proxy.Freeze()
+	proxy.Cut()
+	testwait.Eventually(t, "the writer's connection to be gone", func() bool { return !bucket.Connected() })
+	r.run(t, time.Hour, nil)
+	logtest.AwaitLogged(t, r.logs, "the pass that found no connection", "waits for NATS to connect")
+	proxy.Restore()
+	r.awaitKeys(t, "PRIV")
 }

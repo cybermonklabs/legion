@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type storedSwitch struct {
@@ -139,6 +140,42 @@ func TestTheRepairWritesTheLostSwitchAndANewerOneOverAPersonsWrite(t *testing.T)
 			}
 			if access, err := ReadProject(ctx, database.Pool, "PUB", viewerArg(t, *model.ServerViewer)); err != nil || access.Visibility != visibility {
 				t.Errorf("PUB is %s, %v, want %s", access.Visibility, err, visibility)
+			}
+		})
+	}
+}
+
+// Each repair announces the access change, so that open sockets read their access again.
+func TestEachRepairAnnouncesTheAccessChange(t *testing.T) {
+	ctx := context.Background()
+	for _, row := range []struct {
+		name string
+		lost LostPrivacy
+	}{
+		{"a project made private again", LostPrivacy{Project: "PUB", Revision: 1000, State: "committed", Read: ProjectPrivacy{Exists: true}}},
+		{"a project made again", LostPrivacy{Project: "LOST", Revision: 1000, State: "committed"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := seedAccess(t)
+			conn, err := database.Pool.Listener(ctx)
+			if err != nil {
+				t.Fatalf("open the LISTEN connection: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			if _, err := conn.Exec(ctx, `listen `+store.AccessChangedChannel); err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				_, err := RestorePrivate(ctx, tx, events.NewBroker(), row.lost, []string{olga})
+				return err
+			}); err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, `select pg_notify($1, 'marker')`, store.AccessChangedChannel); err != nil {
+				t.Fatalf("send the marker: %v", err)
+			}
+			if notification, err := conn.WaitForNotification(testwait.Context(t)); err != nil || notification.Payload != "" {
+				t.Fatalf("the first notification is %+v, %v, want the repair's own before the marker", notification, err)
 			}
 		})
 	}

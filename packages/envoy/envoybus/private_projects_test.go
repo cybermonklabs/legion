@@ -169,6 +169,7 @@ func requireSync(t *testing.T, writer *envoybus.PrivateProjects, want envoybus.P
 	t.Helper()
 	synced, reads, err := syncReading(t, writer, always(stands))
 	require.NoError(t, err)
+	want.Compared = true
 	require.Equal(t, want, synced)
 	return reads
 }
@@ -392,7 +393,7 @@ func TestASyncPutsBackAKeyTakenBetweenItsListAndItsRead(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, 2, reads, "a bucket that moved during the read must be listed again")
-			require.Equal(t, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, synced)
+			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Put: []string{"PRIV"}}, synced)
 			require.Equal(t, []string{"PRIV"}, hub.keys(t))
 		})
 	}
@@ -418,7 +419,7 @@ func TestASyncReadsTheDatabaseAfterTheKeys(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 3, reads, "a key written after the list must be listed before it is judged")
-	require.Equal(t, envoybus.PrivateProjectsSync{}, synced)
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, synced)
 	require.Equal(t, "3 committed", hub.value(t, "XX"))
 }
 
@@ -463,7 +464,7 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 			held.Release()
 			got := <-answered
 			require.NoError(t, got.err)
-			require.Equal(t, envoybus.PrivateProjectsSync{}, got.synced)
+			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, got.synced)
 			require.Equal(t, "3 committed", hub.value(t, "XX"))
 		})
 	}

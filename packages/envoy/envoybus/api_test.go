@@ -20,7 +20,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	want := []string{
 		"BucketMissing", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
 		"PrivateProjects", "PrivateProjects.AwaitConnected", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
-		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put", "PrivateProjectsSync.Unexplained",
+		"PrivateProjectsSync", "PrivateProjectsSync.Compared", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put", "PrivateProjectsSync.Unexplained",
 		"ProjectPrivacy", "ProjectPrivacy.Exists", "ProjectPrivacy.NamedState", "ProjectPrivacy.Newest", "ProjectPrivacy.NewestState", "ProjectPrivacy.Private",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",

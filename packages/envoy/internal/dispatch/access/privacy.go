@@ -137,10 +137,11 @@ const (
 	ProjectUnowned
 )
 
-// Restored is what RestorePrivate did, and the event it appended, the zero value where it appended
-// none.
+// Restored is what RestorePrivate did, what the database said of the project under its lock before
+// that, and the event it appended, the zero value where it appended none.
 type Restored struct {
 	Did   Restoration
+	Found ProjectPrivacy
 	Event model.Event
 }
 
@@ -178,19 +179,19 @@ func RestorePrivate(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost Lost
 		}
 		err = addSwitch(ctx, tx, lost.Project, switchCommitted, restorer)
 	default:
-		return Restored{Did: PrivacyStands}, nil
+		return Restored{Did: PrivacyStands, Found: now}, nil
 	}
 	if err != nil {
 		return Restored{}, err
 	}
 	if now.Private {
-		return Restored{Did: did}, nil
+		return Restored{Did: did, Found: now}, nil
 	}
 	_, event, err := writeVisibility(ctx, tx, ev, lost.Project, model.ProjectPrivate, restorer)
 	if err != nil {
 		return Restored{}, err
 	}
-	return Restored{Did: did, Event: event}, nil
+	return Restored{Did: did, Found: now, Event: event}, nil
 }
 
 func makeAgain(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost LostPrivacy, admins []string) (Restored, error) {

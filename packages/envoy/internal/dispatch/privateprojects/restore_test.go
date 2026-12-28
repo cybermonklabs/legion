@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -103,6 +104,7 @@ func (r *rig) process(t *testing.T, logs *logtest.Buffer) *Writer {
 	t.Helper()
 	writer := r.writer(Interval, nil)
 	writer.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	writer.lockWait = time.Minute
 	return writer
 }
 
@@ -322,28 +324,80 @@ func TestTwoProcessesThatReadBeforeEitherRepairsMakeOneRepair(t *testing.T) {
 
 func TestARepairThatWaitsForItsProjectHoldsUpNoOther(t *testing.T) {
 	r := newPublicRig(t)
-	r.create(t, "HELD", owner)
+	for _, key := range []string{"HELDA", "HELDB"} {
+		r.create(t, key, owner)
+	}
 	backup := r.backup(t)
-	for _, key := range []string{"HELD", "ONE"} {
+	for _, key := range []string{"HELDA", "HELDB", "ONE"} {
 		r.setVisibility(t, key, "private")
 	}
 	r.process(t, &logtest.Buffer{}).pass(t.Context())
-	r.requireKeys(t, "HELD", "ONE")
+	r.requireKeys(t, "HELDA", "HELDB", "ONE")
 	r.restore(t, backup)
-	held := r.holdProject(t, "HELD")
+	first, second := r.holdProject(t, "HELDA"), r.holdProject(t, "HELDB")
 	writer := r.restarted(t)
 	compared := make(chan error, 1)
 	writer.Compared = compared
-	writer.pass(t.Context())
-	require.Equal(t, "public", r.visibility(t, "HELD"))
-	require.Equal(t, "private", r.visibility(t, "ONE"))
-	require.Empty(t, compared, "a pass that could not store a repair reads as a comparison that ended")
-	held.release(t)
-	writer.pass(t.Context())
-	require.Equal(t, "private", r.visibility(t, "HELD"))
-	r.requireKeys(t, "HELD", "ONE")
+	pass := first.queue(t, r, "the pass", func() { writer.pass(t.Context()) })
+	require.Equal(t, "private", r.visibility(t, "ONE"), "a project whose lock is free waits for one that is held")
+	require.Equal(t, "public", r.visibility(t, "HELDA"))
+	require.Equal(t, "public", r.visibility(t, "HELDB"))
+	require.Empty(t, compared, "a pass that has yet to store a repair reads as a comparison that ended")
+	second.release(t)
+	first.release(t, pass)
+	require.Equal(t, "private", r.visibility(t, "HELDA"))
+	require.Equal(t, "private", r.visibility(t, "HELDB"))
+	r.requireKeys(t, "HELDA", "HELDB", "ONE")
 	require.Len(t, compared, 1)
 	require.NoError(t, <-compared)
+}
+
+// With the timed pass an hour away, only the pass that follows a held lock at once can repair the
+// project after its release.
+func TestAProjectThatStaysLockedIsRepairedSoonAfterItsRelease(t *testing.T) {
+	r := newPublicRig(t)
+	r.putByHand(t, "ONE")
+	held := r.holdProject(t, "ONE")
+	writer := r.restarted(t)
+	writer.Interval, writer.lockWait = time.Hour, time.Millisecond
+	compared := make(chan error, 1)
+	writer.Compared = compared
+	start(t, writer)
+	logtest.AwaitLogged(t, r.logs, "a pass that gave up its wait for the lock", errLocked.Error())
+	require.Empty(t, compared, "a pass that could not store a repair reads as a comparison that ended")
+	require.Equal(t, "public", r.visibility(t, "ONE"))
+	held.release(t)
+	testwait.Eventually(t, "the released project to be private", func() bool { return r.visibility(t, "ONE") == "private" })
+	require.NoError(t, <-compared)
+}
+
+// The alert's line is written before the repair commits, so a process that dies at the commit has
+// written it.
+func TestARepairThatDoesNotCommitHasWrittenItsLine(t *testing.T) {
+	r := newPublicRig(t)
+	r.putByHand(t, "ONE")
+	r.exec(t, `create function refuse_commit() returns trigger language plpgsql as $$ begin raise exception 'refused at the commit'; end $$`)
+	r.exec(t, `create constraint trigger refuse_commit after insert on project_privacy_preparations
+		deferrable initially deferred for each row execute function refuse_commit()`)
+	r.restarted(t).pass(t.Context())
+	require.Equal(t, "public", r.visibility(t, "ONE"))
+	require.Contains(t, r.alerts(t), restoredLine+": ONE")
+}
+
+// The event of a repair reaches this process's own readers once it is stored.
+func TestARepairPublishesItsEvent(t *testing.T) {
+	r := newPublicRig(t)
+	r.putByHand(t, "ONE")
+	writer := r.restarted(t)
+	published, stop := writer.Events.Subscribe()
+	defer stop()
+	writer.pass(t.Context())
+	select {
+	case event := <-published:
+		require.Equal(t, "project.access_changed", event.Type)
+	default:
+		t.Fatal("the repair published no event")
+	}
 }
 
 func TestARepairNeedsNoWriteToTheList(t *testing.T) {
@@ -359,8 +413,11 @@ func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 	require.NoError(t, err)
 	r.setVisibility(t, "PUB", "private")
 	writer := r.restarted(t)
+	compared := make(chan error, 1)
+	writer.Compared = compared
 	writer.pass(t.Context())
 	require.Equal(t, failed, writer.state, "control: the full bucket takes no key of PUB")
+	require.Len(t, compared, 1, "the pass read both stores and stored its repair, so the start's wait ends")
 	r.requireKeys(t, "ONE")
 	require.Equal(t, "private", r.visibility(t, "ONE"))
 	require.Equal(t, []string{"project.access_changed private"}, r.dispatchEvents(t, "ONE"))
@@ -564,6 +621,7 @@ func TestAProjectAPersonCreatesDuringThePassBecomesPrivate(t *testing.T) {
 			require.Equal(t, member, r.ownerOf(t, "LOST"))
 			require.Equal(t, r.newestRow(t, "LOST"), r.value(t, "LOST"))
 			require.Equal(t, []string{restoredLine + ": LOST"}, r.alerts(t))
+			require.Contains(t, r.logs.String(), `"project":"LOST","found":"public"`, "the line says what the pass read before the person's create")
 			require.Equal(t, []string{"project.access_changed private"}, r.dispatchEvents(t, "LOST"))
 		})
 	}
@@ -588,12 +646,20 @@ func TestALostProjectWithNoAdministratorKeepsItsKeyUntilItIsThere(t *testing.T) 
 	require.Equal(t, "no project", r.visibility(t, "LOST"))
 	r.requireKeys(t, "LOST")
 	require.Equal(t, []string{unownedLine + ": LOST"}, r.alerts(t))
+	held := r.holdProject(t, "LOST")
+	writer.lockWait = time.Millisecond
+	writer.pass(t.Context())
+	require.Equal(t, failed, writer.state, "control: the pass could not read the project under its lock")
+	held.release(t)
+	writer.pass(t.Context())
+	require.Equal(t, 1, strings.Count(r.logs.String(), unownedLine), "a pass that failed made the next one name the project again")
 	r.create(t, "LOST", member)
 	writer.pass(t.Context())
 	require.Equal(t, "private", r.visibility(t, "LOST"))
 	require.Equal(t, member, r.ownerOf(t, "LOST"))
 	r.requireKeys(t, "LOST")
-	require.Equal(t, []string{unownedLine + ": LOST", restoredLine + ": LOST"}, r.alerts(t))
+	require.Equal(t, 1, strings.Count(r.logs.String(), unownedLine))
+	require.Equal(t, restoredLine+": LOST", r.alerts(t)[len(r.alerts(t))-1])
 }
 
 func TestALostProjectNobodyCanOwnKeepsNoListenerFromTheList(t *testing.T) {

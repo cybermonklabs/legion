@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/envoybus"
@@ -33,12 +34,21 @@ const MinGap = time.Second
 
 const syncTimeout = 30 * time.Second
 
-const repairTimeout = 5 * time.Second
+const (
+	repairTimeout = 5 * time.Second
+	lockWait      = 2 * time.Second
+	tryWait       = 10 * time.Millisecond
+)
+
+var errLocked = errors.New("another transaction holds a lock that the repair needs")
 
 // Writer compares the private-projects bucket with the database: every Dispatch process runs one,
 // with no lease, since each pass is cheap, writes a key only over the one it read, and repairs a
 // project only as the database stands under the project's lock. A project that the database lost
-// whole goes to the first of Admins (DISPATCH_ADMINS) that may own one.
+// whole goes to the first of Admins (DISPATCH_ADMINS) that may own one. A pass first repairs each
+// project whose lock is free, then waits two seconds at most, for all of them together, for those
+// that another transaction holds, and the next pass follows at once while one is left: a lock that
+// somebody holds must not keep another project open.
 //
 // Compared, where it is set, has room for one value and is sent one: nil once a pass has read both
 // stores and stored its repairs, or the error of the first pass that NATS refused the bucket or
@@ -57,8 +67,10 @@ type Writer struct {
 	Logger   *slog.Logger
 	Interval time.Duration
 
-	state   outcome
-	unowned map[string]bool
+	state    outcome
+	unowned  map[string]bool
+	locked   bool
+	lockWait time.Duration
 }
 
 type outcome int
@@ -82,7 +94,7 @@ func (w *Writer) Run(ctx context.Context) {
 		MinGap: min(MinGap, interval),
 		Pass: func(ctx context.Context) time.Time {
 			w.pass(ctx)
-			if !w.Bucket.Connected() {
+			if !w.Bucket.Connected() || w.locked {
 				return time.Now()
 			}
 			return time.Now().Add(interval)
@@ -97,28 +109,31 @@ func (w *Writer) pass(ctx context.Context) {
 			return
 		}
 	}
-	unexplained, err := w.sync(ctx)
-	repaired := false
-	if err == nil || len(unexplained) > 0 {
-		var repairErr error
-		repaired, repairErr = w.repair(ctx, unexplained)
-		err = errors.Join(err, repairErr)
+	synced, err := w.sync(ctx)
+	var repaired bool
+	var unrepaired error
+	if synced.Compared {
+		repaired, unrepaired = w.repair(ctx, synced.Unexplained)
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	state := outcomeOf(err)
-	w.tellCompared(state, err)
+	switch {
+	case synced.Compared && unrepaired == nil:
+		w.tellCompared(nil)
+	case !synced.Compared && (errors.Is(err, envoybus.ErrRefused) || envoybus.BucketMissing(err)):
+		w.tellCompared(err)
+	}
+	err = errors.Join(err, unrepaired)
 	if repaired && err == nil {
 		_, err = w.sync(ctx)
-		state = outcomeOf(err)
 	}
 	if ctx.Err() == nil {
-		w.report(state, err)
+		w.report(outcomeOf(err), err)
 	}
 }
 
-func (w *Writer) sync(ctx context.Context) ([]envoybus.UnexplainedProject, error) {
+func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error) {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
 	result, err := w.Bucket.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
@@ -138,67 +153,96 @@ func (w *Writer) sync(ctx context.Context) ([]envoybus.UnexplainedProject, error
 	for _, key := range result.Deleted {
 		w.logger().Info("dispatch: removed a project that a person made public from the private-projects bucket", "project", key)
 	}
-	return result.Unexplained, err
+	return result, err
 }
 
 func (w *Writer) repair(ctx context.Context, unexplained []envoybus.UnexplainedProject) (bool, error) {
 	var stored bool
+	var locked []envoybus.UnexplainedProject
 	var failures []error
 	unowned := map[string]bool{}
-	for _, project := range unexplained {
-		did, err := w.repairOne(ctx, project)
+	attempt := func(project envoybus.UnexplainedProject, wait time.Duration) error {
+		did, err := w.repairOne(ctx, project, wait)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("keep project %s private: %w", project.Project, err))
-			continue
+			unowned[project.Project] = w.unowned[project.Project]
+			return fmt.Errorf("keep project %s private: %w", project.Project, err)
 		}
-		if did == access.ProjectUnowned {
-			unowned[project.Project] = true
-			if !w.unowned[project.Project] {
-				w.logger().Warn("dispatch: a private project is missing from the database, and no administrator who has signed in can own it", "project", project.Project)
-			}
+		unowned[project.Project] = did == access.ProjectUnowned
+		if did == access.ProjectUnowned && !w.unowned[project.Project] {
+			w.logger().Warn("dispatch: a private project is missing from the database, and no administrator who has signed in can own it", "project", project.Project)
 		}
 		stored = stored || did != access.ProjectUnowned && did != access.PrivacyStands
+		return nil
+	}
+	for _, project := range unexplained {
+		if err := attempt(project, 0); errors.Is(err, errLocked) {
+			locked = append(locked, project)
+		} else if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	w.locked = false
+	for _, project := range locked {
+		if err := attempt(project, cmp.Or(w.lockWait, lockWait)/time.Duration(len(locked))); err != nil {
+			w.locked = w.locked || errors.Is(err, errLocked)
+			failures = append(failures, err)
+		}
 	}
 	w.unowned = unowned
 	return stored, errors.Join(failures...)
 }
 
-func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProject) (access.Restoration, error) {
-	ctx, cancel := context.WithTimeout(ctx, repairTimeout)
+func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProject, wait time.Duration) (access.Restoration, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait+repairTimeout)
 	defer cancel()
 	var restored access.Restored
 	err := pgx.BeginFunc(ctx, w.DB, func(tx pgx.Tx) error {
+		if wait == 0 {
+			held, err := store.TryLockOwners(ctx, tx, store.ProjectOwner(project.Project))
+			if err != nil {
+				return err
+			}
+			if len(held) == 0 {
+				return errLocked
+			}
+		}
+		bound := fmt.Sprintf("%dms", max(wait, tryWait).Milliseconds())
+		if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, bound); err != nil {
+			return fmt.Errorf("bound the waits for its locks: %w", err)
+		}
 		var err error
 		restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy{
 			Project: project.Project, Revision: project.Revision, State: project.State, Read: access.ProjectPrivacy(project.Read),
 		}, w.Admins)
 		if err == nil && (restored.Did == access.PrivacyRestored || restored.Did == access.ProjectRestored) {
-			w.logger().Warn("dispatch: restored a private project in the database", "project", project.Project, "found", found(project.Read))
+			w.logger().Warn("dispatch: restored a private project in the database", "project", project.Project, "found", found(restored.Found))
 		}
 		return err
 	})
+	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		err = fmt.Errorf("%w: %w", errLocked, err)
+	}
 	if err == nil && restored.Event.ID != 0 {
 		w.Events.Publish(restored.Event)
 	}
 	return restored.Did, err
 }
 
-func found(read envoybus.ProjectPrivacy) string {
+func found(stood access.ProjectPrivacy) string {
 	switch {
-	case !read.Exists:
+	case !stood.Exists:
 		return "no project"
-	case read.Private:
+	case stood.Private:
 		return "private, without its switch"
 	}
 	return "public"
 }
 
-func (w *Writer) tellCompared(state outcome, err error) {
-	if w.Compared == nil || state != synced && state != refused && state != missing {
-		return
+func (w *Writer) tellCompared(err error) {
+	if w.Compared != nil {
+		w.Compared <- err
+		w.Compared = nil
 	}
-	w.Compared <- err
-	w.Compared = nil
 }
 
 func (w *Writer) report(state outcome, err error) {

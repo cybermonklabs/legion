@@ -61,6 +61,7 @@ type UnexplainedProject struct {
 }
 
 type PrivateProjectsSync struct {
+	Compared     bool
 	Put, Deleted []string
 	Unexplained  []UnexplainedProject
 }
@@ -137,6 +138,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			return pass, err
 		}
 		if maps.Equal(projects, last.projects) && state.Unchanged(last.state) {
+			pass.Compared = true
 			return pass, nil
 		}
 	}
@@ -144,6 +146,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	if err != nil {
 		return pass, err
 	}
+	pass.Compared = true
 	compared := standing.compared()
 	complete := true
 	for _, project := range compared {
