@@ -944,6 +944,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		source := listingSource(len(advances) > 0 || noAdvances || anyAdvances)
 		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
 	}
+	if atCut {
+		listQuery = zzList(r.Context(), listQuery)
+	}
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
