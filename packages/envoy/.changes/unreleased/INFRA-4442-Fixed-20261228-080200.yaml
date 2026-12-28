@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When a sign-in server or the secrets broker refuses a request, the error prints the refusal's
+  code, and no longer its `error_description` where that text may hold a credential in a URL: a
+  user and password, a query or a fragment. The error says that the description is not printed. An
+  ordinary description prints as before.
+time: 2026-12-28T08:02:00Z
+custom:
+  Issue: INFRA-4442

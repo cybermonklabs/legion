@@ -3,6 +3,7 @@ package redact
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -607,6 +608,114 @@ func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.
 				}
 			})
 		}
+	}
+}
+
+func TestErrorPrintsAnAnswersCodeAloneWhenItsDescriptionMayHoldAURLsCredential(t *testing.T) {
+	const (
+		base     = "http://127.0.0.1:1"
+		call     = base + "/v1/oauth/token"
+		user     = "demouser7q"
+		password = "demopass9z-not-a-secret"
+		token    = "demotoken4k-not-a-secret"
+		withheld = " (description not printed: it may hold a URL that carries a credential)"
+	)
+	type answer struct{ code, description, want string }
+	answers := map[string]answer{
+		"a code of the server's own": {"example_refusal", "no answer from https://" + user + ":" + password + "@issuer.example.test", `oauth2: "example_refusal"` + withheld},
+		"a code that holds the URL":  {"https://" + user + ":" + password + "@issuer.example.test", "no answer", "the broker answered HTTP 400"},
+	}
+	for name, description := range map[string]string{
+		"a user and a password":                  "no answer from https://" + user + ":" + password + "@issuer.example.test/token",
+		"a user alone":                           "no answer from https://" + token + "@issuer.example.test/token",
+		"a query":                                "no answer from https://issuer.example.test/callback?access_token=" + token,
+		"a query with no name":                   "no answer from https://issuer.example.test/callback?" + token,
+		"a fragment":                             "no answer from https://issuer.example.test/callback#" + token,
+		"a path parameter":                       "no answer from https://issuer.example.test/callback;token=" + token,
+		"another scheme":                         "no answer from postgres://" + user + ":" + password + "@db.example.test/people",
+		"in quotes and brackets":                 `no answer ("https://` + user + ":" + password + `@issuer.example.test").`,
+		"after a name":                           "redirect_uri=https://" + user + ":" + password + "@issuer.example.test is not listed",
+		"after a plain URL":                      "https://issuer.example.test redirects to https://issuer.example.test/?token=" + token,
+		"no scheme, a user and a password":       "no answer from " + user + ":" + password + "@issuer.example.test:443",
+		"no scheme, a query":                     "no answer from issuer.example.test/callback?access_token=" + token,
+		"no scheme, a fragment":                  "no answer from issuer.example.test/callback#access_token=" + token,
+		"a query alone":                          "the body was state=1&access_token=" + token,
+		"percent-encoded, a user and a password": "redirect_uri https%3A%2F%2F" + user + "%3A" + password + "%40issuer.example.test is not listed",
+		"percent-encoded, a query":               "redirect_uri issuer.example.test%2Fcallback%3faccess_token%3d" + token,
+		"JSON-escaped":                           `no answer from https:\/\/issuer.example.test\/callback#` + token,
+		"JSON-escaped, a user and a password":    `no answer from https:\u002f\u002f` + user + `\u003a` + password + `\u0040issuer.example.test`,
+		"HTML-escaped":                           "no answer from https:&#x2F;&#x2F;issuer.example.test&#x2F;callback#" + token,
+		"a space in the password":                "no answer from https://" + user + ":48 " + password + "@issuer.example.test",
+		"a line break in the password":           "no answer from https://" + user + ":\n" + password + "@issuer.example.test",
+		"a space before the query":               "no answer from https://issuer.example.test/callback ?access_token=" + token,
+		"a space before the fragment":            "no answer from https://issuer.example.test/callback #" + token,
+		"a space before a value":                 "no answer from https://issuer.example.test/callback access_token=" + token,
+		"a space before a query with no name":    "no answer from https://issuer.example.test/callback ?" + token,
+	} {
+		answers[name] = answer{"invalid_request", description, `oauth2: "invalid_request"` + withheld}
+	}
+	for name, description := range map[string]string{
+		"ordinary words":                   "a login is already pending",
+		"ordinary words, a mailbox":        "ada@example.test revoked this machine's sign-in. Sign in again with `agent-secrets login`.",
+		"ordinary words, a setting":        "LOGIN_REFUSED: send approve=true once; is 100% of ops/fleet#12 signed in?",
+		"ordinary words, a name pattern":   "ada@example.test presented a token minted on the instance fleet-12, and its entry takes the names fleet-?-node-[0-9]*.",
+		"ordinary words, a workflow":       "no entry lists the workflow ops/fleet/.github/workflows/deploy.yaml@refs/heads/main: ask its owner",
+		"ordinary words, plain URLs":       "The token is for 'https://broker.example.test', which (https://issuer.example.test:8443/realms/demo) does not name.",
+		"ordinary words, plain last":       "ask ops@example.test, or read https://docs.example.test/fleets.",
+		"ordinary words over two lines":    "the client's secret has expired.\r\nTrace ID: 0000-demo",
+		"ordinary words in another script": "naïve — café: refused",
+	} {
+		answers[name] = answer{"invalid_request", description, fmt.Sprintf("oauth2: %q %q", "invalid_request", description)}
+	}
+	for name, a := range answers {
+		t.Run(name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{"error": a.code, "error_description": a.description})
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusal := oauthAnswer(t, "application/json", string(body))
+			if refusal.ErrorCode != a.code || refusal.ErrorDescription != a.description {
+				t.Fatalf("the fixture's answer holds the code %q and the description %q", refusal.ErrorCode, refusal.ErrorDescription)
+			}
+			vouch := &vouched{"grant-6c0d17-demo-not-a-secret", refusal}
+			vouchWant := a.want
+			if strings.HasPrefix(name, "ordinary") && !hasControl(a.description) {
+				vouchWant = vouch.PrintableText()
+			}
+			for shape, row := range map[string]struct {
+				err                   error
+				wantError, wantCaused string
+			}{
+				"the answer":                 {refusal, a.want, a.want},
+				"the answer in a call":       {&url.Error{Op: "Post", URL: call, Err: refusal}, `Post "` + call + `": ` + a.want, a.want},
+				"the answer under a caller":  {fmt.Errorf("trade: %w", refusal), a.want, a.want},
+				"a Printable over it":        {vouch, vouchWant, vouchWant},
+				"a Printable over it called": {&url.Error{Op: "Post", URL: call, Err: vouch}, `Post "` + call + `": ` + vouchWant, vouchWant},
+			} {
+				for _, printed := range []struct {
+					by   string
+					got  error
+					want string
+				}{
+					{"Error", Error(row.err, base), row.wantError},
+					{"Cause", Cause(row.err, base), row.wantCaused},
+					{"Named", Named(row.err, base, "trade"), "trade: " + row.wantCaused},
+				} {
+					if printed.got.Error() != printed.want {
+						t.Errorf("%s of %s = %q, want %q", printed.by, shape, printed.got, printed.want)
+					}
+					for _, secret := range []string{user, password, token} {
+						if strings.Contains(printed.got.Error(), secret) {
+							t.Errorf("%s of %s = %q, which holds %q", printed.by, shape, printed.got, secret)
+						}
+					}
+					var reached *oauth2.RetrieveError
+					if !errors.As(printed.got, &reached) || reached != refusal {
+						t.Errorf("errors.As(%s of %s = %q) does not reach the answer", printed.by, shape, printed.got)
+					}
+				}
+			}
+		})
 	}
 }
 

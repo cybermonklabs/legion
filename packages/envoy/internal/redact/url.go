@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -292,6 +293,9 @@ func checked(err error) (string, bool) {
 		if transport(e) || trustedAnswer(e) {
 			return e.Error(), true
 		}
+		if re, ok := codedAnswer(e); ok {
+			return fmt.Sprintf("oauth2: %q %s", re.ErrorCode, descriptionNotPrinted), true
+		}
 	}
 	return "", false
 }
@@ -332,9 +336,31 @@ func transport(err error) bool {
 	return tlsError(err)
 }
 
+const descriptionNotPrinted = "(description not printed: it may hold a URL that carries a credential)"
+
 func trustedAnswer(err error) bool {
+	re, ok := codedAnswer(err)
+	return ok && !mayHoldURLCredential(re.ErrorDescription)
+}
+
+func codedAnswer(err error) (*oauth2.RetrieveError, bool) {
 	re, ok := err.(*oauth2.RetrieveError)
-	return ok && re.ErrorCode != "" && re.ErrorURI == ""
+	return re, ok && re.ErrorCode != "" && re.ErrorURI == "" && !mayHoldURLCredential(re.ErrorCode)
+}
+
+var credentialPart = regexp.MustCompile(`:.*@|[?#&].*=|%[0-9A-Fa-f]{2}|\\|&#`)
+
+func mayHoldURLCredential(text string) bool {
+	afterURL := false
+	for word := range strings.FieldsSeq(text) {
+		word = strings.Trim(word, "\"'`()[]{}<>.,:;!")
+		holdsURL := strings.Contains(word, "//")
+		if holdsURL && !clean(word) || credentialPart.MatchString(word) || afterURL && strings.ContainsAny(word, "@?#=") {
+			return true
+		}
+		afterURL = afterURL || holdsURL
+	}
+	return false
 }
 
 type classified struct {
