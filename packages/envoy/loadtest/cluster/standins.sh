@@ -475,11 +475,11 @@ stub_embed_start() {
 # which each Dispatch pod resolves to the Service stub-embed by a host alias.
 stub_embed_place() {
   local cmd=$1 dir=$2 said host deployment ip
+  note "$cmd: counting the copy's vectors by the embedder that made them (loadgen copy-vectors)"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  said=$(runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase before\n' "$COPY_DSN_ENV_PREFIX" "$dir")" sh) ||
+    die "$cmd: loadgen copy-vectors could not read which embedder made the copy's vectors (above)"
   if [ -z "$(state '.stub_embed_host // empty')" ]; then
-    note "$cmd: reading which embedder made the copy's vectors, and counting them by it (loadgen copy-vectors)"
-    # shellcheck disable=SC2016 # $f is the runner's sh variable
-    said=$(runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase before\n' "$COPY_DSN_ENV_PREFIX" "$dir")" sh) ||
-      die "$cmd: loadgen copy-vectors could not read which embedder made the copy's vectors (above)"
     read -r host deployment <<<"${said:-stub-embed.$NS.svc $STUB_EMBED_DEPLOYMENT}"
     case $host in
       *:443 | *:"$STUB_EMBED_PORT") ;;

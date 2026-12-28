@@ -178,11 +178,22 @@ roll_at=$(awk -v b="$base" 'NR > b && /rollout status deployment\/dispatch/ { pr
 { [ -n "$before_at" ] && [ -n "$roll_at" ] && [ -n "$run_at" ] && ((before_at < roll_at && run_at < after_at)); } ||
   fail "the copy's vectors were not counted before the roll to the embedder and again after the window (counts at $before_at and $after_at, roll $roll_at, run $run_at)"
 ! grep -qF models.example.test "$tmp/out" || fail "replay-mix prints the copy's embedder host: $(grep -F models.example.test "$tmp/out")"
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster replay-mix --namespace "$ns" bd2 --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "a second replay-mix on that copy exited $RC: $(cat "$tmp/out")"
+before_at=$(awk '/-step \/work\/steps\/bd2 -phase before/ { print $1; exit }' "$fake/copy-vectors-runs")
+after_at=$(awk '/-step \/work\/steps\/bd2 -phase after/ { print $1; exit }' "$fake/copy-vectors-runs")
+roll_at=$(awk -v b="$base" 'NR > b && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log"); run_at=$(rline 'run -source mix')
+{ [ -n "$before_at" ] && [ -n "$after_at" ] && [ -n "$roll_at" ] && [ -n "$run_at" ] && ((base < before_at && before_at < roll_at && run_at < after_at)); } ||
+  fail "a second replay-mix on the copy did not count its vectors before its own roll and again after its window, so its void.embed.vectors_dropped would be unmeasured (counts at $before_at and $after_at, roll $roll_at, run $run_at): $(cat "$fake/copy-vectors-runs")"
+{ grep '^stub-embed-bd2 ' "$fake/runner-starts" | grep -qF -- '-host models.example.test ' &&
+  grep -qxF '              value: https://models.example.test' <<<"$(doc_of Deployment dispatch)"; } ||
+  fail "a second replay-mix whose count named no host did not keep the host the copy's first run read into state.json"
 replay_mix_setup "$tmp/root-background-elsewhere"
 FAKE_EMBED_RESOLVES=203.0.113.9 run_cluster replay-mix --namespace "$ns" be --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 { ((RC != 0)) && grep -qF "resolves its embedder's host to '203.0.113.9'" "$tmp/out" && ! grep -qE '^(stub-legion|replay-mix)-be ' "$fake/runner-starts"; } ||
   fail "a server that resolves its embedder's host elsewhere took load (exit $RC): $(cat "$tmp/out")"
-pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, under the host and deployment that made the copy's vectors, rolls Dispatch to it, counts, and stops the stub at the end; it counts the copy's vectors before the roll and after the window, and sends no load unless each server resolves the embedder's host to the stub; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
+pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, under the host and deployment that made the copy's vectors, rolls Dispatch to it, counts, and stops the stub at the end; every replay-mix of a copy counts the copy's vectors before its roll and after its window, keeping the host the copy's first run read, and sends no load unless each server resolves the embedder's host to the stub; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
 }
 
 prewindow_setup() {
