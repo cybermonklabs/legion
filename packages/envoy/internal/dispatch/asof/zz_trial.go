@@ -25,6 +25,7 @@ const (
 	ZZListKeyed
 	ZZPostOnce
 	ZZCountRow
+	ZZIssueRow
 )
 
 var zzMask atomic.Int64
@@ -41,7 +42,7 @@ func ZZOn(bit int64) bool { return zzMask.Load()&bit != 0 }
 var zzTemplates sync.Map
 
 func zzTemplatesNow() *[len(shadows)]shadowTemplate {
-	mask := zzMask.Load() & (ZZReceipts | ZZMessages | ZZRewrite | ZZPostOnce)
+	mask := zzMask.Load() & (ZZReceipts | ZZMessages | ZZRewrite | ZZPostOnce | ZZIssueRow)
 	if held, ok := zzTemplates.Load(mask); ok {
 		return held.(*[len(shadows)]shadowTemplate)
 	}
@@ -134,4 +135,50 @@ func zzCommentStates(cut string) (joins, filter string) {
 	return joins, `
 	where (p.type in ` + commentCreatedList + ` or exists (
 		select from (` + postEvents("c.id", commentCreatedList) + `) r where r.created_at <= ` + cut + `))`
+}
+
+func zzIssuesShadow(cut string) string {
+	unchanged := IssueUnchangedAfter("i", cut)
+	of := func(row, rebuilt string) string {
+		return `case when ` + unchanged + ` then ` + row + ` else ` + rebuilt + ` end`
+	}
+	title := of("i.title", `coalesce(s.payload->>'title', '')`)
+	return `select i.key as key,
+		i.project_key as project_key,
+		i.number as number,
+		` + title + ` as title,
+		` + of("i.status", `coalesce(s.payload->>'status', 'triage')`) + ` as status,
+		` + of("i.labels", textArray(`s.payload->'labels'`)) + ` as labels,
+		` + of("i.parent_key", `s.payload->>'parent'`) + ` as parent_key,
+		` + of("i.route", `s.payload->>'route'`) + ` as route,
+		i.created_by as created_by,
+		i.created_at as created_at,
+		` + of("i.updated_at", `greatest(
+			`+issueActivityAt("max(e.created_at)", cut)+`,
+			(select max(e.created_at) from public.events e
+				where e.issue_key = i.key and e.type in `+issueStateList+` and e.created_at <= `+cut+`),
+			(s.payload->>'updated_at')::timestamptz)`) + ` as updated_at,
+		` + of("i.closed_at", `(s.payload->>'closed_at')::timestamptz`) + ` as closed_at,
+		` + of("i.last_seq", `greatest(s.seq, `+issueActivityAt("max(e.seq)", cut)+`)`) + ` as last_seq,
+		public.issue_search_vector(i.key, ` + title + `, (
+			select ` + issuesShadowVersionText + ` from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
+			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `
+			order by v.number desc limit 1)) as search,
+		(` + of(`i.rank`, `coalesce(s.payload->>'rank', '')`) + ` collate "C") as rank,
+		` + of("i.priority", `(s.payload->>'priority')::smallint`) + ` as priority,
+		` + of("i.assignee", `s.payload->>'assignee'`) + ` as assignee,
+		` + of("i.claimed_by", issueClaimAt("i", "s", cut)+`->'actor'`) + ` as claimed_by,
+		` + of("i.claimed_at", `(`+issueClaimAt("i", "s", cut)+`->>'at')::timestamptz`) + ` as claimed_at,
+		i.tasks_done as tasks_done,
+		i.tasks_total as tasks_total,
+		i.tasks_version as tasks_version,
+		public.title_lexemes(` + title + `) as title_lexemes,
+		` + of("i.repo", `s.payload->>'repo'`) + ` as repo,
+		null::timestamptz as last_event_at,
+		null::bigint as last_event_at_seq,
+		` + of("i.due_date", `(s.payload->>'due_date')::date`) + ` as due_date
+	from public.issues i
+	left join lateral (select * from (select ` + unchanged + ` as unchanged) one
+		cross join lateral (` + strings.Replace(issueStateAt("i", cut), "where e.issue_key", "where not one.unchanged and e.issue_key", 1) + `) st) s on true
+	where ` + unchanged + ` or s.seq is not null`
 }

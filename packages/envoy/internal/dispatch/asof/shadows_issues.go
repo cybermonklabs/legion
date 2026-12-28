@@ -51,6 +51,9 @@ func issueActivityAt(aggregate, cut string) string {
 }
 
 func issuesShadow(cut string) string {
+	if ZZOn(ZZIssueRow) {
+		return zzIssuesShadow(cut)
+	}
 	title := `coalesce(s.payload->>'title', '')`
 	return `select i.key as key,
 		i.project_key as project_key,
