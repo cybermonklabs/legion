@@ -243,9 +243,7 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 			if err != nil {
 				break
 			}
-			if written.InstallSeq == claim.InstallSeq {
-				scope.served(Key(written.PullRequest), Key(rec.PullRequest), claim.InstallSeq)
-			}
+			_ = written
 		}
 	}
 	if err != nil {
