@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1568,7 +1569,7 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, clock: clock.Real(), relay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Stranded targeted attempt", "before")
 
