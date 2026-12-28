@@ -382,7 +382,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	if err := lockReceiptObject(ctx, tx, receiptLockKey(s.Publisher.CopyStream(), d.epoch, o)); err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9, claimed_at = clock_timestamp()
+	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9, claimed_at = now()
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
 			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
 			and d.raw_stream = $14
