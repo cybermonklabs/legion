@@ -4,7 +4,7 @@ body: |-
   length of the union of its ended visits, so two visits of one stage that overlap no longer count
   the overlap twice (LINUX-2281's implementer read 950.9 minutes where its step runs sum to 791.4),
   and `repeat_minutes` is the time the repeat visits add to the first. The visit counts do not
-  change. Migration `20261225072000_stage_minutes_each_instant_once` makes the view again.
+  change. Migration `20261228070200_stage_minutes_each_instant_once` makes the view again.
 time: 2026-12-25T07:20:00Z
 custom:
     Issue: INFRA-979

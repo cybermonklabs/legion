@@ -13,7 +13,7 @@ import (
 
 // A part of events.github_deliveries written before the migration that adds the three repository
 // columns, one Compact and one Wide, whose mutations write their files in different ways, stores
-// them once 20261227035900_github_deliveries_repository_columns_stored has run. Its
+// them once 20261228070400_github_deliveries_repository_columns_stored has run. Its
 // statement answers while the table's mutations are held, so the runner, which sends it the same
 // way, does not wait for the mutation; until the mutation runs the part holds none of the three
 // (the control) and a read computes them. After it, the part holds all three with the values the
@@ -74,7 +74,7 @@ func TestAPartOlderThanTheRepositoryColumnsStoresThem(t *testing.T) {
 			t.Fatalf("%s the rows read (event, named_repository, repository_id, repository_node_id):\n%s\nwant:\n%s", when, got, want)
 		}
 	}
-	const stored = "20261227035900_github_deliveries_repository_columns_stored"
+	const stored = "20261228070400_github_deliveries_repository_columns_stored"
 
 	apply("20261217065554_events_store")
 	mutations("STOP")

@@ -6,7 +6,7 @@ body: |-
   (`refresh_mark_at`). An issue the refresh passed over, whose timeline otherwise reads as current,
   shows `stale` 1. It reads one project, or one issue, of the projects marked public, by key:
   `events.timeline_changes` gains the projection `newest_by_issue`. Migration
-  `20261225160000_timeline_freshness` makes both.
+  `20261228070300_timeline_freshness` makes both.
 time: 2026-12-25T16:00:00Z
 custom:
     Issue: INFRA-979
