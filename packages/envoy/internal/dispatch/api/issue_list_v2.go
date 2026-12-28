@@ -238,7 +238,7 @@ func issueSeenV2(viewerParam string) func(alias string) string {
 }
 
 func issueKeySeenV2(key, viewerParam string) string {
-	return access.ProjectClause(`split_part(`+key+`, '-', 1)`, viewerParam)
+	return access.ProjectClause(access.KeyProjectSQL(key), viewerParam)
 }
 
 var issuePriorityFilterTermsV2 = refs.IssueInheritingLevelDescent("priority_descent", issuePriorityDescentSeedV2) + `, priority_inherited as (
@@ -282,7 +282,7 @@ var v2CutRoots = `v2_cut_roots as (
 	)`
 
 func issueCrossParentSQL(alias string) string {
-	return `split_part(` + alias + `.parent_key, '-', 1) <> ` + alias + `.project_key`
+	return access.KeyProjectSQL(alias+`.parent_key`) + ` <> ` + alias + `.project_key`
 }
 
 func issueChainFilterTermsV2Stored(drops bool) string {
