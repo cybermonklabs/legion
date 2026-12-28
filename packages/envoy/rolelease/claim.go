@@ -34,11 +34,11 @@ const lossWait = 30 * time.Second
 // Claim decides one claim. For lossWait after a loss of the leases, a role without a lease goes to nobody:
 // the clock may still be behind that of an epoch from before. To the session that a key of a suspended role
 // names, the role has no lease: its claim always wins, with an epoch above the key's. A hard claim rests on
-// no presence and on no mark. A soft one that rests on something unknown is unavailable. A claim of the
-// holder's own session goes by its presence alone: the session knows by itself that it is back. A soft claim
-// wins against a live holder in one case: a process began a new session, and names its last one, of the same
-// principal, as the one that it replaces. A process without an id counts as the same one there, as the
-// listener counts it.
+// no presence and on no mark. A soft one that rests on something unknown is unavailable. For a claim of the
+// holder's own session no mark holds the role: it goes by the session's last process alone (lastProcess). A
+// soft claim wins against a live holder in one case: a process began a new session, and names its last one, of
+// the same principal, as the one that it replaces. A process without an id counts as the same one there, as
+// the listener counts it.
 func Claim(in ClaimInput) ClaimDecision {
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
 	case No:
@@ -52,7 +52,7 @@ func Claim(in ClaimInput) ClaimDecision {
 	held := in.Held()
 	own := held.Holds != No && held.Holder.Session == in.By.Session
 	if own {
-		held.State = in.seenAs()
+		held.State = in.lastProcess()
 	}
 	itself := own && held.Holder.Process == in.Ask.ClientInstanceID
 	switch {
@@ -76,6 +76,21 @@ func Claim(in ClaimInput) ClaimDecision {
 		return in.refuse(held)
 	}
 	return in.grant()
+}
+
+// lastProcess is how the process of the holder counts for the next process of its session. Whoever sets marks
+// starts a process of an agent only once the last one has ended. So that one is gone while the mark stands, and
+// after the mark if it was last seen before the mark's end. With a mark that nobody can read, a live one is
+// unknown.
+func (f Facts) lastProcess() native.HolderState {
+	state, seen := f.seenAs(), f.Presence.Seen
+	switch {
+	case f.Mark.Stands == Yes, f.Presence.Read && !seen.IsZero() && seen.Before(f.Mark.EndedAt):
+		return native.HolderGone
+	case f.Mark.Stands == Unknown && state == native.HolderLive:
+		return ""
+	}
+	return state
 }
 
 func (in ClaimInput) replaces(h *Holder) bool {

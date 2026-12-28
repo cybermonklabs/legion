@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   `envoy-role-service` reads the suspend marks of the owners that the new setting `ENVOY_MARK_OWNERS`
-  names. While the mark of an agent stands, and for 5 minutes after it has ended, no soft claim takes a
-  role from it. The service tells the owner under `roles.<owner>.<session>`, in the bucket
+  names. While the mark of an agent stands, and for 5 minutes after it has ended, no soft claim of another
+  session takes a role from it. An agent that comes back as a new process has its roles at once. The service tells the owner under `roles.<owner>.<session>`, in the bucket
   `envoy_role_succession`, whether role mail waits: `none` or `waits`. A mark that cannot be read or decoded
   any more turns `none` into `waits`. The new series are `envoy_role_service_marks_read` and
   `envoy_role_service_roles_held_back`.

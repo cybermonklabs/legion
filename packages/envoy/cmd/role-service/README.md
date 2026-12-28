@@ -257,6 +257,9 @@ The owner of a session is the one that its token names, and a session without on
 
 While its mark stands, an agent keeps its roles without a heartbeat, and only a hard claim takes one from it.
 This holds after a loss of the leases too, and for 5 minutes after the mark has ended, so that the agent has time to come back.
+A new process of the same session gets the role at once, with a higher epoch, while the mark stands, and after it if nobody has seen the last process since the mark ended.
+So an owner starts a process only once the last one has ended.
+While nobody can read the mark, a new process hears `unavailable` as long as the last one counts as live.
 A role that the agent has handed back is free again once the mark has ended.
 
 The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:

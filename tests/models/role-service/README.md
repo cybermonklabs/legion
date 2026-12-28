@@ -92,6 +92,6 @@ The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roles
 ## What the model leaves out
 
 - Texts, projects, principals, links, pages, sizes, pushes, wakes and the key of a group. None of them can break one of these properties.
-- A second process of one session. It counts as another session.
+- A second process of one session. It counts as another session, but a new process of a suspended agent has its role at once. The tables of `rolelease` cover that.
 - The answer `unavailable` for a presence, a mark or a store that cannot be read. It decides nothing.
 - The promise that no mail stands still. The runs of the engine check it.

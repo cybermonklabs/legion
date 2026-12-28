@@ -374,6 +374,95 @@ func (r *rig) throughAListener(ask *native.RoleSendRequest) {
 	}
 }
 
+func (r *rig) keyOf(role rolelease.Role) rolelease.SuspendedRole {
+	r.t.Helper()
+	stored := r.lastOn(linksStore, "$KV."+bus.RoleSuccessionBucket+"."+rolelease.SuspendedKey(role))
+	if stored == nil {
+		r.t.Fatalf("the suspended role %s has no key", role.Name)
+	}
+	key, err := rolelease.DecodeSuspendedRole(role, stored.Data)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return key
+}
+
+func TestASuspendedAgentComesBack(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sender, other := r.agent("ses_sender").by, r.agent("ses_other")
+	same, under, after, runs, unread := r.holder("ses_same", "author"), r.holder("ses_under", "planner"),
+		r.holder("ses_after", "reviewer"), r.holder("ses_runs", "tester"), r.holder("ses_unread", "critic")
+	all := []*agent{same, under, after, runs, unread}
+	r.clock.Pass(time.Minute)
+	r.suspends(all...)
+	r.pass()
+	for _, a := range all {
+		if got := r.send(sender, a.role, "to "+a.role.Name, "to "+a.role.Name); got.Outcome != rolelease.SendStored {
+			t.Fatalf("a send to the suspended %s hears %+v", a.role.Name, got)
+		}
+	}
+	r.clock.Pass(time.Minute)
+	next := func(a *agent) *agent {
+		b := *a
+		b.process = "p2"
+		return &b
+	}
+	handles := func(a *agent) {
+		t.Helper()
+		if got := a.handles(); !slices.Equal(got, []string{"to " + a.role.Name}) {
+			t.Errorf("the %s that came back reads %q, want the message that waited", a.role.Name, got)
+		}
+	}
+	comesBack := func(a *agent) *agent {
+		t.Helper()
+		other.role = a.role
+		if got := other.triesToClaim(soft); got.Result == native.RoleClaimResultHeld {
+			t.Errorf("a soft claim of another session takes the %s: %+v", a.role.Name, got)
+		}
+		b := next(a)
+		if got := b.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
+			t.Fatalf("the new process of the %s hears %+v with %+v, want the role with an epoch above %d", a.role.Name, got, got.Holder, a.epoch)
+		}
+		if got := a.triesToRead(0); got.Result != native.RoleCatchupResultSuperseded {
+			t.Errorf("the old process of the %s reads and hears %+v", a.role.Name, got)
+		}
+		handles(b)
+		return b
+	}
+
+	r.resumes(same)
+	epoch := same.epoch
+	if got := same.holds(); got.epoch != epoch {
+		t.Errorf("the same process has epoch %d after the mark, want its own %d", got.epoch, epoch)
+	}
+	handles(same)
+
+	woken := comesBack(under)
+	if key := r.keyOf(under.role); key.Process != woken.process || key.Epoch != woken.epoch {
+		t.Errorf("while the mark stands the key of the role names process %q with epoch %d, want %q with %d", key.Process, key.Epoch, woken.process, woken.epoch)
+	}
+	r.resumes(under)
+	r.pass()
+	if got := woken.claim(soft); got.HolderEpoch != woken.epoch {
+		t.Errorf("after the mark the new process hears %+v, want its own epoch %d", got, woken.epoch)
+	}
+
+	r.resumes(after, runs)
+	r.clock.Pass(5 * time.Second)
+	comesBack(after)
+
+	runs.beat()
+	if got := next(runs).claim(soft); got.Reason != native.RoleClaimRefusalHeldByOther {
+		t.Errorf("beside an old process that runs the new one hears %+v", got)
+	}
+
+	rolestoretest.Delete(t, r.admin, marksStore)
+	if got := next(unread).triesToClaim(soft); got.Result != native.RoleClaimResultUnavailable {
+		t.Errorf("while nobody can read the mark the new process hears %+v", got)
+	}
+}
+
 func TestASuspendedHolderIsWoken(t *testing.T) {
 	t.Parallel()
 	t.Run("nothing waits", func(t *testing.T) {
