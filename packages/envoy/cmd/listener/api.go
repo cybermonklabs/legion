@@ -331,6 +331,9 @@ func validateMessageBody(body listenerwire.MessageBody) (string, string, listene
 			return field.name + " must not be empty", field.name, listenerwire.ExpectsReplyUnset
 		}
 	}
+	if body.SourceSession != "" && strings.TrimSpace(body.SourceSession) == "" {
+		return "source_session must not be blank", "source_session", listenerwire.ExpectsReplyUnset
+	}
 	if body.Urgency != nil {
 		if *body.Urgency == "" || (*body.Urgency != "low" && *body.Urgency != "med" && *body.Urgency != "high" && *body.Urgency != "blocking") {
 			return "urgency must be one of low, med, high, blocking", "urgency", listenerwire.ExpectsReplyUnset
@@ -608,7 +611,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
 		record.item = &item
-		if err := item.Validate(); err != nil {
+		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
@@ -1182,7 +1185,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 	}
 	record.item = &item
-	if err := item.Validate(); err != nil {
+	if err := item.ValidateSend(); err != nil {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
