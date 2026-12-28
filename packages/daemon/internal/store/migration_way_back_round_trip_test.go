@@ -19,7 +19,7 @@ var sliceRoundTripVersions = []int{
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
 	claimsReleaseStoppedVersion, unownedReleaseRemovedVersion,
 	admissionSlotReservationsVersion, observedStartVersion, pullRequestDispatchProtectedVersion, mergeQueueRemovalOnceVersion,
-	closedCheckControllerNoticesVersion,
+	closedCheckControllerNoticesVersion, retainedRunsObservedStartVersion,
 }
 
 const deliveryShimRecordVersion = 20261215202014
@@ -37,6 +37,10 @@ const pullRequestDispatchProtectedRelease = "the release that keeps Dispatch's a
 const mergeQueueRemovalOnceVersion = 20261227233435
 
 const mergeQueueRemovalOnceRelease = "the release that queues one merge-queue removal per Dispatch event"
+
+// retainedRunsObservedStartVersion makes retained_runs again so that the view has
+// step_starts.observed_start_commit; its way back makes the view as 20261225051501 made it.
+const retainedRunsObservedStartVersion = 20261228085532
 
 const (
 	suspensionRemovedVersion    = 20261225235259

@@ -1,0 +1,36 @@
+-- 20261228085532_retained_runs_observed_start.up.sql — retained_runs shows each run's observed start.
+--
+-- 20261225051501 made the view retained_runs as select r.*, (attempt).* from step_starts r. A view
+-- keeps the columns its select had when it was made, so the column step_starts.observed_start_commit,
+-- which 20261227062810 adds later, is not in it. record reads every run through retained_runs and
+-- names observed_start_commit (record.Run.ObservedStartCommit), so each read of a run failed with
+-- SQLSTATE 42703. This migration makes the view again from the same select, which now includes that
+-- column. 20261227062810 itself does not change: it also runs on a release that has no
+-- retained_runs.
+--
+-- The release before reads retained_runs with the columns it names, so a further column changes
+-- nothing for it. The way back makes the view again as 20261225051501 made it: every column of
+-- step_starts except observed_start_commit, then (attempt).*. After that, the way back of
+-- 20261227062810, which comes next in a rollback, can drop the column, because no view uses it.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
+-- Each statement runs again with no error.
+--
+-- begin;
+-- drop view if exists retained_runs;
+-- do $view$
+-- begin
+--   execute format('create view retained_runs as select %s, (attempt).* from step_starts r',
+--     (select string_agg(quote_ident(attname), ', ' order by attnum) from pg_attribute
+--       where attrelid = 'step_starts'::regclass and attnum > 0 and not attisdropped
+--         and attname <> 'observed_start_commit'));
+-- end
+-- $view$;
+-- delete from schema_version where version = 20261228085532;
+-- commit;
+drop view retained_runs;
+create view retained_runs as select r.*, (attempt).* from step_starts r;
