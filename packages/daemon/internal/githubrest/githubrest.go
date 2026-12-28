@@ -137,6 +137,26 @@ func RetryAfter(err error) (time.Duration, Budget) {
 	return 0, ""
 }
 
+// WindowLimit is the window of GitHub's primary rate limit err carries, when it carries one: an
+// *Answer that is a rate limit, not the secondary one (spent), with no request left, that names the
+// window that refused it by its X-RateLimit-Resource and its X-RateLimit-Reset epoch second.
+// GitHub keeps several windows of one installation's counter at once, the endpoint choosing which
+// one charges a call, so such a limit is that window's alone. A secondary limit, and a limit that
+// names no resource or no reset epoch second above 0 (githubrate's rule for X-RateLimit-Reset),
+// names no window.
+func WindowLimit(err error) (resource string, reset time.Time, ok bool) {
+	var answer *Answer
+	if !errors.As(err, &answer) || !answer.RateLimited || answer.Budget == BudgetSecondary ||
+		answer.Limit.Remaining != "0" || answer.Limit.Resource == "" {
+		return "", time.Time{}, false
+	}
+	seconds, parsed := strconv.ParseInt(answer.Limit.Reset, 10, 64)
+	if parsed != nil || seconds <= 0 {
+		return "", time.Time{}, false
+	}
+	return answer.Limit.Resource, time.Unix(seconds, 0).UTC(), true
+}
+
 func spent(headers http.Header, body []byte) Budget {
 	if NamesSecondaryLimit(string(body)) || headers.Get("Retry-After") != "" || headers.Get("X-RateLimit-Remaining") != "0" {
 		return BudgetSecondary

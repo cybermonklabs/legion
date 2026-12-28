@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds(t *testing.T) {
+func TestOutboxWaitingCountsOnlyARowNoRunnerHasClaimed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -72,8 +72,15 @@ func TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds(t *testing.T) {
 		t.Error("the close_read row of ACME-1 a lane runs now under a live lease waits, want it not waiting: the fact its run applies could never queue the next read")
 	}
 	lease("-5 minutes")
+	if _, got := waiting("ACME-1", OutboxKindCloseRead); got {
+		t.Error("the close_read row of ACME-1 whose lease lapsed while its run goes on waits, want it not waiting: that run may have read before the writer's change, and may still finish the row")
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null where issue = 'ACME-1' and kind = $1`, string(OutboxKindCloseRead))
+		must(t, err)
+	})
 	if _, got := waiting("ACME-1", OutboxKindCloseRead); !got {
-		t.Error("the close_read row of ACME-1 whose lease lapsed does not wait, want it waiting: its lane runs it again from the start")
+		t.Error("the close_read row of ACME-1 whose attempt settled, its lease token cleared, does not wait, want it waiting")
 	}
 }
 

@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  A read of an issue's checks that fails no longer leaves a second read of the issue climbing a backoff of its own beside it.
+  An ask for the read while the issue's read is in flight, from an event, the boot or the controller's tick, queues a second read, since the read in flight may predate the ask; the failure of the read in flight now folds that read into its own row, which reads no later than the folded read was due and then backs off from the greater failed attempts of the two.
+  Each fold logs one INFO line, `outbox close read failed with another read of its issue waiting; the waiting read is folded into this row`, naming the row, the issue, the folded row with its due time and failed attempts, and the row's failed attempts and due time.
+  A read that answers folds nothing.
+  A read of an issue's checks found gone while it runs now logs at WARN that another read of its issue may have folded it, its issue's leave may have dropped it, or another lane finished it: `outbox row gone while its run goes on: after this lease lapsed, another read of its issue may have folded it (FoldCloseReads), its issue's leave may have dropped it, or another lane finished it; the run's finish or retry fences on the token`.
+  The outbox's sweep forgets each failing read it remembers that is gone from the outbox, and logs at WARN where it cannot read which ones are gone: `outbox sweep could not read which of the close reads it remembers are gone; the next sweep reads again`.
+  A read of an issue's checks whose row this daemon cannot decode, such as a row a later release queued, is now finished with one ERROR line, `outbox row's payload does not decode, so the row is finished: this daemon can run no row like it`, so the next ask queues a read this daemon can run; before, the row retried for ever, and every ask made it due.
+  An ask for a read while the issue's read runs past its lease now queues a second read; before, the ask kept the running row, and if that read answered, the event's read was lost until the hourly tick.
+time: 2026-12-18T09:41:41Z
+custom:
+    Issue: INFRA-3663
