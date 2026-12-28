@@ -35,7 +35,18 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *s
 		t.Fatalf("create %s: %v", bus.DispatchCIDurable, err)
 	}
 	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
-	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, nil, bus.Stream)
+	var instance string
+	if err := database.Pool.QueryRow(t.Context(), `insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), $1, '{fingerprint}', now() + interval '1 hour', $2) returning instance::text`,
+		buildCommit, store.OwnerLockProtocol).Scan(&instance); err != nil {
+		t.Fatalf("register the repair's process: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update ci_repair_open set opened_at = clock_timestamp() - interval '70 minutes',
+		opened_by = 'test', builds = array[$1::text]`, buildCommit); err != nil {
+		t.Fatalf("open the CI repair fence 70 minutes ago: %v", err)
+	}
+	step, err := ciRepairStep(t.Context(), natsClient, database, app, apiBase, counted, nil, bus.Stream,
+		func() (string, error) { return instance, nil }, nil)
 	if err != nil || step == nil {
 		t.Fatalf("build the CI repair step: %v, %v", step, err)
 	}
