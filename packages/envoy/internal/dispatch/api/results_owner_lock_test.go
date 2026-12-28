@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,7 +67,7 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 		reread:   make(chan struct{}),
 	}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
+		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		shutDownAtEnd(t, service)
 		reads.API = service
 		return reads
@@ -395,7 +394,7 @@ func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	t.Parallel()
 	reads := &contendedCheckReads{stop: t.Context().Done(), held: make(chan int), let: make(chan struct{}, resolutionAttempts)}
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
+		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		shutDownAtEnd(t, service)
 		reads.API = service
 		return reads
@@ -828,7 +827,7 @@ func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *te
 		restored:  make(chan struct{}),
 	}
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
+		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		shutDownAtEnd(t, service)
 		reads.API = service
 		return reads

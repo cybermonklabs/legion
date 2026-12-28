@@ -25,13 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func newSchemaRepairService(t testing.TB, database *store.Store) *Service {
+func newSchemaRepairService(database *store.Store) *Service {
 	return New(Deps{
-		Store:     database,
-		Dedicated: storetest.Dedicated(t, database.Pool),
-		Events:    events.NewBroker(),
-		Origins:   testOrigins,
-		Settle:    20 * time.Millisecond,
+		Store:   database,
+		Events:  events.NewBroker(),
+		Origins: testOrigins,
+		Settle:  20 * time.Millisecond,
 	})
 }
 
@@ -46,7 +45,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First\n")
-	first := newSchemaRepairService(t, database)
+	first := newSchemaRepairService(database)
 	seedServiceText(t, first, artifactID, "before\n")
 	writeSchemaInvalidElement(t, first, artifactID)
 	if _, err := first.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
@@ -56,7 +55,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
-	second := newSchemaRepairService(t, database)
+	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
@@ -75,7 +74,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 		t.Fatalf("shutdown repaired service: %v", err)
 	}
 
-	third := newSchemaRepairService(t, database)
+	third := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), third); err != nil {
 			t.Errorf("shutdown third service: %v", err)
@@ -90,14 +89,14 @@ func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First\n")
-	first := newSchemaRepairService(t, database)
+	first := newSchemaRepairService(database)
 	seedServiceText(t, first, artifactID, "before\n")
 	writeSchemaInvalidElement(t, first, artifactID)
 	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
-	second := newSchemaRepairService(t, database)
+	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
@@ -123,7 +122,7 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	first := newSchemaRepairService(t, database)
+	first := newSchemaRepairService(database)
 	const ask = ":::ask{#keep urgency=\"med\" multiple=\"false\" state=\"open\"}\nKeep this decision?\n:::\n"
 	seedServiceText(t, first, artifactID, ask)
 	first.settleRoom(artifactID, 0)
@@ -138,7 +137,7 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
-	second := newSchemaRepairService(t, database)
+	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
@@ -202,7 +201,7 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "")
-			service := newSchemaRepairService(t, database)
+			service := newSchemaRepairService(database)
 			testcleanup.Add(t, func() {
 				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)
@@ -236,7 +235,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	if err := AppendRenderOnlySchemaViolationForTest(context.Background(), database, artifactID); err != nil {
 		t.Fatal(err)
 	}
-	service := newSchemaRepairService(t, database)
+	service := newSchemaRepairService(database)
 	service.settle = time.Hour
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -306,7 +305,7 @@ func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) 
 		paragraph.InsertText(transaction, 0, question)
 		question.Insert(transaction, 0, "Which one?", nil)
 	})
-	stored := testVersioned(t, database)
+	stored := NewPgVersioned(database)
 	stored.logger = logger
 	if _, err := stored.AppendUpdate(context.Background(), artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
 		t.Fatalf("store the ask answered at an address: %v", err)

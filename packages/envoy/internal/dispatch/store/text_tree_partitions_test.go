@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,32 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-var textTreeFillPurpose = Purpose{Name: "display tree fill", Size: 2, MinSize: 1, Settings: map[string]string{
-	"statement_timeout": strconv.FormatInt(StatementTimeout(time.Minute).Milliseconds(), 10),
-}}
-
-func textTreeFillPool(t *testing.T, base *Pool) (*Pool, *PurposePool) {
-	t.Helper()
-	purpose := NewPurposePool(base, textTreeFillPurpose)
-	t.Cleanup(purpose.Close)
-	opened, err := purpose.Open()
-	if err != nil {
-		t.Fatalf("open the display tree fill's pool: %v", err)
-	}
-	return NewPool(opened, WithSameDecorators(base)), purpose
-}
-
-type partitionReads struct{ count atomic.Int64 }
-
-func (r *partitionReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "from pg_inherits") {
-		r.count.Add(1)
-	}
-	return ctx
-}
-
-func (*partitionReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func otherProcessPool(t *testing.T, store *Store, size int32) *Pool {
 	t.Helper()
@@ -115,7 +86,7 @@ func partitionNamed(t *testing.T, store *Store, name string) TextTreePartition {
 
 func ensure(t *testing.T, store *Store, version int) {
 	t.Helper()
-	if err := EnsureTextTreePartition(context.Background(), store.Pool, store.TextTreeVersions(), version); err != nil {
+	if err := EnsureTextTreePartition(context.Background(), store.Pool, version); err != nil {
 		t.Fatalf("make the partition of version %d: %v", version, err)
 	}
 }
@@ -246,16 +217,13 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	versions := store.TextTreeVersions()
-	reads := &partitionReads{}
-	shared := tracedProcessPool(t, store, 2, reads)
-	fill, _ := textTreeFillPool(t, shared)
 	const version = 41
-	if err := ensureTextTreePartitionOnce(ctx, shared, versions, version); err != nil {
+	if err := ensureTextTreePartitionOnce(ctx, store.Pool, version); err != nil {
 		t.Fatalf("ensure version %d: %v", version, err)
 	}
-	if reads.count.Load() == 0 {
-		t.Fatalf("the first ensure of version %d read no partition on the traced pool, so the count tells nothing", version)
+	fill, err := store.Pool.TextTrees()
+	if err != nil {
+		t.Fatalf("open the display tree fill's pool: %v", err)
 	}
 	holder, err := otherProcessPool(t, store, 1).Acquire(ctx)
 	if err != nil {
@@ -270,27 +238,16 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 			t.Errorf("give the partition key back: %v", err)
 		}
 	}()
-	if err := EnsureTextTreePartition(ctx, store.Pool, versions, version+1); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	if err := EnsureTextTreePartition(ctx, store.Pool, version+1); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("control: a full ensure of version %d beside the key's holder answered %v, want 55P03", version+1, err)
 	}
 	for _, ensured := range []struct {
 		name string
 		pool *Pool
-	}{{"the shared pool", shared}, {"its display tree fill's pool", fill}} {
-		before := reads.count.Load()
-		if err := ensureTextTreePartitionOnce(ctx, ensured.pool, versions, version); err != nil {
+	}{{"the pool Open returned", store.Pool}, {"its display tree fill's pool", fill}} {
+		if err := ensureTextTreePartitionOnce(ctx, ensured.pool, version); err != nil {
 			t.Errorf("%s ensured version %d again, taking the partition key: %v", ensured.name, version, err)
 		}
-		if read := reads.count.Load() - before; read != 0 {
-			t.Errorf("%s read the partitions %d times ensuring version %d again, want none: the database's set holds the version", ensured.name, read, version)
-		}
-	}
-	before := reads.count.Load()
-	if err := ensureTextTreePartitionOnce(ctx, fill, NewTextTreeVersions(), version); err != nil {
-		t.Fatalf("control: ensure version %d on the fill's pool with a set of its own: %v", version, err)
-	}
-	if reads.count.Load() == before {
-		t.Errorf("control: the fill's pool with a set of its own read no partition ensuring version %d, so the count cannot tell a shared set from one of its own", version)
 	}
 }
 
@@ -309,7 +266,7 @@ func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 		for _, pool := range pools {
 			ensures.Go(func() {
 				<-start
-				errs <- EnsureTextTreePartition(ctx, pool, NewTextTreeVersions(), version)
+				errs <- EnsureTextTreePartition(ctx, pool, version)
 			})
 		}
 		close(start)
@@ -533,16 +490,15 @@ func TestADetachLeavesItsConnectionAtThePoolsStatementTimeout(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	ensure(t, store, 9)
-	fill, purpose := textTreeFillPool(t, store.Pool)
-	pooled, err := purpose.Open()
+	fill, err := store.Pool.TextTrees()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := DropTextTreePartitionsBelow(ctx, fill, 10); err != nil {
 		t.Fatalf("drop the partitions below 10: %v", err)
 	}
-	for index := range textTreeFillPurpose.Size {
-		conn, err := pooled.Acquire(ctx)
+	for index := range textTreePoolSize {
+		conn, err := store.Pool.textTrees.Acquire(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

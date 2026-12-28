@@ -74,7 +74,7 @@ const (
 // each text, with standard_conforming_strings on, as lexSQL does, but for the space and the
 // comments it skips (readerDisagreement).
 //
-// Controls: drop {xestart} from INITIAL's candidates for e and E in lexCandidates, and 4,106
+// Controls: drop {xestart} from INITIAL's candidates for e and E in lexCandidates, and
 // readings disagree, the first 20 named at the token an E'...' literal begins, the first of them
 // a migration's E'\n' read as the word E; take the digits out of {identifier}'s second bytes
 // (lexMatcher.follows), and the readings name {identifier} matching u0000 with a second byte its

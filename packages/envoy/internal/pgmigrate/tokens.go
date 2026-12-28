@@ -31,6 +31,8 @@ const (
 
 // Token is one token a TokenReader reads, sql[Start:End], inside Depth parentheses: a "(" has
 // the depth it opens at and a ")" the depth it closes to, so the two of a pair have one Depth.
+// Identifier is the text inside the quotes of a "..." identifier, and empty for a U&"..." one and
+// for every other kind: Name gives the name of an unquoted identifier too.
 type Token struct {
 	Kind              TokenKind
 	Start, End, Depth int

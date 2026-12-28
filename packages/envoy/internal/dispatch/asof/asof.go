@@ -69,9 +69,9 @@ func CutFrom(ctx context.Context) (Cut, bool) {
 	return cut, ok
 }
 
-// WithoutCut returns ctx carrying no cut, for a read under a request at a cut that decides
-// whether the cut can be answered, such as the reach of the keyword table's fill
-// (store.TextVersionsAt): the decorator sends its statements unbound.
+// WithoutCut returns ctx carrying no cut, for work under a request at a cut that is of the present:
+// who may read, whether the cut can be answered (store.TextVersionsAt), or a write the request
+// makes. The decorator passes its statements on unbound.
 func WithoutCut(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cutKey{}, nil)
 }

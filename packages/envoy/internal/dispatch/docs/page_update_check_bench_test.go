@@ -253,7 +253,7 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	tb.Helper()
 	ctx := context.Background()
 	service := New(Deps{
-		Store: database, Dedicated: storetest.Dedicated(tb, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
+		Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
 		RoomIdleTimeout: time.Hour, Logger: slog.New(slog.DiscardHandler),
 	})
 	testcleanup.Add(tb, func() {
@@ -264,7 +264,7 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	service.compactions.pause(ctx)
 	fixture := &durableFixture{
 		service:    service,
-		other:      testVersioned(tb, database),
+		other:      NewPgVersioned(database),
 		artifactID: createIssueDocument(tb, database, 1, "Cost benchmark document.\n"),
 	}
 	for index, row := range history.rows {
@@ -384,21 +384,18 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 }
 
 func (f *durableFixture) probe(b *testing.B, prepare, op func()) {
-	pg := f.service.persistence.(*PgVersioned)
-	use := func() store.ConnectionUse {
-		return store.ConnectionUseOf(f.service.store.Pool, pg.pools.rooms, pg.pools.roomAppends)
-	}
+	pool := f.service.store.Pool
 	var acquires int64
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.StopTimer()
 	for range b.N {
 		prepare()
-		before := use().Returned
+		before := pool.Use().Returned
 		b.StartTimer()
 		op()
 		b.StopTimer()
-		acquires += use().Returned - before
+		acquires += pool.Use().Returned - before
 	}
 	b.ReportMetric(float64(acquires)/float64(b.N), "acquires/op")
 }

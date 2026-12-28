@@ -163,7 +163,10 @@ func newCheckStatesRigOf(t *testing.T, verification string, options checkStatesR
 		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, ciJobProject, ciJobRepository)
-	callers := storetest.LeaseCallers(t, database.Pool)
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
 	r := &checkStatesRig{handler: handler, database: database, served: served, github: trap, ci: ci, listener: listener, callers: callers}
 	r.issue = r.fileIssue(t, "A change in several pull requests")
 	if verification != "" {

@@ -120,12 +120,7 @@ func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T
 	t.Parallel()
 	database := storetest.Open(t)
 	other := storetest.SecondProcess(t, database)
-	callers := storetest.LeaseCallers(t, database.Pool)
-	leases, err := callers.For("exit-held-pass test")
-	if err != nil {
-		t.Fatalf("reserve a connection of the lease pool: %v", err)
-	}
-	otherLeases := leasesOf(t, other)
+	leases, otherLeases := leasesOf(t, database), leasesOf(t, other)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 
@@ -147,8 +142,8 @@ func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T
 	testwait.Receive(t, "the leased callback to start", entered)
 
 	stop()
-	callers.ArmExit(time.Now())
-	testwait.Returns(t, "the lease pool to close while the callback is still held", callers.Close)
+	database.Pool.ArmLeaseExit(time.Now())
+	testwait.Returns(t, "the pool to close while the callback is still held", database.Pool.Close)
 	observer := testwait.Context(t)
 	if held, err := duty.LeaseHeld(observer, other.Pool, name); err != nil || !held {
 		t.Fatalf("lease held after the holder's pool closed = %t, %v; want true while the callback runs", held, err)

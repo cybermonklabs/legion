@@ -43,7 +43,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	ctx := context.Background()
 	resume := service.compactions.pause(ctx)
 	defer resume()
-	versioned := testVersioned(t, service.store)
+	versioned := NewPgVersioned(service.store)
 	if service.srv.GetDoc(issue.spec) != nil {
 		if err := closeRoomJoined(t, service, issue.spec, true); err != nil {
 			t.Fatalf("close the spec's room: %v", err)

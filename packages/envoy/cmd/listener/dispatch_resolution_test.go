@@ -454,12 +454,11 @@ func dispatchMux(
 	broker := events.NewBroker()
 	caller := identity.HeaderIdentity{People: people}
 	documents := docs.New(docs.Deps{
-		Store:     database,
-		Dedicated: dispatchstoretest.Dedicated(t, database.Pool),
-		Events:    broker,
-		Identity:  caller,
-		Origins:   text.NewOrigins("https://dispatch.example"),
-		Settle:    20 * time.Millisecond,
+		Store:    database,
+		Events:   broker,
+		Identity: caller,
+		Origins:  text.NewOrigins("https://dispatch.example"),
+		Settle:   20 * time.Millisecond,
 	})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
@@ -468,7 +467,6 @@ func dispatchMux(
 	})
 	input := dispatchapi.DepsInput{
 		Store:       database,
-		Listen:      dispatchstoretest.ListenerPool(t, database.Pool),
 		Identity:    caller,
 		AgentTokens: tokens,
 		ServerURL:   "https://dispatch.example",
@@ -500,7 +498,7 @@ func relayIntentsBeside(t *testing.T, database *dispatchstore.Store, broker *eve
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: database, Broker: broker, Listen: dispatchstoretest.Listener(t, database.Pool),
+			Store: database, Broker: broker, Listen: database.Pool.Listener,
 			Intents: background.RelayIntent,
 		}).Run(ctx)
 	}()

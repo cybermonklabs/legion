@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -219,10 +218,8 @@ func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publis
 func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
 	deps := outbox.Deps{
 		Store: served.deps.Store, Publisher: publisher,
-		Broker: served.deps.Events,
-		Listen: func(ctx context.Context) (*pgx.Conn, error) {
-			return store.Hijack(ctx, served.deps.Store.Pool, served.deps.Listen)
-		},
+		Broker:     served.deps.Events,
+		Listen:     served.deps.Store.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
 		Intents: served.background().RelayIntent,
 	}
@@ -450,7 +447,7 @@ func relayUntilStopped(t *testing.T, deps Deps) func() {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Broker: deps.Events, Listen: storetest.Listener(t, deps.Store.Pool),
+			Store: deps.Store, Broker: deps.Events, Listen: deps.Store.Pool.Listener,
 			Intents: relayOf(deps),
 		}).Run(ctx)
 	}()

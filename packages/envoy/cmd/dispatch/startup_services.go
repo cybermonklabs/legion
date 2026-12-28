@@ -7,8 +7,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -21,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -29,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -44,10 +40,10 @@ func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 }
 
 func (startup *startupState) prepareServices() {
-	boot, dataDir := startup.boot, startup.dataDir
+	boot, dataDir, runner := startup.boot, startup.dataDir, &startup.runner
 	database, serverURL := startup.database, startup.serverURL
 	signIn := signInFlow(boot)
-	if signIn != nil {
+	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
 	}
 
@@ -68,18 +64,13 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
-	listen := startup.listen
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
-		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
-			return store.Dedicated(ctx, database.Pool, listen, applicationName)
-		},
-		Horizon: startup.horizon,
-		Budget:  startup.budget,
 	})
+	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
@@ -142,7 +133,7 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
-	go receipts.Run(ctx)
+	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
 
 	answersLatency := sessionanswers.NewLatency(time.Now)
@@ -172,9 +163,6 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
-		Listen:         startup.listen,
-		Horizon:        startup.horizon,
-		GitHubLimits:   ratelimit.New(database.Pool, startup.githubLanes),
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
 	built.GitHubConditional = gitHubConditional
@@ -205,7 +193,7 @@ func (startup *startupState) configureRuntime() {
 		startup.exitBoot()
 	}
 	built.BrokerTokens = brokerTokens
-	startup.githubLanes.RegisterMetrics(met)
+	database.Pool.RegisterGitHubGraphQLMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()

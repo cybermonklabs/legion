@@ -1,6 +1,7 @@
 package pgmigrate
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,8 +21,7 @@ const (
 	endsTransaction     = "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction of the cut"
 )
 
-// A TokenReader gives what asof.Bind reads of a statement, and what dispatch://INFRA-7304's
-// ClassOf reads through the reader it replaces: each token's kind, its span and its depth of
+// A TokenReader gives what asof.Bind reads of a statement: each token's kind, its span and its depth of
 // parentheses, a quoted identifier's name, and once the text is read, whether it ended whole
 // (Complete), where scan.l refused it (FailAt) and whether it holds a U&"..." identifier. Each
 // row reads a statement to its end. The rows are the shapes a reader of tokens reads apart from
@@ -300,6 +300,42 @@ func readTokens(text string) (tokens []Token, failAt int) {
 		tokens = append(tokens, token)
 	}
 	return tokens, reader.FailAt()
+}
+
+// A copy of a TokenReader reads on from where it was made, whatever the original has read: neither
+// takes a token, a literal's assembled text or a verdict on the text from the other. Each copy is
+// read after the original has ended.
+func TestACopiedTokenReaderReadsOnApart(t *testing.T) {
+	t.Parallel()
+	const text = `select "a""b", E'it\'s' '' /* a /* nested */ comment */ from (values ($$body$$, "c""d")) t where x = E'\n' ) and $1events`
+	type verdict struct {
+		failAt            int
+		complete, unicode bool
+	}
+	rest := func(reader *TokenReader) (tokens []Token, end verdict) {
+		for token := reader.Next(); token.Kind != TokenEnd; token = reader.Next() {
+			tokens = append(tokens, token)
+		}
+		return tokens, verdict{reader.FailAt(), reader.Complete(), reader.UnicodeIdentifier()}
+	}
+	whole := Tokens(text)
+	want, end := rest(&whole)
+	if len(want) < 20 || end.failAt < 0 {
+		t.Fatalf("the text holds %d tokens and fails at %d, want 20 or more and a failure", len(want), end.failAt)
+	}
+	for read := range want {
+		original := Tokens(text)
+		for range read {
+			original.Next()
+		}
+		copied := original
+		if got, ended := rest(&original); !slices.Equal(got, want[read:]) || ended != end {
+			t.Errorf("the original, copied after %d tokens, reads on as %v, %+v; want %v, %+v", read, got, ended, want[read:], end)
+		}
+		if got, ended := rest(&copied); !slices.Equal(got, want[read:]) || ended != end {
+			t.Errorf("the copy made after %d tokens reads on as %v, %+v; want %v, %+v", read, got, ended, want[read:], end)
+		}
+	}
 }
 
 func TestTokensDistinguishUnicodeNamesFromStrings(t *testing.T) {

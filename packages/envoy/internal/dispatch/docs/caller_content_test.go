@@ -186,7 +186,7 @@ func readStoredDocument(t *testing.T, database *store.Store, artifactID string) 
 func TestEveryCallerWritesAtTheCurrentCount(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	deps := testServiceDeps(t, database)
+	deps := testServiceDeps(database)
 	deps.SafeDeleteHooks = &safedeletehooks.Switches{}
 	service := New(deps)
 	service.SetFormGate(formKept)

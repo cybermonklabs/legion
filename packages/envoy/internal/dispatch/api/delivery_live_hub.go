@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -404,7 +405,12 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
-	return &deliveryHub{server: s, clock: clock, lifetime: lifetime, dial: s.listen}
+	return &deliveryHub{
+		server: s, clock: clock, lifetime: lifetime,
+		dial: func(ctx context.Context) (*pgx.Conn, error) {
+			return s.deps.Store.Pool.Dedicated(ctx, store.DeliveryHubListenerApplicationName)
+		},
+	}
 }
 
 func (h *deliveryHub) startLocked() *hubGeneration {

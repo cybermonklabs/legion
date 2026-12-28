@@ -4,32 +4,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-type metricPools struct {
-	state        *startupState
-	registration *processes.Registration
-}
-
-func (state *startupState) metricPools(registration *processes.Registration) metricPools {
-	return metricPools{state: state, registration: registration}
-}
-
-type poolStat struct {
-	name string
-	stat *pgxpool.Stat
-}
-
-func registerPoolMetrics(registry *metrics.Registry, pools metricPools) {
+func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registration *processes.Registration) {
 	sample := func(read func(*pgxpool.Stat) int32) func() []metrics.GaugeSample {
 		return func() []metrics.GaugeSample {
-			stats := pools.stats()
+			stats := collectPoolStats(pool, registration)
 			samples := make([]metrics.GaugeSample, 0, len(stats))
 			for _, ps := range stats {
 				samples = append(samples, metrics.GaugeSample{
-					Labels: [][2]string{{"pool", ps.name}},
-					Value:  int64(read(ps.stat)),
+					Labels: [][2]string{{"pool", ps.Name}},
+					Value:  int64(read(ps.Stat)),
 				})
 			}
 			return samples
@@ -52,31 +39,10 @@ func registerPoolMetrics(registry *metrics.Registry, pools metricPools) {
 	)
 }
 
-func (p metricPools) stats() []poolStat {
-	state := p.state
-	rooms, roomAppends, compaction := state.documentService.PoolStats()
-	bulk, targeted := state.githubLanes.Stats()
-	all := [...]poolStat{
-		{"requests", state.database.Pool.Stat()},
-		{"rooms", rooms},
-		{"room-appends", roomAppends},
-		{"health", state.health.Stat()},
-		{"listen", state.listen.Stat()},
-		{"leases", state.leasePool.Stat()},
-		{"outbox", state.outboxPurpose.Stat()},
-		{"relay", state.relayPurpose.Stat()},
-		{"compaction", compaction},
-		{"horizon", state.horizon.Stat()},
-		{"text-trees", state.textTrees.Stat()},
-		{"github-graphql-bulk", bulk},
-		{"github-graphql-targeted", targeted},
-		{"registry", p.registration.PoolStat()},
-	}
-	stats := make([]poolStat, 0, len(all))
-	for _, ps := range all {
-		if ps.stat != nil {
-			stats = append(stats, ps)
-		}
+func collectPoolStats(pool *store.Pool, registration *processes.Registration) []store.PoolStats {
+	stats := pool.Stats()
+	if stat := registration.PoolStat(); stat != nil {
+		stats = append(stats, store.PoolStats{Name: "registry", Stat: stat})
 	}
 	return stats
 }

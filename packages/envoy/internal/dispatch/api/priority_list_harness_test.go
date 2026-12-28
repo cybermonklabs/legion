@@ -118,7 +118,7 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 	if err != nil {
 		t.Fatalf("open a pool under plan_cache_mode = %s: %v", mode, err)
 	}
-	planned := &store.Store{Pool: store.NewPool(opened, store.WithSameDecorators(database.Pool))}
+	planned := &store.Store{Pool: store.NewPool(opened)}
 	testcleanup.Add(t, planned.Pool.Close)
 	return planned
 }

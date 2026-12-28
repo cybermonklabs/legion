@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestMain opens each test's store under the cut decorator, as the server opens the pool it serves
-// from, so a read at a cut reads through it.
 func TestMain(m *testing.M) {
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
+	storetest.SetDefaultDecorators(asof.Decorate)
 	os.Exit(storetest.Main(m))
 }
 

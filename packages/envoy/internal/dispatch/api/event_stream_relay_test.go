@@ -43,11 +43,10 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	t.Helper()
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: second, Dedicated: storetest.Dedicated(t, second.Pool), Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:             second,
-		Listen:            storetest.ListenerPool(t, second.Pool),
 		Identity:          headerIdentity(second),
 		AgentTokens:       sharedAgentTokens(t, "agent-token"),
 		ServerURL:         "https://dispatch.example",
@@ -344,9 +343,7 @@ func untilOn(t *testing.T, fake *relayClock, what string, holds func() bool) {
 
 func recordRelayDials(relay *eventStreamRelay, deps Deps) *listenerDials {
 	dials := &listenerDials{}
-	relay.dial = dials.wrap(func(ctx context.Context) (*pgx.Conn, error) {
-		return store.Hijack(ctx, deps.Store.Pool, deps.Listen)
-	})
+	relay.dial = dials.wrap(deps.Store.Pool.Listener)
 	return dials
 }
 
@@ -633,7 +630,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 		if down.Load() {
 			return nil, errors.New("the listener has no connection")
 		}
-		return store.Hijack(ctx, database.Pool, deps.Listen)
+		return database.Pool.Listener(ctx)
 	})
 	subscription, _, opened := subscribeRelay(t, relay)
 
@@ -1019,9 +1016,7 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	database := storetest.Open(t)
 	holdEventWrite(t, database)
 	polls := clocktest.New(time.Now())
-	horizon := store.NewPurposePool(database.Pool, events.HorizonPurpose)
-	testcleanup.Add(t, horizon.Close)
-	served := directServer(Deps{Store: database, PollClock: polls, Horizon: horizon})
+	served := directServer(Deps{Store: database, PollClock: polls})
 	type answer struct {
 		head int64
 		err  error

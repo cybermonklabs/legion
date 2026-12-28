@@ -70,7 +70,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 		t.Fatalf("seed project CORE: %v", err)
 	}
 	artifactID := uuid.NewString()
-	versioned := testVersioned(t, database)
+	versioned := NewPgVersioned(database)
 	versioned.logger = logger
 	held := &heldStore{
 		VersionedStore: versioned,
@@ -80,7 +80,6 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 	}
 	service := New(Deps{
 		Store:       database,
-		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -183,9 +182,7 @@ func (f closedSettlementFixture) settlementState() string {
 }
 
 func (f closedSettlementFixture) storedText() string {
-	versioned := NewPgVersioned(f.database)
-	defer versioned.Close()
-	loaded, err := versioned.Load(context.Background(), f.artifactID)
+	loaded, err := NewPgVersioned(f.database).Load(context.Background(), f.artifactID)
 	if err != nil {
 		return fmt.Sprintf("unread: %v", err)
 	}

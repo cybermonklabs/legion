@@ -68,17 +68,22 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		return at
 	}
 	seeded := readAt()
-	lease, err := storetest.LeaseCallers(t, h.Store.Pool).For("merge window reconcile")
+	leases, err := h.Store.Pool.Leases()
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	hub := &pglisten.Hub{Owner: "issue-link-window-test", Dial: storetest.Listener(t, h.Store.Pool)}
+	lease, err := leases.For("merge window reconcile")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	hub := &pglisten.Hub{Owner: "issue-link-window-test", Dial: h.Store.Pool.Listener}
 	wake := hub.Wake(delivery.MergeWindowRefreshChannel)
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil)
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(listenerDone); hub.Run(ctx) }()
-	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, nil, nil, wake) }()
+	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, nil, nil, wake, 0) }()
 	testcleanup.Add(t, func() { cancel(); <-runnerDone; <-listenerDone })
 	boot := testwait.Until(t, "the window reconcile's complete pass at its start", func() (time.Time, bool) {
 		at := readAt()

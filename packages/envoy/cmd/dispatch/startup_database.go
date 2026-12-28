@@ -16,96 +16,39 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-var leasePurpose = store.Purpose{Name: duty.LeasePoolName, Size: duty.LeasePoolSize, MinSize: duty.LeasePoolMinSize}
-
-const listenPoolSize = 1
-
-var listenPurpose = store.Purpose{Name: "listener", Size: listenPoolSize}
-
-const listenerConnections = 5
-
-// testHooksListenerConnections is the listener connection a process holds beyond
-// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
-// (api/test_hooks_fanout.go). No deployment sets the hooks, so listenerConnections leaves it out; a
-// connection budget is only ever a test process's, which runs with them, so a budget counts it
-// (budgetFixed, testlimits.ConnectionsPerTestProcess).
-const testHooksListenerConnections = 1
-
-// healthPoolSize bounds the connections the health probe uses. The probe answers one question -
-// is Postgres reachable, and at which schema - and asks it on a connection nothing else can take,
-// so one is not a ration but the whole design.
-const healthPoolSize = 1
-
-var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, ApplicationName: "dispatch-health"}
-
-func newHealthProbe(base *store.Pool) *store.HealthProbe {
-	return store.NewHealthProbe(base, healthPurpose)
-}
-
-var budgetedPools = []store.Purpose{
-	store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, leasePurpose, outbox.PoolPurpose,
-	outbox.RelayPurpose, docs.CompactionPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
-	ratelimit.BulkGraphQLPurpose, ratelimit.TargetedGraphQLPurpose,
-}
-
-// budgetFixed is what a process given a connection budget opens outside budgetedPools, whatever its
-// budget: the health probe's pool and retirement allowance (store.HealthRetirementAllowance), the
-// registry's pool, the HNSW freeze's direct connection (hnswfreeze.Connections) and one connection
-// per listener it may hold at once, the test hooks' included.
-const budgetFixed = healthPoolSize + store.HealthRetirementAllowance + processes.RegistryPoolSize + hnswfreeze.Connections +
-	listenerConnections + testHooksListenerConnections
-
-func minBudget() int { return store.MinBudget(budgetFixed, budgetedPools...) }
-
-func connectionsPerProcess() int {
-	total := healthPoolSize + store.HealthRetirementAllowance + processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections
-	for _, pool := range budgetedPools {
-		total += int(pool.Size)
-	}
-	return total
-}
-
-func openServerStore(ctx context.Context, boot bootConfig, route *store.Route) (*store.Store, store.Budget, error) {
-	opts := []store.OpenOption{store.WithDecorator(route.Decorate), asof.WithCutDecorator()}
-	var budget store.Budget
+func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
+	opts := make([]store.OpenOption, 0, 4+len(extra))
+	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes))
 	if boot.PoolBudget > 0 {
-		var err error
-		budget, err = store.NewBudget(boot.PoolBudget, budgetFixed, budgetedPools...)
-		if err != nil {
-			return nil, store.Budget{}, err
-		}
-		opts = append(opts, store.WithBudget(budget))
+		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
-	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
+	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
+}
+
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate))
 	if err != nil {
-		return nil, store.Budget{}, err
+		return nil, err
 	}
 	if boot.PoolBudget > 0 {
-		fields := []any{"budget", boot.PoolBudget}
-		for _, pool := range budgetedPools {
-			fields = append(fields, strings.ReplaceAll(pool.Name, " ", "_"), budget.Of(pool).Size)
-		}
-		slog.Info("dispatch: pools scaled to the test connection budget", fields...)
+		sizes := database.Pool.Sizes()
+		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
+			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
-	return database, budget, nil
+	return database, nil
 }
 
 func (startup *startupState) openDatabase() {
@@ -121,16 +64,13 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	startup.relayRoute = outbox.NewRelayRoute()
 	var database *store.Store
-	var budget store.Budget
 	if boot.MigrateStep {
-		database, budget = openStepDatabase(ctx, boot, startup.relayRoute)
+		database = openStepDatabase(ctx, boot, startup.leaseCallers)
 		if database == nil {
 			startup.exitBoot()
 		}
-		startup.health = newHealthProbe(database.Pool)
-		go startup.gate.poll(ctx, database.Pool, startup.health, release)
+		go startup.gate.poll(ctx, database.Pool, release)
 		select {
 		case <-startup.gate.prerequisites:
 		case <-ctx.Done():
@@ -141,12 +81,11 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, budget, err = openServerStore(ctx, boot, startup.relayRoute)
+		database, err = openServerStore(ctx, boot, startup.leaseCallers)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
 		}
-		startup.health = newHealthProbe(database.Pool)
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
@@ -161,29 +100,19 @@ func (startup *startupState) openDatabase() {
 		fmt.Fprintln(os.Stderr, err)
 		startup.exitBoot()
 	}
-	startup.budget = budget
-	startup.listen = store.NewPurposePool(database.Pool, listenPurpose)
-	startup.horizon = store.NewPurposePool(database.Pool, budget.Of(events.HorizonPurpose))
-	startup.leasePool = store.NewPurposePool(database.Pool, budget.Of(leasePurpose))
-	startup.textTrees = store.NewPurposePool(database.Pool, budget.Of(texttreefill.PoolPurpose))
-	startup.githubLanes = ratelimit.NewGraphQLLanes(database.Pool, budget)
-	listen := startup.listen
-	startup.listenDial = func(ctx context.Context) (*pgx.Conn, error) {
-		return store.Hijack(ctx, database.Pool, listen)
-	}
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: record the display tree build", "error", err)
 		startup.exitBoot()
 	}
 	if !boot.MigrateStep {
-		if err := ensureTextTreePartitionAtBoot(ctx, database, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
+		if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 			slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 		}
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 	}
 
 	if boot.CreateStaged {
@@ -274,10 +203,10 @@ const textTreePartitionBootPause = 250 * time.Millisecond
 
 const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one"
 
-func ensureTextTreePartitionAtBoot(ctx context.Context, database *store.Store, version int, within time.Duration) error {
+func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, version int, within time.Duration) error {
 	deadline := time.Now().Add(within)
 	for {
-		err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), version)
+		err := store.EnsureTextTreePartition(ctx, pool, version)
 		retry := store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || errors.Is(err, store.ErrTextTreePartitionRepairBusy)
 		if err == nil || !retry || !time.Now().Before(deadline) {
 			return err

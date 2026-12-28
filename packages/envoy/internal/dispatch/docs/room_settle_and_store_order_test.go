@@ -139,10 +139,10 @@ type gatedAppends struct {
 	waiting atomic.Int32
 }
 
-func newGatedAppends(t testing.TB, database *store.Store, logger *slog.Logger) *gatedAppends {
+func newGatedAppends(database *store.Store, logger *slog.Logger) *gatedAppends {
 	gate := make(chan struct{})
 	close(gate)
-	versioned := testVersioned(t, database)
+	versioned := NewPgVersioned(database)
 	versioned.logger = logger
 	return &gatedAppends{VersionedStore: versioned, gate: gate}
 }
@@ -194,8 +194,8 @@ func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog
 
 func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
 	t.Helper()
-	gated := newGatedAppends(t, database, logger)
-	deps := testServiceDeps(t, database)
+	gated := newGatedAppends(database, logger)
+	deps := testServiceDeps(database)
 	deps.Persistence = gated
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	service := New(deps)
@@ -210,9 +210,7 @@ func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger 
 
 func requireStoreNeverTorn(t *testing.T, database *store.Store, artifactID, after string) string {
 	t.Helper()
-	versioned := NewPgVersioned(database)
-	defer versioned.Close()
-	loaded, err := versioned.Load(context.Background(), artifactID)
+	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("%s: load the stored history: %v", after, err)
 	}
@@ -320,10 +318,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 
 		if (round+1)%compactEvery == 0 {
 			catchUp(other)
-			compactor := NewPgVersioned(database)
-			_, err := compactor.Compact(context.Background(), artifactID, 1)
-			compactor.Close()
-			if err != nil {
+			if _, err := NewPgVersioned(database).Compact(context.Background(), artifactID, 1); err != nil {
 				t.Fatalf("round %d: compact the stored history: %v", round, err)
 			}
 			requireStoreNeverTorn(t, database, artifactID, fmt.Sprintf("round %d: after a compaction", round))

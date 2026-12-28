@@ -14,7 +14,7 @@ import (
 )
 
 // The server reads at a cut through the cut decorator that main composes over the pool it serves
-// from (asof.WithCutDecorator): a Dispatch process booted by main answers an issue read at a cut
+// from (asof.Decorate): a Dispatch process booted by main answers an issue read at a cut
 // with the issue as it stood then, and the same read with no cut with the issue as it stands. The
 // store itself binds nothing (asof's TestTheCutDecoratorBindsEveryPath), so a process whose
 // serving pool went without the decorator answers the read at the cut with the present title.

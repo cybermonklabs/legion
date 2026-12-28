@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -414,7 +415,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, roles.All)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay) to end once the test's lifetime ended", background.Wait)
 	})
@@ -443,19 +444,12 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
 	options := appContextOptions(boot, built)
-	if options.Store != nil && options.Listen == nil {
-		options.Listen = storetest.ListenerPool(t, options.Store.Pool)
-	}
 	if options.Docs == nil {
 		if options.Events == nil {
 			options.Events = events.NewBroker()
 		}
 		origins := documentDeps(boot, options.ServerURL, docs.Deps{}).Origins
-		deps := docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins}
-		if options.Store != nil {
-			deps.Dedicated = storetest.Dedicated(t, options.Store.Pool)
-		}
-		documents := docs.New(deps)
+		documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)

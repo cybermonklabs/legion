@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -74,7 +73,7 @@ func writtenBy(writers map[string]string, build string) []string {
 // notifications of changes drained after it alone.
 func deliveriesWake(t *testing.T, c *consumer) <-chan struct{} {
 	t.Helper()
-	hub := &pglisten.Hub{Owner: "legionfacts roll test", Dial: storetest.Listener(t, c.database.Pool)}
+	hub := &pglisten.Hub{Owner: "legionfacts roll test", Dial: c.database.Pool.Listener}
 	wake := hub.Wake(delivery.ChangesChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))

@@ -42,7 +42,7 @@ func Planned(t testing.TB, pool *store.Pool, plan Plan) *store.Pool {
 	if err != nil {
 		t.Fatalf("open a pool reading with a %s: %v", plan, err)
 	}
-	planned := store.NewPool(opened, store.WithSameDecorators(pool))
+	planned := store.NewPool(opened, defaultDecorators...)
 	closeThroughTheSharedWait(t, "the pool reading with a "+string(plan), planned)
 	return planned
 }
