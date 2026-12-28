@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Receipt } from "../../shared/contract";
-import { ageAgainstLimit, dataAge } from "./data-age";
+import { ageAgainstLimit, dataAge, minutesText } from "./data-age";
 
 const now = Date.parse("2025-01-02T12:00:00.000Z");
 
@@ -101,6 +101,16 @@ test("an age or limit of an hour or more reads in hours and minutes", () => {
   expect(dataAge(receipt(now - 59 * 60_000, 2 * 3_600), now)?.text).toBe(
     "In normal running, at most 2 h old."
   );
+});
+
+test("an age under an hour reads in minutes, and from the hour on in hours and minutes", () => {
+  expect([59, 60, 61, 119, 120].map(minutesText)).toEqual([
+    "59 min",
+    "1 h",
+    "1 h 1 min",
+    "1 h 59 min",
+    "2 h",
+  ]);
 });
 
 // Fails if the age line measures from the generation while the page shows older surface data:
