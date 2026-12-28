@@ -847,7 +847,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       };
       const send = async (
         withPlaceholder: boolean
-      ): Promise<{ answer: unknown; access: Record<string, unknown>[] }> => {
+      ): Promise<{ answer: unknown; access: string[] }> => {
         const mark = running().logMark();
         return withStep(
           running().jobCommand([process.execPath, "-e", probe(withPlaceholder)]),
@@ -857,10 +857,12 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
             const unforwarded = (): string | false =>
               answer.forwarded !== "true" &&
               `the proxy answered forwarded: ${JSON.stringify(answer.forwarded)}`;
-            const resultPosts = (): Record<string, unknown>[] =>
+            const resultPosts = (): string[] =>
               running()
                 .linesSince(mark)
-                .access.filter((record) => record.method === "POST" && record.path === resultsPath);
+                .access.filter(
+                  (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
+                );
             const access = withPlaceholder
               ? await step.until(
                   "Dispatch's access log to show the job's write",
@@ -880,7 +882,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       expect({
         answer: stored.answer,
         stored: (await running().results(at)).length,
-        addresses: stored.access.map((record) => record.address),
+        addresses: stored.access.map((line) => / address=(\S+)/.exec(line)?.[1] ?? line),
       }).toEqual({
         answer: { status: 201, forwarded: "true", code: null },
         stored: 1,

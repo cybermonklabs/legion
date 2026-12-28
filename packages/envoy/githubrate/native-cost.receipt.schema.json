@@ -25,9 +25,7 @@
     "open": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
     "time": { "type": "string", "format": "date-time" },
     "level": { "type": "string" },
-    "msg": { "type": "string" },
-    "severity": { "type": "string" },
-    "message": { "type": "string" }
+    "msg": { "type": "string" }
   },
   "oneOf": [
     {

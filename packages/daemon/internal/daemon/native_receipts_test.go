@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/githubreceipts"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -23,9 +22,9 @@ import (
 //nolint:paralleltest // production owns the process-wide GitHub REST transport.
 func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	fixture := filepath.Join("..", "..", "..", "envoy", "githubreceipts", "testdata", "native")
-	var manifest githubreceipts.NativeManifest
-	var membership githubreceipts.NativeMembership
+	fixture := filepath.Join("..", "..", "..", "envoy", "githubrate", "testdata", "native")
+	var manifest githubrate.NativeManifest
+	var membership githubrate.NativeMembership
 	read := func(name string, into any) {
 		t.Helper()
 		body, err := os.ReadFile(filepath.Join(fixture, name))
@@ -82,7 +81,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	manifest.Start, manifest.End, manifest.ApprovedAt = opened.At, closed.At, opened.At.Add(-time.Minute)
 	manifest.Membership, manifest.Receipts = "membership.json", []string{"emitted.jsonl"}
 	membership.Start, membership.End = opened.At, closed.At
-	membership.Participants = []githubreceipts.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
+	membership.Participants = []githubrate.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
 	dir := t.TempDir()
 	write := func(name string, value any) {
 		t.Helper()
@@ -99,7 +98,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "emitted.jsonl"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	result := githubreceipts.ReadNativeCost(filepath.Join(dir, "manifest.json"))
+	result := githubrate.ReadNativeCost(filepath.Join(dir, "manifest.json"))
 	if result.Verdict != "PASS" {
 		t.Fatalf("daemon's complete stream failed the shared reader: %+v", result)
 	}
