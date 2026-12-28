@@ -1,22 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (($# != 8)); then
-  echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK RUNTIME BUILDER TAR OUT
-Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory, stop it, and write its cluster to OUT, the same bytes from the same inputs." >&2
+if (($# != 7)); then
+  echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK BUILDER TAR OUT
+Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory, stop it, and write its cluster to OUT, the same bytes from the same inputs on machines with one GNU libc version." >&2
   exit 2
 fi
-launcher=$1 postgres=$2 locale=$3 clock=$PWD/$4 builder=$6 tar=$7 out=$8
-mapfile -t runtime <"$5"
-if ((${#runtime[@]} != 2)); then
-  echo "pg_snapshot.sh: expected the declared GNU libc and PostgreSQL collation versions" >&2
-  exit 1
-fi
+launcher=$1 postgres=$2 locale=$3 clock=$PWD/$4 builder=$5 tar=$6 out=$7
 libc=$(LC_ALL=C getconf GNU_LIBC_VERSION)
-if [[ $libc != "${runtime[0]}" ]]; then
-  printf 'pg_snapshot.sh: executor GNU libc %q differs from declared %q\n' "$libc" "${runtime[0]}" >&2
-  exit 1
-fi
 FIXED_CLOCK=$("$builder" clock)
 export FIXED_CLOCK
 work=$(mktemp -d /tmp/pg-snapshot.XXXXXXXX)
@@ -45,8 +36,8 @@ done
 collation=$("$bin/psql" -XAtq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
   "select concat_ws('|', datlocprovider, datcollate, pg_database_collation_actual_version(oid))
      from pg_database where datname = current_database()")
-if [[ $collation != "${runtime[1]}" ]]; then
-  printf 'pg_snapshot.sh: PostgreSQL collation %q differs from declared %q\n' "$collation" "${runtime[1]}" >&2
+if [[ $collation != "c|en_US.utf8|${libc#glibc }" ]]; then
+  printf 'pg_snapshot.sh: PostgreSQL collation %q does not have the version of this machine, %q\n' "$collation" "$libc" >&2
   exit 1
 fi
 printf 'PostgreSQL snapshot: %s; collation %s\n' "$libc" "$collation"
@@ -55,6 +46,8 @@ printf 'PostgreSQL snapshot: %s; collation %s\n' "$libc" "$collation"
 "$bin/pg_ctl" -D "$data" -w -m fast stop
 # PostgreSQL leaves unset bytes between the records of its log. The stopped cluster needs no record.
 LD_PRELOAD=$clock "$bin/pg_resetwal" -D "$data"
+# pg_server.sh reads it before it starts a copy. The archive holds the file's mode.
+(umask 077 && printf '%s\n' "$libc" >"$data/made-with-libc")
 
 # Left out: the command line, with this directory's name; the statistics, with their timings; and the
 # relation caches, with memory addresses. A server writes each again.

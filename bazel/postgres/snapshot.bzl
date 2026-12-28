@@ -10,7 +10,6 @@ def _postgres_snapshot_impl(ctx):
         ctx.file._postgres,
         ctx.file._locale_ctype,
         ctx.file._clock,
-        ctx.file._host_runtime,
     ]
     ctx.actions.run_shell(
         command = 'bash "$@"',
@@ -19,15 +18,15 @@ def _postgres_snapshot_impl(ctx):
             tar.tarinfo.binary.path,
             output.path,
         ],
+        # Nothing reads _host_libc. It keeps machines with different GNU libc versions apart in a
+        # shared cache. It names the machine that runs Bazel, so the build stays there.
         inputs = depset(
-            [ctx.file._script, ctx.file._locales] + files,
+            [ctx.file._script, ctx.file._locales, ctx.file._host_libc] + files,
             transitive = [ctx.attr._distribution.files, ctx.attr._locale.files, tar.default.files],
         ),
         tools = [ctx.attr.builder[DefaultInfo].files_to_run],
         outputs = [output],
         env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
-        # The repository rule observes the client host. Keep execution there,
-        # but let another host with the same declared runtime reuse the archive.
         execution_requirements = {
             "block-network": "1",
             "no-remote-exec": "1",
@@ -43,7 +42,7 @@ postgres_snapshot = rule(
         "builder": attr.label(cfg = "target", executable = True, mandatory = True),
         "_clock": attr.label(default = ":libfixed_clock.so", allow_single_file = True),
         "_distribution": attr.label(default = ":postgres"),
-        "_host_runtime": attr.label(default = "@postgres_snapshot_host//:snapshot-runtime.txt", allow_single_file = True),
+        "_host_libc": attr.label(default = "@postgres_snapshot_host//:libc-version.txt", allow_single_file = True),
         "_launcher": attr.label(default = ":pg_server.sh", allow_single_file = True),
         "_locale": attr.label(default = ":locale"),
         "_locale_ctype": attr.label(default = ":locale_ctype", allow_single_file = True),

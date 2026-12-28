@@ -176,7 +176,6 @@ _DISPATCH_SNAPSHOT_INPUTS = [
     ":bin_postgres",
     ":locale_ctype",
     ":libfixed_clock.so",
-    "@postgres_snapshot_host//:snapshot-runtime.txt",
     "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
     "@bsd_tar_toolchains//:resolved_target_toolchain",
 ]
@@ -193,6 +192,27 @@ sh_test(
         ":postgres",
     ],
     tags = ["no-remote-exec"],
+)
+
+sh_test(
+    name = "pg_server_other_libc_test",
+    size = "small",
+    srcs = ["pg_server_other_libc.test.sh"],
+    args = ["$(rootpath %s)" % file for file in [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale_ctype",
+        "@bsd_tar_toolchains//:resolved_target_toolchain",
+    ]],
+    data = [
+        "bin/locale",
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale",
+        ":locale_ctype",
+        ":postgres",
+        "@bsd_tar_toolchains//:resolved_target_toolchain",
+    ],
 )
 
 harness_test(

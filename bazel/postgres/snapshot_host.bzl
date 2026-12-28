@@ -1,4 +1,4 @@
-"""Key physical PostgreSQL snapshots by the host that can read their collations."""
+"""The GNU libc version of the machine that runs Bazel, a cache key of the prepared PostgreSQL archive."""
 
 def _run(rctx, command):
     result = rctx.execute(command, environment = {"LC_ALL": "C", "LD_LIBRARY_PATH": "", "LD_PRELOAD": ""})
@@ -28,10 +28,8 @@ def _snapshot_host_impl(rctx):
     if prefix != "glibc" or not version or any([not component.isdigit() for component in version.split(".")]):
         fail("PostgreSQL snapshot: expected a GNU libc version, got %r" % libc)
 
-    # PostgreSQL's libc provider reports gnu_get_libc_version() for this locale.
-    # The pinned locale files are already separate inputs of PostgresSnapshot.
-    rctx.file("snapshot-runtime.txt", "%s\nc|en_US.utf8|%s\n" % (libc, version), executable = False)
-    rctx.file("BUILD.bazel", 'exports_files(["snapshot-runtime.txt"])\n', executable = False)
+    rctx.file("libc-version.txt", libc + "\n", executable = False)
+    rctx.file("BUILD.bazel", 'exports_files(["libc-version.txt"])\n', executable = False)
 
 postgres_snapshot_host = repository_rule(
     implementation = _snapshot_host_impl,

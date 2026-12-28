@@ -23,8 +23,8 @@ It holds:
 
 Put the pinned executor image in the execution platform so a change to the image changes remote action keys.
 
-Tests that use `postgres_dispatch`, `postgres_autovacuum` or `postgres_pg_stat` restore a prepared PostgreSQL cluster, and `//bazel/postgres:dispatch_snapshot_bytes_test` builds it again.
-Their `no-remote-exec` tag keeps them on the Bazel client, whose GNU libc the archive was built with: PostgreSQL refuses to clone the template where that version differs.
+The Bazel client builds the prepared PostgreSQL database, and PostgreSQL clones it only where GNU libc has the version that it was made with.
+So the tests on `postgres_dispatch`, `postgres_autovacuum` or `postgres_pg_stat`, and `//bazel/postgres:dispatch_snapshot_bytes_test`, carry `no-remote-exec` and run on the client.
 
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
