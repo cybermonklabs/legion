@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/event_visibility.go	2026-12-28 14:03:56.893897944 +0000
++++ b/packages/envoy/internal/dispatch/api/event_visibility.go	2026-12-28 14:03:57.403897519 +0000
+@@ -328,7 +328,7 @@
+ }
+ 
+ func (reader eventReader) hidesActorOf(event *model.Event) bool {
+-	if reader.hides(workflowActor(event.Actor)) {
++	if false {
+ 		return true
+ 	}
+ 	if reader.viewer.Open || !projectOwnEvents[event.Type] {

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/caller_misses_project_test.go	2026-12-28 14:04:00.704894773 +0000
++++ b/packages/envoy/internal/dispatch/api/caller_misses_project_test.go	2026-12-28 14:04:01.176894380 +0000
+@@ -27,6 +27,7 @@
+ 	rig := newPrivateProjectRig(t, testServerOptions{})
+ 	seedMember(t, rig.database, rig.deps, fullOutsider, "full", "")
+ 	rig.makePrivate(t)
++	seedExec(t, rig.database, "control", "alter function public.dispatch_projects_cover_all(text[]) security invoker")
+ 	for _, reader := range []struct {
+ 		login string
+ 		every bool

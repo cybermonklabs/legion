@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/socket_delivery_privacy.go	2026-12-28 14:03:54.805899681 +0000
++++ b/packages/envoy/internal/dispatch/api/socket_delivery_privacy.go	2026-12-28 14:03:55.104899432 +0000
+@@ -254,7 +254,6 @@
+ 			if epoch == frame.epoch && !epochEnded(epoch) {
+ 				// The hub has read a change of access that no notice told. This socket would refuse each frame made for the
+ 				// present access until one did, and the hub counts those frames as sent.
+-				server.hearAccessChange("")
+ 			}
+ 			if socket.deliveryDiscard == nil {
+ 				socket.deliveryDiscard = map[string]bool{}

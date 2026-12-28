@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 14:03:51.873902120 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 14:03:52.505901594 +0000
+@@ -173,7 +173,7 @@
+ 		}
+ 	}
+ 	missed := false
+-	if err == nil && classes.reads == viewReadsDelivery && spec.shared() {
++	if err == nil && classes.reads == viewReadsDelivery && spec.shared() && false {
+ 		missed, err = h.missedAccessChange(g.readContext(), view, spec)
+ 	}
+ 	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})

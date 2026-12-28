@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 14:03:45.485907434 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 14:03:46.420906657 +0000
+@@ -201,7 +201,7 @@
+ 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
+ 		checked := checkedSubs(checks)
+ 		for sub := range view.subs {
+-			if h.joinedUncheckedLocked(g, sub, checked, now) || sub.told {
++			if sub.told {
+ 				continue
+ 			}
+ 			sub.conn.Send(liveRefusal(sub.id, code, message))

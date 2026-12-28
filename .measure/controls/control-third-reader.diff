@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 14:03:42.497909920 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 14:03:42.980909518 +0000
+@@ -71,10 +71,6 @@
+ 	if due != nil {
+ 		reader = due.presentReader()
+ 	}
+-	if reader != nil {
+-		caller := reader.caller
+-		due.spec.reader = &caller
+-	}
+ 	h.mu.Unlock()
+ 	switch {
+ 	case reader == nil:

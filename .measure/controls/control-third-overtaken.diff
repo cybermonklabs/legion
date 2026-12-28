@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 14:03:38.893912918 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 14:03:39.407912491 +0000
+@@ -192,9 +192,6 @@
+ 	sent := 0
+ 	switch {
+ 	case g.views[spec.key] != view:
+-	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
+-		// The reader of this read may not stay on the view. The next one is made for a reader who does (runDue).
+-		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
+ 	case missed:
+ 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
+ 	case refused:
