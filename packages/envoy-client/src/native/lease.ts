@@ -376,9 +376,10 @@ export function rightsChanged(before: Lease, now: number): Lease {
     readDue:
       before.readDue || open?.verb === "read" || (open?.verb === "claim" && (isBlind || !isWanted)),
   };
-  if (!isWanted || isBlind) return lease;
-  const isAsked = out !== undefined || (before.isRefused && dueWish(before) === undefined);
-  const again = isAsked ? withWish(lease, "due", out?.force) : lease;
+  const isBack = before.isRefused && dueWish(before) === undefined;
+  if (!isWanted || (isBlind && !isBack)) return lease;
+  const force = isBlind ? undefined : out?.force;
+  const again = isBack || out !== undefined ? withWish(lease, "due", force) : lease;
   return { ...again, claim: renewal(lease, now) };
 }
 

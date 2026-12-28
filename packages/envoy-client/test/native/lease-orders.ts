@@ -279,11 +279,13 @@ function run(library: LeaseLibrary, before: LeaseWorld): LeaseWorld {
     if (open !== undefined && world.wait !== undefined && !isDue(world.wait, world.now)) {
       return world;
     }
-    const call =
-      open === undefined
-        ? library.nextCall(world.lease, world.now, true).call
-        : library.again(open, world.lease, world.now, true);
-    if (call === undefined) return world;
+    const next = library.nextCall(world.lease, world.now, true);
+    const call = open === undefined ? next.call : library.again(open, world.lease, world.now, true);
+    if (call === undefined) {
+      const { host } = world.lease;
+      const isStuck = host.kind === "wish" && host.state === "due" && next.at === undefined;
+      return isStuck ? failed(world, "a wish is due, and no call will ever go for it") : world;
+    }
     sends += 1;
     if (sends > CALLS_AT_ONCE) return failed(world, "calls go round without a pause");
     world = sentCall(library, world, call);
@@ -361,9 +363,10 @@ function paged(library: LeaseLibrary, world: LeaseWorld): LeaseWorld {
   }
   const mine = ours(hold);
   const isMine = mine !== undefined && !mine.handedBack && BigInt(mine.epoch) === epoch;
-  return isMine
-    ? world
-    : changed({ ...world, isPassed: true, over: Number(epoch) }, library.superseded(lease, now));
+  if (isMine) return world;
+  const word = world.word && mine ? { ...world.word, mustWin: false } : world.word;
+  const passed = { ...world, word, isPassed: true, over: Number(epoch) };
+  return changed(passed, library.superseded(lease, now));
 }
 
 const isFree = ({ hold, earlierLives }: LeaseWorld) =>
@@ -433,9 +436,7 @@ function leaseEvent(
       return before.earlierLives ? { ...before, earlierLives: false } : undefined;
     case "leases are lost": {
       if (hold === undefined) return undefined;
-      const isClaimOut = isOnItsWay(open) && open.call.verb === "claim";
-      const word = before.word && isClaimOut ? { ...before.word, mustWin: false } : before.word;
-      return { ...before, word, hold: undefined, areLeasesGone: true, hadLoss: true };
+      return { ...before, hold: undefined, areLeasesGone: true, hadLoss: true };
     }
     case "rights go":
     case "rights come": {
