@@ -1169,7 +1169,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     const listener = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
-      fetch: (request) => {
+      fetch: async (request) => {
         const url = new URL(request.url)
         if (request.method !== "DELETE" || !url.pathname.startsWith("/v1/sessions/"))
           return new Response(null, { status: 404 })
@@ -1177,6 +1177,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
           session: decodeURIComponent(url.pathname.slice("/v1/sessions/".length)),
           instance: url.searchParams.get("client_instance_id"),
         })
+        await Bun.sleep(2_500)
         return new Response(null, { status: 200 })
       },
     })
