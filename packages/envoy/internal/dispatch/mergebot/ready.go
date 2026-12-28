@@ -18,6 +18,7 @@ func VerdictJobName(hasCIOK, onlyCI bool) string {
 
 type IssueResults struct {
 	Read               bool
+	DependsOnCI        bool
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string

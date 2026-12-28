@@ -7,6 +7,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges, and the title becomes the commit's subject.
+  Keep GitHub Actions skip directives such as `[skip ci]` out of the title so the squash commit triggers CI on `main`.
   Merge through a pull request.
   `ci` is the required check for `main`.
 
