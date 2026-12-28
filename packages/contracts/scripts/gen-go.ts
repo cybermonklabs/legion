@@ -238,6 +238,7 @@ import {
   AGENT_TOPIC_PREFIX,
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  DISPATCH_RECORD_TOPIC_PREFIX,
   dispatchIssueSubject,
   dispatchRecordSubject,
   LEGION_STATE_SUFFIX,
@@ -251,6 +252,7 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   mergeBotRunSubject,
   NO_PROJECT,
+  PRIVATE_PREFIX,
   roleSubject,
   SUBJECT_MAX_BYTES,
   SUBJECT_SEGMENT_REPLACED,
@@ -273,9 +275,10 @@ import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
-import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
+import { blockComment, goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -300,6 +303,7 @@ type Schema = {
 
 const envelopeFile = resolve(import.meta.dir, "../schemas/envelope.schema.json");
 const blockSchemaFile = resolve(import.meta.dir, "../schemas/block-schema.schema.json");
+const launcherFile = resolve(import.meta.dir, "../schemas/launcher.schema.json");
 const dashboardPagesFile = resolve(import.meta.dir, "../src/dashboard-pages.json");
 
 const map = {
@@ -443,6 +447,12 @@ const RoleTopicPrefix = "notifications.role."
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
+
+// DispatchRecordTopicPrefix begins each issue's plan and step records.
+const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)}
+
+// PrivatePrefix begins a private project's physical subject wrapper.
+const PrivatePrefix = ${JSON.stringify(PRIVATE_PREFIX)}
 
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
@@ -1963,22 +1973,6 @@ function blockDescription(prop: BlockProp, what: string) {
   return prop.description;
 }
 
-function blockComment(text: string, prefix: string) {
-  const lines: string[] = [];
-  let line = "";
-  for (const word of text.split(/\s+/)) {
-    const candidate = line === "" ? word : `${line} ${word}`;
-    if (line !== "" && prefix.length + candidate.length > 100) {
-      lines.push(prefix + line);
-      line = word;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line !== "") lines.push(prefix + line);
-  return lines;
-}
-
 function blockDoc(text: string) {
   return ["/**", ...blockComment(text, " * "), " */"];
 }
@@ -2139,6 +2133,8 @@ ${definitions.join("\n\n")}
 const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
+const launcher = await Bun.file(launcherFile).json();
+
 const dispatchFrameSchema = renderDispatchFrameSchema();
 const renderedTools = renderDispatchTools();
 
@@ -2220,6 +2216,16 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
     path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
     rendered: renderDaemonKeyed(),
     language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/launcherwire/launcher_generated.go"),
+    rendered: renderLauncherGo(launcher),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/launcher.generated.ts"),
+    rendered: renderLauncherTypescript(launcher),
+    language: "ts",
   },
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),

@@ -48,6 +48,7 @@ import {
   isAgentStreamTurnFrame,
   LISTENER_CALL_RETRY_DELAY_MS,
   legacyDispatchIssueSubject,
+  type PublishedDispatchEvent,
   parseAgentStreamInterruptAnswer,
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
@@ -9729,6 +9730,47 @@ describe("envoy OMP extension", () => {
       }
     );
   }
+
+  // If this test fails because it is brittle, delete it.
+  test("a controller process shows a person's edited request with its new text and its edit time", async () => {
+    const editedAt = "2026-09-30T01:00:00Z";
+    const { agent, delivered, fixture } = await bootDirectSession("controller-edited-request", {
+      dispatch: (url) =>
+        url.pathname === `/api/v1/comments/${DIRECT_MESSAGE_ID}`
+          ? response({
+              comment: {
+                id: DIRECT_MESSAGE_ID,
+                body: "Raise ACME-7 to P0.",
+                author: { id: "alice", kind: "user" },
+                edited_at: editedAt,
+                deleted_at: null,
+                deliveries: [
+                  {
+                    attempt: 1,
+                    delivery: "aside",
+                    session_id: "ses_delivery",
+                    target: "session:ses_delivery",
+                  },
+                ],
+              },
+              replies: [],
+            })
+          : undefined,
+    });
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+
+    agent.push(
+      commentEnvelope("aside", "controller-edited-request", {
+        body: "Raise ACME-7 to P1.",
+        issueKey: "ACME-7",
+      })
+    );
+    await delivered(1);
+
+    expect(fixture.messages.map((message) => decode(message))).toMatchObject([
+      { envoy: { dispatch: { payload: { body: "Raise ACME-7 to P0.", edited_at: editedAt } } } },
+    ]);
+  });
 
   for (const controller of [true, false]) {
     test(
@@ -23306,7 +23348,7 @@ describe("envoy OMP extension", () => {
         label: string,
         seq: number,
         forParent = false,
-        identity?: { event_id: string; dedupe_key: string; source_event_id?: string }
+        fields?: Partial<Envelope>
       ) => {
         const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
         if (relay === undefined) throw new Error("parent has no relay");
@@ -23321,7 +23363,7 @@ describe("envoy OMP extension", () => {
             issued_at: 1,
             payload_summary: label,
             trace_id: `trace-${label}`,
-            ...identity,
+            ...fields,
           }),
           ack,
           {
@@ -23342,11 +23384,12 @@ describe("envoy OMP extension", () => {
             host.parent.context
           );
         }
-        await until(`${label} settled`, () =>
-          natsState.published.some(
-            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
-          )
-        );
+        return until(`${label} settled`, () => {
+          const answers = natsState.published
+            .filter(({ subject: reply }) => reply === ack)
+            .map(({ data }) => new TextDecoder().decode(data));
+          return answers.includes("done") ? answers : undefined;
+        });
       };
       await tool(host.parent, "subscribe", [shared, currentName]);
       await tool(child, "subscribe", [childOnly, `${shared}.>`, formerName]);
@@ -23396,9 +23439,68 @@ describe("envoy OMP extension", () => {
       await publish(`${streamPrefix}.read`, "named-stream-shared", 12, true);
       expect(child.messages.join("\n")).toContain("named-stream-shared");
 
+      const plan = {
+        id: 41,
+        issue_key: "PRIV-7",
+        artifact_id: null,
+        project: "PRIV",
+        seq: 0,
+        type: "plan.recorded",
+        actor: { kind: "session", id: "legion-daemon:PRIV" },
+        notify: false,
+        quiet: false,
+        created_at: "2026-12-26T00:00:00Z",
+        payload: {
+          id: "3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d",
+          issue: "PRIV-7",
+          generation: 1,
+          source: "default",
+          artifact_id: null,
+          version: null,
+          tasks: [{ id: "default", steps: ["implementer"], needs: null, attesters: null }],
+          changed: ["source", "tasks"],
+        },
+      } satisfies PublishedDispatchEvent;
+      const publishRecord = (
+        subject: string,
+        event: PublishedDispatchEvent,
+        seq: number,
+        forParent = false
+      ) =>
+        publish(subject, `dispatch-${event.id}`, seq, forParent, {
+          source: "dispatch",
+          source_event_id: String(event.id),
+          dedupe_key: `dispatch-${event.id}`,
+          payload: JSON.stringify(event),
+        });
+      const recordCards = (target: typeof child) =>
+        target.messages.filter((message) => message.includes("plan.recorded"));
+      const childRecord = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded";
+      const parentRecord =
+        "private.OTHER.notifications.dispatch.record.OTHER.OTHER-3.plan.recorded";
+      await tool(host.parent, "subscribe", ["notifications.dispatch.record.OTHER.>"]);
+      await tool(child, "subscribe", ["notifications.dispatch.record.PRIV.>"]);
+      for (const seq of [13, 14]) {
+        expect(await publishRecord(childRecord, plan, seq)).toEqual(["received", "done"]);
+      }
+      expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
+
+      const quietPlan = { ...plan, id: 42, quiet: true };
+      expect(await publishRecord(childRecord, quietPlan, 15)).toEqual(["received", "done"]);
+      const otherPlan = {
+        ...plan,
+        id: 43,
+        issue_key: "OTHER-3",
+        project: "OTHER",
+        payload: { ...plan.payload, issue: "OTHER-3" },
+      };
+      expect(await publishRecord(parentRecord, otherPlan, 16, true)).toEqual(["received", "done"]);
+      expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
+      expect(recordCards(host.parent)).toEqual([expect.stringContaining("dispatch-43")]);
+
       await child.handlers.get("session_shutdown")?.({}, child.context);
       expect(removed).toContain(childOnly);
-      await publish(childOnly, "late-child-delivery", 13);
+      await publish(childOnly, "late-child-delivery", 17);
       expect(child.messages.join("\n")).not.toContain("late-child-delivery");
       expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
     } finally {
