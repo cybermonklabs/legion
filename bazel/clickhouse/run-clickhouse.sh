@@ -82,6 +82,9 @@ else
 </clickhouse>
 XML
 fi
+cat > "$dir/config.d/zzz-debug.xml" <<'XML'
+<clickhouse><logger><level>debug</level><console>1</console></logger></clickhouse>
+XML
 cd "$dir"
 if [[ -z $restore ]]; then
   exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml
