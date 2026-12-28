@@ -13,6 +13,7 @@ use crate::place::Search;
 use crate::plugin::{Event, Plugin, Program};
 use crate::profile;
 use crate::sets::{FactSet, Left, SetUnit, Settings};
+use crate::start::Handover;
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
@@ -502,20 +503,24 @@ impl<'a> Engine<'a> {
         self.store
     }
 
-    /// Whether all that the recorded load of the plug-in read is the same now ([`crate::load`]). The answer to `{"load":
-    /// "project"}` is then the record's, and else it is not known.
-    pub fn hold_load(&mut self, load: &Load) -> Result<bool> {
-        let read = self.store.load(&self.maker, load)?;
+    /// Whether the recorded load of the plug-in was handed what a load would be handed now, with these options of the run,
+    /// and all that it read is the same now ([`crate::load`]). The answer to `{"load": "project"}` is then the record's, and
+    /// else it is not known. Without a [`Handover`], no load can start, and none holds.
+    pub fn hold_load(&mut self, load: &Load, handover: Option<&Handover>, settings: Settings) -> Result<bool> {
+        let handed = handover.and_then(|handover| load::handed(handover, &self.maker, load, &settings).ok());
+        let (was, read) = self.store.load(&self.maker, load)?;
         let is_same = |(question, answer): &Fact| self.world.answer(question).is_some_and(|now| holds(answer, &now));
-        let does = !read.is_empty() && read.iter().all(is_same);
-        let answer = if does { load::answer_of(&read) } else { Answer::Unknown };
-        let read = if does {
-            read.into_iter().map(|(asked, got)| self.store.facts.note(asked, got)).collect()
-        } else {
-            vec![]
+        let handed = handed.filter(|handed| *handed == was);
+        let does = handed.is_some() && !read.is_empty() && read.iter().all(is_same);
+        let (answer, read) = match handed {
+            Some(handed) if does => {
+                let answer = load::answer_of(&handed, &read);
+                (answer, read.into_iter().map(|(asked, got)| self.store.facts.note(asked, got)).collect())
+            }
+            _ => (Answer::Unknown, vec![]),
         };
         self.world.set_load(load::PROJECT, answer.clone());
-        self.load = Some(load::State { load: load.clone(), answer, read, runs: false });
+        self.load = Some(load::State { load: load.clone(), settings, answer, read, runs: false });
         Ok(does)
     }
 
@@ -541,16 +546,22 @@ impl<'a> Engine<'a> {
     /// without the plug-in.
     pub fn end_load(&mut self, program: Program, mut left: Option<Left>) -> Result<Option<Left>> {
         let Some(state) = self.load.as_ref().filter(|state| state.runs) else { return Ok(left) };
-        let (load, was) = (state.load.clone(), state.answer.clone());
+        let (load, settings, was) = (state.load.clone(), state.settings.clone(), state.answer.clone());
         let old = self.store.facts.note(Question::Load(load::PROJECT.to_owned()), was);
+        // What the program was handed as it started, and not what a program would be handed now.
+        let handed = program.handover().map(|handover| load::handed(handover, &self.maker, &load, &settings));
         let (began, cpu) = (Instant::now(), profile::children_cpu_ms());
-        let settled = self.settle_load(program, &load, old);
+        let settled = self.settle_load(program, &load, old).and_then(|read| match handed {
+            Some(Ok(handed)) => Ok((handed, read)),
+            Some(Err(error)) => Err(format!("what it was handed has no digest: {error}")),
+            None => Err("nobody watched it".to_owned()),
+        });
         profile::note("load_wait_ms", u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         profile::note("load_cpu_ms", profile::children_cpu_ms().saturating_sub(cpu));
         let (answer, read) = match settled {
-            Ok(read) => {
-                self.store.keep_load(&self.maker, &load, &read)?;
-                let answer = load::answer_of(&read);
+            Ok((handed, read)) => {
+                self.store.keep_load(&self.maker, &load, &handed, &read)?;
+                let answer = load::answer_of(&handed, &read);
                 let read: Vec<NoteNo> =
                     read.into_iter().map(|(asked, got)| self.store.facts.note(asked, got)).collect();
                 let new = self.store.facts.note(Question::Load(load::PROJECT.to_owned()), answer.clone());
@@ -573,7 +584,7 @@ impl<'a> Engine<'a> {
             }
         };
         self.world.set_load(load::PROJECT, answer.clone());
-        self.load = Some(load::State { load, answer, read, runs: false });
+        self.load = Some(load::State { load, settings, answer, read, runs: false });
         self.today.close(&self.store, &self.maker)?;
         Ok(left)
     }

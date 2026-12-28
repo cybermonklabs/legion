@@ -6,7 +6,7 @@ use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited}
 use incremental::message::{Answer, Load, Observer, Question, Why};
 use incremental::plugin::{Plugin, Program};
 use incremental::sets::{self, Left, Settings};
-use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
+use incremental::start::{PLUG_IN, Plain, Start, Watch, handed, never_compared, recorder};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host, profile};
@@ -153,12 +153,12 @@ fn open(options: &Options) -> Result<(World, Store)> {
     Ok((world.starting(options.given(), options.plugin.clone()), store))
 }
 
-/// The options of a run that count as facts for a run without the plug-in.
+/// The options of a run that count as facts for a run without the plug-in, and for the load of the plug-in.
 fn settings(options: &Options) -> Settings {
     let mut settings: Settings =
         options.facts.iter().map(|(name, text)| (format!("fact {name}"), text.clone())).collect();
     if options.is_watched {
-        settings.insert("watch".to_owned(), String::new());
+        settings.insert(sets::WATCH.to_owned(), String::new());
     }
     for (name, all) in [("give", &options.watch.given), ("accept", &options.watch.accepted)] {
         if !all.is_empty() {
@@ -240,18 +240,27 @@ fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program>
     Program::start_with(starter, options.plugin.clone(), world.place(""))
 }
 
-/// Starts the load program that the plug-in names, under the recorder, with the variables and in the directory of the
-/// plug-in, where what the load read when it was recorded last is not all the same now ([`incremental::load`]).
-fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Option<Program> {
-    if engine.hold_load(load).inspect_err(|error| eprintln!("load: not recorded: {error}")).unwrap_or(true) {
-        return None;
-    }
+/// How the load program that the plug-in names starts: under the recorder, with the variables and in the directory of the
+/// plug-in, and marking nothing. The digests that the engine knows go in only where it starts.
+fn load_watch(options: &Options) -> Watch {
     let given = options
         .given()
         .unwrap_or_else(|| std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect());
     let accepted = options.watch.accepted.iter().filter(|one| *one != PLUG_IN).cloned().collect();
-    let watch = Watch { given, accepted, stamps: engine.stamps(), unmarked: true };
-    let command = load.command.iter().map(OsString::from).collect();
+    Watch { given, accepted, unmarked: true, ..Watch::default() }
+}
+
+/// Starts the load program that the plug-in names ([`load_watch`]), where the recorded load was handed other things than
+/// it would be now, with other options of the run, or what it read is not all the same now ([`incremental::load`]).
+fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Option<Program> {
+    let mut watch = load_watch(options);
+    let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
+    let handover = handed(&watch, &command, &root).ok();
+    let holds = engine.hold_load(load, handover.as_ref(), settings(options));
+    if holds.inspect_err(|error| eprintln!("load: not recorded: {error}")).unwrap_or(true) {
+        return None;
+    }
+    watch.stamps = engine.stamps();
     match recorder(watch).and_then(|starter| Program::launch(starter, command, root)) {
         Ok(program) => {
             engine.begin_load();
@@ -330,11 +339,13 @@ fn note_counts(engine: &Engine) {
 fn say_status(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
-    let load = plugin.load().cloned();
+    let (load, root) = (plugin.load().cloned(), world.place(""));
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     // Nothing runs here, so no load program starts: an answer that rests on the load holds only where its record does.
     if let Some(load) = load {
-        engine.hold_load(&load)?;
+        let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
+        let handover = handed(&load_watch(options), &command, &root).ok();
+        engine.hold_load(&load, handover.as_ref(), settings(options))?;
     }
     if options.is_forced {
         engine.force_all();

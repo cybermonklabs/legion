@@ -9,7 +9,8 @@
 //! Faults for the tests: where `differ.txt` is there, the load gives another param. Where `printed.txt` is there, it says that
 //! its answers are not all that they rest on. Where `gap.txt` is there, it asks how much space is free at the path in it, which
 //! the recorder cannot see, reads that file, and lists that directory before it changes. Where `slow.txt` is there, it waits a minute before its first line. The unit `touch` waits until a load has read the project,
-//! and then writes `extra.txt` anew.
+//! and then writes `extra.txt` anew. Where `state/hidden.txt` is there, each param ends with what it holds: the client hands
+//! the project something there that the recorder does not see, as the load leaves `state` out, and says so with `--fact`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -24,7 +25,10 @@ fn say(reply: &Value) {
 /// The units with their params.
 fn load() -> Vec<(String, String)> {
     let text = std::fs::read_to_string("pipeline.txt").unwrap_or_default();
-    let line = |line: &str| line.split_once('=').map(|(unit, param)| (unit.trim().to_owned(), param.trim().to_owned()));
+    let hidden = std::fs::read_to_string("state/hidden.txt").unwrap_or_default();
+    let line = |line: &str| {
+        line.split_once('=').map(|(unit, param)| (unit.trim().to_owned(), format!("{}{hidden}", param.trim())))
+    };
     text.lines().filter_map(line).collect()
 }
 

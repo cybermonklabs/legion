@@ -215,6 +215,81 @@ fn a_change_that_the_client_accepts_is_no_reason_not_to_record_the_load() {
     assert_eq!(project.loads(), 2, "one for each first run above");
 }
 
+/// What the client says with `--fact` is what the recorder cannot see, such as an open file that the project reads. The plug-in
+/// loads the project with it, so a load that was recorded with another one says nothing about this one.
+#[test]
+fn a_load_that_was_recorded_with_another_fact_of_the_client_does_not_hold() {
+    let project = Project::new(&[("a", "one")]);
+    project.run_with(&["--fact", "hidden=1"]);
+    project.run_with(&["--fact", "hidden=1"]);
+    assert_eq!(project.loads(), 1);
+    let other = project.run_with(&["--fact", "hidden=2"]);
+    assert_eq!(project.loads(), 2, "{}", other.errors);
+    let asked = |said: &Said| said.counts["questions_to_the_plug_in"].as_u64().unwrap();
+    let again = project.run_with(&["--fact", "hidden=2"]);
+    assert_eq!(project.loads(), 2, "{}", again.errors);
+    assert!(asked(&other) > asked(&again), "each answer that rests on the load is asked anew: {}", other.errors);
+    assert!(again.units["a"].starts_with("kept"), "{:?}", again.units);
+    let status = |fact: &str| project.printed(&["status", "--fact", fact], &["--load"]);
+    assert!(status("hidden=2").starts_with("holds"), "{}", status("hidden=2"));
+}
+
+/// The client hands the project something at a path that the load leaves out, and says so with `--fact`. A load in a run with
+/// another fact is another load, also where it reads the same: a layer made with the one holds not with the other, also for
+/// a unit that no run with the other fact asked yet.
+#[test]
+fn a_layer_made_with_another_fact_does_not_hold_where_the_load_reads_the_same() {
+    let project = Project::new(&[("a", "one"), ("b", "two")]);
+    project.scratch.write("state/hidden.txt", "1");
+    project.run_with(&["--fact", "hidden=1"]);
+    assert_eq!(project.scratch.read("out/a.txt"), "one1in");
+    project.scratch.write("state/hidden.txt", "2");
+    let b = project.run_with(&["--fact", "hidden=2", "b"]);
+    assert_eq!(project.scratch.read("out/b.txt"), "two2in", "{:?} {}", b.units, b.errors);
+    let a = project.run_with(&["--fact", "hidden=2", "a"]);
+    assert!(a.units["a"].starts_with("ran"), "{:?} {}", a.units, a.errors);
+    assert_eq!(project.scratch.read("out/a.txt"), "one2in");
+    assert_eq!(project.loads(), 2, "the load of the run with b holds for a: {}", a.errors);
+}
+
+/// What the client accepts goes to the recorder of the load, and the variables that it gives go to the load: a load that was
+/// recorded with others does not hold.
+#[test]
+fn a_load_that_was_recorded_with_another_accept_or_give_does_not_hold() {
+    let project = Project::new(&[("a", "one")]);
+    project.run();
+    let accept = ["--accept", "host: uname"];
+    let accepted = project.run_with(&accept);
+    assert_eq!(project.loads(), 2, "another accept: {}", accepted.errors);
+    project.run_with(&accept);
+    assert_eq!(project.loads(), 2);
+    let given = project.run_with(&[&accept[..], &["--give", "PATH"]].concat());
+    assert_eq!(project.loads(), 3, "another give: {}", given.errors);
+}
+
+/// A record of the load by an engine that kept no digest of what the load was handed says nothing of that: the load starts
+/// again, and its new record holds.
+#[test]
+fn a_record_of_the_load_without_a_digest_of_what_it_was_handed_does_not_hold() {
+    let project = Project::new(&[("a", "one")]);
+    project.run();
+    let dir = project.scratch.store_dir().join("loads");
+    let mut older = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let read = kept.as_array().unwrap().last().unwrap().clone();
+        std::fs::write(&path, serde_json::to_vec(&serde_json::json!(["incremental load 1", read])).unwrap()).unwrap();
+        older += 1;
+    }
+    assert_eq!(older, 1, "one record of the load");
+    let again = project.run();
+    assert_eq!(project.loads(), 2, "{}", again.errors);
+    assert!(!again.errors.contains("load: "), "{}", again.errors);
+    project.run();
+    assert_eq!(project.loads(), 2);
+}
+
 /// A unit writes a file that the load read, after the load read it and before the load program ended. The recorder looks
 /// again at what the load read when it ends, and the engine looks after the run: either way the load is not recorded.
 #[test]

@@ -567,6 +567,27 @@ fn one_more_fact_or_another_version_is_no_run_without_the_plug_in() {
     assert_eq!(other.status.code(), Some(3));
 }
 
+/// Another fact, other variables given, or something else accepted than in the last run: no set holds, and it ends with 3.
+#[test]
+fn another_fact_give_or_accept_than_in_the_last_run_ends_with_3() {
+    let scratch = Scratch::new();
+    scratch.write("lines.txt", "one\n");
+    let options = ["--fact", "python=3.12", "--give", "HOME", "--accept", "host: uname"];
+    assert!(engine(&scratch, &[&["run"][..], &options].concat(), &["--", TOY]).status.success());
+    let bare = ["run", "--if-unchanged", "--maker", "toy=1"];
+    let same = engine(&scratch, &[&bare[..], &options].concat(), &[]);
+    assert_eq!(same.status.code(), Some(0), "{}", text(&same.stderr));
+    let others: [[&str; 6]; 3] = [
+        ["--fact", "python=3.13", "--give", "HOME", "--accept", "host: uname"],
+        ["--fact", "python=3.12", "--give", "USER", "--accept", "host: uname"],
+        ["--fact", "python=3.12", "--give", "HOME", "--accept", "host: cpus"],
+    ];
+    for other in others {
+        let done = engine(&scratch, &[&bare[..], &other].concat(), &[]);
+        assert_eq!(done.status.code(), Some(3), "{other:?}: {}", text(&done.stderr));
+    }
+}
+
 #[test]
 fn a_variable_that_the_plug_in_gets_is_a_fact() {
     let scratch = Scratch::new();

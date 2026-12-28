@@ -30,6 +30,9 @@ pub const KEPT_SETS: usize = 5;
 /// What the client gave the run beside the plug-in, by name, such as the facts of `--fact`. Each counts as a fact.
 pub type Settings = BTreeMap<String, String>;
 
+/// The setting of a run that the client watches.
+pub const WATCH: &str = "watch";
+
 /// A unit as a set has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetUnit {

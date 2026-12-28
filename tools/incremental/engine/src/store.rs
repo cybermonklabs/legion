@@ -224,22 +224,23 @@ impl Store {
         self.replace(&self.dir.join(sets_of(&maker)), &file::write_sets(&self.facts, &maker, &sets))
     }
 
-    /// What the load program of this version of this plug-in read when it was recorded last, each with its answer then
-    /// ([`crate::load`]). None where it was never recorded.
-    pub fn load(&mut self, maker: &Maker, load: &Load) -> Result<Vec<Fact>> {
+    /// What the load program of this version of this plug-in read when it was recorded last, each with its answer then, and
+    /// the digest of what it was handed ([`crate::load::handed`]). Nothing where it was never recorded, or by an engine that
+    /// kept no such digest: that is another load.
+    pub fn load(&mut self, maker: &Maker, load: &Load) -> Result<(String, Vec<Fact>)> {
         self.read(&load_of(maker, load), |_, bytes| {
-            let (form, read): (String, Vec<Fact>) =
+            let (form, handed, read): (String, String, Vec<Fact>) =
                 serde_json::from_slice(bytes).map_err(|error| Error::new(error.to_string()))?;
             if form != LOADS {
                 return Err(Error::new(format!("it is not of the form {LOADS:?}")));
             }
-            Ok(read)
+            Ok((handed, read))
         })
     }
 
-    /// Keeps what this load read, in place of what it read before.
-    pub fn keep_load(&self, maker: &Maker, load: &Load, read: &[Fact]) -> Result<()> {
-        let bytes = serde_json::to_vec(&(LOADS, read)).map_err(|error| Error::new(error.to_string()))?;
+    /// Keeps what this load read, and the digest of what it was handed, in place of what it read before.
+    pub fn keep_load(&self, maker: &Maker, load: &Load, handed: &str, read: &[Fact]) -> Result<()> {
+        let bytes = serde_json::to_vec(&(LOADS, handed, read)).map_err(|error| Error::new(error.to_string()))?;
         self.replace(&self.dir.join(load_of(maker, load)), &bytes)
     }
 
@@ -834,7 +835,7 @@ fn sets_of(maker: &Maker) -> String {
 }
 
 /// The form of the file of a load.
-const LOADS: &str = "incremental load 1";
+const LOADS: &str = "incremental load 2";
 
 /// Where what a load of a version of a plug-in read is. Another program, other arguments or other paths that it leaves out
 /// are another load.
