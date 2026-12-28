@@ -47,8 +47,7 @@ An answer whose reset conflicts with the window's, more than five minutes from i
 A request whose count no GitHub answer named in the last minute (`cievents.CIRepairQuotaFresh`), or whose counter has no count kept, first has the pass ask GitHub that installation's REST core and GraphQL counts (`GET /rate_limit` with the installation's token), at most once a pass for each installation, whichever of its owner groups asks first.
 The process keeps the reading's counts as it keeps an answer's, a count of 0 included, so the request goes out under the highest count, GitHub's reading or an answer's, whatever reset each names.
 A continuously running reconcile at the default interval can attempt up to 14 logical probes per installation in a rolling hour, with at most one in a pass.
-Restarts and lease moves can add probe opportunities.
-A warm probe normally sends one `GET /rate_limit`.
+Restarts and lease moves can add probe opportunities. A warm probe normally sends one `GET /rate_limit`.
 A cold credential can also require a grant lookup and a token mint.
 Redirects can add HTTP requests.
 The quota endpoint is exempt from primary limits and can count against secondary limits.
