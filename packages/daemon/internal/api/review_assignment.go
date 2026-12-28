@@ -32,6 +32,7 @@ type ReviewAssignRequest struct {
 const ReviewAssignCaller = "review_assign"
 
 var errReviewTreeLingering = errors.New("the tree of the assigned review is lingering")
+var errReviewAssignmentInProgress = errors.New("its reviewer still owes a report")
 
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	var req ReviewAssignRequest
@@ -90,8 +91,21 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			return record.ErrReviewAssignmentStale
 		}
 		assigned.Delivered, err = record.ReviewOfDelivery(ctx, s.records, tx, *current, assigned, s.renames)
-		if err != nil {
+		var refusal *record.DeliveredReviewRefusal
+		if err != nil && !errors.As(err, &refusal) {
 			return err
+		}
+		if assigned.Delivered == nil {
+			active, readErr := s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
+			if readErr != nil {
+				return readErr
+			}
+			if active != nil && active.Delivered != nil && !active.Delivered.Reported {
+				return fmt.Errorf("%w on %s#%d at %s", errReviewAssignmentInProgress, active.Repo, active.Number, active.Head)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if d := assigned.Delivered; d != nil {
 			root, err := s.records.Issue(ctx, tx, current.Tree)
@@ -126,6 +140,21 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errReviewTreeLingering) {
 		s.writeFailure(w, r, http.StatusConflict, "TREE_LINGERING", fmt.Sprintf(
 			"The tree %s is lingering. Assign the review of %s after its tree can run again.", issue.Tree, issue.Key))
+		return
+	}
+	if errors.Is(err, errReviewAssignmentInProgress) {
+		s.writeFailure(w, r, http.StatusConflict, "ASSIGNED_REVIEW_IN_PROGRESS",
+			fmt.Sprintf("Cannot replace the delivered review of %s because %v.", issue.Key, err))
+		return
+	}
+	var refusal *record.DeliveredReviewRefusal
+	if errors.As(err, &refusal) {
+		code := "ASSIGNED_REVIEW_NOT_RUNNABLE"
+		if refusal.NotIndependent {
+			code = "ASSIGNED_REVIEW_NOT_INDEPENDENT"
+		}
+		s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf("Cannot assign a delivered review of %s#%d at %s for %s. %s",
+			assigned.Repo, assigned.Number, assigned.Head, issue.Key, refusal.Reason))
 		return
 	}
 	if err != nil {

@@ -336,11 +336,6 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       defect: { type: "string" },
       head: { type: "string" },
       check: { type: "string" },
-      comparison_id: { type: "string" },
-      input_head: { type: "string" },
-      base_ref: { type: "string" },
-      base_head: { type: "string" },
-      result: { enum: ["equal", "changed", "unreadable"] },
     },
     required: ["op"],
   });
@@ -641,6 +636,7 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
 test("report_retained_input sends the exact retained input comparison through the daemon", async () => {
   const { ops, routes, posted } = runtime();
   const reviewer: ClaimCapability = { ...implementer, role: "reviewer" };
+  const host = z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) });
   const inputHead = "a".repeat(40);
   const baseHead = "b".repeat(40);
   const report = {
@@ -650,13 +646,17 @@ test("report_retained_input sends the exact retained input comparison through th
     base_ref: "refs/remotes/origin/main",
   };
 
-  await expect(
-    executePhaseOp({ ...ops, claim: reviewer }, { ...report, base_head: baseHead, result: "equal" })
-  ).resolves.toEqual({});
-  await expect(
-    executePhaseOp({ ...ops, claim: reviewer }, { ...report, result: "unreadable" })
-  ).resolves.toEqual({});
+  for (const read of [
+    { base_head: baseHead, result: "equal" },
+    { base_head: baseHead, result: "changed" },
+    { result: "unreadable" },
+  ]) {
+    const parsed = host.parse({ ...report, ...read });
+    expect(await executePhaseOp({ ...ops, claim: reviewer }, parsed)).toEqual({});
+  }
   expect(routes).toEqual([
+    "/legion/v1/grants",
+    "/legion/v1/reviews/retained-input",
     "/legion/v1/grants",
     "/legion/v1/reviews/retained-input",
     "/legion/v1/grants",
@@ -671,6 +671,14 @@ test("report_retained_input sends the exact retained input comparison through th
     result: "equal",
   });
   expect(posted[3]).toEqual({
+    grantId: "grant-for-one-command",
+    comparisonId: "comparison-208",
+    inputHead,
+    baseRef: "refs/remotes/origin/main",
+    baseHead,
+    result: "changed",
+  });
+  expect(posted[5]).toEqual({
     grantId: "grant-for-one-command",
     comparisonId: "comparison-208",
     inputHead,

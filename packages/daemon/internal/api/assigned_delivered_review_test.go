@@ -40,20 +40,33 @@ func TestAssignedDeliveredReview(t *testing.T) {
 		name                                                                   string
 		author                                                                 claim.Agent
 		wrongHead, changedInputs, replaced, withoutReceipt, replay, pass, fail bool
+		unqualified, unqualifiedReplacement, authorAtHandoff                   bool
 	}{
 		{name: "runnable", author: "implementer"},
 		{name: "wrong_head", author: "implementer", wrongHead: true},
 		{name: "changed_inputs", author: "implementer", changedInputs: true},
 		{name: "same_head_replacement", author: "implementer", changedInputs: true, replaced: true},
 		{name: "no_receipt", author: "implementer", withoutReceipt: true},
-		{name: "author", author: "reviewer"},
+		{name: "author", author: "implementer", authorAtHandoff: true},
+		{name: "assign_to_author", author: "reviewer", unqualified: true},
+		{name: "assign_unknown_author", unqualified: true},
+		{name: "unqualified_replacement", author: "implementer", pass: true, unqualifiedReplacement: true},
+		{name: "unqualified_scope", author: "implementer"},
+		{name: "mixed_targets", author: "reviewer"},
+		{name: "ordinary_after_report", author: "implementer", pass: true},
 		{name: "replay", author: "implementer", replay: true, pass: true},
 		{name: "qualified_pass", author: "implementer", pass: true},
+		{name: "merge_without_timestamp", author: "implementer", pass: true},
 		{name: "failure", author: "implementer", fail: true, replay: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			engine, github := assignedDeliveredFixture(t, h, tc.author, assignedIssue)
+			var inputAuthor claim.Agent
+			if tc.name == "mixed_targets" {
+				inputAuthor = "implementer"
+			}
+			withoutMergeTime := tc.name == "merge_without_timestamp"
+			engine, github := assignedDeliveredFixture(t, h, tc.author, assignedIssue, inputAuthor, withoutMergeTime)
 			passes := func() int {
 				t.Helper()
 				var n int
@@ -96,6 +109,9 @@ func TestAssignedDeliveredReview(t *testing.T) {
 					if issue.Merge.SHA != assignedMerge || issue.Merge.Head != headSHA || issue.Generation != 1 {
 						t.Fatalf("the observation of the merge changed: %+v generation %d", issue.Merge, issue.Generation)
 					}
+					if withoutMergeTime && !issue.Merge.MergedAt.IsZero() {
+						t.Fatalf("the historical merge acquired a time: %+v", issue.Merge)
+					}
 					var wait record.StoredWait
 					if len(issue.CloseWait) > 0 {
 						if err := json.Unmarshal(issue.CloseWait, &wait); err != nil {
@@ -128,10 +144,62 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			}
 			delivered := standing(true, false)
 			architect := newLiveClaim(t, h, assignedIssue, claim.RoleArchitect)
-			assign := func() *httptest.ResponseRecorder {
-				return h.request(http.MethodPost, reviewAssignRoute, ReviewAssignRequest{GrantID: architect.grant(t), Issue: assignedIssue, Repo: assignedRepo, PullRequest: 42, Head: headSHA}, nil)
+			assignPull := func(number int, head string) *httptest.ResponseRecorder {
+				return h.request(http.MethodPost, reviewAssignRoute, ReviewAssignRequest{GrantID: architect.grant(t), Issue: assignedIssue, Repo: assignedRepo, PullRequest: number, Head: head}, nil)
 			}
+			if tc.name == "unqualified_scope" {
+				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					_, err := tx.Exec(ctx, `update issues set close_wait = null where key = $1`, assignedIssue)
+					return err
+				})
+				seen := assignPull(43, nextSideHead)
+				if saved := reviewAssignmentOf(t, h, assignedIssue); saved != nil {
+					t.Errorf("an unrelated pull displaced the owed review: %+v", saved)
+				}
+				refused(t, seen, http.StatusConflict, "ASSIGNED_REVIEW_NOT_RUNNABLE")
+				return
+			}
+			assign := func() *httptest.ResponseRecorder { return assignPull(42, headSHA) }
 			assigned := assign()
+			if tc.unqualified {
+				var row int64
+				var task string
+				err := h.store.Pool().QueryRow(t.Context(), `select id, payload->>'task' from outbox
+					where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+					and payload->>'deliveredReview' = 'true'`, assignedIssue).Scan(&row, &task)
+				switch err {
+				case nil:
+					reviewer := untaskedClaim(t, h, assignedIssue, claim.RoleReviewer)
+					holdingTask(t, h, reviewer, supervise.RequestDeliver{ID: fmt.Sprintf("outbox:%d", row), Row: row,
+						Task: task, Phase: phase.Reviewing, Generation: 1, Entry: row, Role: claim.RoleReviewer,
+						Agent: (plan.Agent{Key: "reviewer"}).ID()})
+					submitted := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "pullRequest": ReviewPullRequest{Repo: assignedRepo, Number: 42},
+						"event": record.ReviewApprove, "head": headSHA, "body": "Read the delivered implementation and its inputs."})
+					t.Errorf("an unqualified assignment queued entry %d; its reviewer submitted an approval and got %d %s",
+						row, submitted.Code, submitted.Body)
+				case pgx.ErrNoRows:
+				default:
+					t.Fatal(err)
+				}
+				var receipts int
+				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from submitted_reviews where issue = $1`, assignedIssue).Scan(&receipts); err != nil {
+					t.Fatal(err)
+				}
+				if len(github.creates()) != 0 || receipts != 0 {
+					t.Errorf("an unqualified assignment produced GitHub reviews %v and %d database receipts at %s",
+						github.creates(), receipts, headSHA)
+				}
+				if saved := reviewAssignmentOf(t, h, assignedIssue); saved != nil {
+					t.Errorf("an unqualified assignment was stored: %+v", saved)
+				}
+				refused(t, assigned, http.StatusConflict, "ASSIGNED_REVIEW_NOT_INDEPENDENT")
+				reports(nil)
+				if got := passes(); got != 0 {
+					t.Fatalf("an unqualified assignment recorded %d passes", got)
+				}
+				standing(true, false)
+				return
+			}
 			if assigned.Code != http.StatusOK {
 				t.Fatalf("assign the delivered head: %d %s", assigned.Code, assigned.Body)
 			}
@@ -153,6 +221,16 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			if tc.name == "runnable" {
 				return
 			}
+			if tc.name == "mixed_targets" {
+				saved := reviewAssignmentOf(t, h, assignedIssue)
+				if saved == nil || saved.Delivered == nil || saved.Delivered.Entry != row {
+					t.Fatalf("no assigned delivered review at entry %d: %+v", row, saved)
+				}
+				if targets := saved.Delivered.Targets; len(targets) != 1 || targets["dependency"].Head != sideHead {
+					t.Fatalf("targets = %+v, want only the independent dependency at %s", targets, sideHead)
+				}
+				return
+			}
 
 			reviewer := untaskedClaim(t, h, assignedIssue, claim.RoleReviewer)
 			if entry == 0 {
@@ -171,6 +249,34 @@ func TestAssignedDeliveredReview(t *testing.T) {
 				t.Fatalf("the saved review delivery does not serve assignment %d: generation %d, entry %d, pending %+v",
 					entry, generation, served, held.Pending)
 			}
+			if withoutMergeTime && (!a.Delivered.PullMergedAt.IsZero() || a.Delivered.PullMerge != assignedMerge) {
+				t.Fatalf("the assignment must retain merge %s with no merge timestamp: %+v", assignedMerge, a.Delivered)
+			}
+			if tc.unqualifiedReplacement {
+				snapshot := func() string {
+					t.Helper()
+					var state string
+					if err := h.store.Pool().QueryRow(t.Context(), `select to_jsonb(a)::text from review_assignments a where a.issue = $1`,
+						assignedIssue).Scan(&state); err != nil {
+						t.Fatal(err)
+					}
+					return state
+				}
+				before := snapshot()
+				second := assignPull(43, nextSideHead)
+				if after := snapshot(); after != before {
+					t.Errorf("request for pull 43 replaced unreported entry %d: before %s, after %s", entry, before, after)
+				}
+				var starts int
+				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
+					and payload->>'op' = 'start' and payload->>'deliveredReview' = 'true'`, assignedIssue).Scan(&starts); err != nil {
+					t.Fatal(err)
+				}
+				if starts != 1 {
+					t.Errorf("request for pull 43 changed the number of scoped starts to %d", starts)
+				}
+				refused(t, second, http.StatusConflict, "ASSIGNED_REVIEW_IN_PROGRESS")
+			}
 			verdict, readHead := record.ReviewApprove, headSHA
 			if tc.fail {
 				verdict = record.ReviewRequestChanges
@@ -180,6 +286,7 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			}
 			review := map[string]any{"grantId": reviewer.grant(t), "pullRequest": ReviewPullRequest{Repo: assignedRepo, Number: 42},
 				"event": verdict, "head": readHead, "body": "Read the delivered implementation and its inputs."}
+			var reviewID int64
 			if !tc.withoutReceipt {
 				seen := submitReview(h, review)
 				if tc.wrongHead {
@@ -189,6 +296,12 @@ func TestAssignedDeliveredReview(t *testing.T) {
 					}
 				} else if seen.Code != http.StatusOK {
 					t.Fatalf("submit the review: %d %s", seen.Code, seen.Body)
+				} else if withoutMergeTime {
+					answer := submitted(t, seen)
+					if answer.Head != headSHA || answer.ReviewID <= 0 {
+						t.Fatalf("submit review at delivered head %s: %+v", headSHA, answer)
+					}
+					reviewID = answer.ReviewID
 				}
 			}
 			if tc.changedInputs {
@@ -225,6 +338,16 @@ func TestAssignedDeliveredReview(t *testing.T) {
 				t.Fatalf("review receipt manufactured %d passes before handoff", got)
 			}
 			reports(nil)
+			if tc.authorAtHandoff {
+				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					tag, err := tx.Exec(ctx, `update plan_steps set agent = 'reviewer' where issue = $1
+						and generation = 1 and task = $2 and position = 1`, assignedIssue, plan.DefaultTask)
+					if err == nil && tag.RowsAffected() != 1 {
+						t.Fatalf("change recorded authorship for the in-flight review: updated %d implementation steps", tag.RowsAffected())
+					}
+					return err
+				})
+			}
 			report := HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "Reviewed delivered code", Commit: readHead, Report: reviewer.report("review", 1)}
 			answered := h.complete(report)
 			switch {
@@ -232,12 +355,25 @@ func TestAssignedDeliveredReview(t *testing.T) {
 				if answered.Code != http.StatusOK {
 					t.Fatalf("report the review: %d %s", answered.Code, answered.Body)
 				}
-			case tc.author == "reviewer":
+			case tc.authorAtHandoff:
 				refused(t, answered, http.StatusConflict, "ASSIGNED_REVIEW_NOT_INDEPENDENT")
 			case tc.withoutReceipt:
 				refused(t, answered, http.StatusConflict, "ASSIGNED_REVIEW_RECEIPT_REQUIRED")
 			default:
 				refused(t, answered, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE")
+			}
+			if withoutMergeTime {
+				var receipts int
+				err := h.store.Pool().QueryRow(t.Context(), `select count(*) from assigned_review_reports r
+					join submitted_reviews s using (entry, issue, repo, number, head, session, review_id)
+					where r.issue = $1 and r.generation = 1 and r.repo = $2 and r.number = 42 and r.head = $3
+					and r.session = $4 and r.entry = $5 and r.review_id = $6 and r.verdict = 'pass'
+					and s.claim = $7 and s.event = 'approve'`, assignedIssue, assignedRepo, headSHA,
+					reviewer.session, entry, reviewID, string(reviewer.token)).Scan(&receipts)
+				if err != nil || receipts != 1 {
+					t.Fatalf("handoff must use GitHub approval %d at head %s from session %s and entry %d: %d matching receipts, %v",
+						reviewID, headSHA, reviewer.session, entry, receipts, err)
+				}
 			}
 			if tc.replay {
 				if repeat := submitReview(h, review); repeat.Code != http.StatusOK && repeat.Code != http.StatusConflict {
@@ -261,6 +397,15 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			}
 			if tc.pass {
 				standing(false, false)
+				if tc.name == "ordinary_after_report" {
+					if next := assignPull(43, nextSideHead); next.Code != http.StatusOK {
+						t.Fatalf("assign an ordinary review after the independent pass: %d %s", next.Code, next.Body)
+					}
+					if saved := reviewAssignmentOf(t, h, assignedIssue); saved == nil || saved.Delivered != nil ||
+						saved.Number != 43 || saved.Head != nextSideHead {
+						t.Fatalf("the ordinary assignment was not stored at pull 43 and head %s: %+v", nextSideHead, saved)
+					}
+				}
 				applyAssignedCheck(t, h, engine, true)
 				standing(false, true)
 			} else if tc.fail {
@@ -316,7 +461,7 @@ func TestAssignedDeliveredReviewRefusesALingeringTree(t *testing.T) {
 	const tree = "LEGION-207"
 	h := newHarness(t)
 	architect := newLiveClaim(t, h, tree, claim.RoleArchitect)
-	assignedDeliveredFixture(t, h, "implementer", tree)
+	assignedDeliveredFixture(t, h, "implementer", tree, "", false)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		root, err := records.Issue(ctx, tx, tree)
 		if err != nil {
@@ -360,7 +505,7 @@ func TestAssignedDeliveredReviewRefusesALingeringTree(t *testing.T) {
 	}
 }
 
-func assignedDeliveredFixture(t *testing.T, h *harness, author claim.Agent, tree string) (*workflow.Engine, *reviewGitHub) {
+func assignedDeliveredFixture(t *testing.T, h *harness, author claim.Agent, tree string, inputAuthor claim.Agent, withoutMergeTime bool) (*workflow.Engine, *reviewGitHub) {
 	t.Helper()
 	h.handoffs = &statusRecorder{}
 	github := newReviewGitHub(t)
@@ -368,6 +513,11 @@ func assignedDeliveredFixture(t *testing.T, h *harness, author claim.Agent, tree
 		if r.Method == http.MethodGet && r.URL.Path == "/repos/"+assignedRepo+"/pulls/42" {
 			_, _ = fmt.Fprintf(w, `{"number":42,"state":"closed","merged":true,"merge_commit_sha":%q,"head":{"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
 				assignedMerge, headSHA, assignedRepo, assignedRepo)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/"+assignedRepo+"/pulls/43" {
+			_, _ = fmt.Fprintf(w, `{"number":43,"state":"open","head":{"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+				nextSideHead, assignedRepo, assignedRepo)
 			return
 		}
 		proxy := r.Clone(r.Context())
@@ -413,11 +563,21 @@ func assignedDeliveredFixture(t *testing.T, h *harness, author claim.Agent, tree
 		if err != nil {
 			return err
 		}
+		tasks := []record.PlanTask{{Issue: assignedIssue, Generation: 1, Task: plan.DefaultTask,
+			BlockID: "implementation", PlanVersion: 1, BlockText: "Work.", Merges: true, State: record.TaskWaiting}}
+		steps := []record.PlanStep{{Issue: assignedIssue, Generation: 1, Task: plan.DefaultTask, Position: 1,
+			Role: string(claim.RoleImplementer), Agent: author, Type: plan.TypeImplementation}}
+		if inputAuthor != "" {
+			tasks[0].Needs = []string{"dependency"}
+			tasks[0].State, tasks[0].Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge}
+			tasks = append(tasks, record.PlanTask{Issue: assignedIssue, Generation: 1, Task: "dependency",
+				BlockID: "dependency", PlanVersion: 1, BlockText: "Input.", State: record.TaskPassed,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+			steps = append(steps, record.PlanStep{Issue: assignedIssue, Generation: 1, Task: "dependency", Position: 1,
+				Role: "implementation-input", Agent: inputAuthor, Type: plan.TypeImplementation})
+		}
 		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: assignedIssue, Generation: 1, Version: 1, ArtifactID: "assigned-review-plan",
-			Source: record.PlanSourceOwner, GivenBy: planner, GivenAt: now}, []record.PlanTask{{Issue: assignedIssue, Generation: 1, Task: plan.DefaultTask,
-			BlockID: "implementation", PlanVersion: 1, BlockText: "Work.", Merges: true, State: record.TaskWaiting}},
-			[]record.PlanStep{{Issue: assignedIssue, Generation: 1, Task: plan.DefaultTask, Position: 1,
-				Role: string(claim.RoleImplementer), Agent: author, Type: plan.TypeImplementation}}); err != nil {
+			Source: record.PlanSourceOwner, GivenBy: planner, GivenAt: now}, tasks, steps); err != nil {
 			return err
 		}
 		if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Merging); err != nil {
@@ -426,17 +586,38 @@ func assignedDeliveredFixture(t *testing.T, h *harness, author claim.Agent, tree
 		if err := records.MarkRunStarted(ctx, tx, assignedIssue, 1, tree, now, true); err != nil {
 			return err
 		}
-		if err := records.SetPassedHead(ctx, tx, assignedIssue, 1, plan.DefaultTask, pushedSHA); err != nil {
+		branch := claim.IssueBranch(assignedIssue)
+		source := pushedSHA
+		var inputs map[string]string
+		if inputAuthor != "" {
+			owner, err := recordtest.TaskOf(ctx, tx, records, assignedIssue, 1, plan.DefaultTask)
+			if err != nil {
+				return err
+			}
+			branch, err = records.AssignTaskBranch(ctx, tx, owner)
+			if err != nil {
+				return err
+			}
+			if err := records.SetPassedHead(ctx, tx, assignedIssue, 1, "dependency", sideHead); err != nil {
+				return err
+			}
+			source = headSHA
+			inputs = map[string]string{"dependency": sideHead}
+		}
+		if err := records.SetPassedHead(ctx, tx, assignedIssue, 1, plan.DefaultTask, source); err != nil {
 			return err
 		}
-		if err := records.SetJoinedHeads(ctx, tx, assignedIssue, 1, plan.DefaultTask, pushedSHA, nil); err != nil {
+		if err := records.SetJoinedHeads(ctx, tx, assignedIssue, 1, plan.DefaultTask, source, inputs); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: assignedIssue, Task: plan.DefaultTask, Repo: assignedRepo, Number: 42,
-			Branch: claim.IssueBranch(assignedIssue), Base: "main", State: record.PullRequestOpen, HeadSHA: pushedSHA, Failing: []string{}})
+			Branch: branch, Base: "main", State: record.PullRequestOpen, HeadSHA: pushedSHA, Failing: []string{}})
 	})
-	applyEntryFact(t, h, engine, "assigned-observed-merge", intake.PullRequestMerged{Repo: assignedRepo, Number: 42, HeadSHA: headSHA,
-		MergeSHA: assignedMerge, Base: "main", MergedAt: time.Now().UTC()})
+	merge := intake.PullRequestMerged{Repo: assignedRepo, Number: 42, HeadSHA: headSHA, MergeSHA: assignedMerge, Base: "main"}
+	if !withoutMergeTime {
+		merge.MergedAt = time.Now().UTC()
+	}
+	applyEntryFact(t, h, engine, "assigned-observed-merge", merge)
 	applyAssignedCheck(t, h, engine, false)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		runs, err := records.OpenRuns(ctx, tx, []string{assignedIssue})

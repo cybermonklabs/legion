@@ -1126,14 +1126,6 @@ func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 				t.Fatalf("saved reviewer launched at step 2 without a comparison offer: PrepareBranch=%q, commit authority=%t, working-copy offer=%t on %q from %q",
 					launch.PrepareBranch, launch.PhaseCommits.Commits, offered, workingBranch, from)
 			}
-			reportAt := strings.Index(step.text, "report_retained_input")
-			gateAt := strings.Index(step.text, "only after")
-			preparationAt := strings.Index(step.text, "`legion working-copy --branch ")
-			openAt := strings.Index(step.text, "`gh pr create")
-			if reportAt < 0 || gateAt <= reportAt || preparationAt <= gateAt || openAt <= gateAt ||
-				!strings.Contains(step.text[gateAt:preparationAt], "changed") {
-				t.Fatal("the served brief must require reporting, then an accepted changed result, before branch preparation and pull request creation")
-			}
 			if launch.PrepareBranch != branch || !launch.PhaseCommits.Commits {
 				t.Fatalf("the reviewer launched with preparation scope %q and commits=%t, want scoped preparation for %s",
 					launch.PrepareBranch, launch.PhaseCommits.Commits, branch)

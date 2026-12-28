@@ -1,13 +1,19 @@
 package store
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestAssignedReviewWayBackKeepsOrdinaryStartsAndCompletedReports(t *testing.T) {
@@ -76,9 +82,34 @@ func TestAssignedReviewWayBackKeepsOrdinaryStartsAndCompletedReports(t *testing.
 	if got := rowsAsText(t, st, outcomes); !slices.Equal(got, wantOutcome) {
 		t.Errorf("after roll forward, saved outcomes = %v, want %v", got, wantOutcome)
 	}
-	const fences = `select tgname::text from pg_trigger where tgrelid = 'assigned_review_reports'::regclass
-		and not tgisinternal and tgenabled = 'O' order by tgname`
-	if got := rowsAsText(t, st, fences); !slices.Equal(got, []string{"assigned_review_reports_tree_fence", "assigned_review_reports_truncate_fence"}) {
-		t.Errorf("after roll forward, assigned review fences = %v, want active row and truncate fences", got)
+	const update = `update assigned_review_reports set session = 'changed' where entry = 8`
+	for _, tc := range []struct {
+		name, tree, sql string
+		refused         bool
+	}{
+		{"held tree may update its report", scoped, update, false},
+		{"another tree may not update the report", ordinary, update, true},
+		{"one tree may not truncate reports", scoped, `truncate assigned_review_reports`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := pg.InClass(t.Context(), pg.ClassFacts)
+			tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if err := treelock.Take(heldForTest(t, ctx), tx, treelock.ForTrees(tc.tree)); err != nil {
+				t.Fatal(err)
+			}
+			tag, err := tx.Exec(ctx, tc.sql)
+			if tc.refused {
+				var rejected *pgconn.PgError
+				if !errors.As(err, &rejected) || rejected.Code != "LGT01" {
+					t.Fatalf("write under tree %s returned %v, want the tree fence refusal (LGT01)", tc.tree, err)
+				}
+			} else if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("update held tree %s affected %d reports: %v", tc.tree, tag.RowsAffected(), err)
+			}
+		})
 	}
 }

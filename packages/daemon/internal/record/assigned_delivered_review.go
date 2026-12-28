@@ -45,6 +45,14 @@ func (d DeliveredReview) SessionAgent() plan.AgentID {
 	return (plan.Agent{Key: string(d.Agent)}).ID()
 }
 
+// DeliveredReviewRefusal explains why an owed review has no runnable assignment.
+type DeliveredReviewRefusal struct {
+	Reason         string
+	NotIndependent bool
+}
+
+func (r *DeliveredReviewRefusal) Error() string { return r.Reason }
+
 func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue, a ReviewAssignment, renames ghrepo.Renames) (*DeliveredReview, error) {
 	if issue.Phase != phase.Verifying || !issue.Merge.Merged() || issue.Generation != a.Generation {
 		return nil, nil
@@ -58,16 +66,19 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 		return nil, err
 	}
 	pull, err := reviewDeliveryPull(ctx, records, tx, issue, a)
-	if err != nil || pull == nil {
+	if err != nil {
 		return nil, err
+	}
+	if pull == nil {
+		return nil, &DeliveredReviewRefusal{Reason: "The record has no delivery of this issue for that pull request and head."}
 	}
 	owner, found := stored.TaskOf(pull.Task)
 	if !found {
-		return nil, nil
+		return nil, &DeliveredReviewRefusal{Reason: "The current plan has no task for that delivered pull request."}
 	}
 	inputs, ready := deliveryReviewInputs(stored, owner)
 	if !ready {
-		return nil, nil
+		return nil, &DeliveredReviewRefusal{Reason: "The delivered task is still waiting for its joined inputs."}
 	}
 	targets := make(map[string]ReviewedImplementation)
 	for _, requirement := range owed {
@@ -93,7 +104,7 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 		}
 	}
 	if len(targets) == 0 {
-		return nil, nil
+		return nil, &DeliveredReviewRefusal{Reason: "The requested head covers no implementation with ready inputs and an independent pass still owed."}
 	}
 	runs, err := records.OpenRuns(ctx, tx, []string{a.Issue})
 	if err != nil {
@@ -102,7 +113,7 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 	for _, run := range runs {
 		if run.Ref.Generation() == a.Generation && (run.Role == claim.RoleReviewer || run.Role == claim.RoleTester ||
 			plan.Type(run.Kept.Type) == plan.TypeReview || plan.Type(run.Kept.Type) == plan.TypeTesting) {
-			return nil, nil
+			return nil, &DeliveredReviewRefusal{Reason: "A reviewer or tester already has an open run in this generation."}
 		}
 	}
 	project, err := claim.ProjectToken(issue.Project)
@@ -117,13 +128,23 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 	if !named {
 		return nil, fmt.Errorf("claim %s names no reviewer", worker)
 	}
-	priorSession, _, err := records.ClaimSession(ctx, tx, worker)
+	scope := &DeliveredReview{Worker: worker, Agent: agent, Tree: issue.Tree, Delivery: issue.Merge,
+		PullTask: pull.Task, PullBranch: pull.Branch, PullBase: pull.Base, PullMerge: pull.MergeSHA,
+		PullMergedAt: pull.MergedAt, Inputs: inputs, Targets: targets}
+	for id := range targets {
+		if !IndependentAssignedReview(stored, *scope, id) {
+			delete(targets, id)
+		}
+	}
+	if len(targets) == 0 {
+		return nil, &DeliveredReviewRefusal{NotIndependent: true,
+			Reason: "The built-in reviewer wrote the eligible work or its authorship is unknown."}
+	}
+	scope.PriorSession, _, err = records.ClaimSession(ctx, tx, worker)
 	if err != nil {
 		return nil, err
 	}
-	return &DeliveredReview{Worker: worker, Agent: agent, PriorSession: priorSession, Tree: issue.Tree, Delivery: issue.Merge,
-		PullTask: pull.Task, PullBranch: pull.Branch, PullBase: pull.Base, PullMerge: pull.MergeSHA,
-		PullMergedAt: pull.MergedAt, Inputs: inputs, Targets: targets}, nil
+	return scope, nil
 }
 
 func reviewDeliveryPull(ctx context.Context, records Store, tx pgx.Tx, issue Issue, a ReviewAssignment) (*PullRequest, error) {
@@ -131,7 +152,7 @@ func reviewDeliveryPull(ctx context.Context, records Store, tx pgx.Tx, issue Iss
 	if err != nil || pull == nil {
 		return nil, err
 	}
-	if !IssueMerged(pull) || !pull.MergedAsOwn || pull.Issue != a.Issue || pull.HeadSHA != a.Head || pull.MergeSHA == "" || pull.MergedAt.IsZero() ||
+	if !IssueMerged(pull) || !pull.MergedAsOwn || pull.Issue != a.Issue || pull.HeadSHA != a.Head || pull.MergeSHA == "" ||
 		!strings.EqualFold(pull.Repo, a.Repo) || !strings.EqualFold(pull.Repo, issue.Repo) {
 		return nil, nil
 	}

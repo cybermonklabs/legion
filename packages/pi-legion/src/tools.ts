@@ -972,9 +972,13 @@ export function createLegionTool(deps: {
         "A new assignment retries a reviewer that failed with `assigned_head_moved`, not one that failed otherwise. " +
         "On `DAEMON_STOPPING`, the assignment is recorded but the retry did not start. Assign again after the daemon returns. " +
         "On `HEAD_NOT_CURRENT`, assign the head GitHub reports. On `GITHUB_UNREAD` or `REVIEW_ASSIGNMENT_STALE`, read the pull request and issue again before assigning. " +
-        "A new assignment replaces the previous one. To replace an unfinished side review, assign the reviewer's task pull request at the head GitHub reports. " +
-        "A confirmed review at the assigned target and head clears the matching assignment. An identical request that returns the recorded review counts too. " +
-        "After the replacement review, the next launch reads the task's pull request at its current head. Starting the issue's next change clears any unfinished assignment.\n" +
+        "An ordinary assignment replaces the previous ordinary assignment. To replace an unfinished ordinary side review, assign the reviewer's task pull request at its current head. " +
+        "A confirmed ordinary review clears the matching assignment, including an identical request that returns the recorded review. " +
+        "After it clears, the next launch reads the task's pull request at its current head. Starting the issue's next change clears unfinished assignments. " +
+        "When the issue owes an independent pass after delivery, assign its delivered pull request and head. The reviewer must review that head and complete its handoff. " +
+        "`ASSIGNED_REVIEW_NOT_INDEPENDENT` means the built-in reviewer wrote the eligible work or its authorship is unknown. " +
+        "On `ASSIGNED_REVIEW_NOT_RUNNABLE`, read the issue for the delivered head, joined inputs and any open tester or reviewer run. " +
+        "`ASSIGNED_REVIEW_IN_PROGRESS` means Legion kept the assigned delivered review that still owes its report.\n" +
         "\n### Controller operations\n\n" +
         "- `read_state`: Read the project summary without arguments. It lists admission, wake pacing, pause, capabilities and open intake give-ups. " +
         "It shows GitHub read or App installation failures for repositories Legion has checked. " +
