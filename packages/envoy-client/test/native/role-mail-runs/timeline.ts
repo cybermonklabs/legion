@@ -6,6 +6,7 @@ interface Due {
   readonly at: number;
   readonly order: number;
   readonly run: () => void;
+  cancelled: boolean;
 }
 
 export class Timeline implements NativeClock {
@@ -13,7 +14,6 @@ export class Timeline implements NativeClock {
   #order = 0;
   #size = 0;
   readonly #heap: Due[] = [];
-  readonly #cancelled = new Set<number>();
 
   constructor(start: number) {
     this.#now = start;
@@ -23,12 +23,16 @@ export class Timeline implements NativeClock {
     return this.#now;
   }
 
+  get waiting(): number {
+    return this.#heap.filter(({ cancelled }) => !cancelled).length;
+  }
+
   setTimer(ms: number, run: () => void): () => void {
     this.#order += 1;
-    const due = { at: this.#now + Math.max(ms, 0), order: this.#order, run };
+    const due = { at: this.#now + Math.max(ms, 0), order: this.#order, run, cancelled: false };
     this.#push(due);
     return () => {
-      this.#cancelled.add(due.order);
+      due.cancelled = true;
     };
   }
 
@@ -38,7 +42,7 @@ export class Timeline implements NativeClock {
       const first = this.#heap[0];
       if (first === undefined || this.#size === 0 || first.at > end) break;
       this.#pop();
-      if (this.#cancelled.delete(first.order)) continue;
+      if (first.cancelled) continue;
       atOnce = first.at > this.#now ? 0 : atOnce + 1;
       if (atOnce > MOST_AT_ONCE) throw new Error(`the time stands still at ${first.at}`);
       this.#now = first.at;

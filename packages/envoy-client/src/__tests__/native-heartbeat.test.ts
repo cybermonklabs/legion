@@ -151,18 +151,14 @@ describe("the session's heartbeat", () => {
   });
 
   test("E1: after the end only the end goes, again until it is confirmed", () => {
-    const rig = new Rig()
-      .answering(STANDS)
-      .on({ kind: "up" })
-      .wait(89 * SECOND)
-      .answering(undefined);
+    const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(89_900).answering(undefined);
     rig.since();
     rig
       .on({ kind: "end" })
       .wait(SECOND / 2)
       .answering({ result: "ended" })
       .wait(5 * MINUTE);
-    expect(rig.since()).toEqual(["89 end", "89.25 end", "89.5 end", "89.75 end"]);
+    expect(rig.since()).toEqual(["89.9 end", "90.15 end", "90.4 end", "90.65 end"]);
     expect(rig.on({ kind: "down" }).on({ kind: "up" }).wait(MINUTE).since()).toEqual([]);
   });
 });
