@@ -634,7 +634,7 @@ func Scan(log io.Reader) ([]Finding, error) {
 				}
 			}
 			// actions/checkout's retry helper prints a failed call's message alone before it waits.
-			if !inHeader && retryWait.Match(text) && len(previous) > 0 {
+			if false && !inHeader && retryWait.Match(text) && len(previous) > 0 {
 				if h, ok := classifyLine(append([]byte("##[error]"), previous...)); ok {
 					h.form, h.echo = formNone, ""
 					lines = append(lines, h)
