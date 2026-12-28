@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Each admitted registration now writes a new random admission token on its session's record, which a role claim, an edge renewal and a gap mark keep but never renew. The shared registry write boundary stamps `written_at` whenever `updated_at` changes and otherwise preserves the stored stamp, so a gap-only rewrite cannot hide an older build's write.
-time: 2026-12-28T13:30:00Z
-custom:
-    Issue: INFRA-9339
