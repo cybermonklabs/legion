@@ -56,12 +56,13 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded      bool        `json:"principal_recorded,omitempty"`
-	Scope                  *KnownScope `json:"scope,omitempty"`
-	KeyThumbprint          string      `json:"key_thumbprint,omitempty"`
-	KeyPrincipal           string      `json:"key_principal,omitempty"`
-	KeyPrincipalThumbprint string      `json:"key_principal_thumbprint,omitempty"`
-	ProofHash              string      `json:"proof_hash,omitempty"`
+	PrincipalRecorded      bool         `json:"principal_recorded,omitempty"`
+	Scope                  *KnownScope  `json:"scope,omitempty"`
+	KeyThumbprint          string       `json:"key_thumbprint,omitempty"`
+	KeyPrincipal           string       `json:"key_principal,omitempty"`
+	KeyPrincipalThumbprint string       `json:"key_principal_thumbprint,omitempty"`
+	ProofHash              string       `json:"proof_hash,omitempty"`
+	Expiry                 *KnownExpiry `json:"expiry,omitempty"`
 }
 
 type KnownScope struct {
@@ -275,6 +276,7 @@ type KnownSessions struct {
 	topics            *store.TopicMatcher
 	unknown           map[string]map[string]json.RawMessage
 	census            kvwatch.Copy[CensusRow]
+	expiryWalk        kvwatch.Copy[ExpiryWalk]
 	censusView        bool
 	markerPurgeFailed atomic.Bool
 
@@ -341,6 +343,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 			return CensusRow{Value: entry.Value, Written: entry.Created}, true, nil
 		},
 	})
+	s.expiryWalk = kvwatch.NewCopy(kvwatch.Rows[ExpiryWalk]{Decode: decodeExpiryWalk})
 	return s
 }
 
@@ -637,10 +640,12 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		return nil
 	}
 	now := s.now()
+	requested := record
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
 	if admission == nil && holds {
 		record.keepRegistration(held.session())
 	}
+	record.keepExpiry(held.session(), admission != nil, 0)
 	record.LastSeen = now.UnixMilli()
 	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
@@ -658,43 +663,33 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		}
 	}
 	kv, epoch := watcher.Handle()
-	if admission != nil {
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-			if fault := s.registrationWriteFault.Load(); fault != nil {
+	for attempt := 1; ; attempt++ {
+		prior, found, err := s.replacedRecord(ctx, kv, record.SessionID, admission, attempt)
+		if admission == nil && (errors.Is(err, ErrKnownSessionsUnavailable) || err == nil && !found) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		record = requested
+		if admission == nil {
+			record.keepRegistration(prior.record)
+		}
+		record.keepExpiry(prior.record, admission != nil, prior.damagedRevision)
+		record.LastSeen = now.UnixMilli()
+		if buf, err = store.EncodeKeeping(record, prior.unknown); err != nil {
+			return err
+		}
+		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+			if fault := s.registrationWriteFault.Load(); admission != nil && fault != nil {
 				if err := (*fault)(ctx, record.SessionID, value); err != nil {
 					return 0, err
 				}
 			}
-			return kv.UpdateWithin(ctx, record.SessionID, value, admission.revision)
-		}, sent)
-		if err != nil {
-			return err
+			return kv.UpdateWithin(ctx, record.SessionID, value, prior.revision)
 		}
-		if !written.Stored {
-			return fmt.Errorf("%w: %w (session %s, revision %d), and nothing is written over it, so register again", ErrPrincipalUnrecorded, ErrRecordWrittenSince, record.SessionID, admission.revision)
-		}
-		return nil
-	}
-	for attempt := 1; ; attempt++ {
-		stored, err := kv.ReadFromLeader(ctx, record.SessionID)
-		if err != nil {
-			if knownBucketGone(ctx, kv) {
-				return nil
-			}
-			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
-		}
-		if stored.Kind != bus.LeaderPut {
-			return nil
-		}
-		record.keepRegistration(leaderRegistration(stored))
-		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
-			return err
-		}
-		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-			return kv.UpdateWithin(ctx, record.SessionID, value, stored.Revision)
-		}
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head, sent)
-		if errors.Is(err, ErrKnownSessionsUnavailable) {
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, prior.unknown, held.stored(), head, sent)
+		if admission == nil && errors.Is(err, ErrKnownSessionsUnavailable) {
 			return nil
 		}
 		if err != nil {
@@ -704,9 +699,48 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			return nil
 		}
 		if attempt == knownKeepAttempts {
+			if admission != nil {
+				return admission.writtenSince(record.SessionID)
+			}
 			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes over the revision the bucket's leader held", record.SessionID, knownKeepAttempts)
 		}
 	}
+}
+
+func (s *KnownSessions) replacedRecord(ctx context.Context, kv bus.KeyValue, sessionID string, admission *Admission, attempt int) (prior knownPrior, found bool, err error) {
+	first := admission != nil && attempt == 1
+	if first && admission.prior != nil {
+		return *admission.prior, true, nil
+	}
+	var stored bus.LeaderEntry
+	if first {
+		stored = admission.head
+	} else if stored, err = kv.ReadFromLeader(ctx, sessionID); err != nil {
+		if knownBucketGone(ctx, kv) {
+			return knownPrior{}, false, ErrKnownSessionsUnavailable
+		}
+		return knownPrior{}, false, fmt.Errorf("session: keep the principal of the known-session record of %s: %w", sessionID, err)
+	}
+	if admission == nil && stored.Kind != bus.LeaderPut {
+		return knownPrior{}, false, nil
+	}
+	prior, err = s.priorOf(ctx, kv, sessionID, stored)
+	switch {
+	case admission != nil && !first && (errors.Is(err, kvchunk.ErrDamaged) || errors.Is(err, nats.ErrKeyNotFound)):
+		return knownPrior{}, false, admission.writtenSince(sessionID)
+	case admission != nil && err == nil && (prior.revision != stored.Revision || !first && !admission.standsOn(prior)):
+		return knownPrior{}, false, admission.writtenSince(sessionID)
+	case errors.Is(err, kvchunk.ErrDamaged):
+		held, unknown, _ := s.cachedKeeping(sessionID)
+		prior = knownPrior{record: headRecord(sessionID, stored), unknown: unknown, damagedRevision: stored.Revision}
+		prior.record.Expiry = held.session().Expiry
+	case admission == nil && errors.Is(err, nats.ErrKeyNotFound):
+		return knownPrior{}, false, nil
+	case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
+		return knownPrior{}, false, fmt.Errorf("session: read the known-session record of %s whole: %w", sessionID, err)
+	}
+	prior.revision = stored.Revision
+	return prior, true, nil
 }
 
 func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects []string, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
@@ -817,6 +851,7 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 		return store.ChunkedRecordView(room, record.Topics, func(topics []string) ([]byte, error) {
 			seen := record
 			seen.Topics = topics
+			seen.Expiry = nil
 			return json.Marshal(seen)
 		})
 	}
