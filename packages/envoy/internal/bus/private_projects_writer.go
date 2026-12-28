@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const privateProjectMark = "private"
@@ -85,6 +87,7 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 		return pass, err
 	}
 	state, err := p.kv.ReadStreamState(ctx)
+	eventline.APIError("PrivateProjects.sync", "STREAM.INFO", err)
 	if err != nil {
 		return pass, err
 	}
@@ -169,6 +172,7 @@ func (p *PrivateProjects) listStanding(ctx context.Context, private func(context
 			return StreamState{}, nil, nil, err
 		}
 		after, err := p.kv.ReadStreamState(ctx)
+		eventline.APIError("PrivateProjects.listStanding", "STREAM.INFO", err)
 		if err != nil {
 			return StreamState{}, nil, nil, err
 		}
