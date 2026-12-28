@@ -50,13 +50,13 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    each names other subtests, or one runs the whole test and skips the subtests the other names.
    Unresolved regular-expression overlap is treated as duplicate work rather than assumed
    disjoint.
-   Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
-   or a name two lists take, runs once, not twice. A part of another build runs a test again on
-   purpose (pmdoc's tables without inlining, the stamped merge-order tests, a program with the
-   server's `testhooks`), and the race build compiles no test of a `//go:build !race` file. Two
-   parts may both name a test where each starts a server the other does not and the two servers
-   come from one package (other_servers), as PostgreSQL 17 and PostgreSQL 18 do. The skip has no
-   such server exception.
+   Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the
+   skip, or a name two lists take, runs once, not twice. A part of another build runs a test
+   again on purpose (pmdoc's tables without inlining, the stamped merge-order tests), and the
+   race build compiles no test of a `//go:build !race` file. Two parts may both name a test
+   where each starts a server the other does not and the two servers come from one package
+   (other_servers), as PostgreSQL 17 and PostgreSQL 18 do. The skip has no such server
+   exception.
    `TestRegistryMoves` in `//tools/moves/registry` also runs in `registry_test`, `registry_fold_test`
    and `registry_format_test`, dispatching disjoint map partitions via Bazel's `TEST_TARGET`
    (`registryTargetOf`). This exception requires both approved public labels and the effective
