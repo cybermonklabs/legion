@@ -433,19 +433,29 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 	return matched, nil, nil
 }
 
+// receiptRead is what one read of a receipt's object did: whether it took a claim of the
+// receipt's key, whether a request of the read reached GitHub, and whether it released the claim
+// it took (claimAtStop).
+type receiptRead struct {
+	claimed  bool
+	sent     bool
+	released bool
+}
+
 // readExpiredReceipt reads d's object once under a claim of its key (claimExpiredReceipt) and
 // publishes the answer with the claim's generation, unless the copy stream still holds d's copy.
 // The request's deadline is the claim's end, so a read paused past it sends nothing. What the answer
 // shows decides the claim: a read that sent no request releases it, its first request refused by
-// the pass's request budget among them; once any request went out the claim stays until its lease
-// ends, also where the budget refused a later request of the read (the GraphQL read a status list
-// without the context leads to); a covering 200 extends it to CIRepairStoredAnswerLease, and the CI
-// intake ends it when it applies the answer; a 200 that does not show d's version, or d's object,
-// counts toward CIRepairUnprovedReads (recordUnproved) before it is published; a 404, 410, 422 or a
-// body past the hub's payload (the reader's or the hub's) ends reads of d's version (endReceipt) and
-// then releases it; any other answer, and a lost publish, keep it until its lease ends, after which
-// a pass reads again (counted in Rereads once that read is sent).
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
+// the pass's request budget or by the meter (githubapp.WithRepairMeter) among them; once any request
+// went out the claim stays until its lease ends, also where the budget refused a later request of
+// the read (the GraphQL read a status list without the context leads to); a covering 200 extends it
+// to CIRepairStoredAnswerLease, and the CI intake ends it when it applies the answer; a 200 that
+// does not show d's version, or d's object, counts toward CIRepairUnprovedReads (recordUnproved)
+// before it is published; a 404, 410, 422 or a body past the hub's payload (the reader's or the
+// hub's) ends reads of d's version (endReceipt) and then releases it; any other answer, and a lost
+// publish, keep it until its lease ends, after which a pass reads again (counted in Rereads once
+// that read is sent). It answers what the read did with the claim.
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) (receiptRead, error) {
 	o := d.object
 	var claim receiptClaim
 	// A status receipt that names its status's version reads the REST status list first, which
@@ -471,10 +481,13 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		return taken.until, true, nil
 	}, reader)
+	read := receiptRead{claimed: claim.gen != 0, sent: sent}
 	// A read whose first request the pass's budget refused counts as no read. Once a request went
 	// out, GitHub may have counted it, so only the claim's lease ends the claim.
 	if claim.gen != 0 && !sent {
-		err = errors.Join(err, s.releaseClaim(ctx, d, claim.gen))
+		releaseErr := s.releaseClaim(ctx, d, claim.gen)
+		read.released = releaseErr == nil
+		err = errors.Join(err, releaseErr)
 	} else if sent && claim.takenOver {
 		reason := "lease"
 		if claim.stored {
@@ -483,13 +496,13 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		s.Rereads.Inc([2]string{"reason", reason})
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+		return read, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
 	}
 	if !sent {
-		return nil
+		return read, nil
 	}
 	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(d.rawSeq) || len(answer.Answers) != 1 {
-		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
+		return read, fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	boundary := int64(answer.Boundary)
 	a := &answer.Answers[0]
@@ -498,23 +511,23 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	if ok {
 		matches, newest, newestID := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body)
 		if !matches {
-			return errors.Join(fmt.Errorf("unreadable: GitHub answer does not contain the receipted object"),
+			return read, errors.Join(fmt.Errorf("unreadable: GitHub answer does not contain the receipted object"),
 				s.recordUnproved(ctx, d, claim.gen, boundary))
 		}
 		insufficient = o.Kind == contracts.GithubStatusKind && !answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
 	}
 	if ok && insufficient {
 		if err := s.recordUnproved(ctx, d, claim.gen, boundary); err != nil {
-			return err
+			return read, err
 		}
 	}
 	bodiless, err := s.Publisher.PublishReadBodiless(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue,
 		Need: receiptNeed, ClaimGeneration: claim.gen})
 	if s.stopAfterStore != nil && s.stopAfterStore() {
-		return err
+		return read, err
 	}
 	if err != nil {
-		return err
+		return read, err
 	}
 	end := terminalAnswer(a)
 	if ok && len(bodiless) == 1 && bodiless[0] {
@@ -522,16 +535,17 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	}
 	switch {
 	case ok && insufficient:
-		return nil
+		return read, nil
 	case ok:
-		return s.keepStoredAnswer(ctx, d, claim.gen)
+		return read, s.keepStoredAnswer(ctx, d, claim.gen)
 	case end != "":
 		if err := s.endReceipt(ctx, d, boundary, end); err != nil {
-			return err
+			return read, err
 		}
 		err = s.releaseClaim(ctx, d, claim.gen)
+		read.released = err == nil
 	}
-	return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+	return read, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 }
 
 func terminalAnswer(a *lanerepair.Answer) string {

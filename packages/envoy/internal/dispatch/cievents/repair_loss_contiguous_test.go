@@ -149,7 +149,7 @@ func TestALossRangeWaitsForARetainedCopyHandedBackBelowTheAppliedPosition(t *tes
 	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(), RawStream: cievidence.CopiesStream}, nil)
 	pass := func(want int32) {
 		t.Helper()
-		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass())); err != nil {
+		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass()), step.newPass(nil)); err != nil {
 			t.Fatal(err)
 		}
 		var claimed int64

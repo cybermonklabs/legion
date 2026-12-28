@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -77,35 +79,73 @@ func (s *RepairStep) log() *slog.Logger {
 	return slog.Default()
 }
 
-// Run runs one loss pass until deadline. It does nothing while a process of the release before
-// this one serves (ci_receipt_repair_drained): that release marks receipt rows by a rule whose
-// provenance this one cannot prove, and the receipt coverage reads that release's rule until it has
-// gone, so this release claims and reads nothing on top of it.
+// Run runs one loss pass before deadline: under a register of its refusals (githubreads.Stops)
+// and its request budget, and, with a meter, only while the fence admits (RepairMeter.BeginPass).
+// It reads nothing while a process of the release before this one serves (drained). Every pass
+// logs its line, its stops and each key's budget line, whether it read or not.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	began := time.Now()
+	ctx, stops := githubreads.WithStops(ctx)
+	ctx = githubreads.WithBudget(ctx, s.readsPerPass())
+	p := s.newPass(stops)
+	var fence *githubapp.RepairFence
+	if s.Meter != nil {
+		f := s.Meter.BeginPass(ctx)
+		fence = &f
+	}
+	if (fence == nil || fence.Closed == "") && s.drained(ctx) {
+		if err := s.recoverLoss(ctx, p); err != nil {
+			s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
+		}
+	}
+	s.logPass(ctx, p, began, fence)
+}
+
+// drained reports whether no process of the release before this one serves
+// (ci_receipt_repair_drained): that release marks receipt rows by a rule whose provenance this one
+// cannot prove, and the receipt coverage reads that release's rule until it has gone, so this
+// release claims and reads nothing on top of it.
+func (s *RepairStep) drained(ctx context.Context) bool {
 	var drained bool
 	if err := s.Pool.QueryRow(ctx, `select public.ci_receipt_repair_drained()`).Scan(&drained); err != nil {
 		s.log().Error("dispatch ci loss recovery: read whether the release before has drained", "error", err)
-		return
+		return false
 	}
 	if !drained {
 		s.log().Info("dispatch ci loss recovery: a process of the release before serves; the pass waits for it to drain")
-		return
 	}
-	if err := s.recoverLoss(githubreads.WithBudget(ctx, s.readsPerPass())); err != nil {
-		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
+	return drained
+}
+
+// newPass is a pass's state over the register stops, which may be nil.
+func (s *RepairStep) newPass(stops *githubreads.Stops) *lossPass {
+	p := &lossPass{stops: stops, scanPath: scanPathPrefix, log: s.log(), metrics: repairMetricsFor(s.Metrics)}
+	if s.Publisher.CopyStream() == bus.Stream {
+		p.scanPath = scanPathLegacy
 	}
+	return p
 }
 
 func (s *RepairStep) readsPerPass() int {
-	if s.ReadsPerPass > 0 {
+	switch {
+	case s.Shape.Reads > 0:
+		return s.Shape.Reads
+	case s.ReadsPerPass > 0:
 		return s.ReadsPerPass
 	}
 	return CIRepairReadsPerPass
+}
+
+func (s *RepairStep) scanPerPass() int {
+	if s.Shape.Scan > 0 {
+		return s.Shape.Scan
+	}
+	return CIRepairScanPerPass
 }
 
 var repairAnswers sync.Map
