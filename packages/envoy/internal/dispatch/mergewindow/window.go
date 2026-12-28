@@ -47,10 +47,10 @@ type Snapshot struct {
 	Unread                       string
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
-	readAt        *time.Time
-	Published     []string
-	Bot           *BotFacts `json:",omitempty"`
-	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
+	readAt                       *time.Time
+	Published                    []string
+	Bot                          *BotFacts `json:",omitempty"`
+	approvalCarry                map[conflicts.ForwardMergePair]rankEligibility
 }
 
 // BranchRules is what a complete read of a branch's rules found beside the names they require: by
@@ -118,17 +118,17 @@ type Holder struct {
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
 // summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
 type PullRequestVerdict struct {
-	Number  int
-	Kind    VerdictKind
-	Holders []Holder
-	Unread  []string
+	Number              int
+	Kind                VerdictKind
+	Holders             []Holder
+	Unread              []string
 	Causes              map[string]string
 	PeerReadUntil       time.Time
 	peerReadOnly        bool
 	ConflictReadPending bool
 	Wait                CapWait
-	LowerLayer int
-	Line       string
+	LowerLayer          int
+	Line                string
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
@@ -176,8 +176,8 @@ type HeadVerdict struct {
 // While places are short, the list is in the order the cap gives them places (admit); else it is
 // in the order of the heads.
 type Evaluation struct {
-	Judgement int64
-	PassAt time.Time
+	Judgement        int64
+	PassAt           time.Time
 	InputFingerprint string
 	Heads            []HeadVerdict
 	Admissions       []Admission
@@ -204,21 +204,21 @@ type Admission struct {
 const maxChain = 30
 
 type window struct {
-	s Snapshot
-	checkMode  bool
-	prs        []PullRequest
-	readiness  []Readiness
-	priority   []rankEligibility
-	trunk      []string
-	trunkKnown []bool
-	chain [][]int
-	reach []map[int]bool
-	sources []rankSources
+	s                 Snapshot
+	checkMode         bool
+	prs               []PullRequest
+	readiness         []Readiness
+	priority          []rankEligibility
+	trunk             []string
+	trunkKnown        []bool
+	chain             [][]int
+	reach             []map[int]bool
+	sources           []rankSources
 	runSources        [][]int
 	unreadLayer       []Readiness
 	strictQueueUnread []bool
-	atHead map[string][]int
-	flying []bool
+	atHead            map[string][]int
+	flying            []bool
 	// judgedOnly leaves out render's publication of a base-settled run (render), so a test can
 	// compare what the window publishes with what it judged (export_test.go).
 	judgedOnly bool
