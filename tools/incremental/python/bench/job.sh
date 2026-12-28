@@ -14,8 +14,8 @@ if [ "$1" = split ]; then
 	exit "$code"
 fi
 if [ "$1" = crash ]; then
-	python -m compileall -q $D/pivot/packages $C/pivot/.venv/lib >/dev/null 2>&1
-	python tools/crash.py /work/tmp/crash "$2" 2>&1 | tee /work/evidence/crash.log
+	python -m compileall -q $C/base/packages $D/pivot/packages $C/pivot/.venv/lib >/dev/null 2>&1
+	python tools/crash.py /work/tmp/crash "$2" ${3:-} 2>&1 | tee /work/evidence/crash.log
 	exit "${PIPESTATUS[0]}"
 fi
 bench=0 same=0 planted=0
@@ -35,6 +35,8 @@ python tools/same.py /work/tmp/planted --plant 2>&1 | tee /work/evidence/planted
 planted=$?
 echo "== the planted fault is found: exit $planted $(date -u +%FT%TZ)"
 fi
+lean=0
+if [ "$1" = 0 ]; then
 for questions in 0 100 1000; do
 	for round in 1 2 3 4 5; do ./lean-out/call ./lean-out/lean-call-program 10000 $questions 200 | sed "s/^/$questions\t$round\t/"; done
 done | tee /work/evidence/lean.tsv
@@ -43,5 +45,6 @@ for changed in 5 200 5000; do
 	for round in 1 2 3 4 5; do ./lean-out/keys ./lean-out/lean-call-program 10000 32700 $changed | sed "s/^/$changed\t$round\t/" || exit 91; done
 done | tee /work/evidence/keys.tsv
 [ "${PIPESTATUS[0]}" = 0 ] || lean=91
+fi
 echo "== Lean: exit $lean $(date -u +%FT%TZ)"
 [ $bench$same$planted$lean = 0000 ]

@@ -34,7 +34,7 @@ def main():
     whole = lp.outputs(root)
     assert len(whole) == 35, f"UNKNOWN: {len(whole)} outputs"
     wrong = 0
-    for form, victim in (("program", "Pivot"), ("program", "engine"), ("library", "Pivot")):
+    for form, victim in (("program", "Pivot"), ("program", "engine"), ("library", "Pivot"), ("today", "Pivot")):
         for number in range(rounds):
             place = base / f"{form}-{victim}-{number}"
             root, e = lp.make(form, place)
@@ -55,13 +55,24 @@ def main():
             for pid, _ in left:
                 os.kill(pid, signal.SIGKILL)
             process.communicate()
-            other = "library" if form == "program" else "program"
+            other = {"program": "library", "library": "program", "today": "today"}[form]
+            before = lp.outputs(root)
             how, _, _ = lp.repro(lp.env(other, place / "home"), root)
+            again = sum(status == "ran" for status, _ in lp.repro(lp.env(other, place / "home"), root)[0].values())
             ran = sum(status == "ran" for status, _ in how.values())
             same = lp.outputs(root) == whole
             wrong += not same
-            print(f"{form}: {victim} killed; {len(left)} processes left after 10 s {[line for _, line in left][:2]}; "
-                  f"then the {other}: {ran} of {len(how)} ran, outputs {'as in a whole run' if same else 'DIFFER'}", flush=True)
+            now = lp.outputs(root)
+            for path in sorted(now.keys() | whole.keys()):
+                if now.get(path) != whole.get(path):
+                    was = "there before that run" if path in before else "not there before that run"
+                    text = (root / path).read_bytes()[:60] if path in now else b""
+                    print(f"     {path}: {'too much' if path not in whole else 'missing' if path not in now else 'other bytes'}, {was}, {text!r}")
+            print(f"{form}: {victim} killed after {0.9 + 1.7 * number / max(rounds - 1, 1):.2f} s; {len(left)} processes left after 10 s {[line for _, line in left][:2]}; "
+                  f"then the {other}: {ran} of {len(how)} ran, then {again}, outputs {'as in a whole run' if same else 'DIFFER'}", flush=True)
+    if "--kills" in sys.argv:
+        print("outputs that differ from a whole run:", wrong)
+        return wrong == 0
     # Two at once in one project.
     for first, second in (("program", "program"), ("library", "library"), ("library", "program"), ("program", "library")):
         place = base / f"both-{first}-{second}"

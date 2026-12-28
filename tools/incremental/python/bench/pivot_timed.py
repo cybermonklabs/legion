@@ -119,6 +119,20 @@ def trial(get, drive):
     wrap(drive._Project, "_libraries", "adapter: begin")
     wrap(drive.Drive, "settle", "adapter: run")
     wrap(drive._Project, "make_directories", "adapter: make directories")
+    if "LP_PROF" in os.environ:  # which functions the answers call, and how often
+        import atexit, cProfile
+
+        profile, answer = cProfile.Profile(), drive._Project.answer
+
+        def counted(self, question):
+            profile.enable()
+            try:
+                return answer(self, question)
+            finally:
+                profile.disable()
+
+        drive._Project.answer = counted
+        atexit.register(profile.dump_stats, os.environ["LP_PROF"])
     wrap(drive._Project, "answer", kind_of)
     wrap(drive.Drive, "_tell_expansions", "answer (tell the run)")
 
