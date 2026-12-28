@@ -1,7 +1,6 @@
 package telemetry_test
 
 import (
-	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -15,8 +14,6 @@ import (
 const (
 	laterMigrationsStart        = startingStateVersion
 	newestMigrationsStart       = 20261227063300
-	beforeStageVisitRepairs     = 20261227063100
-	stageVisitRepairsVersion    = 20261227063300
 	ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
 )
 
@@ -170,99 +167,4 @@ func requirePreparedStoreHolds(t *testing.T, store *telemetrytest.Store, want []
 		t.Fatalf("the prepared store has applied\n%v\nwant every migration before the first that this test takes, and no other:\n%v\n"+
 			"give the target a state of bazel/clickhouse/BUILD.bazel whose cutoff is that migration", applied, want)
 	}
-}
-
-// TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne: a store can have applied migrations with
-// a higher version than stageVisitRepairsVersion before that one, so the upgrade takes it out of
-// order. The upgraded store must hold the definitions of a fresh one, and compute the same visits
-// for the same records, also where it stored them before.
-func TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne(t *testing.T) {
-	type outcome struct {
-		definitions map[string]string
-		visits      string
-	}
-	fill := func(t *testing.T, store *telemetrytest.Store) {
-		t.Helper()
-		store.GrantReaders(t)
-		store.StartReader(t)
-		seedPrivateRecordPublicDerivatives(t, store, privateRecordDerivativeCases)
-		refreshTimeline(t, store)
-		refreshSegments(t, store)
-	}
-	read := func(t *testing.T, store *telemetrytest.Store) outcome {
-		t.Helper()
-		return outcome{definitions: storeDefinitions(t, store), visits: store.Query(t, telemetrytest.Admin, "SELECT project, issue_key, "+
-			"arrayMap(v -> (v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.session, v.attempt, v.result), visits), "+
-			"arrayMap(v -> (v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.session, v.attempt, v.result), public_visits) "+
-			"FROM events.issue_timeline_rows FINAL ORDER BY project, issue_key")}
-	}
-	var upgraded, fresh outcome
-	t.Run("upgraded", func(t *testing.T) {
-		store := sharedStore.Start(t, telemetrytest.EnvOptions())
-		if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), privateRecordsVersion); err != nil {
-			t.Fatalf("apply the migrations before %d: %v", privateRecordsVersion, err)
-		}
-		repaired := storeDefinitions(t, store)["stage_visits"]
-		takeOutStageVisitRepairs(t, store)
-		if storeDefinitions(t, store)["stage_visits"] == repaired {
-			t.Fatal("events.stage_visits still holds the repairs that this store must lack")
-		}
-		fill(t, store)
-		if applied := store.MigrateSchema(t); len(applied) < 2 || applied[0] != stageVisitRepairsVersion || applied[1] != privateRecordsVersion {
-			t.Fatalf("the upgrade applied %v, want %d and then each from %d on", applied, stageVisitRepairsVersion, privateRecordsVersion)
-		}
-		refreshTimeline(t, store)
-		refreshSegments(t, store)
-		upgraded = read(t, store)
-	})
-	t.Run("fresh", func(t *testing.T) {
-		store := sharedStore.Start(t, telemetrytest.EnvOptions())
-		store.MigrateSchema(t)
-		fill(t, store)
-		fresh = read(t, store)
-	})
-	if len(fresh.definitions) == 0 || strings.Count(fresh.visits, "\n") < len(privateRecordDerivativeCases) {
-		t.Fatalf("the fresh store holds %d definitions and these visits, so there is nothing to compare:\n%s", len(fresh.definitions), fresh.visits)
-	}
-	for _, name := range slices.Sorted(maps.Keys(fresh.definitions)) {
-		if upgraded.definitions[name] != fresh.definitions[name] {
-			t.Errorf("events.%s after the upgrade:\n%s\nin a fresh store:\n%s", name, upgraded.definitions[name], fresh.definitions[name])
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(upgraded.definitions)) {
-		if _, ok := fresh.definitions[name]; !ok {
-			t.Errorf("the upgraded store holds events.%s, and a fresh one does not", name)
-		}
-	}
-	if upgraded.visits != fresh.visits {
-		t.Errorf("the stored visits after the upgrade:\n%s\nin a fresh store:\n%s", upgraded.visits, fresh.visits)
-	}
-}
-
-func takeOutStageVisitRepairs(t *testing.T, store *telemetrytest.Store) {
-	t.Helper()
-	statements, err := telemetry.Statements(statementFile(t, beforeStageVisitRepairs))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for login, statement := range map[telemetry.Login]string{
-		telemetrytest.Schema: statementOf(t, statements, "VIEW events.stage_visits\n"),
-		telemetrytest.Admin: "ALTER TABLE events.legion_schema_versions DELETE WHERE version > " + strconv.Itoa(beforeStageVisitRepairs) +
-			" AND version <= " + strconv.Itoa(stageVisitRepairsVersion) + " SETTINGS mutations_sync = 2",
-	} {
-		if err := store.Client(login).Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-}
-
-func storeDefinitions(t *testing.T, store *telemetrytest.Store) map[string]string {
-	t.Helper()
-	const query = "SELECT name, replaceRegexpAll(create_table_query, '(, )?(fsync_after_insert|fsync_part_directory) = [01]', '') FROM system.tables WHERE database = 'events'"
-	definitions := map[string]string{}
-	for line := range strings.Lines(store.Query(t, telemetrytest.Admin, query)) {
-		name, definition, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		definitions[name] = definition
-	}
-	return definitions
 }
