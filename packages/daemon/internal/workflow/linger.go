@@ -903,6 +903,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			return err
 		}
 	}
+	var running []string
+	for _, member := range members {
+		if fenced[member.Key] {
+			running = append(running, member.Key)
+		}
+	}
+	if err := record.SpareThroughLinger(ctx, tx, root, running); err != nil {
+		return err
+	}
 	if err := e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, until); err != nil {
 		return err
 	}
@@ -1372,9 +1381,18 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
+	spared, err := record.SparedThroughLinger(ctx, tx, *issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	var closing []record.Issue
 	var kept []string
+	running := map[string]bool{}
 	for _, member := range members {
+		if spared[member.Key] && member.StoppedBy == "" && record.InWorkflow(member) {
+			running[member.Key] = true
+			continue
+		}
 		if slices.ContainsFunc(retros, func(retro record.RunRetro) bool { return retro.Issue == member.Key }) {
 			kept = append(kept, member.Key)
 			continue
@@ -1396,7 +1414,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err := e.closeLinger(ctx, issue.Tree); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), "linger-closed"); err != nil {
+	if err := e.endTreeFlowRuns(ctx, tx, *issue, "linger-closed", running); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed); err != nil {
