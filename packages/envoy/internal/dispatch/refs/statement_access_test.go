@@ -233,7 +233,7 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 		case node.Relation != "graph_nodes":
 		case alias == "hidden_node" && node.Index != "graph_nodes_hidden":
 			faults = append(faults, read+": the reserved-rows predicate reads other than graph_nodes_hidden")
-		case alias != "hidden_node" && node.Index != "graph_nodes_pkey":
+		case alias != "hidden_node" && node.Index != "graph_nodes_pkey" && !(alias == "stored_visible_node" && node.Index == storedUnlikeAbsentIndex):
 			faults = append(faults, read+": reads other than graph_nodes' primary key")
 		case slices.Contains(ownRowRuleAliases, alias) && !(condNamesKind.MatchString(node.IndexCond) && condNamesID.MatchString(node.IndexCond)):
 			faults = append(faults, read+" under `"+node.IndexCond+"`: an access rule reads its node's own row other than by (kind, id)")

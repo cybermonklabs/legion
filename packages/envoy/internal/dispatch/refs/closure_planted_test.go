@@ -83,16 +83,13 @@ func linkedFrom(references References, sources []plantedSource) []plantedSource 
 	return named
 }
 
-// A link from a node of a private project reaches every reader of the matrix (edgeReaders) in the
-// references read (Closure), which holds no row it answers to the projects its reader may see: no
-// statement or loader of the read tests a source's project, and no migration writes a
-// row-security policy. So both linked_from rows of the private project HIDE, its comment's and its
-// document's, reach bob, a full member HIDE does not list, frank, a restricted member, the reader
-// that proves no author and the proven session, as well as alice, HIDE's owner, and carol, whom
-// its access list names. A project-access filter on the read or row security hides them; once
-// either is on main beside this read, this test's expectation becomes "hidden" for every reader
-// HIDE does not admit.
-func TestAPrivateProjectsLinksReachEveryReaderUntilAProjectFilterOrRowSecurityHidesThem(t *testing.T) {
+// A link from a node of a private project reaches, in the references read (Closure), only the
+// readers of the matrix (edgeReaders) whom the project admits, since the read answers a node its
+// reader may not read as it answers a missing one (each kind's access rule, which declareNodeKind
+// names). So both linked_from rows of the private project HIDE, its comment's and its document's,
+// reach alice, HIDE's owner, and carol, whom its access list names, and neither reaches bob, a full
+// member HIDE does not list, frank, a restricted member, or the proven session, which names no owner.
+func TestAPrivateProjectsLinksReachOnlyTheReadersItAdmits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -104,9 +101,14 @@ func TestAPrivateProjectsLinksReachEveryReaderUntilAProjectFilterOrRowSecurityHi
 		if err != nil {
 			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 		}
-		if named := linkedFrom(references, plants.private); len(named) != len(plants.private) {
-			t.Errorf("the read of SHAPE-1 reaches %s with %d of the private project's %d planted sources %v, not every one",
+		named := linkedFrom(references, plants.private)
+		switch admitted := slices.Contains(edgeHideReaders, edgeReaderName(who)); {
+		case admitted && len(named) != len(plants.private):
+			t.Errorf("the read of SHAPE-1 reaches %s, whom HIDE admits, with %d of the private project's %d planted sources %v, not every one",
 				edgeReaderName(who), len(named), len(plants.private), plants.private)
+		case !admitted && len(named) > 0:
+			t.Errorf("the read of SHAPE-1 reaches %s, whom HIDE does not admit, with the private project's planted sources %v",
+				edgeReaderName(who), named)
 		}
 	}
 }

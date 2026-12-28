@@ -126,6 +126,7 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
 	}
 	for _, who := range edgeReaders {
+		who = recordedReader(t, tx, who)
 		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
 		if err != nil {
 			t.Fatalf("read for %s: %v", edgeReaderName(who), err)
@@ -208,7 +209,7 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 	}
 	s.commit()
 	for _, who := range edgeReaders {
-		who.Viewer = model.ServerViewer
+		who = recordedReader(t, database.Pool, who)
 		got, err := Closure(ctx, database.Pool, who, "ACME-1", closureOrigins)
 		if err != nil {
 			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)

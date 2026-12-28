@@ -1673,7 +1673,7 @@ func blockNodesAddressed(ids []string, who model.Actor) (string, []any) {
 	}
 	documents := blockDocuments(ids)
 	kept := len(ids) <= blockNodesKeptPlan
-	idsExpr, documentsExpr := `$1::text[]`, `$3::text[]`
+	idsExpr, documentsExpr := `$1`, `$3`
 	if kept {
 		idsExpr, documentsExpr = `(select $1::text[])::text[]`, `(select $3::text[])::text[]`
 	}
