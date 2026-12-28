@@ -1,6 +1,6 @@
 ---
 title: "Envoy: how events reach Dispatch, Legion and the agents"
-description: The Envoy listener and NATS under it, how GitHub webhooks, Slack mentions and Dispatch events reach subscribers, replying in Slack, topics, the NATS grant a Legion daemon needs, running the listener, and running Envoy on one machine.
+description: The Envoy listener and NATS under it, how GitHub webhooks, Slack mentions and Dispatch events reach subscribers, replying in Slack, topics, the notices of a role message Envoy did not deliver, the NATS grant a Legion daemon needs, running the listener, and running Envoy on one machine.
 sidebar:
   label: Envoy
   order: 9
@@ -290,15 +290,26 @@ Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
-holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret
-`LEGION_SLACK_BOT_TOKEN`, the app's bot token (`xoxb-…`), through the broker's own client
-(`agent-secrets LEGION_SLACK_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in the
-environment of the one process that calls Slack's `chat.postMessage`, never the session's. Store
-the token in the broker's store with owner `shared` and tier `agent`, so the broker grants it at
-once to the Legion daemon's pods, its controller's included. The tool and this token serve Legion's
-own pods: any other agent session posts with the Slack secret and the tool its deployment's
-instructions name. The app needs the `chat:write` bot scope and must be added to each channel it
-answers in. A request still waiting
+holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret that
+`SLACK_POST_SECRET_NAME` names, the app's bot token (`xoxb-…`), through the broker's own client
+(`agent-secrets <secret>=SLACK_POST_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in
+`SLACK_POST_BOT_TOKEN` of the one process that calls Slack's `chat.postMessage`, never the
+session's. That `NAME=VARIABLE` form needs `agent-secrets` from cybermonklabs/legion#6752 on: an
+older client asks the broker for the whole word, and the tool reports that nothing was posted.
+The operator sets the variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
+`SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
+`runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
+`agent` and `--requesters` naming the service the daemon's pods prove, such as
+`--requesters legion-daemon`, so the broker grants it at once to that service's sessions, the
+Legion daemon's pods and its controller's among them, and to no other. Under the tmux runtime a
+pane's token acts for the person its box's exchange entry names and proves no service, so there
+the list names that person, which also admits that person's other sessions. Without that list, the
+broker grants a shared agent-tier secret to any session that asks. Where the variable is unset,
+empty or not an uppercase secret name (capital letters and digits joined by single underscores),
+the tool asks the broker nothing and posts nothing. The app's token serves Legion's own pods: a
+deployment sets `SLACK_POST_SECRET_NAME` in any other agent session to its own Slack bot's secret,
+or leaves it unset there and names another Slack tool in its instructions. The app needs the
+`chat:write` bot scope and must be added to each channel it answers in. A request still waiting
 for approval, or denied, posts nothing, and the tool says which; Slack's own refusal comes back as
 Slack's error code, such as `not_in_channel`. A message is at most 4,000 characters, and the tool
 sends each one once, because a message whose answer was lost may already be in Slack. A session
@@ -1080,15 +1091,73 @@ Whether a session is delivered to through its own consumer, read from its row: `
 listener registers. It is the empty string for an entry an earlier listener left on the core
 path, and the key is missing altogether on a listener older than the field.
 
+## Notices of a role message Envoy did not deliver
+
+`notifications.envoy.kept.daemon.<PROJECT>.<role>` carries a stored notice to the Legion daemon of
+project `<PROJECT>`: a message the daemon sent to that role ended unread. Nothing publishes on it
+yet: it is for a role service this release does not include. Each project's daemon reads its own
+notices through its fourth durable consumer ([below](#the-nats-grant-a-legion-daemon-needs)), so a
+notice that comes while the daemon is down waits for it.
+
+The subject lies under Envoy's kept lane, `notifications.envoy.kept.>`. So the stream stores it, the
+publish route refuses it, Envoy registers no session's interest in it, and no session's consumer
+takes it. A host user (`natsgrant.Host`) holds `notifications.>`, so a deployment that renders one
+exposes the subject to every session on that host. The notice belongs to the project in the token
+after `daemon.`, whatever project the role's name gives.
+
+A notice's id is its stored message's `Nats-Msg-Id` header. The daemon reads none of its parts and
+applies one id once: it applies the notice in the transaction that marks the id applied, and
+acknowledges it only once that transaction has committed. The `dedupe_key` of the body is the key
+of the original message, and `reason` says why that message ended:
+
+- `expired`: no read of the message was recorded while Envoy kept it.
+- `recipient_refused`: the session that held the role took the message and refused it.
+
+What the daemon does depends on the original message:
+
+- **A notice of its outbox to an architect.** The daemon queues no copy and ends that notice with one
+  warning, `outbox notice ended undelivered: Envoy reported it <reason>`, which names the issue. It
+  keeps the key it published each such notice under for 7 days, so it still matches a notice that
+  comes after 72 hours.
+  Where that notice was a catch-up that named a person's decision or approval, nobody read it, so
+  the daemon owes the architect that decision again. After `expired` it queues one new catch-up that
+  names it. After `recipient_refused`, and for a tree whose architect can hear nothing now, as one
+  that is done or waits for its slot, the architect's next start names it. While the tree is in the
+  run that sent the catch-up, a decision that a newer approval has replaced does not come back as
+  long as that approval stands. A request for changes on a later version ends it, and the older
+  request may then come back beside the newer one. Once the tree was admitted again, and until its
+  design step is registered again, the daemon no longer holds what may have replaced a decision:
+  every request for changes and every answer comes back, and the catch-up tells the architect to
+  read each. The approval does not come back once the tree was admitted again, since the admission
+  has already kept the one that stands.
+- **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
+  `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
+  architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,
+  `stored notice of this daemon's own send that it does not settle: nothing is queued again and
+  nothing ends`, with the key, the reason and the lane, and the issue and kind where the summary
+  names them.
+- **A message of any other key.** The daemon writes nothing.
+
+A reason the daemon does not know ends nothing. Where the original message is a notice to an
+architect, the daemon logs the reason once at warning, `stored notice of a reason this daemon does
+not know: nothing is queued again and nothing ends`. For any other message it writes nothing. It
+acknowledges the notice either way, so the next one goes on.
+
 ## The NATS grant a Legion daemon needs
 
-Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
-consumer per project for each: `legion-go-<project>-dispatch` (filtering
+Legion's daemon reads Dispatch, GitHub and listener events, and Envoy's notices to it, from the
+stream through four durable consumers per project: `legion-go-<project>-dispatch` (filtering
 `notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in) and
+the project works in),
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
-subject).
-The listener reports three kinds of wake there: `role_message` for a role with no live holder,
+subject) and
+`legion-go-<project>-kept` (filtering `notifications.envoy.kept.daemon.<project>.>`, the notices
+[above](#notices-of-a-role-message-envoy-did-not-deliver)). With `scoped_nats_intake` it opens five
+more, which read the project events of Dispatch and its own private subjects, each under its own
+filter. Each takes explicit acknowledgements: the daemon acknowledges a message once it has handled
+it.
+The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
+role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
 followed-topic wake at most once for a session and a subject in each five minutes, and an edge
@@ -1123,7 +1192,7 @@ So a daemon that reads only
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those three names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
+A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those four names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
 only: each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
 carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
 own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
@@ -1203,13 +1272,16 @@ space- or comma-separated lists of the hub's project keys and configured listene
 For static listener ids with interior spaces or characters a service entry cannot carry, give the machine-id list as `json=` followed by a JSON string array.
 Render both before deploying a broker that requires them; it refuses absent, malformed, repeated
 or inconsistent lists.
-A daemon still reaches every project's daemon durables and unlisted consumers on the stream.
+A daemon on this user or on a `daemon/-/*` entry still reaches every project's daemon durables and
+unlisted consumers on the stream, so only its own filter keeps another project's notices from it.
 It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
 whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
 also receives every reply any client on the server gets, key-value reads and watch updates
-included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
+included, such as the listener's `envoy_roles` and `envoy_sessions` watchers. Under a `daemon/-/-`
+entry NATS itself refuses a daemon the stored notices of a project outside its account's exchange
+projects.
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
 `daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
@@ -1219,8 +1291,9 @@ delete and a copy of those denies. A user sets one of the two.
 The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
 consumers written against another client library ask for different ones. So a grant is proven by
 running the daemon's consumers under exactly that grant, against a real server, and watching for a
-refusal: create them all, restart onto them, have Dispatch and GitHub events
-acknowledged, and read their lag as `legion state` does. The daemon logs every refusal at error as
+refusal: create them all, restart onto them, have Dispatch and GitHub events, a wake report and a
+stored notice acknowledged, and read their lag as `legion state` does. The daemon logs every
+refusal at error as
 `NATS refused the daemon a permission: its NATS user lacks that grant`, with the operation and the
 subject. `packages/daemon/internal/daemon/nats_permissions_test.go` in the repository runs that
 proof against the server images the hub runs, and `docs/kubernetes/configuration.md` says how the daemon's

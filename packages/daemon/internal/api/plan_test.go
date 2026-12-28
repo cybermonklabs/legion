@@ -58,11 +58,23 @@ func taskBlock(id, steps string) dispatch.DocumentBlock {
 func planHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, adjust...)
-	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
-	statuses.documents = map[string]string{planDoc: "LEGION-208", childDoc: "LEGION-209"}
+	seedPlanIssue(t, h, statuses, "LEGION-208")
+	return h, facts, statuses
+}
+
+func seedPlanIssue(t *testing.T, h *harness, statuses *statusRecorder, issue string) {
+	t.Helper()
+	seedIssueAt(t, h, issue, phase.Admitted)
+	statuses.documents = map[string]string{planDoc: issue, childDoc: "LEGION-209"}
 	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}, childDoc: {State: "none", LatestVersion: 3}}
 	statuses.plans = map[string]dispatch.DocumentVersion{}
-	return h, facts, statuses
+}
+
+func planIssue(t *testing.T, h *harness, issue string) (*factRecorder, *statusRecorder) {
+	t.Helper()
+	statuses := &statusRecorder{issues: map[string]dispatch.Issue{issue: {Key: issue, LastSeq: 7}}}
+	seedPlanIssue(t, h, statuses, issue)
+	return &factRecorder{}, statuses
 }
 
 func (r *statusRecorder) givePlan(artifactID string, version int, blocks ...dispatch.DocumentBlock) {
@@ -227,7 +239,8 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	legions := plan.Deployment{Roles: plan.BuiltinRoles()}
-	for _, tc := range []struct {
+	h := newHarness(t)
+	for i, tc := range []struct {
 		name       string
 		deployment plan.Deployment
 		steps      string
@@ -244,14 +257,15 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts, statuses := planHarness(t)
+			issue := fmt.Sprintf("LEGION-%d", 300+i)
+			facts, statuses := planIssue(t, h, issue)
 			h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
 				OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 				Handlers: []intake.Handler{facts}, Dispatch: statuses, Deployment: tc.deployment}).Handler
-			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 			statuses.givePlan(planDoc, 4, append(tc.roles, taskBlock("a", tc.steps))...)
 
-			answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+			answer := registerPlan(h, architect.grant(t), issue, planDoc, 4)
 
 			if tc.refused != nil {
 				assertPlanRefused(t, answer, tc.refused...)
@@ -291,8 +305,11 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 			return roles, refused, err
 		}
 	}
+	h, seeded := newHarness(t), 0
 	give := func(t *testing.T, steps string, roles rolesReader, blocks ...dispatch.DocumentBlock) (*httptest.ResponseRecorder, []intake.Fact, []repositoryRolesRead, liveClaim) {
-		h, facts, statuses := planHarness(t)
+		issue := fmt.Sprintf("LEGION-%d", 300+seeded)
+		seeded++
+		facts, statuses := planIssue(t, h, issue)
 		var reads []repositoryRolesRead
 		var read rolesReader
 		if roles != nil {
@@ -305,9 +322,9 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 		h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
 			OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 			Handlers: []intake.Handler{facts}, Dispatch: statuses, Deployment: listed, RepositoryRoles: read}).Handler
-		architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+		architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 		statuses.givePlan(planDoc, 4, append([]dispatch.DocumentBlock{taskBlock("a", steps)}, blocks...)...)
-		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+		answer := registerPlan(h, architect.grant(t), issue, planDoc, 4)
 		return answer, facts.recorded(), reads, architect
 	}
 	const noRole = ".legion/roles/fuzzer.md of acme/widgets at 7a1c0de5 defines no role: its front matter names no type."
@@ -317,12 +334,12 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("register implementer fuzzer = %d %s, want 200", answer.Code, answer.Body)
 		}
-		want := givenPlan("LEGION-208", 1, architect.token, planDoc, 4, plan.Step{Role: "implementer"}, plan.Step{Role: "fuzzer"})
+		want := givenPlan(architect.issue, 1, architect.token, planDoc, 4, plan.Step{Role: "implementer"}, plan.Step{Role: "fuzzer"})
 		want.Plan.Roles = []plan.PlanRole{fuzzer}
 		if !reflect.DeepEqual(facts, []intake.Fact{want}) {
 			t.Fatalf("facts = %#v, want %#v: the plan with the role the repository's file defines", facts, want)
 		}
-		if wantReads := []repositoryRolesRead{{issue: "LEGION-208", names: []string{"fuzzer"}}}; !reflect.DeepEqual(reads, wantReads) {
+		if wantReads := []repositoryRolesRead{{issue: architect.issue, names: []string{"fuzzer"}}}; !reflect.DeepEqual(reads, wantReads) {
 			t.Fatalf("reads of the repository's roles = %+v, want %+v", reads, wantReads)
 		}
 	})
@@ -370,9 +387,9 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 		}
 	})
 	t.Run("a read that fails", func(t *testing.T) {
-		answer, facts, _, _ := give(t, "implementer fuzzer", answering(nil, nil, errors.New("GitHub answered 502")))
+		answer, facts, _, architect := give(t, "implementer fuzzer", answering(nil, nil, errors.New("GitHub answered 502")))
 		refusedSaying(t, answer, http.StatusBadGateway, "REPOSITORY_READ_FAILED",
-			"could not read the role files of LEGION-208's repository (GitHub answered 502); nothing was recorded: retry register_plan")
+			"could not read the role files of "+architect.issue+"'s repository (GitHub answered 502); nothing was recorded: retry register_plan")
 		if len(facts) != 0 {
 			t.Fatalf("facts = %#v, want none", facts)
 		}

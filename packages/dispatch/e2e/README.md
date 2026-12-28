@@ -387,6 +387,7 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 `DISPATCH_E2E_PG_IMAGE` names the image digest to run. `DISPATCH_E2E_PG_BIN` names a directory containing
 `initdb` and `pg_ctl`. The sealed browser targets use the binaries Bazel declares. A run of more than one
 stack refuses to start when neither variable is set.
+The native provider keeps PostgreSQL's dynamic shared memory in its own data directory instead of the runner's shared `/dev/shm`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
 stack starts from a copy of one template cluster. When the run names its server
@@ -396,7 +397,8 @@ migrated database instead of migrating its own; a run with Dispatch B of another
 build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
 archive into its own directory, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_embedder`,
-`e2e_firefox_alone` and the verified GitHub targets start so. Either way the server runs with
+`e2e_firefox_alone`, the verified GitHub targets and the two `e2e_multiprocess_define_recovery_*` targets start so.
+Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -566,7 +568,8 @@ The reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both proces
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 A SIGKILLed process runs no deregister, so its registry row would stay for the prune loop's ten minutes; a row that kills a process deletes its registry rows as its own deregister would, so the next multiprocess row finds two registered live processes: `deregisterKilledProcess` (`e2e/process-control.ts`) names the killed process from its last registration line, and the Define row's `forgetKilledProcess` (`e2e/define-faults.ts`) from the heartbeat that stopped.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins a Define to one of two processes and stops it before the POST answer or while the model call is held. A surviving process can finish the same definition; a third stopped attempt produces a saved failure. Neither case records a second Define use.
-`//packages/dispatch:e2e_multiprocess_define_recovery` runs the committed-answer and single-loss cases.
+`//packages/dispatch:e2e_multiprocess_define_recovery_committed_answer` runs the committed-answer case, and `//packages/dispatch:e2e_multiprocess_define_recovery_single_loss` runs the single-loss case, each on a stack of its own.
+Both start from the prebuilt, migrated cluster (`:layout_postgres_template`), so each server's boot finds every migration recorded and its build already published.
 In the single-loss case the stand-in model holds the rest of the second reply until the case has seen the unfinished draft.
 `//packages/dispatch:e2e_multiprocess_define_repeated_recovery` runs the three-loss case under its own 60-second guard.
 Only the three-loss case ages the dead process's model run. It advances the browser clock by the same 17 seconds after each kill and charges all advanced time to its end-to-end bound.
@@ -628,9 +631,9 @@ the built contracts without transforming them again. Playwright loads while the
 launcher starts a private stack, then checks that stack before the first test.
 The launcher stops the stack if startup fails or when Playwright exits.
 After startup, the pool logs unexpected service exits.
-Both release comparisons use `/dev/shm` for Playwright's private transform cache
-and require at least 1 GiB free on that memory-backed filesystem for each private
-PostgreSQL cluster.
+Both release comparisons use `/dev/shm` for Playwright's private transform cache.
+Each private PostgreSQL cluster goes on `/dev/shm` where that is a tmpfs with
+1 GiB free, else in the test's own directory, and the harness logs why.
 
 For the binary comparison, a build action boots the selected B release on an empty
 PostgreSQL database, stops both processes, and archives the database. Each target
@@ -641,9 +644,13 @@ Runs outside Bazel start from an empty database instead.
 The `e2e_multiprocess_two_builds_*` targets require a lazy file unique to each
 declared web build before running Playwright. They then run two current server
 executables with different web distributions and a fresh database. The web
-comparison does not use the earlier-binary archive. The walk opens the search bar's
-answer card, which needs the stand-in answer model that `DISPATCH_E2E_MODELS=fake`
-turns on. To supply B's web app outside Bazel:
+comparison does not use the earlier-binary archive. Both the direct walk and the
+open tab kept across a rollout check the search bar's answer with the stand-in
+model enabled by `DISPATCH_E2E_MODELS=fake`. If the web build emits separate
+chunks for the inherited priority tooltip or the Delivery list, the walk hovers
+the Inbox priority tag or opens the list to load them.
+
+Outside Bazel, supply B's web app with this command.
 
 ```bash
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
@@ -1306,6 +1313,17 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `bun run e2e:install` installs all three browsers.
 
 ## The tools that measure the suite
+
+`bun e2e/tools/check-slow-rows.ts <whole-file-report.json>` checks the [browser-row speed rule](../../../docs/testing/a-dispatch-browser-row.md): a row at or above 2,000 ms needs a `// SLOW(>=2s): <why>` marker.
+At the default threshold, a marker is stale when every row it covers ran below 1,500 ms.
+The checker recognizes direct `test` calls, local aliases from `test.extend` and `stubbed`, and the local named value import of `pushTest` from exactly `./push-rig`, including `as` renames and multiline imports.
+Type-only imports and imports from other sources do not make test aliases.
+A marker covers its test call or describe block, not an adjacent call outside it.
+Describe bounds follow the parsed call expression, including multiline closing syntax.
+A report's positive registration line is authoritative; an equal title never covers another location.
+Use a whole-file report for every file it includes: a filtered report omits rows but still judges all markers in each included file, falsely marking omitted rows stale.
+The deterministic fixtures in `bun run test:harness e2e/tools/check-slow-rows.test.ts`, also owned by `//packages/dispatch:check_slow_rows_test`, prove marker pairing and threshold boundaries, not actual browser speed.
+Judge actual durations with the whole-file browser report; fix missing or stale markers under the browser-row rule rather than suppressing the checker.
 
 For a current commit, run the Bazel targets that own the browser tests on a Linux x86_64 build machine or submit those labels to the [build service](../../../docs/testing/running-tests-with-bazel.md). The targets declare their tools and inputs; there is no separate browser runtime setup.
 `bun e2e/tools/lane-cost.ts --records <dir>` counts fresh browser rows from the saved target outputs and Bazel `TestResult` events. Add `--population <json>` with the index from the same run to check completeness or group by stack. A merged `--report` without records cannot satisfy either row-seconds budget. See [What a spec costs the browser lane](../../../docs/testing/what-a-spec-costs-the-browser-lane.md).
@@ -2006,11 +2024,12 @@ grip writes the id it moves into the drag: `priorities`' one drag row, which dra
 priorities table by its grip and reads the order back.
 The engine makes a box that scrolls a Tab stop of its own, holding controls or not, where
 Chromium and WebKit make no stop of a box that holds a control, so these rows read each
-such box's stop: `scroll-box-names`' three rows, the sweep that finds every box that
-scrolls on each scanned page by its computed style, the Tab walk over a wide table, code
-block and Mermaid preview in a document and in a node's words and a wide code block in an ask
-footer, and the Tab walk over a handoff's data in the issue's history ("a handoff whose data
-runs past its box makes no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
+such box's stop: `scroll-box-names` sweeps every scanned page by its computed style
+in two alternating route groups at each width, retaining a control-holding box check in each group.
+Its other rows sweep an issue's own words at both widths and walk the Tab stops over a wide table,
+code block and Mermaid preview in a document and in a node's words, a wide code block in an ask
+footer, and a handoff's data in the issue's history ("a handoff whose data runs past its box makes
+no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
 ("the issues table box makes no unnamed Tab stop"), `board.e2e.ts` ("a board lane box that
 draws no card is a Tab stop with a name"), `nav.e2e.ts` ("the sidebar navigation box makes no
 unnamed Tab stop"),
@@ -2233,8 +2252,12 @@ viewport. Each twin records and replays its own rows, under its own directory of
 asked and serves a row its Chromium project skips or does not select. A row only the twins run
 carries `@engine-only`, which the Chromium stub projects exclude. The Bazel group runs
 `//packages/dispatch:e2e_stub_webkit`, `:e2e_stub_webkit_iphone` and `:e2e_stub_firefox` separately
-from the Chromium shards. In a twin's replay, a request its recording does not answer fails the row
-at teardown, naming the request (e2e/stub/stub-test.ts). `e2e/stub-engines.stub.e2e.ts` holds
+from the Chromium shards. In the replay of every stub project, a request the replay takes
+(`REPLAYED_ROUTES`, e2e/stub/recording.ts) and its recording does not answer fails the row at
+teardown, naming the request; a request outside that set, such as a write under `/api/v2`, reaches
+the static file server's 404 instead and fails no row here. A file's `abortsUnanswered` names the
+requests it is known to miss (e2e/stub/stub-test.ts, e2e/stub/known-misses.ts).
+`e2e/stub-engines.stub.e2e.ts` holds
 the layer's own rows, which read the engine the page runs in against the one `stubProjects`
 names; and `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`.
 

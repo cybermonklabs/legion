@@ -53,10 +53,9 @@ func (result Result) Validate() error {
 }
 func reasonCode(code ReasonCode) bool {
 	switch code {
-	case ReasonInvalidInput, ReasonReadFailed, ReasonRunningCensus, ReasonJobFailed, ReasonJobDeadline, ReasonLayoutUnreadable, ReasonLayoutHold,
-		ReasonLayoutChanged, ReasonLayoutRecentRelease, ReasonHoldUnreadable, ReasonHoldActive, ReasonHoldChanged, ReasonHoldRecentRelease,
-		ReasonTokenMint, ReasonTokenExpiry, ReasonCensusOutput, ReasonServerMissing, ReasonServerRecentChange, ReasonClosedRecent,
-		ReasonClosedWindow, ReasonServerBuild, ReasonGateChanged:
+	case ReasonInvalidInput, ReasonReadFailed, ReasonRunningCensus, ReasonJobFailed, ReasonJobDeadline, ReasonHoldUnreadable, ReasonHoldActive,
+		ReasonHoldChanged, ReasonHoldRecentRelease, ReasonTokenMint, ReasonTokenExpiry, ReasonCensusOutput, ReasonServerMissing,
+		ReasonServerRecentChange, ReasonClosedRecent, ReasonClosedWindow, ReasonServerBuild:
 		return true
 	default:
 		return false
