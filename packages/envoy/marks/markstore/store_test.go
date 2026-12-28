@@ -328,7 +328,8 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 			}
 			return []byte(`{"last_by_subj":"$KV.` + native.MarksBucket + `.nothing"}`), nil
 		})
-		behind := over(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
+		relayed := testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))
+		behind := over(t, relayed)
 		ctx := testwait.Context(t)
 		empty, err := behind.Read(ctx, owner, "ses_a")
 		require.NoError(t, err)
@@ -357,11 +358,11 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 			news, err := behind.Since(ctx, from)
 			require.NoError(t, err)
 			require.True(t, news.IsWhole)
-			unknown := map[string]bool{}
+			judged := map[string]marks.Standing{}
 			for _, entry := range news.Entries {
-				unknown[entry.Session] = entry.IsUnreadable
+				judged[entry.Session], _ = entry.Judge()
 			}
-			require.Equal(t, map[string]bool{"ses_a": true, "ses_b": false, "ses_c": false}, unknown, "from %+v", from)
+			require.Equal(t, map[string]marks.Standing{"ses_a": marks.Unknown, "ses_b": marks.Stands, "ses_c": marks.Stands}, judged, "from %+v", from)
 		}
 
 		beside, err := behind.Read(ctx, owner, "ses_b")
@@ -389,6 +390,11 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		standing, _ = r.standing(t, "ses_a")
 		require.Equal(t, marks.Unknown, standing)
 		require.Zero(t, r.read(t, "ses_a").Mark)
+
+		require.NoError(t, relayed.ForceReconnect())
+		testwait.Eventually(t, "the connection is back", func() bool { return relayed.Stats().Reconnects > 0 && relayed.IsConnected() })
+		_, err = behind.Set(ctx, hidden, standsAs(second))
+		require.ErrorIs(t, err, markstore.ErrReconnected, "a reading of a connection that is gone says nothing")
 	})
 	t.Run("a first write while the store is gone is no refusal", func(t *testing.T) {
 		r.make(t, "identity-a", 0)

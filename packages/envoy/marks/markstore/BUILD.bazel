@@ -5,8 +5,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "markstore",
     srcs = [
+        "direct.go",
         "doc.go",
         "errors.go",
+        "owner.go",
         "since.go",
         "store.go",
         "writes.go",
@@ -19,6 +21,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/marks",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -29,6 +32,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "export_test.go",
+        "owner_test.go",
         "store_test.go",
     ],
     embed = [":markstore"],
@@ -41,6 +45,7 @@ go_test(
         "//packages/envoy/marks",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
 )
