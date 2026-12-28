@@ -119,7 +119,11 @@ func TestTheCommandTakesAChangeBase(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "paths"), strings.Join(paths[1:], "\n")+"\n")
 		}, "and not " + paths[0] + ", a store's directory: name it in the paths of MODULE.bazel's envoy_migrations_base"},
 		{"a former directory unread", func(dir string) {
-			writeFile(t, filepath.Join(dir, "paths"), stores[0].dir+"/\n"+stores[1].dir+"/\n"+stores[2].dir+"/\n")
+			read := ""
+			for _, st := range stores {
+				read += st.dir + "/\n"
+			}
+			writeFile(t, filepath.Join(dir, "paths"), read)
 		}, "and not " + stores[1].former + "/, a store's directory"},
 		{"names without *.up.sql", func(dir string) { writeFile(t, filepath.Join(dir, "names"), "*.sql\n") }, `lists the base's files named ["*.sql"], not *.up.sql`},
 		{"no names", func(dir string) { _ = os.Remove(filepath.Join(dir, "names")) }, "read the change-base repository's names: "},
