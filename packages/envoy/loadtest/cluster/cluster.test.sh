@@ -4972,6 +4972,9 @@ done
   fail "replay-mix did not run judge-input then job-files after the final lines (scale0 $scale0, judge $judge, jobfiles $jobfiles)"
 grep -q '^pg-smoke .*/work/loadgen pg-statements -step /work/steps/smoke -meta /work/steps/smoke/meta.json -pg-file ' "$fake/runner-starts" ||
   fail "replay-mix's statements reader does not wait for window_start in meta.json: $(grep '^pg-smoke ' "$fake/runner-starts")"
+pgstart=$(grep '^pg-smoke ' "$fake/runner-starts")
+{ [[ $pgstart != *" -reading "* ]] && [ -z "$(rline 'cat /work/logs/pg-smoke.rc')" ] && [ ! -e "$fake/runner/work/steps/smoke/db-readings" ]; } ||
+  fail "replay-mix with no --db-reading gave pg-statements a -reading, made db-readings/ or waited for pg-statements: $pgstart"
 bus=$(rline 'stream info ENVOY_NOTIFICATIONS --json')
 { [ -n "$bus" ] && ((bus < run_at)); } || fail "replay-mix did not read its bus stream's info before the run (kubectl.log lines ${bus:-none}, run $run_at)"
 jq -e '.config.name == "ENVOY_NOTIFICATIONS" and .config.allow_atomic == true and .config.metadata["dispatch.stream-generation"] == "9" and (.config | has("allow_batched") | not) and (has("allow_batched_set_by_setup") | not)' "$run_dir/steps/smoke/bus-stream.json" >/dev/null ||
@@ -5077,7 +5080,7 @@ start_flags=$(((${#measured} - ${#rest}) / 24))
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the scheduled replay exited $RC: $(cat "$tmp/out")"
 pass "replay-mix copies the schedule's bytes through a ConfigMap link, keeping its base name, and gives the measured run -schedule and -schedule-start-minute 59 once each, through the hour's exact end, while the pre-window phase's run gets neither; before it applies or starts anything, loadgen replay-plan -source mix on the copy's record checks the schedule, once, and its refusal stops it"
-pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-statements, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN; no db-cpu.json and no postgres.log for a database outside the pod; malformed or unseeded merges refused by name"
+pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-statements, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN; no db-cpu.json and no postgres.log for a database outside the pod; with no --db-reading, no -reading and no wait for pg-statements; malformed or unseeded merges refused by name"
 }
 
 part_replay_mix_pod() {
@@ -5225,6 +5228,80 @@ jq -e --arg a "$first" --arg b "$second" '.report_notes == [$a, $b]' "$run_dir/s
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --report-note exited $RC: $(cat "$tmp/out")"
 pass "replay-mix --report-note given twice reaches the runner's loadgen judge-input and state.json in order, and a note that is empty or not one line is refused by name"
+}
+
+part_db_readings() {
+local one=$tmp/db-reading-near-copy.sql two=$tmp/db-reading-key-fills.sql empty=$tmp/db-reading-empty.sql large=$tmp/db-reading-large.sql
+local cmd bad values expected v problems="" pgstart pgstop waited jobfiles job image
+local mix_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
+local -a flags
+# shellcheck disable=SC2016 # $1 and $2 are the statement's parameters
+printf '%s\n' 'select count(*) from near_copy_checks where created_at >= $1 and created_at < $2;' >"$one"
+printf '%s\n' 'select paused from public.key_fill_control;' >"$two"
+printf ' \n\t\n' >"$empty"
+{ printf 'select 1 '; head -c 65536 /dev/zero | tr '\0' -; } >"$large"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-db-reading-refusals
+for cmd in replay-mix tenfold; do
+  for bad in \
+    "near-copy:end:10s|--db-reading 'near-copy:end:10s' is not NAME:EDGES:LIMIT=FILE" \
+    "Near:end:10s=$one|the name 'Near' is not of a-z, 0-9 and '-'" \
+    "near-copy:middle:10s=$one|the edges 'middle' are not start, end or start,end" \
+    "near-copy:end:soon=$one|the limit 'soon' is not a Go duration from 1ms to 120s" \
+    "near-copy:end:121s=$one|the limit '121s' is not a Go duration from 1ms to 120s" \
+    "near-copy:end:10s=$tmp/no-such.sql|'$tmp/no-such.sql' is not a readable file" \
+    "near-copy:end:10s=$empty|'$empty' holds no statement" \
+    "near-copy:end:10s=$large|'$large' is 65545 bytes, over 65536 (64 KiB)" \
+    "near-copy:end:10s=$one near-copy:start:5s=$two|--db-reading names near-copy twice"; do
+    IFS='|' read -r values expected <<<"$bad"
+    flags=()
+    read -r -a values <<<"$values"
+    for v in "${values[@]}"; do flags+=(--db-reading "$v"); done
+    reset_fake
+    rm -rf -- "$LOADTEST_CLUSTER_ROOT"
+    if [ "$cmd" = replay-mix ]; then
+      run_cluster replay-mix --namespace "$ns" refused "${mix_args[@]}" "${flags[@]}"
+    else
+      run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${mix_args[@]}" "${flags[@]}"
+    fi
+    { ((RC != 0)) && grep -qF -- "$cmd: --db-reading" "$tmp/out" && grep -qF -- "$expected" "$tmp/out" && [ ! -s "$fake/kubectl.log" ] &&
+      [ ! -s "$fake/runner-starts" ] && [ ! -e "$LOADTEST_CLUSTER_ROOT" ]; } ||
+      problems+="$cmd with --db-reading ${values[*]} was not refused with '$expected' before any kubectl or runner call: exit $RC: $(tail -n 3 "$tmp/out")"$'\n'
+  done
+done
+[ -z "$problems" ] || fail "${problems%$'\n'}"
+replay_mix_setup "$tmp/root-db-readings"
+run_cluster replay-mix --namespace "$ns" db "${mix_args[@]}" --db-reading "near-copy:end:10s=$one" --db-reading "key-fills:start,end:5s=$two"
+((RC == 0)) || fail "replay-mix with two --db-reading exited $RC: $(tail -n 5 "$tmp/out")"
+pgstart=$(grep '^pg-db ' "$fake/runner-starts") || fail "replay-mix with --db-reading started no loadgen pg-statements"
+[[ $pgstart == *" -pg-file /work/secrets/"*" -reading near-copy:end:10s=/work/steps/db/db-readings/near-copy.sql -reading key-fills:start,end:5s=/work/steps/db/db-readings/key-fills.sql" ]] ||
+  fail "replay-mix did not give pg-statements each --db-reading as -reading with its statement in the step, in order: $pgstart"
+{ cmp -s "$one" "$fake/runner/work/steps/db/db-readings/near-copy.sql" && cmp -s "$two" "$fake/runner/work/steps/db/db-readings/key-fills.sql"; } ||
+  fail "replay-mix did not put each --db-reading's file into the step as db-readings/NAME.sql: $(ls -l "$fake/runner/work/steps/db/db-readings" 2>&1)"
+pgstop=$(rline2 pg-db 'kill -TERM'); waited=$(rline 'cat /work/logs/pg-db.rc'); jobfiles=$(rline 'job-files')
+{ [ -n "$pgstop" ] && [ -n "$waited" ] && [ -n "$jobfiles" ] && ((pgstop < waited && waited < jobfiles)); } ||
+  fail "replay-mix did not wait for pg-statements to end between its SIGTERM and job-files (kubectl.log lines: SIGTERM ${pgstop:-none}, wait ${waited:-none}, job-files ${jobfiles:-none})"
+grep -qE 'job-files .* db-readings\.json ' "$fake/kubectl.log" || fail "job-files did not ship db-readings.json"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --db-reading exited $RC: $(cat "$tmp/out")"
+image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
+reset_fake
+run_cluster run-job --name db-readings --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+  -- tenfold --db-reading "near-copy:end:10s=$one" --db-reading "key-fills:start,end:5s=$two"
+((RC == 0)) || fail "run-job -- tenfold with two --db-reading exited $RC: $(cat "$tmp/out")"
+job=$(jq -c '.items[] | select(.kind == "Job") | .spec.template.spec' "$tmp/out")
+jq -e --arg a "near-copy:end:10s=/etc/loadtest-run-job/db-reading-near-copy/${one##*/}" --arg b "key-fills:start,end:5s=/etc/loadtest-run-job/db-reading-key-fills/${two##*/}" '
+  (.containers[0].args | index($a) != null and index($b) != null)
+  and (.volumes[0].configMap.items | any(.key == "db-reading-near-copy" and .path == ("db-reading-near-copy/" + ($a | split("/") | last))))
+  and (.volumes[0].configMap.items | any(.key == "db-reading-key-fills" and .path == ("db-reading-key-fills/" + ($b | split("/") | last))))' <<<"$job" >/dev/null ||
+  fail "run-job did not rewrite each --db-reading's FILE to its mounted path under db-reading-NAME: $job"
+jq -e --rawfile one "$one" --rawfile two "$two" '.items[] | select(.kind == "ConfigMap") | .data["db-reading-near-copy"] == $one and .data["db-reading-key-fills"] == $two' "$tmp/out" >/dev/null ||
+  fail "run-job's ConfigMap does not carry each --db-reading's statement under db-reading-NAME: $(jq -c '.items[] | select(.kind == "ConfigMap") | .data' "$tmp/out")"
+! grep -qF -- "$one" "$tmp/out" || fail "run-job left a --db-reading's local path in the manifest"
+run_cluster run-job --name db-readings --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+  -- tenfold --db-reading "near-copy:end:10s=$one" --db-reading "near-copy:start:5s=$two"
+{ ((RC != 0)) && grep -qF 'run-job: --db-reading names near-copy twice' "$tmp/out" && ! grep -q '"kind":' "$tmp/out"; } ||
+  fail "run-job printed a manifest for two --db-reading of one name: exit $RC: $(tail -n 3 "$tmp/out")"
+pass "replay-mix and tenfold refuse a malformed --db-reading, a missing, empty or over-64-KiB file and a name given twice before any kubectl or runner call; replay-mix puts each reading's file into the step as db-readings/NAME.sql, gives loadgen pg-statements each as -reading in order and waits for pg-statements to end after its SIGTERM and before job-files, which ships db-readings.json; run-job carries each file under db-reading-NAME and refuses a name given twice"
 }
 
 part_replay_mix_kill() {

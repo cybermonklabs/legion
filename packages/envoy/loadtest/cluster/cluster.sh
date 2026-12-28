@@ -430,6 +430,7 @@
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
+#                 [--db-reading NAME:EDGES:LIMIT=FILE]...
 #                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
 #                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder]
 #                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
@@ -512,6 +513,16 @@
 #       --report-note TEXT, repeatable, one line each, is kept in state.json (report_notes) and
 #       passed, in order, to loadgen judge-input -report-note, so the report states each as a line
 #       under REPORT.md's header and in report.json's notes; a note decides nothing.
+#       --db-reading NAME:EDGES:LIMIT=FILE, repeatable, runs FILE's one read-only SQL statement (at
+#       most 64 KiB) at EDGES (start, end or start,end) of the window, in a read-only transaction
+#       under a statement_timeout of LIMIT (a Go duration, at most 120s), as NAME (a-z, 0-9 and
+#       '-', each its own): FILE goes into the runner as <step>/db-readings/NAME.sql and loadgen
+#       pg-statements takes it as -reading, binding $1 to the window's start, $2 to its end (the
+#       start at the start edge) and $3 to the start edge's pg_current_snapshot() xmax. It keeps
+#       each edge's columns and rows, or not_run, timed_out or failed with the reason, in
+#       <step>/db-readings.json, which job-files ships, and the judge reports each as a line
+#       deciding nothing. A malformed value, a missing or empty file and a name given twice are
+#       refused before anything starts; after the drain the run waits for pg-statements to end.
 #       Before the Legion stand-in, the pull request subscribers and the pre-window phase start, the
 #       run waits for the copy's display tree fill to finish, so the window starts warm, as
 #       production's does: every 30 s it reads loadgen tree-fill (the fill at the display tree
@@ -818,6 +829,7 @@
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
 #                  [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--production-peak FILE]
+#                  [--db-reading NAME:EDGES:LIMIT=FILE]...
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
@@ -892,7 +904,9 @@
 #       LOADTEST_CLUSTER_LOADGEN; in-cluster it uses the baked loadgen. Raw inputs stay unchanged;
 #       only filtered timing/window fields enter the ConfigMap, and its cap applies after filtering.
 #       Each file flag keeps its ConfigMap key and mounts at
-#       /etc/loadtest-run-job/<flag>/<basename>, which replaces the caller's path in the Job's args.
+#       /etc/loadtest-run-job/<flag>/<basename>, which replaces the caller's path in the Job's args;
+#       each --db-reading NAME:EDGES:LIMIT=FILE carries FILE under the key db-reading-NAME, at
+#       /etc/loadtest-run-job/db-reading-NAME/<basename>, the value's FILE in the Job's args.
 #       With --ci-lane serve or --ci-backfill-commit, and --dispatch-commit, run-job makes the CI
 #       lane's check of --ci-backfill-commit against that build and the checkout's head in its git
 #       store (or, with no --ci-backfill-commit, that the build takes the spacing hook), resolves
@@ -1775,11 +1789,13 @@ positive_number() {
 declare -A OPT=()
 POS=()
 REPORT_NOTES=()
+DB_READINGS=()
+DB_READING_ARGS=()
 
 parse() {
   local vflags=" $1 " bflags=" $2 " flag
   shift 2
-  OPT=() POS=() REPORT_NOTES=()
+  OPT=() POS=() REPORT_NOTES=() DB_READINGS=()
   while [ $# -gt 0 ]; do
     case $1 in
       --*)
@@ -1788,6 +1804,10 @@ parse() {
           [ $# -ge 2 ] || die "$CMD: --$flag needs a value"
           [[ -n ${2//[[:space:]]/} && $2 != *[$'\r\n']* ]] || die "$CMD: --$flag '$2' is not one line of text"
           REPORT_NOTES+=("$2")
+          shift 2
+        elif [ "$flag" = db-reading ] && [[ $vflags == *" $flag "* ]]; then
+          [ $# -ge 2 ] || die "$CMD: --$flag needs a value"
+          DB_READINGS+=("$2")
           shift 2
         elif [[ $vflags == *" $flag "* ]]; then
           [ $# -ge 2 ] || die "$CMD: --$flag needs a value"
@@ -6036,7 +6056,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note tree-fill-wait"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -6707,7 +6727,55 @@ replay_mix_check_opts() {
       die "$cmd: --tree-fill-wait '${OPT[tree-fill-wait]}' is not a Go duration of 0 or more (for example 90m or 2h30m): how long the run waits for the display tree fill before its window"
   fi
   stub_embed_check_opts "$cmd"
+  db_readings_check "$cmd"
   named_day_check "$cmd" "$mix" embed-sample webhook-rates
+}
+
+db_readings_check() {
+  local cmd=$1 v name edges limit file seconds size seen=" "
+  for v in ${DB_READINGS[@]+"${DB_READINGS[@]}"}; do
+    [[ $v =~ ^([^:=]*):([^:=]*):([^:=]*)=(.+)$ ]] || die "$cmd: --db-reading '$v' is not NAME:EDGES:LIMIT=FILE"
+    name=${BASH_REMATCH[1]} edges=${BASH_REMATCH[2]} limit=${BASH_REMATCH[3]} file=${BASH_REMATCH[4]}
+    [[ $name =~ ^[a-z0-9-]+$ ]] || die "$cmd: --db-reading '$v': the name '$name' is not of a-z, 0-9 and '-'"
+    [[ $seen != *" $name "* ]] || die "$cmd: --db-reading names $name twice; give each reading a name of its own"
+    seen+="$name "
+    [ "$edges" = start ] || [ "$edges" = end ] || [ "$edges" = start,end ] ||
+      die "$cmd: --db-reading '$v': the edges '$edges' are not start, end or start,end"
+    { seconds=$(go_duration_seconds "$limit") && awk -v s="$seconds" 'BEGIN { exit !(s >= 0.001 && s <= 120) }'; } ||
+      die "$cmd: --db-reading '$v': the limit '$limit' is not a Go duration from 1ms to 120s"
+    { [ -f "$file" ] && [ -r "$file" ]; } || die "$cmd: --db-reading '$v': '$file' is not a readable file"
+    size=$(wc -c <"$file") || die "$cmd: --db-reading '$v': reading '$file' failed"
+    ((size <= 65536)) || die "$cmd: --db-reading '$v': '$file' is $size bytes, over 65536 (64 KiB)"
+    grep -q '[^[:space:]]' "$file" || die "$cmd: --db-reading '$v': '$file' holds no statement"
+  done
+}
+
+db_readings_put() {
+  local name=$1 v reading
+  DB_READING_ARGS=()
+  ((${#DB_READINGS[@]} > 0)) || return 0
+  runner_exec mkdir -p "/work/steps/$name/db-readings" || die "replay-mix: mkdir /work/steps/$name/db-readings in the runner failed"
+  for v in "${DB_READINGS[@]}"; do
+    reading=/work/steps/$name/db-readings/${v%%:*}.sql
+    runner_put "${v#*=}" "$reading"
+    DB_READING_ARGS+=(-reading "${v%%=*}=$reading")
+  done
+}
+
+db_readings_wait() {
+  local name=$1 dir=$2 v limit seconds bound=60 rc
+  ((${#DB_READINGS[@]} > 0)) || return 0
+  for v in "${DB_READINGS[@]}"; do
+    limit=${v%%=*}
+    seconds=$(go_duration_seconds "${limit##*:}")
+    bound=$((bound + 30 + $(awk -v s="$seconds" 'BEGIN { printf "%d", (s == int(s)) ? s : int(s) + 1 }')))
+  done
+  note "replay-mix $name: waiting up to $bound s for loadgen pg-statements to end, so its readings are in db-readings.json before job-files"
+  if rc=$(runner_wait "pg-$name" "$bound" "$dir"); then
+    [ "$rc" = 0 ] || note "replay-mix $name: loadgen pg-statements ended with exit $rc; job-files ships whatever db-readings.json it wrote"
+  else
+    note "replay-mix $name: no exit status of loadgen pg-statements was read; job-files ships whatever db-readings.json it wrote"
+  fi
 }
 
 replay_mix_schedule_check() {
@@ -7340,7 +7408,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -7966,6 +8034,7 @@ replay_mix_run() {
   [ -z "${OPT[webhook-rates]:-}" ] || runner_put "${OPT[webhook-rates]}" "/work/steps/$name/webhook-rates.json"
   [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
   [ -z "${OPT[production-peak]:-}" ] || runner_put "${OPT[production-peak]}" "/work/steps/$name/production-peak.json"
+  db_readings_put "$name"
   replay_credentials_prepare "$name"
   delivery_settings_give "$name"
 
@@ -7997,7 +8066,8 @@ replay_mix_run() {
   local pg_secrets=$JOB_SECRETS
   note "replay-mix $name: starting loadgen pg-statements at the window's start"
   runner_start -C "$pg_secrets" "pg-$name" \
-    /work/loadgen pg-statements -step "/work/steps/$name" -meta "/work/steps/$name/meta.json" -pg-file "$pg_secrets/pg-url"
+    /work/loadgen pg-statements -step "/work/steps/$name" -meta "/work/steps/$name/meta.json" -pg-file "$pg_secrets/pg-url" \
+    ${DB_READING_ARGS[@]+"${DB_READING_ARGS[@]}"}
 
   endpoints "replay-mix-$name"
   local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox
@@ -8059,6 +8129,7 @@ replay_mix_run() {
   local drain=$((REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL))
   note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
   sleep "$drain"
+  db_readings_wait "$name" "$dir"
   outbox_watch_stop "$name" "$dir"
 
   replay_pods_json "$name" "$dir"
@@ -8395,7 +8466,7 @@ cmd_run_job() {
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
   local mountdir=/etc/loadtest-run-job cmname=$name-files
   local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
-  local i flag f size path total=0 sizes="" sample_loadgen="" caller_exit_trap="" ci_check
+  local i flag f size path total=0 sizes="" sample_loadgen="" caller_exit_trap="" ci_check reading readings_seen=" "
   ci_check=$(ci_lane_runjob "${inner[@]}") || exit 1
   if [ -n "$ci_check" ]; then
     runjob_staging
@@ -8435,6 +8506,25 @@ cmd_run_job() {
         sizes+="${sizes:+, }${inner[i]} '${inner[i + 1]}' $size bytes"
         total=$((total + size))
         rewritten[i + 1]=$mountdir/$path
+        ((i++))
+        ;;
+      --db-reading)
+        ((i + 1 < ${#inner[@]})) || die "run-job: --db-reading at the end of the cluster.sh args names no NAME:EDGES:LIMIT=FILE"
+        reading=${inner[i + 1]}
+        [[ $reading =~ ^([a-z0-9-]+):[^:=]*:[^:=]*=(.+)$ ]] ||
+          die "run-job: --db-reading '$reading' is not NAME:EDGES:LIMIT=FILE, NAME of a-z, 0-9 and '-'"
+        flag="db-reading-${BASH_REMATCH[1]}" f=${BASH_REMATCH[2]}
+        [[ $readings_seen != *" $flag "* ]] || die "run-job: --db-reading names ${BASH_REMATCH[1]} twice; give each reading a name of its own"
+        readings_seen+="$flag "
+        [ -f "$f" ] || die "run-job: --db-reading '$reading': '$f' is not a file; run-job carries the local file the cluster.sh args name into the Job's ConfigMap"
+        path=$flag/${f##*/}
+        size=$(wc -c <"$f") || die "run-job: could not read the file '$f' of --db-reading '$reading'"
+        found_flags+=("$flag")
+        found_files+=("$f")
+        found_paths+=("$path")
+        sizes+="${sizes:+, }--db-reading '$reading' $size bytes"
+        total=$((total + size))
+        rewritten[i + 1]=${reading%%=*}=$mountdir/$path
         ((i++))
         ;;
     esac

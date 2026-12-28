@@ -59,6 +59,7 @@ CLUSTER_TEST_PARTS = [
     "replay-mix-fault-plant",
     "replay-mix-hook-settings",
     "report-notes",
+    "db-readings",
     "replay-mix-kill",
     "replay-mix-kill-outbox-holder",
     "replay-mix-rollout",
