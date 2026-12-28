@@ -6,9 +6,7 @@ import { barActionOrMoreIn, controlPadding } from "../../components/control-name
 import {
   ACTION_BOUND_MS,
   ARM_ON_PRESS,
-  keepFocusThroughRedraw,
   landWhole,
-  pressOfWrite,
 } from "../../components/focus-place";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
@@ -97,12 +95,18 @@ export function useNewPriority({
   const { add, canWrite } = usePriorityWrites();
   const [adding, setAdding] = useState(false);
   const keptTitle = useRef("");
+  const returning = useRef(false);
+  useLayoutEffect(() => {
+    if (adding || !returning.current) return;
+    returning.current = false;
+    const button = opener();
+    if (button !== null) landWhole(button);
+  });
   if (!canWrite) return { form: null };
   const close = () => {
     keptTitle.current = "";
+    returning.current = true;
     setAdding(false);
-    const button = opener();
-    if (button !== null && landWhole(button)) keepFocusThroughRedraw(pressOfWrite(), button);
   };
   return {
     action: {
