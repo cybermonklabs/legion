@@ -234,12 +234,13 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 }
 
 // isRuleRefusalStatus is whether the refusal rule reads an answer of status as a refusal it may
-// write: a 403's or a 429's, for a rate unless a 403's body names a non-rate message, and a 401's,
-// for no rate. It is the rule's one status predicate: each transport that hands GitHub's answers
-// to the rule (the counter's, the quota observer, LogRefusal) asks it, and none keeps a list of
-// its own.
+// write: a 403's, a 422's or a 429's, for a rate (a 403 unless its body names a non-rate message, a
+// 422 only on the rate evidence a 403 is read by), and a 401's, for no rate. It is the rule's one
+// status predicate: each transport that hands GitHub's answers to the rule (the counter's, the
+// quota observer, LogRefusal, ReadBody) asks it, and none keeps a list of its own.
 func isRuleRefusalStatus(status int) bool {
-	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusUnprocessableEntity ||
+		status == http.StatusTooManyRequests
 }
 
 func (q *QuotaObserver) recorder(answer QuotaResponse, header http.Header) func(ruleReading) {
@@ -279,7 +280,7 @@ func observeHTTPQuotaBody(response *http.Response, answer QuotaResponse, graphQL
 	if kind != NoLimit {
 		answer.Kind, answer.RequestID = kind, requestID
 	}
-	if response.Body == http.NoBody || !graphQL && !refusalNeedsBody(response) {
+	if response.Body == http.NoBody || !graphQL && !refusalNeedsBody(response.StatusCode, response.Header) {
 		observe(answer, true)
 		return
 	}
@@ -502,17 +503,23 @@ func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 	return snapshot
 }
 
-func refusalNeedsBody(response *http.Response) bool {
-	return response.StatusCode == http.StatusForbidden ||
-		(response.StatusCode == http.StatusTooManyRequests && response.Header.Get("X-RateLimit-Remaining") == "0")
+func refusalNeedsBody(status int, header http.Header) bool {
+	return status == http.StatusForbidden || (status == http.StatusTooManyRequests && header.Get("X-RateLimit-Remaining") == "0")
 }
 
+// classifyRefusal is the limit the counter holds an installation for after a refusal. It reads a
+// 422 as a 403 of the same headers and body, since the refusal rule reads a 422 by a 403's rate
+// evidence: a secondary 422 holds the installation as a secondary 403 does.
 func classifyRefusal(response *http.Response) LimitKind {
+	status := response.StatusCode
+	if status == http.StatusUnprocessableEntity {
+		status = http.StatusForbidden
+	}
 	var body []byte
-	if compressed, supported := quotaBodyEncoding(response.Header); !compressed && supported && refusalNeedsBody(response) {
+	if compressed, supported := quotaBodyEncoding(response.Header); !compressed && supported && refusalNeedsBody(status, response.Header) {
 		body = peekBody(response)
 	}
-	return limitWithRefusalWording(response.StatusCode, limitFromHeaders(response.StatusCode, response.Header), body)
+	return limitWithRefusalWording(status, limitFromHeaders(status, response.Header), body)
 }
 
 func quotaRequestID(header http.Header) string {
@@ -570,13 +577,15 @@ func (q *QuotaObserver) recordObservation(answer QuotaResponse, inspected bool) 
 	logObservation(q.log, answer, inspected)
 }
 
-// LogRefusal writes the lines the quota observer writes for an answer GitHub gave with a 401, a 403
-// or a 429, in a process that keeps no observer, such as the secrets broker for its own calls and
-// the App operations it relays: QuotaRefusalMsg for a refusal by the refusal rule (ReadAnswer), of
-// class primary, secondary or unclassified, QuotaNonRateRefusalMsg for a refusal of no rate (a
-// 401, a 403 of a non-rate message), and QuotaInspectionGapMsg for a body it could not read whole. installation is as ObserveResponse takes it, app is the App the credential belongs
-// to (empty where the caller cannot name it), and body holds the body's first bytes, all of them
-// when complete: an answer whose body is not complete is read from its headers alone.
+// LogRefusal writes the lines the quota observer writes for an answer GitHub gave with a 401, a
+// 403, a 422 or a 429, in a process that keeps no observer, such as the secrets broker for its own
+// calls and the App operations it relays: QuotaRefusalMsg for a refusal by the refusal rule
+// (ReadAnswer), of class primary, secondary or unclassified, QuotaNonRateRefusalMsg for a refusal
+// of no rate (a 401, a 403 of a non-rate message), and QuotaInspectionGapMsg for a body it could
+// not read whole. A 422 that names no rate limit (a validation failure) writes none of them.
+// installation is as ObserveResponse takes it, app is the App the credential belongs to (empty
+// where the caller cannot name it), and body holds the body's first bytes, all of them when
+// complete: an answer whose body is not complete is read from its headers alone.
 func LogRefusal(log *slog.Logger, installation, app, path string, status int, header http.Header, body []byte, complete bool, at time.Time) {
 	if !isRuleRefusalStatus(status) {
 		return

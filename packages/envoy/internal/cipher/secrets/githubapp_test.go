@@ -583,12 +583,14 @@ func TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind(t *testing.T) {
 // permission and no github_quota_refusal line. The controls keep their rate limit: a primary 403
 // (X-RateLimit-Remaining 0, "API rate limit exceeded") and a secondary 403 (Retry-After, "You have
 // exceeded a secondary rate limit") are counted rate_limited and retried after their wait, and a
-// 429 that names nothing is counted rate_limited, since a 429 is always a refusal. A 422 with
-// X-RateLimit-Remaining 0, an answer the refusal rule does not read, keeps the mint's own reading:
-// it is counted rate_limited, retried after its wait, and writes no refusal line. Google's answers
-// keep Google's rule (X-RateLimit-Remaining 0 is a rate limit there, a Retry-After alone is none),
-// and the Kubernetes API's keep its own (a 429 alone). The named revert:
-// secrets-mint-classifier-reads-headers-first.
+// 429 that names nothing is counted rate_limited, since a 429 is always a refusal. A 422 is read by
+// the same rule, a rate refusal only on rate evidence: a 422 with X-RateLimit-Remaining 0 is
+// counted rate_limited, retried after its wait, and writes one github_quota_refusal line of class
+// primary; a 422 of a validation failure with requests remaining is counted refused, makes no
+// second attempt, fails the mint as the scope's refusal (narrowing), and writes no line. Google's
+// answers keep Google's rule (X-RateLimit-Remaining 0 is a rate limit there, a Retry-After alone is
+// none), and the Kubernetes API's keep its own (a 429 alone). The named reverts:
+// secrets-mint-classifier-reads-headers-first and githubrate-rule-drops-the-422-branch.
 func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {

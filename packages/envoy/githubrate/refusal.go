@@ -114,6 +114,10 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 		if body.read && body.nonRate != "" && body.said == NoLimit {
 			return NoLimit
 		}
+	case http.StatusUnprocessableEntity:
+		if ruleHeaders(header) == NoLimit && (!body.read || body.said != PrimaryLimit && body.said != SecondaryLimit) {
+			return NoLimit
+		}
 	case http.StatusOK:
 		if !body.read || body.said == NoLimit {
 			return NoLimit
@@ -267,8 +271,8 @@ func readRefusal(response *http.Response, graphQL bool, finish func(ruleReading)
 	readRuleAnswer(response, false, decodeRuleBody, finish)
 }
 
-// readRuleAnswer reads one of GitHub's answers by the rule as its body passes: the body of a 403 or
-// a 429, or of a query's 200 (query), with decode, the reader of that body's form
+// readRuleAnswer reads one of GitHub's answers by the rule as its body passes: the body of a 403, a
+// 422 or a 429, or of a query's 200 (query), with decode, the reader of that body's form
 // (decodeRuleBody, readGraphQLRule, decodeRuleText). A 401 refuses the credential whatever its body
 // says, so its body is left unread and the reading names NonRateUnauthorized. Any other answer
 // refused nothing, and its body is left as it was, unread.
@@ -330,15 +334,17 @@ type AnswerReading struct {
 // to whoever reads the body it returns. The rule: a 429 is always a refusal; a 403 is one unless
 // its body's message is one of GitHub's non-rate messages (nonRateMessages: a missing
 // permission, SAML enforcement, an IP allow list, a suspended installation), whatever its headers
-// say; a GraphQL query's 200 (graphQL) is one when
-// the errors of its body name a rate limit, by type RATE_LIMITED or by a documented rate message.
-// A refusal's kind is primary for X-RateLimit-Remaining 0, else secondary for any Retry-After, else
-// the limit its body's documented rate message names ("API rate limit exceeded" or "API rate limit
-// already exceeded" primary, "You have exceeded a secondary rate limit" or "You have triggered an
-// abuse detection mechanism" secondary), else unclassified. The body is read to the inspection
-// limit (64 KiB of a 403's or a 429's body; for a query's 200, the bound the quota observer's
-// GraphQL reader keeps); a body that is cut off, passes that limit or has an encoding the reader
-// does not read is left to the headers, and the reading names that gap. A 401, and a 403 of a
+// say; a 422 is one only on rate evidence: X-RateLimit-Remaining 0, any Retry-After, or a
+// documented rate message in its body, so a 422 of a validation failure is none; a GraphQL query's
+// 200 (graphQL) is one when the errors of its body name a rate limit, by type RATE_LIMITED or by a
+// documented rate message. A refusal's kind is primary for X-RateLimit-Remaining 0, else secondary
+// for any Retry-After, else the limit its body's documented rate message names ("API rate limit
+// exceeded" or "API rate limit already exceeded" primary, "You have exceeded a secondary rate
+// limit" or "You have triggered an abuse detection mechanism" secondary), else unclassified. The
+// body is read to the inspection limit (64 KiB of a 403's, a 422's or a 429's body; for a query's
+// 200, the bound the quota observer's GraphQL reader keeps); a body that is cut off, passes that
+// limit or has an encoding the reader does not read is left to the headers, and the reading names
+// that gap: for a 422 whose headers name no limit, a gap of no class. A 401, and a 403 of a
 // non-rate message, refuse for no rate: the reading names no class and no gap. Any other answer's
 // body is returned as it was, and its reading names neither.
 func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool) (io.ReadCloser, *AnswerReading) {

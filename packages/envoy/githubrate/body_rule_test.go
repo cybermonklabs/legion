@@ -15,10 +15,13 @@ import (
 // caller read before it asked: a primary and a secondary 403 and a 429 that names nothing are rate
 // refusals of their class; a 403 of a non-rate message is a refusal of no rate, of its kind, with
 // X-RateLimit-Remaining 0 or a Retry-After as without; a 401 is one of kind unauthorized whatever
-// its body; a 403's body cut off is read from its headers alone and names a gap; a 404, a 422
-// naming a wait and a 200 refused nothing. Each reading names what LogRefusal writes for the same
-// answer: the class of its github_quota_refusal line, the kind of its github_quota_non_rate_refusal
-// line, and its github_quota_inspection_gap line.
+// its body; a 403's body cut off is read from its headers alone and names a gap; a 422 with none
+// remaining is a primary refusal, of a permission's message too, and a 422 of a validation failure
+// with requests remaining refused nothing (the named revert: githubrate-rule-drops-the-422-branch);
+// a 404 and a 200 refused nothing. Each reading names what LogRefusal writes for the same answer:
+// the class of its github_quota_refusal line, the kind of its github_quota_non_rate_refusal line,
+// and its github_quota_inspection_gap line. Whether the rule reads the status (Read) is held by
+// TestReadBodyNamesTheStatusesTheRuleReads.
 func TestReadBodyReadsAnAnswerAsLogRefusalWritesIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -54,6 +57,7 @@ func TestReadBodyReadsAnAnswerAsLogRefusalWritesIt(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			got := ReadBody(row.status, row.header, []byte(row.body), row.whole)
+			got.Read = false
 			if got != row.want {
 				t.Errorf("ReadBody(%d, %v, %q, %t) = %+v; want %+v", row.status, row.header, row.body, row.whole, got, row.want)
 			}
@@ -75,5 +79,28 @@ func TestReadBodyReadsAnAnswerAsLogRefusalWritesIt(t *testing.T) {
 				t.Errorf("ReadBody reads %+v, and LogRefusal writes the lines of %+v for the same answer:\n%s", got, written, logged.String())
 			}
 		})
+	}
+}
+
+// TestReadBodyNamesTheStatusesTheRuleReads: ReadBody's Read is whether the refusal rule reads an
+// answer of the status as a refusal it may write, the one status predicate a caller that decides by
+// the reading asks: a 401, a 403, a 422 and a 429 are read, a 404 and a 200 are not. The named
+// revert: githubrate-rule-drops-the-422-branch.
+func TestReadBodyNamesTheStatusesTheRuleReads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		status int
+		read   bool
+	}{
+		{http.StatusUnauthorized, true},
+		{http.StatusForbidden, true},
+		{http.StatusUnprocessableEntity, true},
+		{http.StatusTooManyRequests, true},
+		{http.StatusNotFound, false},
+		{http.StatusOK, false},
+	} {
+		if got := ReadBody(row.status, http.Header{}, []byte(`{"message":"no"}`), true).Read; got != row.read {
+			t.Errorf("ReadBody of a %d names Read %t; want %t", row.status, got, row.read)
+		}
 	}
 }

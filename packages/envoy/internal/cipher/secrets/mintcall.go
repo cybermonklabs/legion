@@ -95,28 +95,25 @@ func answeredStatus(err error) int {
 }
 
 // rateLimited is whether who's answer, of response and its whole body, is a rate limit, which the
-// mint counts rate_limited and may retry after its wait. GitHub's 401, 403 and 429, the statuses
-// GitHub refuses a call with and the refusal rule reads, are read by that rule
-// (githubrate.ReadBody), the one githubrate.LogRefusal writes the same answer's line by, so such an
-// attempt counts rate_limited where that line is github_quota_refusal: a refusal of class primary
-// or secondary, and an unclassified one only for a 429, which is always a refusal. A refusal of no
-// rate (a 401, a 403 of a non-rate message) is none, whatever its X-RateLimit-Remaining or
-// Retry-After say, and so is a 403 whose headers and body name no limit. Any other status of
-// GitHub's, a 422 among them, is outside that rule, which reads no such answer as a refusal since
-// GitHub documents its rate refusals as 403 and 429 alone, and keeps the reading below: a 422 with
-// X-RateLimit-Remaining 0 or a Retry-After is still a rate limit, the upstream's trouble, not the
-// scope's refusal that githubapp's refusal reads a 422 as, and writes no refusal line. The
-// Kubernetes API's answer is one for a 429 alone, since its diagnostic body can echo a
-// ServiceAccount name. Any other answer is one for a 429, X-RateLimit-Remaining 0 or a body that
-// names a rate limit, and GitHub's below 500 for a Retry-After too.
+// mint counts rate_limited and may retry after its wait. Each of GitHub's answers of a status the
+// refusal rule reads (githubrate.ReadBody's Read: a 401, a 403, a 422 or a 429) is read by that
+// rule, the one githubrate.LogRefusal writes the same answer's line by, so such an attempt counts
+// rate_limited where that line is github_quota_refusal: a refusal of class primary or secondary,
+// and an unclassified one only for a 429, which is always a refusal. A refusal of no rate (a 401, a
+// 403 of a non-rate message) is none, whatever its X-RateLimit-Remaining or Retry-After say, and
+// so is a 403 whose headers and body name no limit, and a 422 with no rate evidence, such as a
+// validation failure, which githubapp's refusal reads as the scope's refusal. Any other answer of
+// GitHub's keeps the reading below. The Kubernetes API's answer is one for a 429 alone, since its
+// diagnostic body can echo a ServiceAccount name. Any other answer is one for a 429,
+// X-RateLimit-Remaining 0 or a body that names a rate limit, and GitHub's below 500 for a
+// Retry-After too.
 func rateLimited(who string, response *http.Response, body []byte) bool {
 	if who == "Kubernetes" {
 		return response.StatusCode == http.StatusTooManyRequests
 	}
 	if who == "GitHub" {
-		switch response.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-			switch reading := githubrate.ReadBody(response.StatusCode, response.Header, body, true); {
+		if reading := githubrate.ReadBody(response.StatusCode, response.Header, body, true); reading.Read {
+			switch {
 			case reading.NonRate != "":
 				return false
 			case reading.Class == githubrate.PrimaryLimit.RefusalClass(), reading.Class == githubrate.SecondaryLimit.RefusalClass():
