@@ -251,8 +251,15 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, ca
     out = go(module, ["list", "-e", "-find", f"-json=Dir,{','.join(LISTED)}",
                       "-tags", ",".join(tags), *patterns],
              GOOS=goos, GOARCH=goarch, GOPROXY="off", **env)
-    files = {str((Path(package["Dir"]) / name).resolve())
-             for package in decode_stream(out) for field in LISTED for name in package.get(field) or []}
+    files = set()
+    for package in decode_stream(out):
+        names = [name for field in LISTED for name in package.get(field) or []]
+        if not names:
+            continue
+        directory = Path(package["Dir"]).resolve()
+        for name in names:
+            path = directory / name
+            files.add(str(path.resolve() if path.is_symlink() else path))
     if cache is not None:
         cache[key] = files
     return files

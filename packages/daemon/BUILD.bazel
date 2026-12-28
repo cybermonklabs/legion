@@ -7,6 +7,7 @@ load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
 load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
 all_files()
@@ -67,6 +68,24 @@ bun_script_test(
     },
     install = False,
     tags = ["x86_64"],
+)
+
+# keep
+tool_harness_test(
+    name = "worker_omp_pin_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker",
+        "worker_omp_pin_test",
+    ],
+    data = [
+        "docker/worker.Dockerfile",
+        "docker/worker_omp_pin_test.py",
+        "//:.github/ci-tools.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
 )
 
 harness_test(
@@ -258,7 +277,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 # keep
