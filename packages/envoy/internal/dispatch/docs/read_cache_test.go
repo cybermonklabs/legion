@@ -16,6 +16,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -265,7 +267,10 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 		t.Fatalf("load an over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
 	service := newSchemaRepairService(database)
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	letTheColdFoldFinish(t)
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("read an over-cap history: %v, want ErrDocumentUnloadable and not ErrServiceUnavailable", err)
@@ -332,6 +337,11 @@ func (s *panickingLoadStore) LoadDocument(ctx context.Context, room string) (Loa
 
 func newReadCacheService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
 	t.Helper()
+	return newReadCacheServiceOnClock(t, database, persistence, nil)
+}
+
+func newReadCacheServiceOnClock(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
+	t.Helper()
 	service := New(Deps{
 		Store:       database,
 		Persistence: persistence,
@@ -340,8 +350,10 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 		Origins:     testOrigins,
 		Settle:      time.Hour,
 		TestHooks:   true,
+		Clock:       serviceClock,
 	})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown read-cache service: %v", err)
 		}
@@ -652,7 +664,7 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persistence := &loadCountingStore{VersionedStore: NewPgVersioned(database)}
-	service := newReadCacheService(t, database, persistence)
+	service := newReadCacheServiceOnClock(t, database, persistence, clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	artifactIDs := make([]string, 10)
 	for index := range artifactIDs {
 		artifactIDs[index] = createIssueDocument(t, database, index+1, "body\n")
