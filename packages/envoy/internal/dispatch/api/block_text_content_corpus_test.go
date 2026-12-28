@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -27,41 +30,29 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 		t.Run(corpus.name, func(t *testing.T) {
 			counts := corpusCounts{texts: len(corpus.texts)}
 			var failures []string
-			for _, whole := range corpus.texts {
-				if tree, err := pmdoc.ParseRendering(whole); err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
+			for _, read := range readCorpusTexts(corpus.texts) {
+				if read.err != nil {
+					t.Fatal(read.err)
+				}
+				if !read.cut {
 					continue
 				}
 				counts.cut++
-				content, held := blockTextContent(whole, false, ""), heldByItsOneBlock(t, whole)
-				if content == "" {
+				switch read.count {
+				case corpusEmpty:
 					counts.empty++
-					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {
-						failures = append(failures, fmt.Sprintf("\n%q\n\tcut to nothing\n\twant     %s", whole, held))
-					}
-					continue
-				}
-				got := treeContent(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
-				read, item := decodedTree(t, got), decodedTree(t, held)
-				if same, byRuns := sameNodes(read, item); same && byRuns {
+				case corpusByRuns:
 					counts.byRuns++
-					continue
-				} else if same {
+				case corpusExact:
 					counts.exact++
-					continue
+				case corpusSpanEnds:
+					counts.spanEnds++
+				case corpusSetAside:
+					counts.setAside++
 				}
-				if alignSpanEnds(read, item) {
-					if same, _ := sameNodes(read, item); same {
-						counts.spanEnds++
-						continue
-					}
+				if read.failure != "" {
+					failures = append(failures, read.failure)
 				}
-				if read := decodedTree(t, got); withoutBlankCodeEnd(item) {
-					if same, _ := sameNodes(read, item); same {
-						counts.setAside++
-						continue
-					}
-				}
-				failures = append(failures, fmt.Sprintf("\n%q\n\tcut %q\n\treads as %s\n\twant     %s", whole, content, got, held))
 			}
 			t.Logf("%d texts, %d read as one typed block, %d of those holding only blank lines; %d compared exactly, "+
 				"%d compared per node with a text compared run by run (a tab in a text of the item's tree), %d with "+
@@ -77,6 +68,102 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 			}
 		})
 	}
+}
+
+type corpusCount int
+
+const (
+	corpusFailed corpusCount = iota
+	corpusEmpty
+	corpusByRuns
+	corpusExact
+	corpusSpanEnds
+	corpusSetAside
+)
+
+// corpusRead is what one text of a corpus reads as: whether blockTextContent cuts it, which count
+// it adds to, the failure it reports, and the error that stops the corpus.
+type corpusRead struct {
+	cut     bool
+	count   corpusCount
+	failure string
+	err     error
+}
+
+// readCorpusTexts reads each text on GOMAXPROCS goroutines and answers the reads in the texts'
+// order, so the counts, the failures and the first error are the ones reading them one by one
+// gives.
+func readCorpusTexts(texts []string) []corpusRead {
+	reads := make([]corpusRead, len(texts))
+	var next atomic.Int64
+	var readers sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		readers.Go(func() {
+			for index := next.Add(1) - 1; index < int64(len(texts)); index = next.Add(1) - 1 {
+				reads[index] = readCorpusText(texts[index])
+			}
+		})
+	}
+	readers.Wait()
+	return reads
+}
+
+func readCorpusText(whole string) corpusRead {
+	if tree, err := pmdoc.ParseRendering(whole); err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
+		return corpusRead{}
+	}
+	content := blockTextContent(whole, false, "")
+	held, err := heldByItsOneBlockOf(whole)
+	if err != nil {
+		return corpusRead{cut: true, err: err}
+	}
+	if content == "" {
+		item, err := decodedTreeOf(held)
+		if err != nil {
+			return corpusRead{cut: true, err: err}
+		}
+		nothing, err := decodedTreeOf(blockHoldingNothing)
+		if err != nil {
+			return corpusRead{cut: true, err: err}
+		}
+		read := corpusRead{cut: true, count: corpusEmpty}
+		if same, _ := sameNodes(item, nothing); !same {
+			read.failure = fmt.Sprintf("\n%q\n\tcut to nothing\n\twant     %s", whole, held)
+		}
+		return read
+	}
+	got, err := treeContentOf(pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+	if err != nil {
+		return corpusRead{cut: true, err: err}
+	}
+	read, err := decodedTreeOf(got)
+	if err != nil {
+		return corpusRead{cut: true, err: err}
+	}
+	item, err := decodedTreeOf(held)
+	if err != nil {
+		return corpusRead{cut: true, err: err}
+	}
+	if same, byRuns := sameNodes(read, item); same && byRuns {
+		return corpusRead{cut: true, count: corpusByRuns}
+	} else if same {
+		return corpusRead{cut: true, count: corpusExact}
+	}
+	if alignSpanEnds(read, item) {
+		if same, _ := sameNodes(read, item); same {
+			return corpusRead{cut: true, count: corpusSpanEnds}
+		}
+	}
+	read, err = decodedTreeOf(got)
+	if err != nil {
+		return corpusRead{cut: true, err: err}
+	}
+	if withoutBlankCodeEnd(item) {
+		if same, _ := sameNodes(read, item); same {
+			return corpusRead{cut: true, count: corpusSetAside}
+		}
+	}
+	return corpusRead{cut: true, failure: fmt.Sprintf("\n%q\n\tcut %q\n\treads as %s\n\twant     %s", whole, content, got, held)}
 }
 
 type corpusCounts struct {

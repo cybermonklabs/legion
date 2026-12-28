@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -238,32 +239,60 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 
 func treeContent(t *testing.T, tree json.RawMessage) json.RawMessage {
 	t.Helper()
+	content, err := treeContentOf(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
+}
+
+func treeContentOf(tree json.RawMessage) (json.RawMessage, error) {
 	var node struct {
 		Content json.RawMessage `json:"content"`
 	}
 	if err := json.Unmarshal(tree, &node); err != nil {
-		t.Fatalf("decode the tree %s: %v", tree, err)
+		return nil, fmt.Errorf("decode the tree %s: %v", tree, err)
 	}
-	return node.Content
+	return node.Content, nil
 }
 
 func heldByItsOneBlock(t *testing.T, whole string) json.RawMessage {
 	t.Helper()
+	held, err := heldByItsOneBlockOf(whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+func heldByItsOneBlockOf(whole string) (json.RawMessage, error) {
 	var blocks []json.RawMessage
 	tree := pmdoc.DisplayJSON(whole, pmdoc.DisplayLatest)
-	if err := json.Unmarshal(treeContent(t, tree), &blocks); err != nil || len(blocks) != 1 {
-		t.Fatalf("%q reads as %s, want one block (%v)", whole, tree, err)
+	content, err := treeContentOf(tree)
+	if err != nil {
+		return nil, err
 	}
-	return treeContent(t, blocks[0])
+	if err := json.Unmarshal(content, &blocks); err != nil || len(blocks) != 1 {
+		return nil, fmt.Errorf("%q reads as %s, want one block (%v)", whole, tree, err)
+	}
+	return treeContentOf(blocks[0])
 }
 
 func decodedTree(t *testing.T, tree json.RawMessage) any {
 	t.Helper()
-	var value any
-	if err := json.Unmarshal(tree, &value); err != nil {
-		t.Fatalf("decode the tree %s: %v", tree, err)
+	value, err := decodedTreeOf(tree)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return value
+}
+
+func decodedTreeOf(tree json.RawMessage) (any, error) {
+	var value any
+	if err := json.Unmarshal(tree, &value); err != nil {
+		return nil, fmt.Errorf("decode the tree %s: %v", tree, err)
+	}
+	return value, nil
 }
 
 func sameNodes(content, item any) (same, byRuns bool) {

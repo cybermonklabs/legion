@@ -370,6 +370,7 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 	t.Parallel()
 	for _, shape := range manyCopiesShapes {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			list, texts := shape.build()
 			markdown := list + "\n"
 			size := pmdoc.MeasureDocument(markdown)

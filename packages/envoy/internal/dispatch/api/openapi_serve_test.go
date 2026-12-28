@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -29,12 +30,15 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		mounted.rows = servedAt(apiV2, server.routes())
 	}
 	hooked := mounts[1].mux
+	second := http.NewServeMux()
+	Register(second, t.Context(), Deps{TestHooksEnabled: true})
+	firsts, renders := firstServedOpenAPIReads(t, []http.Handler{mounts[0].mux, hooked, second}, mounts[0].rows, mounts[1].rows)
 
 	t.Run("bytes", func(t *testing.T) {
-		for _, mounted := range mounts {
+		for i, mounted := range mounts {
 			t.Run(mounted.name, func(t *testing.T) {
-				response := readServedOpenAPI(t, mounted.mux, "", "")
-				want, err := renderV2OpenAPIDocument(mounted.rows)
+				response := firsts[i]
+				want, err := renders[i].body, renders[i].err
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -112,11 +116,12 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	})
 
 	t.Run("two-servers", func(t *testing.T) {
-		second := http.NewServeMux()
-		Register(second, t.Context(), Deps{TestHooksEnabled: true})
 		for _, encoding := range []string{"", "gzip"} {
 			first := readServedOpenAPI(t, hooked, "", encoding)
-			other := readServedOpenAPI(t, second, "", encoding)
+			other := firsts[2]
+			if encoding != "" {
+				other = readServedOpenAPI(t, second, "", encoding)
+			}
 			if !bytes.Equal(first.Body.Bytes(), other.Body.Bytes()) || first.Header().Get("ETag") != other.Header().Get("ETag") {
 				t.Errorf("servers with equal mounts served different bytes or tags for Accept-Encoding %q", encoding)
 			}
@@ -204,6 +209,36 @@ func readServedOpenAPI(t *testing.T, handler http.Handler, query, encoding strin
 		t.Fatalf("GET %s%s with Accept-Encoding %q answered %d, want 200", OpenAPIV2Path, query, encoding, response.Code)
 	}
 	return response
+}
+
+type directOpenAPIRender struct {
+	body []byte
+	err  error
+}
+
+// firstServedOpenAPIReads sends each handler its first GET of the document, which its server
+// answers with its own render (servedOpenAPI.load), and renders each route set directly, all at
+// once. Each first answer must be a 200, as readServedOpenAPI requires.
+func firstServedOpenAPIReads(t *testing.T, handlers []http.Handler, routeSets ...[]apiRoute) ([]*httptest.ResponseRecorder, []directOpenAPIRender) {
+	t.Helper()
+	responses := make([]*httptest.ResponseRecorder, len(handlers))
+	renders := make([]directOpenAPIRender, len(routeSets))
+	var reads sync.WaitGroup
+	for i, handler := range handlers {
+		request := newDispatchRequest(t, http.MethodGet, OpenAPIV2Path, nil, "")
+		responses[i] = httptest.NewRecorder()
+		reads.Go(func() { handler.ServeHTTP(responses[i], request) })
+	}
+	for i, routes := range routeSets {
+		reads.Go(func() { renders[i].body, renders[i].err = renderV2OpenAPIDocument(routes) })
+	}
+	reads.Wait()
+	for _, response := range responses {
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s answered %d to its first read, want 200", OpenAPIV2Path, response.Code)
+		}
+	}
+	return responses, renders
 }
 
 func requireServedOpenAPIHeaders(t *testing.T, response *httptest.ResponseRecorder, coding string) {
