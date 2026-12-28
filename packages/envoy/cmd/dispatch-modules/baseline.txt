@@ -6,6 +6,7 @@ cmd/dispatch internal/dispatch/api dispatch-module-order-going INFRA-7486
 cmd/dispatch internal/dispatch/api dispatch-module-order-identity INFRA-7486
 cmd/dispatch internal/dispatch/api dispatch-module-order-projects INFRA-7486
 cmd/dispatch internal/dispatch/api dispatch-module-order-search INFRA-7486
+cmd/dispatch internal/dispatch/routes dispatch-module-order-github INFRA-7486
 internal/dispatch/access internal/dispatch/model dispatch-module-order-projects INFRA-7496
 internal/dispatch/accesslog internal/dispatch/auth dispatch-module-order-platform INFRA-7487
 internal/dispatch/answerswindow internal/dispatch/model dispatch-module-order-asks INFRA-7506
