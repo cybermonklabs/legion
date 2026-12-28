@@ -120,7 +120,7 @@ func spawn(t *testing.T, ctx context.Context, f Fixture, backend runtime.Backend
 
 func stop(t *testing.T, ctx context.Context, rt runtime.Runtime, loc runtime.Locator) {
 	t.Helper()
-	if err := rt.Suspend(ctx, loc); err != nil {
+	if err := rt.Stop(ctx, loc); err != nil {
 		t.Fatalf("stop %s/%s: %v", loc.Claim, loc.Incarnation, err)
 	}
 }

@@ -105,8 +105,8 @@ type staleStopRuntime struct {
 	pending bool
 }
 
-func (r *staleStopRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
-	err := r.Runtime.Suspend(ctx, loc)
+func (r *staleStopRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	err := r.Runtime.Stop(ctx, loc)
 	if err != nil || r.replacement.Incarnation == "" || !sameIncarnation(loc, r.first) {
 		return err
 	}
@@ -120,7 +120,7 @@ func (r *staleStopRuntime) Probe(ctx context.Context, loc runtime.Locator) (runt
 		return obs, err
 	}
 	r.pending = false
-	if err := r.Runtime.Suspend(ctx, loc); err != nil {
+	if err := r.Runtime.Stop(ctx, loc); err != nil {
 		return obs, fmt.Errorf("stale-stop control could not end the replacement: %w", err)
 	}
 	return obs, nil
