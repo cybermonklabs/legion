@@ -80,6 +80,17 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 	return head
 }
 
+// withReadInputs gives head the digest of the inputs a complete read of it decides from, which
+// every complete read this build writes stores (readInputsOf). A row that holds none is a row an
+// older build wrote, which the reconcile offers once to fill (ListStalePullRequestHeads).
+func withReadInputs(head PullRequestHead) PullRequestHead {
+	digest := readInputsDigest(attributionInputsFrom(attributionFacts{
+		Repo: head.Repo, URL: head.URL, Title: head.Title, HeadRef: head.HeadRef,
+	}))
+	head.readInputs = &digest
+	return head
+}
+
 func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -316,6 +327,8 @@ func TestTwoRepositoriesOfOneNameAreTwoPullRequestsToTheWebhookIntake(t *testing
 			repository["id"] = repositoryID
 		}
 		envelope := envelopePayload(t, map[string]any{"action": action, "repository": repository, "pull_request": firstSourcePullJSON(number, pull)})
+		// The listener of an earlier release sends no body_inputs, so a cut body is an incomplete write.
+		delete(envelope, "body_inputs")
 		if _, err := intake.recordPullRequestHead(ctx, envelope, number); err != nil {
 			t.Fatalf("write acme/gadgets#%d of repository %d: %v", number, repositoryID, err)
 		}
