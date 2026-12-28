@@ -473,6 +473,8 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 	}
 	r.awaitAckFloor(last)
 	conflicting.Store(false)
+	// A replay that failed while the conflict lasted tries again no sooner than its pause.
+	r.tuning.offset.Add(int64(ciReplayRetryPause))
 	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
 		row, ok := r.parked(epoch, 7)
 		return row, !ok

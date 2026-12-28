@@ -19,8 +19,9 @@ Where a 25P02 is the only PostgreSQL error of the tree, the handler dropped the 
 A statement that ends because the intake's own context ended, at its stop, is no lock conflict.
 The `dispatch-ci` durable sets no delivery limit, so a message whose apply ends under 57014 on every delivery for a reason that is no lock wait is handed back every time until the stream has held it an hour, and is then parked as `lock_conflict`; while it is handed back, it is counted by the durable's acknowledgement-pending count, not by its pending count, which counts the messages the durable has not yet delivered.
 A `lock_conflict` row whose apply a lock conflict or such a statement still ends is left as it was, and rolls back the replay batch it is in each time, so it can delay the parked rows after it; it is never dropped.
-The intake tries that batch again after each of its fetches, with no pause between the tries and no limit on their number, until the row applies.
-Each try runs in the intake's loop before its next fetch, so a live delivery waits for it as long as the try takes.
+The intake tries that batch again at its first fetch that comes 30 seconds or more after the try failed (`ciReplayRetryPause`), until the row applies.
+An empty fetch waits at most 5 seconds (`ciFetchWait`) and a fetch that brings messages returns at once, so without that pause a try could follow a failed one within a second.
+Each try runs in the intake's loop before its next fetch, so a live delivery waits for it as long as the try takes, once in 30 seconds at most.
 
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;

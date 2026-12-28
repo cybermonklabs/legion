@@ -14,7 +14,10 @@ body: |-
   no lock conflict and is handled as before. Once the stream has held a message an hour, a lock
   conflict that ends its apply alone parks it as lock_conflict and the intake acknowledges it, so a
   conflict that recurs on every delivery no longer keeps it in the lane until the stream's age
-  limit drops it; the replayer applies a lock_conflict row as it applies a no_handler row.
+  limit drops it; the replayer applies a lock_conflict row as it applies a no_handler row. A replay
+  batch that fails, as one such a row's conflict rolls back, is tried again no sooner than 30
+  seconds after the failure, so a row that conflicts on every try no longer rolls a batch back
+  after every fetch.
 time: 2026-12-25T16:19:57Z
 custom:
     Issue: INFRA-3663

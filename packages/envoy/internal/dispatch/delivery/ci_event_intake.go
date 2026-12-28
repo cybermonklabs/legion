@@ -114,9 +114,12 @@ type CIIntake struct {
 	epoch     atomic.Int64
 	gone      atomic.Bool
 	replaying bool
-	backoff   time.Duration
-	working   sync.WaitGroup
-	open      ciOpenMessages
+	// replayAfter is when the replay may try a batch again after a try failed
+	// (ciIntakeTuning.replayRetryPause); zero after a try that did not fail.
+	replayAfter time.Time
+	backoff     time.Duration
+	working     sync.WaitGroup
+	open        ciOpenMessages
 
 	heldMu  sync.Mutex
 	held    map[uint64]bool
@@ -437,7 +440,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 			}
 			c.checkParked(delivering, len(messages) > 0)
 		}
-		if c.replaying && delivering.Err() == nil {
+		if c.replaying && delivering.Err() == nil && !c.tuning.now().Before(c.replayAfter) {
 			c.replayBatch(delivering)
 		}
 		if hook := c.tuning.fetched.Load(); hook != nil {
@@ -479,14 +482,20 @@ func (c *CIIntake) checkParked(ctx context.Context, starts bool) {
 	}
 }
 
+// replayBatch replays one batch of the due parked rows. A batch that fails, as one a row's lock
+// conflict rolls back, is tried again after the next fetch that comes no sooner than
+// replayRetryPause after the failure: a fetch that brings messages returns at once, so without the
+// pause a row that conflicts on every try would roll a batch back after every fetch.
 func (c *CIIntake) replayBatch(ctx context.Context) {
 	outcome, err := c.replayer.Batch(ctx, c.pool, c.tuning.now())
 	if err != nil {
 		if ctx.Err() == nil {
-			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err)
+			c.replayAfter = c.tuning.now().Add(c.tuning.replayRetryPause)
+			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err, "next_try_after", c.replayAfter)
 		}
 		return
 	}
+	c.replayAfter = time.Time{}
 	if outcome.Rows < cievents.ReplayBatchSize {
 		c.replaying = false
 		c.checkParked(ctx, true)
