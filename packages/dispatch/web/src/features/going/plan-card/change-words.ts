@@ -29,10 +29,35 @@ const CHANGE_VERBS: Readonly<Record<string, true>> = {
   unblock: true,
 };
 
+const POINTERS: Readonly<Record<string, true>> = {
+  it: true,
+  "it's": true,
+  these: true,
+  this: true,
+};
+
+const STATES: Readonly<Record<string, true>> = {
+  belongs: true,
+  blocks: true,
+  depends: true,
+  "doesn't": true,
+  goes: true,
+  is: true,
+  "isn't": true,
+  needs: true,
+  waits: true,
+};
+
+const ISSUE_KEY = /^[a-z][a-z0-9]*-\d+$/u;
+const PRIORITY = /^p[0-3]$/u;
+
 const OPENINGS: readonly (readonly string[])[] = [["please"], ["can", "you"], ["could", "you"]];
 
 function bare(word: string): string {
-  return word.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  return word
+    .toLowerCase()
+    .replaceAll("’", "'")
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 }
 
 function withoutOpenings(words: readonly string[]): readonly string[] {
@@ -55,5 +80,7 @@ export function readsAsChange(text: string): boolean {
   const [verb, next] = words;
   if (verb === undefined || next === undefined) return false;
   if (verb === "open") return (next === "a" || next === "an") && words.length > 2;
-  return CHANGE_VERBS[verb] === true;
+  if (verb === "blocked" || verb === "blocks") return words.some((word) => ISSUE_KEY.test(word));
+  if (ISSUE_KEY.test(verb)) return STATES[next] === true && words.length > 2;
+  return CHANGE_VERBS[verb] === true || POINTERS[verb] === true || PRIORITY.test(verb);
 }

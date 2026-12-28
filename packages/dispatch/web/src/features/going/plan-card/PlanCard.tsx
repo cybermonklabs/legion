@@ -4,7 +4,9 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   badgeLow,
   calloutSuccessBg,
+  diffAddedBg,
   diffAddedText,
+  diffRemovedBg,
   diffRemovedText,
   inlineWarningText,
   successText,
@@ -17,6 +19,7 @@ import {
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
+  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import { issueKeyPattern } from "../../refs/page-routes";
@@ -78,10 +81,10 @@ const LEFT_OUT = /^Left out:/u;
 
 const ISSUE_KEY = new RegExp(`\\b(${issueKeyPattern})\\b`, "gu");
 
-function IssueKey({ issue }: { readonly issue: string }): ReactNode {
+function IssueKey({ issue, tone }: { readonly issue: string; readonly tone?: string }): ReactNode {
   return (
     <ReferenceLink
-      className={`whitespace-nowrap font-mono text-xs underline ${textSecondaryOnSurface}`}
+      className={`whitespace-nowrap font-mono text-xs underline ${tone ?? textMutedOnSurfaceMuted}`}
       label={issue}
       reference={`dispatch://${issue}`}
     />
@@ -120,7 +123,7 @@ function PartView({ part, tone }: { readonly part: Part; readonly tone?: string 
     case "label":
       return (
         <span
-          className={`inline-block rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text} ${tone ?? ""}`}
+          className={`inline-block rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
         >
           {part.name}
         </span>
@@ -129,7 +132,7 @@ function PartView({ part, tone }: { readonly part: Part; readonly tone?: string 
       return (
         <span className={tone}>
           {part.title === undefined ? null : <>“{part.title}” </>}
-          <IssueKey issue={part.key} />
+          <IssueKey issue={part.key} tone={tone} />
         </span>
       );
     case "new":
@@ -137,9 +140,9 @@ function PartView({ part, tone }: { readonly part: Part; readonly tone?: string 
         <span className={tone}>
           “{part.title}”{" "}
           {part.key === undefined ? (
-            <span className={textMutedOnSurface}>(new)</span>
+            <span className={tone ?? textMutedOnSurfaceMuted}>(new)</span>
           ) : (
-            <IssueKey issue={part.key} />
+            <IssueKey issue={part.key} tone={tone} />
           )}
         </span>
       );
@@ -164,20 +167,22 @@ function Parts({
 function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
   return (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-      <span className={textMutedOnSurface}>{change.label}</span>
+      <span className={textMutedOnSurfaceMuted}>{change.label}</span>
       {change.before.length === 0 ? null : (
-        <span className={`line-through ${diffRemovedText}`}>
-          <Parts parts={change.before} />
+        <span
+          className={`box-decoration-clone rounded-sm px-0.5 line-through ${diffRemovedBg} ${diffRemovedText}`}
+        >
+          <Parts parts={change.before} tone={diffRemovedText} />
         </span>
       )}
       {change.before.length === 0 || change.after.length === 0 ? null : (
-        <span aria-hidden="true" className={textMutedOnSurface}>
+        <span aria-hidden="true" className={textMutedOnSurfaceMuted}>
           →
         </span>
       )}
       {change.after.length === 0 ? null : (
-        <span className={diffAddedText}>
-          <Parts parts={change.after} />
+        <span className={`box-decoration-clone rounded-sm px-0.5 ${diffAddedBg} ${diffAddedText}`}>
+          <Parts parts={change.after} tone={diffAddedText} />
         </span>
       )}
     </span>
@@ -255,7 +260,7 @@ function PlanRowItem({
         ) : (
           <>
             <RowMark ended={model.ended} row={row} />
-            <span className={`shrink-0 ${textMutedOnSurface}`}>{row.row + 1}.</span>
+            <span className={`shrink-0 ${textMutedOnSurfaceMuted}`}>{row.row + 1}.</span>
           </>
         )}
         <p
@@ -264,14 +269,16 @@ function PlanRowItem({
           <Parts parts={view.sentence} />
           {view.needs.map((need) => (
             <span
-              className={`ml-2 inline-block rounded-full px-2 text-xs ${surfaceMutedBg} ${textMutedOnSurface}`}
+              className={`ml-2 inline-block rounded-full px-2 text-xs ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`}
               key={need}
             >
               after {need + 1}
             </span>
           ))}
           {model.changed.has(row.row) ? (
-            <span className={`ml-2 inline-block text-xs font-medium ${inlineWarningText}`}>
+            <span
+              className={`ml-2 inline-block rounded-full px-2 text-xs font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+            >
               Changed since the plan
             </span>
           ) : null}
@@ -295,7 +302,9 @@ function PlanRowItem({
         </div>
       )}
       {row.reason === undefined || row.state === "waiting" ? null : (
-        <p className={`pl-6 text-xs ${failed ? dangerText : textMutedOnSurface}`}>{row.reason}</p>
+        <p className={`pl-6 text-xs ${failed ? dangerText : textMutedOnSurfaceMuted}`}>
+          {row.reason}
+        </p>
       )}
       {notUndone.map((message) => (
         <p className={`pl-6 text-xs ${dangerText}`} key={message}>
@@ -364,7 +373,7 @@ function PlanList({
         className={`flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-t-md border-b px-3 py-2 text-xs ${borderDefault} ${surfaceMutedBg}`}
       >
         <span className={`font-semibold ${textSecondaryOnSurface}`}>{header}</span>
-        <span className={textMutedOnSurface}>{planCount(rows)}</span>
+        <span className={textMutedOnSurfaceMuted}>{planCount(rows)}</span>
       </header>
       <ol className="min-w-0">
         {rows.map((row) => (

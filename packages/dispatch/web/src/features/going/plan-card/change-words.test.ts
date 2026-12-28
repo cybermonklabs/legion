@@ -51,6 +51,23 @@ test("a polite opening before the verb still reads as a change", () => {
   }
 });
 
+test("a statement about an issue reads as a change", () => {
+  for (const words of [
+    "this blocks DEMO-3",
+    "this is no longer blocked by DEMO-3",
+    "it's blocked by DEMO-3",
+    "it’s done",
+    "DEMO-3 blocks this",
+    "DEMO-3 depends on this",
+    "DEMO-3 is done",
+    "blocked by DEMO-3",
+    "blocks DEMO-3",
+    "P0 for this, and it blocks DEMO-3",
+  ]) {
+    expect(readsAsChange(words), words).toBe(true);
+  }
+});
+
 test("a verb with nothing after it, a search, a question or a key does not read as a change", () => {
   for (const words of [
     "set",
@@ -61,6 +78,11 @@ test("a verb with nothing after it, a search, a question or a key does not read 
     "the export button on the board does nothing",
     "where does the astrolabe log stand",
     "DEMO-15",
+    "DEMO-15 export",
+    "DEMO-15 is",
+    "this",
+    "P0",
+    "blocked issues",
     "open DEMO-15",
     "open the board",
     "opener",
