@@ -161,10 +161,12 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  ArtifactV2,
   IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
+  PageOfArtifactV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -223,6 +225,20 @@ export interface AcceptedCommentDelivery {
   readonly accepted_at?: string;
 }
 
+export interface DirectReplyInput {
+  readonly actor: Actor;
+  readonly attempt: number;
+  readonly body: string;
+}
+
+export interface DirectReplyRead {
+  readonly id: string;
+  readonly body: string;
+  readonly reply_to: string | null;
+  readonly answers?: string | null;
+  readonly duplicate?: boolean;
+}
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -232,6 +248,7 @@ type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | 
 type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceErrorShape[Member] } & {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
+  readonly queryKey: string | undefined;
 };
 
 export class DispatchServiceError extends Error {
@@ -244,6 +261,7 @@ export class DispatchServiceError extends Error {
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
+  readonly queryKey: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -266,6 +284,7 @@ export class DispatchServiceError extends Error {
     this.changed = details.changed;
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
+    this.queryKey = details.queryKey;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -463,8 +482,8 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape {
-  return typeof value === "object" && value !== null ? (value as DispatchServiceErrorShape) : {};
+function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+  return typeof value === "object" && value !== null ? value : {};
 }
 
 function isJson(response: Response): boolean {
@@ -526,6 +545,55 @@ export class DispatchUnreachableError extends Error {
   }
 }
 
+const PROJECT_DOCUMENT_PAGE = 200;
+
+const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
+
+const PROJECT_DOCUMENT_READINGS = 3;
+
+export class ProjectDocumentsMovedError extends Error {
+  override readonly name = "ProjectDocumentsMovedError";
+
+  constructor(project: string) {
+    super(
+      `The list of project ${project}'s documents changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
+        "so this command did not read all of it. Run the command again."
+    );
+  }
+}
+
+async function readProjectDocumentPages(
+  readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
+): Promise<ArtifactV2[] | undefined> {
+  const others = new AbortController();
+  const first = await readPage(0, others.signal);
+  const step = PROJECT_DOCUMENT_PAGE - 1;
+  const planned = Math.ceil(first.total / step);
+  const pages = [first];
+  while (pages.length < planned || pages.at(-1)?.items?.length === PROJECT_DOCUMENT_PAGE) {
+    const left = Math.max(planned - pages.length, 1);
+    const offsets = Array.from(
+      { length: Math.min(left, PROJECT_DOCUMENT_PAGES_AT_ONCE) },
+      (_, ahead) => (pages.length + ahead) * step
+    );
+    try {
+      pages.push(...(await Promise.all(offsets.map((offset) => readPage(offset, others.signal)))));
+    } catch (error) {
+      others.abort();
+      throw error;
+    }
+  }
+  const documents: ArtifactV2[] = [];
+  for (const [index, page] of pages.entries()) {
+    const items = page.items ?? [];
+    const short = index < pages.length - 1 && items.length < PROJECT_DOCUMENT_PAGE;
+    const apart = index > 0 && items[0]?.id !== documents.at(-1)?.id;
+    if (short || apart || page.total !== first.total) return undefined;
+    documents.push(...(index === 0 ? items : items.slice(1)));
+  }
+  return documents;
+}
+
 export interface AsOfRead {
   readonly asOf?: string | undefined;
   answeredAt?(cut: string): void;
@@ -540,6 +608,12 @@ export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
 export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
+}
+
+export type DocumentArtifact = Artifact | (ArtifactV2 & { readonly versions?: never });
+
+export interface ProjectDocumentListOptions extends ArtifactListOptions {
+  readonly reference?: string | undefined;
 }
 
 export class AnswerCut implements AsOfRead {
@@ -846,9 +920,23 @@ interface WriteCall {
   readonly progress: WriteProgress;
 }
 
+export interface ApproveRouteProxy {
+  readonly url: string;
+  readonly respectNoProxy: false;
+}
+
+const APPROVE_PROXY_USER = "agent";
+
+export function approveRouteProxy(route: ApproveRoute): ApproveRouteProxy {
+  const proxy = new URL(route.proxyUrl);
+  proxy.username = APPROVE_PROXY_USER;
+  proxy.password = route.proxyPassword;
+  return { url: proxy.toString(), respectNoProxy: false };
+}
+
 interface ProxyTransport {
   readonly credential: RequestCredential;
-  readonly init: { readonly proxy: string; readonly tls: { readonly ca: string } };
+  readonly init: { readonly proxy: ApproveRouteProxy; readonly tls: { readonly ca: string } };
 }
 
 function originOf(url: string): string {
@@ -899,6 +987,7 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     mismatches: shape.mismatches,
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
+    queryKey: typeof shape.key === "string" ? shape.key : undefined,
   };
 }
 
@@ -1341,6 +1430,8 @@ export type IssueNeedsMember = "needs_add" | "needs_remove";
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
+  readonly #olderServerDocuments = new Map<string, readonly Artifact[]>();
+  #referenceRefused = false;
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
   #extendable: boolean;
@@ -1509,6 +1600,61 @@ export class DispatchClient {
       },
       read
     );
+  }
+
+  async listProjectDocuments(
+    project: string,
+    { reference, includeDeleted = false }: ProjectDocumentListOptions = {}
+  ): Promise<readonly DocumentArtifact[]> {
+    if (reference !== undefined && !this.#referenceRefused) {
+      try {
+        return await this.#projectDocuments(project, includeDeleted, reference);
+      } catch (error) {
+        if (
+          !(error instanceof DispatchServiceError) ||
+          error.status !== 400 ||
+          error.code !== "QUERY_KEY_UNKNOWN" ||
+          error.queryKey !== "reference"
+        ) {
+          throw error;
+        }
+        this.#referenceRefused = true;
+      }
+    }
+    if (!this.#referenceRefused) return await this.#projectDocuments(project, includeDeleted);
+    const list = `${project} ${includeDeleted}`;
+    const documents =
+      this.#olderServerDocuments.get(list) ??
+      (await this.listProjectArtifacts(project, true, {}, { includeDeleted }));
+    this.#olderServerDocuments.set(list, documents);
+    return reference === undefined
+      ? documents
+      : documents.filter(({ id, slug, name }) => [id, slug, name].includes(reference));
+  }
+
+  async #projectDocuments(
+    project: string,
+    includeDeleted: boolean,
+    reference?: string
+  ): Promise<readonly ArtifactV2[]> {
+    for (let reading = 1; reading <= PROJECT_DOCUMENT_READINGS; reading++) {
+      const documents = await readProjectDocumentPages((offset, signal) =>
+        this.#read<PageOfArtifactV2>(
+          ["api", "v2", "projects", project, "artifacts"],
+          {
+            issue: "none",
+            ...(reference === undefined ? {} : { reference }),
+            ...(includeDeleted ? { include_deleted: "true" } : {}),
+            limit: PROJECT_DOCUMENT_PAGE,
+            offset,
+          },
+          {},
+          signal
+        )
+      );
+      if (documents !== undefined) return documents;
+    }
+    throw new ProjectDocumentsMovedError(project);
   }
 
   async projectArtifact(
@@ -1933,10 +2079,10 @@ export class DispatchClient {
         `a person's review goes through Cipher's proxy, which reaches https://${route.hosts.join(" and https://")} alone, and the Dispatch URL is ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, so no review was sent`
       );
     }
-    const proxy = new URL(route.proxyUrl);
-    proxy.username = "agent";
-    proxy.password = route.proxyPassword;
-    const proxyBasic = Buffer.from(`${proxy.username}:${route.proxyPassword}`).toString("base64");
+    const proxy = approveRouteProxy(route);
+    const proxyBasic = Buffer.from(`${APPROVE_PROXY_USER}:${route.proxyPassword}`).toString(
+      "base64"
+    );
     holdSecret(proxyBasic, Date.now());
     this.#sent.note({ Authorization: route.proxyPassword });
     this.#sent.note({ Authorization: `Basic ${proxyBasic}` });
@@ -1945,7 +2091,7 @@ export class DispatchClient {
       headers: () => ({ Authorization: `DPoP ${route.placeholder}` }),
       secret: () => route.placeholder,
     };
-    return { credential, init: { proxy: proxy.toString(), tls: { ca: route.caCertificate } } };
+    return { credential, init: { proxy, tls: { ca: route.caCertificate } } };
   }
 
   async recordResult(
@@ -2158,6 +2304,20 @@ export class DispatchClient {
       ["api", "v1", "agents", sessionId, "messages"],
       WRITE_ROWS.agentMessage,
       input
+    );
+  }
+
+  async directReply(
+    id: string,
+    input: DirectReplyInput,
+    options: { readonly followUp?: boolean } = {}
+  ): Promise<WithWriteRecipients<DirectReplyRead>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "direct-replies"],
+      WRITE_ROWS.directReply,
+      input,
+      { query: options.followUp === true ? { follow_up: "true" } : undefined }
     );
   }
 
@@ -3881,7 +4041,7 @@ export class DispatchClient {
           ? " Nothing reached Dispatch."
           : " The review can be sent again once the broker answers.";
     return new DispatchUnreachableError(
-      `Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, through Cipher's proxy at ${originOf(via.init.proxy)}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
+      `Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, through Cipher's proxy at ${originOf(via.init.proxy.url)}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
       failure.reachedNothing,
       failure.failure
     );
@@ -3897,7 +4057,7 @@ export class DispatchClient {
     event: WriteEvent
   ): DispatchProxyRefusalError {
     const said = excerpt(text, this.#sent.with(this.token));
-    const by = `${request} was answered ${status} ${code} by Cipher's proxy at ${originOf(via.init.proxy)}${said === "" ? "" : ` (${JSON.stringify(said)})`}`;
+    const by = `${request} was answered ${status} ${code} by Cipher's proxy at ${originOf(via.init.proxy.url)}${said === "" ? "" : ` (${JSON.stringify(said)})`}`;
     const message =
       state !== "nothing-sent"
         ? event === "proxy-unsettled"

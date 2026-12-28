@@ -116,6 +116,14 @@ pinned_go_module_proxy(
 )
 
 pinned_go_module_proxy(
+    name = "go_jsonschema_proxy",
+    srcs = [
+        "//tools:pinned/go-jsonschema/go.mod",
+        "//tools:pinned/go-jsonschema/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
     name = "pmdoc_head_proxy",
     srcs = [
         "//packages/envoy:go.mod",
@@ -243,6 +251,7 @@ use_repo(
     "io_k8s_api",
     "io_k8s_apimachinery",
     "io_k8s_client_go",
+    "io_k8s_streaming",
     "io_opentelemetry_go_otel",
     "io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp",
     "io_opentelemetry_go_otel_sdk",
@@ -484,6 +493,7 @@ change_base(
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
         "packages/envoy/listenerwire/",
+        "packages/envoy/logtest/",
         "packages/envoy/testcheckout/",
         "packages/envoy/testwait/",
     ],
@@ -608,6 +618,10 @@ use_repo(
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
 
 workspace_packages_repository(name = "legion_workspace_packages")
+
+vet_tags_repository = use_repo_rule("//bazel/go:vet_tags_repository.bzl", "vet_tags_repository")
+
+vet_tags_repository(name = "legion_vet_tags")
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 

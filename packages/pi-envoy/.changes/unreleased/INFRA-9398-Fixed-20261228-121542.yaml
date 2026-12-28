@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `dispatch review` on a person's approve route now goes through Cipher's proxy even when `NO_PROXY` or `no_proxy` covers Dispatch's host, for example `*`. Before, the review went directly to Dispatch, its TLS handshake failed, and Dispatch did not record it. The fix needs the `bun` that runs `dispatch` to be 1.4.3 or later.
+time: 2026-12-28T12:15:42Z
+custom:
+  Issue: INFRA-9398

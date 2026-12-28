@@ -1,6 +1,7 @@
 import type { Socket } from "bun";
 
 export type StubProxyAnswer =
+  | "hold"
   | { readonly status: number; readonly reason: string; readonly code: string }
   | { readonly tunnelTo: number }
   | "open-then-close";
@@ -22,6 +23,10 @@ export function startStubProxy(answer: (connect: number) => StubProxyAnswer): St
   const answerConnect = async (socket: Socket<Link>, target: string): Promise<void> => {
     connects.push(target);
     const given = answer(connects.length);
+    if (given === "hold") {
+      socket.data.head = "";
+      return;
+    }
     if (given === "open-then-close") {
       socket.data.tunnel = true;
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -55,6 +60,7 @@ export function startStubProxy(answer: (connect: number) => StubProxyAnswer): St
     const body = `airlock: ${given.code}: the stub proxy refuses this tunnel`;
     socket.end(
       `HTTP/1.1 ${given.status} ${given.reason}\r\nCipher-Proxy-Forwarded: false\r\n` +
+        (given.status === 407 ? 'Proxy-Authenticate: Basic realm="airlock"\r\n' : "") +
         `Cipher-Proxy-Code: ${given.code}\r\nContent-Type: text/plain\r\n` +
         `Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
     );

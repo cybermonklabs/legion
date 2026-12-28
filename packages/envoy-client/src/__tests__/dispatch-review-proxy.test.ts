@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { createServer } from "node:net";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
+import { startStubProxy } from "../../test/stub-proxy";
 import type { ApproveRoute, RequestCredential } from "../bearer";
 import {
   DISPATCH_WRITE_RETRY,
@@ -48,7 +48,10 @@ function credential(
 
 interface Sent {
   readonly url: string;
-  readonly init: RequestInit & { readonly proxy?: string; readonly tls?: { readonly ca?: string } };
+  readonly init: RequestInit & {
+    readonly proxy?: { readonly url: string };
+    readonly tls?: { readonly ca?: string };
+  };
 }
 
 function recordingFetch(status: number, body: unknown): typeof fetch & { readonly sent: Sent[] } {
@@ -74,7 +77,7 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   const [sent] = fetchImpl.sent;
   expect(sent?.url).toBe("https://dispatch.example/api/v1/artifacts/artifact-1/versions/3/reviews");
   expect(sent?.init.method).toBe("POST");
-  const proxy = new URL(sent?.init.proxy ?? "");
+  const proxy = new URL(sent?.init.proxy?.url ?? "");
   expect(`${proxy.protocol}//${proxy.host}`).toBe("http://proxy.example:3128");
   expect(proxy.username).toBe("agent");
   expect(proxy.password).toBe(PROXY_PASSWORD);
@@ -94,7 +97,7 @@ test("a legacy approve route uses the placeholder for both the proxy password an
   );
   await client.reviewArtifact("artifact-1", 3, { state: "approved" });
   const [sent] = fetchImpl.sent;
-  expect(new URL(sent?.init.proxy ?? "").password).toBe(PLACEHOLDER);
+  expect(new URL(sent?.init.proxy?.url ?? "").password).toBe(PLACEHOLDER);
   expect(new Headers(sent?.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
 });
 
@@ -147,6 +150,8 @@ const NO_WAIT: DispatchWriteRetry = {
   now: () => 0,
 };
 
+const WRITE_ATTEMPTS = 5;
+
 function unreachableThen(failures: number): typeof fetch & { readonly sent: Sent[] } {
   const sent: Sent[] = [];
   const impl = keyedLayer(
@@ -174,7 +179,7 @@ test("a review through the proxy is a keyed write: one Idempotency-Key, asked ag
   expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
   expect(keys[1]).toBe(keys[0]);
   for (const sent of fetchImpl.sent) {
-    expect(new URL(sent.init.proxy ?? "").host).toBe("proxy.example:3128");
+    expect(new URL(sent.init.proxy?.url ?? "").host).toBe("proxy.example:3128");
     expect(sent.init.tls?.ca).toBe(AUTHORITY);
     expect(new Headers(sent.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
     expect(new Headers(sent.init.headers).get("DPoP")).toBeNull();
@@ -191,7 +196,7 @@ test("a review the proxy never answers names Cipher's proxy, never this process'
     () => null,
     (error: unknown) => error as Error
   );
-  expect(fetchImpl.sent.length).toBe(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+  expect(fetchImpl.sent.length).toBe(WRITE_ATTEMPTS);
   const message = refused?.message ?? "";
   expect(message).toContain("Cipher's proxy at http://proxy.example:3128");
   expect(message).not.toContain("restart this agent process");
@@ -402,7 +407,7 @@ test("after an answer that may have reached Dispatch, an unreachable proxy on th
     () => null,
     (error: unknown) => error
   );
-  expect(fetchImpl.sent).toHaveLength(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+  expect(fetchImpl.sent).toHaveLength(WRITE_ATTEMPTS);
   expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
   const message = (ended as DispatchWriteUnsettledError).message;
   expect(message).toContain("Cipher's proxy at http://proxy.example:3128");
@@ -429,7 +434,7 @@ test("when only the last attempt may have reached Dispatch, the proxy's refusal 
     () => null,
     (error: unknown) => error
   );
-  expect(fetchImpl.sent).toHaveLength(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+  expect(fetchImpl.sent).toHaveLength(WRITE_ATTEMPTS);
   expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
   const message = (ended as DispatchWriteUnsettledError).message;
   expect(message).toContain("GRANT_UNREADABLE");
@@ -453,7 +458,7 @@ test("when the proxy refuses every attempt and only the last refusal may have le
     () => null,
     (error: unknown) => error
   );
-  expect(fetchImpl.sent).toHaveLength(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+  expect(fetchImpl.sent).toHaveLength(WRITE_ATTEMPTS);
   expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
   const message = (ended as DispatchWriteUnsettledError).message;
   expect(message).toContain("GRANT_NOT_LIVE");
@@ -491,42 +496,34 @@ test("a proxy that refuses the connection on every attempt says the review can b
   expect(message).not.toContain("restart this agent process");
 });
 
-async function refusingProxy(
-  status: number,
-  reason: string,
-  code: string
-): Promise<{ readonly url: string; readonly connects: () => number; close(): void }> {
-  let connects = 0;
-  const body = `airlock: ${code.toLowerCase().replaceAll("_", " ")}\n`;
-  const server = createServer((socket) => {
-    socket.once("data", () => {
-      connects += 1;
-      socket.end(
-        `HTTP/1.1 ${status} ${reason}\r\n${status === 407 ? 'Proxy-Authenticate: Basic realm="airlock"\r\n' : ""}Content-Type: text/plain; charset=utf-8\r\nCipher-Proxy-Code: ${code}\r\nCipher-Proxy-Forwarded: false\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`
-      );
-    });
-  });
-  const listening = Promise.withResolvers<void>();
-  server.listen(0, "127.0.0.1", listening.resolve);
-  await listening.promise;
-  const { port } = server.address() as { port: number };
-  return { url: `http://127.0.0.1:${port}`, connects: () => connects, close: () => server.close() };
-}
-
 test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: one CONNECT, and nothing reached Dispatch", async () => {
-  const proxy = await refusingProxy(407, "Proxy Authentication Required", "GRANT_NOT_LIVE");
+  const proxy = startStubProxy(() => ({
+    status: 407,
+    reason: "Proxy Authentication Required",
+    code: "GRANT_NOT_LIVE",
+  }));
   try {
+    const challenges: (string | null)[] = [];
     const client = new DispatchClient(
       "https://dispatch.example",
       credential({ ...ROUTE, proxyUrl: proxy.url }),
-      fetch,
+      Object.assign(
+        (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) =>
+          fetch(input, init).catch((error: unknown) => {
+            const headers = error instanceof Error ? Reflect.get(error, "headers") : undefined;
+            challenges.push(headers instanceof Headers ? headers.get("proxy-authenticate") : null);
+            throw error;
+          }),
+        { preconnect: fetch.preconnect }
+      ),
       { writeRetry: NO_WAIT }
     );
     const refused = await client.reviewArtifact("artifact-1", 3, { state: "approved" }).then(
       () => null,
       (error: unknown) => error
     );
-    expect(proxy.connects()).toBe(1);
+    expect(proxy.connects).toEqual(["dispatch.example:443"]);
+    expect(challenges).toEqual(['Basic realm="airlock"']);
     expect(refused).toBeInstanceOf(DispatchServiceError);
     const refusal = refused as DispatchServiceError;
     expect([refusal.code, refusal.status, refusal.fromDispatch]).toEqual([
@@ -539,13 +536,17 @@ test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: o
     expect(refusal.message).toContain("a new `dispatch review` trades a new grant");
     expect(refusal.message).not.toContain(PLACEHOLDER);
   } finally {
-    proxy.close();
+    proxy.stop();
   }
 });
 
 // If this test fails because it is brittle, delete it.
 test("a CONNECT the proxy fails (503 GRANT_UNREADABLE) is asked again, then ends as the proxy's failure, never unsettled", async () => {
-  const proxy = await refusingProxy(503, "Service Unavailable", "GRANT_UNREADABLE");
+  const proxy = startStubProxy(() => ({
+    status: 503,
+    reason: "Service Unavailable",
+    code: "GRANT_UNREADABLE",
+  }));
   try {
     const client = new DispatchClient(
       "https://dispatch.example",
@@ -557,14 +558,20 @@ test("a CONNECT the proxy fails (503 GRANT_UNREADABLE) is asked again, then ends
       () => null,
       (error: unknown) => error
     );
-    expect(proxy.connects()).toBe(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+    expect(proxy.connects).toEqual(
+      Array.from({ length: WRITE_ATTEMPTS }, () => "dispatch.example:443")
+    );
     expect(refused).not.toBeInstanceOf(DispatchWriteUnsettledError);
     expect(refused).toBeInstanceOf(DispatchServiceError);
     const refusal = refused as DispatchServiceError;
-    expect([refusal.code, refusal.status]).toEqual(["GRANT_UNREADABLE", 503]);
+    expect([refusal.code, refusal.status, refusal.fromDispatch]).toEqual([
+      "GRANT_UNREADABLE",
+      503,
+      false,
+    ]);
     expect(refusal.message).toContain("nothing reached Dispatch");
     expect(refusal.message).toContain("once the broker answers");
   } finally {
-    proxy.close();
+    proxy.stop();
   }
 });
