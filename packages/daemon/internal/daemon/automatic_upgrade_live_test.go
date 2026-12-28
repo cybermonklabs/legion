@@ -1072,7 +1072,7 @@ func (r *upgradeRun) replaceDue(s *upgradeStep) {
 	}
 	r.snapshot(s, "replacement")
 	r.noInspection(s)
-	s.note("Kubernetes suspended pod %s at %s, at the bound %s of round %s, while the task's first turn still ran and local commit %q was not on origin; pod %s runs %s",
+	s.note("Kubernetes accepted the round's act on pod %s at %s, at the bound %s of round %s, while the task's first turn still ran and local commit %q was not on origin; pod %s runs %s",
 		r.pod1.UID, suspendedAt.UTC().Format(time.RFC3339), deadline.UTC().Format(time.RFC3339), round, r.work2, r.pod2.UID, r.images[1])
 }
 
@@ -1735,13 +1735,13 @@ func (r *upgradeRun) requireKubeReplacement(s *upgradeStep, first int, pod upgra
 	ops := slices.Clone(r.kubeOperations[first:])
 	r.kubeMu.Unlock()
 	for _, op := range ops {
-		if op.Status >= 200 && op.Status < 300 && op.Action == "suspend" &&
+		if op.Status >= 200 && op.Status < 300 && (op.Action == "suspend" || op.Action == "mark") &&
 			strings.HasSuffix(op.Path, "/sandboxes/"+pod.Sandbox) && op.RoundPodUID == pod.UID {
-			s.note("Kubernetes accepted a Sandbox suspension naming pod UID %s", pod.UID)
+			s.note("Kubernetes accepted a Sandbox %s naming pod UID %s", op.Action, pod.UID)
 			return op.At
 		}
 	}
-	s.fail("Kubernetes did not accept a round suspension of %s (UID %s): %+v", pod.Sandbox, pod.UID, ops)
+	s.fail("Kubernetes did not accept a round's suspension or mark of %s (UID %s): %+v", pod.Sandbox, pod.UID, ops)
 	return time.Time{}
 }
 
@@ -1757,7 +1757,7 @@ func (r *upgradeRun) requireReplacedBeforeTheBound(s *upgradeStep, round string,
 		return ended, round
 	})
 	if !early {
-		s.fail("the daemon replaced the pod of %s at the round's bound, not once its roles had finished: Kubernetes accepted its suspension at %s, and the round's deadline is %s",
+		s.fail("the daemon replaced the pod of %s at the round's bound, not once its roles had finished: Kubernetes accepted its suspension or mark at %s, and the round's deadline is %s",
 			round, suspendedAt, deadline)
 	}
 }
@@ -1767,7 +1767,7 @@ func (r *upgradeRun) roundSuspensionsSince(first int, sandbox string) []string {
 	defer r.kubeMu.Unlock()
 	var displaced []string
 	for _, op := range r.kubeOperations[first:] {
-		if op.Status >= 200 && op.Status < 300 && op.Action == "suspend" &&
+		if op.Status >= 200 && op.Status < 300 && (op.Action == "suspend" || op.Action == "mark") &&
 			strings.HasSuffix(op.Path, "/sandboxes/"+sandbox) && op.RoundPodUID != "" {
 			displaced = append(displaced, op.RoundPodUID)
 		}
@@ -1813,8 +1813,15 @@ func upgradeLifecycleRequest(req *http.Request, data []byte) (action, uid, round
 			Annotations map[string]string
 		}
 	}
-	if json.Unmarshal(data, &merged) == nil && merged.Spec.OperatingMode == "Suspended" {
-		return "suspend", merged.Metadata.UID, merged.Metadata.Annotations["legion.dev/round-displaced-pod"]
+	if json.Unmarshal(data, &merged) != nil {
+		return "", "", ""
+	}
+	round := merged.Metadata.Annotations["legion.dev/round-displaced-pod"]
+	switch {
+	case merged.Spec.OperatingMode == "Suspended":
+		return "suspend", merged.Metadata.UID, round
+	case req.Method == http.MethodPatch && round != "":
+		return "mark", merged.Metadata.UID, round
 	}
 	return "", "", ""
 }

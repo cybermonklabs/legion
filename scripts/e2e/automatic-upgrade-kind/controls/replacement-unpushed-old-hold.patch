@@ -1,22 +1,22 @@
 diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
 --- a/packages/daemon/internal/runtime/sandbox/drift.go
 +++ b/packages/daemon/internal/runtime/sandbox/drift.go
-@@ -451,6 +451,15 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due
- 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
- 		return err
- 	}
-+	unpushed, err := controlUnpushedRead(ctx, r.namespace, name)
-+	if err != nil {
-+		return fmt.Errorf("control replacement-unpushed-old-hold could not read the checkout: %w", err)
-+	}
-+	if unpushed != "" {
-+		r.log.Info("control replacement-unpushed-old-hold reached its guard", "pod", podUID, "unpushed", unpushed)
-+		return fmt.Errorf("control replacement-unpushed-old-hold kept pod %s: %s", podUID, unpushed)
-+	}
-+	r.log.Info("control replacement-unpushed-old-hold admitted a checkout whose work is all on a remote", "pod", podUID)
- 	if err := due(ctx); err != nil {
- 		return err
- 	}
+@@ -531,6 +531,15 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
+ 			if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+ 				return 0, err
+ 			}
++			unpushed, err := controlUnpushedRead(ctx, r.namespace, name)
++			if err != nil {
++				return 0, fmt.Errorf("control replacement-unpushed-old-hold could not read the checkout: %w", err)
++			}
++			if unpushed != "" {
++				r.log.Info("control replacement-unpushed-old-hold reached its guard", "pod", podUID, "unpushed", unpushed)
++				return 0, fmt.Errorf("control replacement-unpushed-old-hold kept pod %s: %s", podUID, unpushed)
++			}
++			r.log.Info("control replacement-unpushed-old-hold admitted a checkout whose work is all on a remote", "pod", podUID)
+ 		}
+ 		var (
+ 			mu            sync.Mutex
 diff --git a/packages/daemon/internal/runtime/sandbox/control_unpushed_read.go b/packages/daemon/internal/runtime/sandbox/control_unpushed_read.go
 new file mode 100644
 --- /dev/null
