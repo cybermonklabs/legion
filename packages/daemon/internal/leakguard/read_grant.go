@@ -79,7 +79,7 @@ func (g *Guard) sharedPush(ctx context.Context, req PushRequest, what string, c 
 	if err == nil {
 		err = errors.New(brokerProgram + " ran no check")
 	}
-	if reason := brokerReason(printed); reason != "" {
+	if reason := brokerReason(printed); false && reason != "" {
 		err = fmt.Errorf("%w: %s", err, reason)
 	}
 	g.noteLine(ctx, req, "the read grant for the shared check was not had; the check runs with no grant", err)
