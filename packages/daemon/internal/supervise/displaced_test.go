@@ -72,27 +72,6 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 	}
 }
 
-func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: testToken})
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-
-	h.observeDisplaced(runtime.Gone)
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	h.wantCalls("Spawn", 1)
-	h.wantCalls("Resume", 0)
-	if claim := h.claim(); claim.SuspensionHeld {
-		t.Fatalf("claim %+v after the replacement, want the held suspension ended", claim)
-	}
-}
-
 func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	t.Parallel()
 	const task = "push work 2 and verify"

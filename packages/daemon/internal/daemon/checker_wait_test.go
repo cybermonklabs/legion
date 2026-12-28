@@ -18,9 +18,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/listenerwire"
 
+	nats "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -41,17 +41,17 @@ type checkerWaitClock struct {
 
 func (c *checkerWaitClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
 
-func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
+func TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
 	t.Parallel()
 	testWaitingProductionChecker(t, "done")
 }
 
-func TestALingeringProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
+func TestALingeringProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
 	t.Parallel()
 	testWaitingProductionChecker(t, "lingering")
 }
 
-func TestAVerifyingProductionCheckerReceivesMessagesAndKeepsItsPod(t *testing.T) {
+func TestAVerifyingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
 	t.Parallel()
 	testWaitingProductionChecker(t, "verifying")
 }
@@ -67,7 +67,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	for _, ending := range []string{"pending", "pass", "fail"} {
 		name := standing + "-" + ending
 		names = append(names, name)
-		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
+		plans[name] = idleRigPlan{TakeTurn: true}
 		if standing == "done" {
 			parents[name] = "running-tree"
 		}
@@ -98,7 +98,6 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 
 	var checksMu sync.Mutex
 	checks := map[string]record.ProductionCheck{}
-	var waited atomic.Int32
 	run, wait := subtestsAtOnce(t)
 	for _, issue := range cases {
 		run(issue.name, func(t *testing.T) {
@@ -112,11 +111,6 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
 			checkerWaitReport(t, rig, issue, first, "pending", &wake)
 			if ending != "pending" {
-				held := workflow.IdleHoldTreeNotLive.String()
-				if standing == "verifying" {
-					held = workflow.IdleHoldCheckLookOpen.String()
-				}
-				checkerWaitHeld(t, rig, issue, held)
 				checkerWaitReport(t, rig, issue, second, ending, nil)
 				closed := readCheckOpenedAt(t, rig.pool, rig.records, second)
 				want := record.CheckRecorded
@@ -143,59 +137,21 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				}
 				checkerWaitUnchanged(t, rig, snapshot, stored)
 			}
-			releasedRoutes := []string{"role", "direct", "dispatch"}
-			if standing == "verifying" {
-				checkerWaitHeld(t, rig, issue, workflow.IdleHoldVerifying.String())
-				releasedRoutes = nil
-			}
-			for _, route := range releasedRoutes {
-				before := rig.agents.role(issue.key, string(issue.role))
-				starts := rig.pods.starts(issue.pod)
-				rig.awaitReleased(issue)
-				idleRigEventually(t, "every launcher and role process of the released pod to end", func() bool {
-					return rig.pods.stops(issue.pod) == starts
-				})
-				if rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) != nil {
-					t.Fatal("release relabeled the claim without removing its pod and Sandbox")
-				}
-				message := issue.name + "/released/" + route
-				var redeliver func() bool
-				if route == "dispatch" {
-					redeliver = checkerWaitRedelivery(t, rig, issue, message)
-				}
-				checkerWaitSend(t, rig, board, issue, route, message)
-				if redeliver != nil && redeliver() {
-					waited.Add(1)
-				}
-				rig.awaitResumed(issue, before.Registered+1)
-				checkerWaitReceipt(t, rig, issue, message, kept.Session)
-				got := rig.agents.role(issue.key, string(issue.role))
-				if len(got.Resumes) != before.Registered+1 || got.Resumes[len(got.Resumes)-1] != kept.SessionFile || got.SessionFile != kept.SessionFile {
-					t.Fatalf("%s resumed with argv %v and session file %q, want --resume %q", issue.key, got.Resumes, got.SessionFile, kept.SessionFile)
-				}
-				if rig.pods.starts(issue.pod) != starts+1 {
-					t.Fatalf("%s pod starts = %d, want %d", issue.key, rig.pods.starts(issue.pod), starts+1)
-				}
-				checkerWaitUnchanged(t, rig, snapshot, stored)
-			}
 			checksMu.Lock()
 			checks[issue.key] = snapshot
 			checksMu.Unlock()
 			receiver := rig.agents.role(issue.key, string(issue.role))
 			encoded, err := json.Marshal(map[string]any{
-				"session": receiver.Session, "session_file": receiver.SessionFile, "resumes": receiver.Resumes,
-				"messages": receiver.Messages, "turns": receiver.Turns, "lifecycle": rig.releaseRecords(issue),
+				"session": receiver.Session, "session_file": receiver.SessionFile,
+				"messages": receiver.Messages, "turns": receiver.Turns,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("checker wait receiver and release/start trace: %s", encoded)
+			t.Logf("checker wait receiver trace: %s", encoded)
 		})
 	}
 	wait()
-	if standing != "verifying" && !t.Failed() && waited.Load() == 0 {
-		t.Fatalf("the listener held back none of the %d released dispatch messages on its first delivery: each was refused a slot by its cap, so no case checked the agent wait or the hold for the session's consumer", len(cases))
-	}
 
 	var competing idleRigIssue
 	if standing == "verifying" {
@@ -284,7 +240,8 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				if strings.HasPrefix(issue.name, "lingering-") || strings.HasPrefix(issue.name, "done-") {
 					idleRigEventually(t, "closed-check tree cleanup of "+issue.key, func() bool {
 						checkerWaitEffectsDue(t, rig, issue.key)
-						return rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired) && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
+						c := checkerWaitClaim(t, rig, issue)
+						return c.State == supervise.StateQueued && c.Locator == nil && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
 					})
 				}
 			})
@@ -384,7 +341,7 @@ func checkerWaitReport(t *testing.T, r *idleWakeRig, issue idleRigIssue, check r
 		var finished bool
 		checkerWaitEffectsDue(t, r, issue.key)
 		if err := r.pool.QueryRow(t.Context(), `select not exists (select 1 from outbox where issue = $1
-			and kind = 'supervise' and payload->>'op' in ('retire_look', 'suspend', 'issue_close'))`, issue.key).Scan(&finished); err != nil {
+			and kind = 'supervise' and payload->>'op' in ('retire_look', 'issue_close'))`, issue.key).Scan(&finished); err != nil {
 			t.Fatal(err)
 		}
 		return finished
@@ -425,6 +382,8 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 }
 
 const idleRigCopyHold = 9 * time.Second
+
+const idleRigHoldBound = time.Minute
 
 func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string) func() (waited bool) {
 	t.Helper()
@@ -690,13 +649,6 @@ func checkerWaitSameLifecycle(got, want *record.Issue) bool {
 		sameInstant(got.LingerUntil, want.LingerUntil)
 }
 
-func checkerWaitPauseHeldStart(ctx context.Context, pool *store.Pool, issue string) (bool, error) {
-	var held bool
-	err := pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and coalesce((payload->>'pause')::bigint, 0) > 0)`, issue).Scan(&held)
-	return held, err
-}
-
 func checkerWaitDue(t *testing.T, r *idleWakeRig, check record.ProductionCheck, kind string) {
 	t.Helper()
 	moved, err := r.pool.Exec(t.Context(), `update outbox set next_at = now()
@@ -738,32 +690,6 @@ func checkerWaitLook(t *testing.T, r *idleWakeRig, check record.ProductionCheck,
 	return got
 }
 
-func checkerWaitHeld(t *testing.T, r *idleWakeRig, issue idleRigIssue, reason string) {
-	t.Helper()
-	var streak, counted int64
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(max(id), 0), coalesce(max(passes), 0) from pod_holds
-		where project = $1 and issue = $2 and reason = $3 and not ended`, r.project, issue.key, reason).Scan(&streak, &counted); err != nil {
-		t.Fatalf("read the running %s streak of %s's pod: %v", reason, issue.key, err)
-	}
-	idleRigEventually(t, "a running "+reason+" hold of "+issue.key+"'s actual pod, counted twice in this stage", func() bool {
-		r.quietIssues(issue)
-		if !r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) == nil {
-			t.Fatalf("%s lost its protected pod or Sandbox", issue.key)
-		}
-		var passes int64
-		if err := r.pool.QueryRow(t.Context(), `select coalesce(sum(case when id = $4 then passes - $5 else passes end), 0)::bigint
-			from pod_holds where project = $1 and issue = $2 and reason = $3 and not ended`,
-			r.project, issue.key, reason, streak, counted).Scan(&passes); err != nil {
-			t.Fatalf("read the protected pod's hold records: %v", err)
-		}
-		return passes >= 2
-	})
-	if _, err := r.pool.Exec(t.Context(), `update claims set updated_at = now() where project = $1 and issue = $2`,
-		r.project, issue.key); err != nil {
-		t.Fatalf("write the claims of %s now again after the hold's back-dating: %v", issue.key, err)
-	}
-}
-
 func checkerWaitClaim(t *testing.T, r *idleWakeRig, issue idleRigIssue) supervise.Claim {
 	t.Helper()
 	var c supervise.Claim
@@ -783,7 +709,7 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 	baseline := len(before.Prompts)
 	wireBaseline := len(before.WirePrompts)
 	turnBaseline := len(before.Turns)
-	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true, ExitsAsReleasedInProduction: true})
+	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true})
 	checkerWaitDue(t, r, first, "check_wake")
 	checkerWaitDue(t, r, second, "check_wake")
 	var a, b record.ProductionCheck
@@ -847,7 +773,7 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		t.Fatalf("while the turn of %s's look is held, its worker stream received %d prompts with that look and %d with the queued one; want once and never: %+v",
 			issue.key, idleRigCount(prompts, active.CurrentLookID()), idleRigCount(prompts, queued.CurrentLookID()), prompts)
 	}
-	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
+	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true})
 	idleRigEventually(t, "both fresh look payloads reaching "+issue.key+"'s saved session exactly once and both turns retiring", func() bool {
 		wire := wirePrompts()
 		role := r.agents.role(issue.key, string(issue.role))

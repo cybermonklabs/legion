@@ -1438,6 +1438,13 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	return openTemplateCopy(t, admin, template)
 }
 
+func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, sql, arguments...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
 // where create database and drop database run, and its connect_timeout set to the test binary's
 // deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
@@ -1528,7 +1535,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		l.migrateHead(t, database)
 	} else if base == nil && useBaseline {
 		migrations := l.migrations(t)
-		if err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
+		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
 		}
 		versions := make([]int64, 0, len(migrations))

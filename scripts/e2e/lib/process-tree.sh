@@ -341,7 +341,7 @@ proc_walk_complaint() {
     rest=${line#*find: \'"$2"/}
     [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+(/[^\']*)?\':\ (Permission\ denied|No\ such\ file\ or\ directory)$ ]] || continue
     rest=${line#*grep: "$2"/}
-    [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+/environ:\ (Permission\ denied|No\ such\ file\ or\ directory|No\ such\ process)$ ]] || continue
+    [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+/(environ:\ Permission\ denied|(environ|stat):\ No\ such\ (file\ or\ directory|process))$ ]] || continue
     printf '%s\n' "$line"
     return 0
   done <"$1"
@@ -450,18 +450,27 @@ bounds_shown() {
 
 procs_naming() {
   local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread='' naming
-  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline='' incomplete=''
-  local batch='awk_failed=
-before=$(awk "$NAMING_SNAP" "$@" 2>/dev/null) || awk_failed="the bounds read before grep (awk exited $?)"
+  local child child_start at lost='' lineage='' found held again shown hold hold_seconds exec_seconds deadline='' incomplete=''
+  local batch='failed=
+bounds() {
+  [ -n "$NAMING_MOVED" ] || return 0
+  grep -aHF -e "" "${@:2}" && return
+  set -- "$1" "$?"
+  [ "$2" = 2 ] || echo "the read of the bounds $1 grep failed (its grep exited $2)" >&2
+  return 2
+}
+before=$(bounds before "${@/%environ/stat}") || failed=1
 said=$(grep -lzF "$@" 2>&1 >&3 3>&- 4>&-)
 status=$?
-after=$(awk "$NAMING_SNAP" "$@" 2>/dev/null) || awk_failed="${awk_failed:+$awk_failed, }the bounds read after grep (awk exited $?)"
-{ printf "%s\n" "$before"; echo --; printf "%s\n" "$after"; } | awk -F "\t" "$NAMING_MOVED" >&4 ||
-  awk_failed="${awk_failed:+$awk_failed, }the bounds compared (awk exited $?)"
+after=$(bounds after "${@/%environ/stat}") || failed=1
+[ -z "$NAMING_MOVED" ] ||
+  moved=$({ printf "%s\n" "$before"; echo --; printf "%s\n" "$after"; } | awk "$NAMING_MOVED" 2>&1 >&4) || {
+  echo "the bounds were not compared (awk exited $?): $moved" >&2
+  failed=1
+}
 [ -z "$said" ] || printf "%s\n" "$said" >&2
-[ -z "$awk_failed" ] || echo "awk failed at $awk_failed" >&2
 case $status in
-  0 | 1) [ -n "$awk_failed" ] || exit 0 ;;
+  0 | 1) [ -n "$failed" ] || exit 0 ;;
   2) [ -n "$said" ] || echo "grep exited 2 and printed nothing" >&2 ;;
   *)
     [ "$status" -le 128 ] || kill "-$((status - 128))" "$$"
@@ -469,20 +478,15 @@ case $status in
     ;;
 esac
 exit 2'
-  local snap='BEGIN {
-  for (i = 1; i < ARGC; i++) {
-    if (ARGV[i] == "-e") { i++; continue }
-    s = ARGV[i]; sub(/environ$/, "stat", s); line = ""
-    if ((getline line < s) > 0) { sub(/^.*\) /, "", line); n = split(line, v, " "); print ARGV[i] "\t" (n >= 48 && v[24] != 0 ? v[48] : 0) }
-    close(s)
-  }
-  exit
-}'
-  local moved='!past { if ($0 == "--") { past = 1; next } start[$1] = $2; next }
-($1 in start) && (start[$1] != $2 || start[$1] == 0 || $2 == 0) { print $1 }'
+  local moved='$0 == "--" { past = 1; last = ""; next }
+!(named = index($0, "/stat:")) { next }
+{ entry = substr($0, 1, named) "environ" }
+entry == last { next }
+{ last = entry; sub(/^.*\) /, ""); n = split($0, v, " "); start = n >= 48 && v[24] != 0 ? v[48] : 0 }
+!past { was[entry] = start; next }
+(entry in was) && (was[entry] != start || start == 0) { print entry }'
   bounds_shown shown
-  walk_snap=$snap
-  [ -n "$shown" ] || walk_snap='BEGIN { exit }'
+  [ -n "$shown" ] || moved=
   local -a names=("${@:2}") naming_patterns=() naming_files=() empty_files=() listed=() entries=() unread_pids=() ancestors=()
   local -a other_users=()
   local -A unread_seen=() named_pids=() grepped=()
@@ -530,7 +534,7 @@ exit 2'
   }
   empties=$err/empty err=$err/said
   naming=$(printf '%s\0' "${entries[@]}" |
-    NAMING_SNAP=$walk_snap NAMING_MOVED=$moved LC_ALL=C xargs -0 sh -c "$batch" procs_naming "${naming_patterns[@]}" 3>&1 2>"$err" 4>"$empties" || exit "$?") || status=$?
+    NAMING_MOVED=$moved LC_ALL=C xargs -0 bash -pc "$batch" procs_naming "${naming_patterns[@]}" 3>&1 2>"$err" 4>"$empties" || exit "$?") || status=$?
   [ -z "$naming" ] || mapfile -t naming_files <<<"$naming"
   mapfile -t empty_files <"$empties"
   complaint=

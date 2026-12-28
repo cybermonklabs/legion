@@ -74,25 +74,13 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
-	versioned := docs.NewPgVersioned(memory.database)
-	loaded, err := versioned.Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load compacted source for extra updates: %v", err)
-	}
-	document := crdt.New()
-	if err := crdt.ApplyUpdateV1(document, loaded.Update, nil); err != nil {
-		t.Fatalf("decode compacted source for extra updates: %v", err)
-	}
-	meta := document.GetMap("cold-read-memory")
-	for index := range count {
-		before := document.StateVector()
+	memory.appendUpdates(t, artifactID, count, func(document *crdt.Doc, index int) error {
+		meta := document.GetMap("cold-read-memory")
 		document.Transact(func(txn *crdt.Transaction) {
 			meta.Set(txn, fmt.Sprintf("update-%d", index), "x")
 		})
-		if _, err := versioned.AppendUpdate(context.Background(), artifactID, crdt.EncodeStateAsUpdateV1(document, before)); err != nil {
-			t.Fatalf("append cold-read memory update %d: %v", index, err)
-		}
-	}
+		return nil
+	})
 	if _, err := memory.database.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("clear synthetic updates' settlement marker: %v", err)
 	}
@@ -104,10 +92,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
 	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
-	var updates int
-	if err := memory.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
-		t.Fatalf("count multi-update history: %v", err)
-	}
+	updates, _ := memory.storedLog(t, artifactID)
 	if updates < 2 {
 		t.Fatalf("multi-update history has %d row, want at least 2", updates)
 	}
@@ -818,6 +803,13 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	if len(selected) != want {
 		t.Fatalf("full-margin part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
 	}
+	var documentIndexSlot chan struct{}
+	if part == fullMarginHeaviest {
+		documentIndexSlot = make(chan struct{}, 2)
+		for range cap(documentIndexSlot) {
+			documentIndexSlot <- struct{}{}
+		}
+	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
 	for _, build := range selected {
@@ -834,9 +826,11 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			stored := fullMarginStoredCopy(t, shape)
+			stored := fullMarginStoredCopy(t, shape, documentIndexSlot)
 			noMarginDB, artifactID := stored.open(t)
-			dispatchSlots.reserve(t, 2)
+			if documentIndexSlot == nil {
+				dispatchSlots.reserve(t, 2)
+			}
 
 			group := atOnce(t)
 			var noMarginAnswer, fullMarginAnswer response
@@ -853,7 +847,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			run := memorySnapshotRunKey(t)
 			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
 				taken := 0
-				h.buildSnapshotFixture(t, func(ctx context.Context, handler http.Handler) error {
+				h.buildSnapshotFixture(t, documentIndexSlot, func(ctx context.Context, handler http.Handler) error {
 					for {
 						body, err := json.Marshal(map[string]any{
 							"body":       "a suggestion",
@@ -887,6 +881,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			})
 			textDB, taken := margin.open(t)
 			group.waitFor(noMargin)
+			if documentIndexSlot != nil {
+				dispatchSlots.reserve(t, 2)
+			}
 			name := shape.name + " with a full margin"
 			fullMargin := &memoryWindow{
 				name: "full-margin edit", kind: liveHeapWindow, kill: true,
