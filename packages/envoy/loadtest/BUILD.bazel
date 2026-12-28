@@ -320,6 +320,7 @@ go_library(
         "tables.go",
         "tokens.go",
         "util.go",
+        "vector_identity.go",
         "vmsample.go",
         "webhook_rates.go",
         "webhooks.go",
@@ -579,6 +580,7 @@ go_test(
         "stubembed_test.go",
         "stubfilestore_cancel_test.go",
         "testmain_test.go",
+        "vector_identity_test.go",
         "webhooks_test.go",
     ],
     args = [

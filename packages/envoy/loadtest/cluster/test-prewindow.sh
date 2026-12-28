@@ -94,7 +94,7 @@ run_cluster_at() {
 
 part_background() {
 
-local key start end_ stub run_at pgstop stub_at roll_at bg_at dep want bad flags
+local key start end_ stub run_at pgstop stub_at roll_at bg_at dep want bad flags counts before_at after_at
 replay_mix_setup "$tmp/root-background"
 run_cluster replay-mix --namespace "$ns" b1 --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
@@ -123,7 +123,7 @@ key=$(jq -r '.secrets.stub_embed_key // empty' "$run_dir/state.json")
 jq -e '.stub_embed == {answer_time: "fallback", latency: "250ms", why: "no record of production'"'"'s embedding calls holds the test'"'"'s day"}' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not record the stub embedder's answer time: $(jq -c .stub_embed "$run_dir/state.json")"
 stub=$(grep '^stub-embed-bm ' "$fake/runner-starts") || fail "replay-mix started no stub embedder"
-[[ $stub == *"/work/loadgen stub-embed -listen 0.0.0.0:8443 -host stub-embed.$ns.svc -cert-out /work/stub-embed/bm/cert.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -key-file /work/secrets/stub-embed-bm."*"/stub-embed-key"* ]] ||
+[[ $stub == *"/work/loadgen stub-embed -listen 0.0.0.0:8443 -host stub-embed.$ns.svc -host stub-embed.$ns.svc -cert-out /work/stub-embed/bm/cert.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -key-file /work/secrets/stub-embed-bm."*"/stub-embed-key"* ]] ||
   fail "the stub embedder is not loadgen stub-embed at --embed-no-record's fallback of 250ms, each document embedding call at 100ms, with its key by file: $stub"
 grep -qE "^stub-embed-bm stub-embed-key 600 700 $key\$" "$fake/runner-credentials" ||
   fail "the stub embedder read no key of mode 600 in a directory of mode 700 holding the run's key: $(grep stub-embed "$fake/runner-credentials")"
@@ -136,7 +136,7 @@ selects "$(doc_of Service stub-embed)" "$(printf '  template:\n    metadata:\n  
 { grep -qF '"name": "stub-embed-cert"' "$fake/applied.yaml" && grep -qF 'BEGIN CERTIFICATE' "$fake/applied.yaml"; } ||
   fail "the stub embedder's certificate did not go into ConfigMap stub-embed-cert"
 dep=$(doc_of Deployment dispatch)
-for want in '              value: azure' "              value: https://stub-embed.$ns.svc:8443" '              value: /var/run/stub-embed/cert.pem' \
+for want in '              value: azure' "              value: https://stub-embed.$ns.svc" '              value: "embed-v-4-0"' '        - ip: "10.96.0.79"' "          hostnames: [\"stub-embed.$ns.svc\"]" '              value: /var/run/stub-embed/cert.pem' \
   '                  key: STUB_EMBED_KEY' '            name: stub-embed-cert' '  replicas: 1'; do
   grep -qxF -- "$want" <<<"$dep" || fail "the Deployment dispatch rolled to the embedder lacks '$want': $dep"
 done
@@ -162,7 +162,27 @@ done
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the background runs exited $RC: $(cat "$tmp/out")"
-pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, rolls Dispatch to it, counts, and stops the stub at the end; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
+replay_mix_setup "$tmp/root-background-dump"
+FAKE_COPY_VECTORS="models.example.test embed-v-9" run_cluster replay-mix --namespace "$ns" bd --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day \
+  --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "replay-mix on a copy whose vectors another host made exited $RC: $(cat "$tmp/out")"
+dep=$(doc_of Deployment dispatch)
+for want in '              value: https://models.example.test' '              value: "embed-v-9"' '        - ip: "10.96.0.79"' '          hostnames: ["models.example.test"]'; do
+  grep -qxF -- "$want" <<<"$dep" || fail "the Deployment dispatch on that copy lacks '$want', so its servers would drop the copy's vectors: $dep"
+done
+grep '^stub-embed-bd ' "$fake/runner-starts" | grep -qF -- '-host models.example.test ' || fail "the stub embedder's certificate does not cover the copy's embedder host"
+counts=$(cut -d' ' -f2- "$fake/copy-vectors-runs" | grep -oE 'phase (before|after)' | tr '\n' ' ')
+[ "$counts" = "phase before phase after " ] || fail "the copy's vectors were not counted once before the servers' embedder and once after the window: $counts"
+before_at=$(grep -E '^[0-9]+ ' "$fake/copy-vectors-runs" | head -n1 | cut -d' ' -f1); after_at=$(grep -E '^[0-9]+ ' "$fake/copy-vectors-runs" | tail -n1 | cut -d' ' -f1)
+roll_at=$(awk -v b="$base" 'NR > b && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log"); run_at=$(rline 'run -source mix')
+{ [ -n "$before_at" ] && [ -n "$roll_at" ] && [ -n "$run_at" ] && ((before_at < roll_at && run_at < after_at)); } ||
+  fail "the copy's vectors were not counted before the roll to the embedder and again after the window (counts at $before_at and $after_at, roll $roll_at, run $run_at)"
+! grep -qF models.example.test "$tmp/out" || fail "replay-mix prints the copy's embedder host: $(grep -F models.example.test "$tmp/out")"
+replay_mix_setup "$tmp/root-background-elsewhere"
+FAKE_EMBED_RESOLVES=203.0.113.9 run_cluster replay-mix --namespace "$ns" be --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC != 0)) && grep -qF "resolves its embedder's host to '203.0.113.9'" "$tmp/out" && ! grep -qE '^(stub-legion|replay-mix)-be ' "$fake/runner-starts"; } ||
+  fail "a server that resolves its embedder's host elsewhere took load (exit $RC): $(cat "$tmp/out")"
+pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, under the host and deployment that made the copy's vectors, rolls Dispatch to it, counts, and stops the stub at the end; it counts the copy's vectors before the roll and after the window, and sends no load unless each server resolves the embedder's host to the stub; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
 }
 
 prewindow_setup() {

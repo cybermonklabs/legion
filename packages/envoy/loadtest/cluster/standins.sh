@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 
 STUB_EMBED_PORT=8443
+STUB_EMBED_DEPLOYMENT=embed-v-4-0
+COPY_VECTORS_SECONDS=1900
 STUB_EMBED_CERT_TRIES=40
 MERGE_WINDOW_REPOS_PRODUCTION=(cybermonklabs/legion theorem-labs/agent-infra)
 MERGE_BOT_MODES_PRODUCTION=(cybermonklabs/legion=off)
@@ -456,15 +458,70 @@ stub_embed_start() {
   # shellcheck disable=SC2016 # $e is jq's variable
   state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents' --argjson e "$described"
   apply_manifest secrets.yaml.tmpl
-  apply_manifest stub-embed.yaml
+  stub_embed_place replay-mix "/work/steps/$name"
   runner_exec mkdir -p "$dir" || die "replay-mix: mkdir $dir in the runner failed"
   stand_in_answer_args answer stub_embed "" "${OPT[embed-sample]:-}" "$dir/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "stub-embed.$NS.svc" \
-    -cert-out "$dir/cert.pem" "${answer[@]}" -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
+    -host "$(state '.stub_embed_host | sub(":[0-9]+$"; "")')" -cert-out "$dir/cert.pem" "${answer[@]}" \
+    -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
   stand_in_cert stub-embed-cert "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "replay-mix $name: the stub embedder"
   for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
   note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(jq -c .embed <<<"$described")"), a document embedding call's $(stand_in_says "$(jq -c .embed_documents <<<"$described")")"
+}
+
+# Dispatch drops each vector whose identity, its embedder's host and deployment, is not its own
+# embedder's, so the stand-in answers under the host and deployment that made the copy's vectors,
+# which each Dispatch pod resolves to the Service stub-embed by a host alias.
+stub_embed_place() {
+  local cmd=$1 dir=$2 said host deployment ip
+  if [ -z "$(state '.stub_embed_host // empty')" ]; then
+    note "$cmd: reading which embedder made the copy's vectors, and counting them by it (loadgen copy-vectors)"
+    # shellcheck disable=SC2016 # $f is the runner's sh variable
+    said=$(runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase before\n' "$COPY_DSN_ENV_PREFIX" "$dir")" sh) ||
+      die "$cmd: loadgen copy-vectors could not read which embedder made the copy's vectors (above)"
+    read -r host deployment <<<"${said:-stub-embed.$NS.svc $STUB_EMBED_DEPLOYMENT}"
+    case $host in
+      *:443 | *:"$STUB_EMBED_PORT") ;;
+      *:*) die "$cmd: the copy's vectors were made at port ${host##*:}, and the Service stub-embed serves 443 and $STUB_EMBED_PORT alone" ;;
+    esac
+    # shellcheck disable=SC2016 # $h and $d are jq's variables
+    state_set '.stub_embed_host = $h | .stub_embed_deployment = $d' --arg h "$host" --arg d "$deployment"
+  fi
+  apply_manifest stub-embed.yaml
+  ip=$(kube_read get service stub-embed -o 'jsonpath={.spec.clusterIP}') ||
+    die "$cmd: kubectl could not read the cluster IP of Service stub-embed"
+  valid ip "$ip" || die "$cmd: Service stub-embed has no cluster IP the Dispatch pods can resolve the embedder's host to: '$ip'"
+  # shellcheck disable=SC2016 # $i is jq's variable
+  state_set '.stub_embed_ip = $i' --arg i "$ip"
+}
+
+# A dump's vectors name production's embedder host, so no server takes load until each resolves it
+# to the stand-in.
+stub_embed_resolves() {
+  local cmd=$1 pods pod said ip
+  ip=$(state .stub_embed_ip)
+  pods=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+    jq -r '.items[] | select(.status.phase == "Running" and .metadata.deletionTimestamp == null) | .metadata.name') ||
+    die "$cmd: kubectl could not list the Dispatch pods to check where they reach their embedder"
+  [ -n "$pods" ] || die "$cmd: the run has no running Dispatch pod to check where it reaches its embedder"
+  for pod in $pods; do
+    # shellcheck disable=SC2016 # expanded by the pod's sh
+    said=$(kube_read exec "$pod" -c envoy-dispatch -- sh -c 'h=${DISPATCH_AZURE_EMBED_ENDPOINT#https://}; h=${h%%/*}; getent hosts "${h%%:*}"') || said=""
+    said=$(awk '{ print $1 }' <<<"$said" | sort -u)
+    [ "$said" = "$ip" ] ||
+      die "$cmd: the pod $pod resolves its embedder's host to '$said', not to the stand-in's $ip, so no load was sent"
+  done
+  note "$cmd: each running Dispatch pod resolves its embedder's host to the stand-in"
+}
+
+copy_vectors_after() {
+  local name=$1
+  runner_exec test -e "/work/steps/$name/vectors-before.json" || return 0
+  note "replay-mix $name: counting the copy's vectors by their embedder again (loadgen copy-vectors)"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase after\n' "$COPY_DSN_ENV_PREFIX" "/work/steps/$name")" sh ||
+    note "replay-mix $name: the second count of the copy's vectors failed, so the judge finds void.embed.vectors_dropped unmeasured"
 }
 
 stub_legion_publishing() {

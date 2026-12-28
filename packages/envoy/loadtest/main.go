@@ -56,6 +56,7 @@ var loadgenCommands = []struct {
 	{"pr-subscribers", "Hold sessions subscribed to a day's peak of pull requests times a multiple on the copy's heads", runPRSubscribers},
 	{"webhooks", "Post signed GitHub webhooks to the copy's listener at a day's rate of each event", runWebhooks},
 	{"webhook-rates", "Count a day's deliveries to the listener's GitHub route by event, action and hour", runWebhookRates},
+	{"copy-vectors", "Count a copy's vectors by the embedder that made them, before a run and after it", runCopyVectors},
 	{"seed-finish", "Wait for the seed to settle, vacuum and install the commit-time trigger", runSeedFinish},
 	{"stub-embed", "Serve deterministic embeddings over HTTPS", runStubEmbed},
 	{"stub-merge-window", "Serve the merge window's conflict worker's questions, each answered clean after a sampled time", runStubMergeWindow},

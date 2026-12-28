@@ -94,6 +94,7 @@ type judgeInput struct {
 	NamedChanges          []heldChange
 	LiveClient            *liveClientFrames
 	MigrateJobs           []migrateJobRecord
+	Vectors               copyVectorsReading
 	Notes                 []string
 }
 
@@ -185,6 +186,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	if in.Copy != nil {
 		measures = append(measures, checkStateChangedMeasure(in.Copy))
 	}
+	measures = append(measures, in.Vectors.measure())
 	measures = append(measures, artifactsRouteMeasures(in)...)
 
 	all := func(map[string]string) bool { return true }
@@ -871,6 +873,7 @@ type judgeInputJSON struct {
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
 	LiveClient            *liveClientFrames        `json:"live_client,omitempty"`
 	MigrateJobs           []migrateJobRecord       `json:"migrate_jobs,omitempty"`
+	Vectors               copyVectorsReading       `json:"vectors"`
 	Notes                 []string                 `json:"notes,omitempty"`
 }
 
@@ -931,6 +934,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		LiveClient:            j.LiveClient,
 		FixturePreparation:    j.FixturePreparation,
 		MigrateJobs:           j.MigrateJobs,
+		Vectors:               j.Vectors,
 		Notes:                 j.Notes,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {

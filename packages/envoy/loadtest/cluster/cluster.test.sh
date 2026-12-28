@@ -507,6 +507,8 @@ case $verb in
       # sign_in_issuer_place's read of Service stub-identity's cluster IP: FAKE_STUB_IDENTITY_IP, or
       # 10.96.0.77.
       *"get service stub-identity -o jsonpath={.spec.clusterIP}") printf '%s' "${FAKE_STUB_IDENTITY_IP-10.96.0.77}" ;;
+      # stub_embed_place's read of Service stub-embed's cluster IP: 10.96.0.79.
+      *"get service stub-embed -o jsonpath={.spec.clusterIP}") printf '10.96.0.79' ;;
       # copy_load_state's read of Service postgres's run label: FAKE_PG_SERVICE_RUN, or the lock's
       # run, as up labels the Service it applies.
       *"get service postgres -o jsonpath={.metadata.labels.dispatch-loadtest/run}")
@@ -1006,6 +1008,25 @@ case $verb in
       *"/work/loadgen attribution-passes "*)
         printf '%s\n' "${c##*attribution-passes }" >>"$FAKE_DIR/attribution-passes-runs"
         ;;
+      # replay-mix's counts of the copy's vectors (loadgen copy-vectors), each recorded with the
+      # length of kubectl.log at its call: the first writes the step's vectors-before.json and prints
+      # the host and deployment that made the copy's vectors, FAKE_COPY_VECTORS, or nothing for a copy
+      # that holds none.
+      *"/work/loadgen copy-vectors "*)
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${c##*copy-vectors }" >>"$FAKE_DIR/copy-vectors-runs"
+        if [[ $c == *"-phase before"* ]]; then
+          f=${c##*-step }
+          f=$FAKE_DIR/runner${f%% *}
+          mkdir -p "$f" && printf '{}\n' >"$f/vectors-before.json"
+          [ -z "${FAKE_COPY_VECTORS:-}" ] || printf '%s\n' "$FAKE_COPY_VECTORS"
+        fi
+        ;;
+      # stub_embed_resolves asks each Dispatch pod where its embedder's host leads: FAKE_EMBED_RESOLVES,
+      # or the Service stub-embed's address.
+      *"getent hosts "*)
+        [ "$ctr" = envoy-dispatch ] || { echo "fake kubectl exec: getent hosts in the $ctr container: $c" >&2; exit 1; }
+        printf '%s   the-embedder\n' "${FAKE_EMBED_RESOLVES-10.96.0.79}"
+        ;;
       'sh -c umask 077; IFS= read -r token'*)
         IFS= read -r service
         [ -n "$service" ] || exit 1
@@ -1376,6 +1397,7 @@ case $verb in
       # loadgen pr-subscribers' record (replay_pr_subscribers_start), which the job writes once the
       # listener has taken its sessions. FAKE_PR_SUBSCRIBERS_DOWN: a job that registers none.
       "test -s /work/steps/"*"/pr-subscribers.json") [ -z "${FAKE_PR_SUBSCRIBERS_DOWN:-}" ] || exit 1 ;;
+      "test -e /work/steps/"*) [ -e "$FAKE_DIR/runner${cmd[2]}" ] || exit 1 ;;
       # loadgen pr-heads' list of the copy's heads, which github_fake_start reads for the fake's
       # -repos: two of repositories production's merge window does not name, and one of one it
       # does. FAKE_SEEDED_HEADS_EMPTY: a copy that holds no head. FAKE_SEEDED_HEADS_LARGE: 12,000
@@ -2324,7 +2346,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/pg-log-follows"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/pg-log-follows" "$fake/copy-vectors-runs"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -5041,7 +5063,7 @@ pass "replay-mix --rollout-at: Dispatch rolled in place (its render applied with
 
 part_replay_mix_fleet() {
 local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-local dep_a=dispatch-aaaaaaaaaaaa dep_b=dispatch-bbbbbbbbbbbb dep img_a img_b probe_a probe_b job_a done_a scale_a
+local dep_a=dispatch-aaaaaaaaaaaa dep_b=dispatch-bbbbbbbbbbbb dep img_a img_b probe_a probe_b job_a done_a scale_a resolve_at up_a up_b legion_at
 export FAKE_MIGRATE_IMAGE
 FAKE_MIGRATE_IMAGE=$(image_digest_of "$sha_a")
 replay_mix_setup "$tmp/root-replay-mix-fleet"
@@ -5107,9 +5129,13 @@ down_at=$(rline 'scale deployment dispatch --replicas 0')
 ! awk -v d="$down_at" -v r="$(rline 'run -source mix')" 'NR > d && NR < r && /rollout status deployment\/dispatch --|scale deployment dispatch --replicas [1-9]/' "$fake/kubectl.log" | grep -q . ||
   fail "something started the run's own dispatch again beside the fleet before the window"
 grep -q 'name: DISPATCH_EMBEDDER' <<<"$(doc_of Deployment "$dep_a")" || fail "the fleet build $dep_a does not render with the stub embedder"
+resolve_at=$(rline 'getent hosts') up_a=$(rline "scale deployment $dep_a --replicas 1") up_b=$(rline "scale deployment $dep_b --replicas 2")
+legion_at=$(rline 'loadgen stub-legion -listen')
+{ [ -n "$resolve_at" ] && [ -n "$up_a" ] && [ -n "$up_b" ] && [ -n "$legion_at" ] && ((up_a < resolve_at && up_b < resolve_at && resolve_at < legion_at)); } ||
+  fail "the check that each Dispatch pod resolves the embedder's host to the stub did not come after the fleet's builds were up and before the Legion stand-in's load (builds up $up_a and $up_b, check $resolve_at, stub-legion $legion_at)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --fleet exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --fleet: two build Deployments behind the one dispatch Service, each at its replicas, --drain-at scaling one build to 0 at its offset, images.json and loadgen fleet-peers for fleet.json; each build probed, the one that carries migrate started only after its migrate Job completed, with DISPATCH_MIGRATE_STEP=on and waited for on /readyz, the one that does not with neither, ready on /healthz; with the stub embedder every replay-mix starts, the run's own dispatch stays at 0 and the builds embed through the stub"
+pass "replay-mix --fleet: two build Deployments behind the one dispatch Service, each at its replicas, --drain-at scaling one build to 0 at its offset, images.json and loadgen fleet-peers for fleet.json; each build probed, the one that carries migrate started only after its migrate Job completed, with DISPATCH_MIGRATE_STEP=on and waited for on /readyz, the one that does not with neither, ready on /healthz; with the stub embedder every replay-mix starts, the run's own dispatch stays at 0 and the builds embed through the stub, each of their pods checked to resolve the embedder's host to it before any load"
 }
 
 part_replay_mix_rollback_after_ddl() {
