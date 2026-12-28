@@ -39,6 +39,7 @@ type Ledger struct {
 	uploads         []uploadOrphans
 	owedSettlements []string
 	announced       []ledgerAnnouncement
+	roomSyncSends   map[string]int
 	flushes         []*RoomFlush
 	removals        map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
@@ -695,6 +696,8 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
+	l.noteRoomSyncSends(documentHeadChannel, len(rooms))
+	l.noteRoomSyncSends(documentChangedChannel, len(rooms))
 	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
 		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
 		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
@@ -834,6 +837,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		}
 	}
 	l.noteAppended()
+	l.countRoomSyncSends()
 	l.flushes = nil
 	l.creditRooms()
 	l.logUploads()
@@ -862,6 +866,13 @@ func (l *Ledger) noteAppended() {
 			l.service.noteStoredUpdates(flush.room, int64(appended[len(appended)-1]))
 		}
 	}
+}
+
+func (l *Ledger) countRoomSyncSends() {
+	for channel, sent := range l.roomSyncSends {
+		countRoomSyncSends(l.service.metered.syncSends, channel, sent)
+	}
+	l.roomSyncSends = nil
 }
 
 func (l *Ledger) takeRoomCursors() {
