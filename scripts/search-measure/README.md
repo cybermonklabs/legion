@@ -421,7 +421,9 @@ Each kept record becomes a row in the query set's query format: `id` is the sear
 Candidate rows carry no `pool` and no grade.
 In `filters`, `number_project` stays only on a search whose words are a bare issue number above 0 and that names no project filter, because there it picks the project whose issue of that number leads the results; on every other search it narrows nothing and is removed.
 When the remaining filters name one project (`projects` with one key and `project_count` equal to 1), those two members become `"project": <key>`, and every other member stays as recorded.
-`score_set.py`'s runner accepts only `project` in `filters` today (`check_search_query` in `quality_run.py`) and refuses a query with any other filter, so a row carrying `number_project`, several `projects`, `status`, `author`, `since`, `until`, `kinds` or `as_of` is handled or dropped when a set version takes it.
+`score_set.py`'s runner replays `project`, `number_project`, `status`, `author`, `since`, `kinds` and `as_of` on `/api/v1/search/results`, `since` as `updated_since` and `kinds` as one `kind` parameter each (`REPLAYED_FILTERS` in `quality_run.py`).
+It refuses a query that carries `until` or several `projects`, which the route cannot express, and a value the route would refuse: a status outside the issue lifecycle, an author with white space inside it or longer than 320 UTF-16 units, or a time the route cannot parse as RFC 3339.
+The copy runner refuses such a query too, before it starts a Job.
 Before any read, the command refuses `--to` earlier than `--from` and refuses a last day whose end plus two minutes is later than now (UTC), so searches that take up to 30 seconds to store their records are not missed.
 Each run writes a new version of `set-part-c-candidates.jsonl` on the set's issue holding only that run's days, or uploads nothing and exits 0 when no row is kept.
 The set reader never reads `set-part-c-candidates.jsonl` as a set: its name is no `set-v<N>.jsonl.gz`, and its rows carry no `pool`.
@@ -434,7 +436,12 @@ python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026
 
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
 Run the command on the worker that holds the evaluation account.
-The export path (a copy of the nightly evaluation export) is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then a seeded source and a local dump are what run.
+The nightly export must include `search_items`. The Job refuses an empty table or a missing kind with source rows.
+The Job also requires `search_items_fill` from the same night for a query set, a search verification copy recorded on the candidate measurement issue or a build with the retired fills.
+The same check applies to any script under `scripts/search-measure/` and to `packages/envoy/scripts/search-reads-compare.sh` and `packages/envoy/scripts/search-latency-compare.sh`, even with no query set and regardless of the issue that receives the report.
+The Job checks for one completed row before boot. A migration-created row cannot replace the exported file.
+The restore, its pg_textsearch probe and the worker's `psql` calls disable the statement timeout for their own connections. Server connections keep the role default.
+The Job waits for the server's search indexes before sending queries and refuses a run with no keyword hits.
 A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
 
@@ -548,10 +555,12 @@ A marked build embeds the whole database again.
 Before reading coverage for a build that has the counts loop (migration `20261124011834`), the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build with that loop.
 A build from before the counts loop answers coverage from live rows and is read at once.
 Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
-A copy holds most of Dispatch's ten retired one-time fills as unfinished, so a build that still runs them (`git merge-base --is-ancestor fd07553d <commit>` exits 1) runs them again while it answers, and a comparison with it can be wrong.
-On a copy that you serve yourself, measure such a build only once the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers `0`; the Job does not wait for it.
+The worker checks each build's own tree for the retired `store/document_search_fill.go` or `store/embedding_project_key_fill.go`. These older servers, including the placement pair, still run the ten one-time fills. The worker waits for the unfinished count to reach zero after each boot, before it reads server coverage or sends a keyword probe. A failed query stops the run.
+When the copy requires the exported marker, the restore refuses migration `20261228100954`, which drops the fill tables. Ordinary restores for current builds can use a night without the two retired progress files, with or without that migration. The restore always applies the night's exact migration ledger.
+The inventory lists newly added or replaced progress files as unexpected. On a measurement copy, every downloaded file must match the selected night's generation and creation time in both the initial and final inventories. A missing or changed generation stops the Job before scoring.
+`search_fill` records the marker file's generation, row count, completion flag and completion time. Each older build records its first and final unfinished counts in `retired_fills` before the first coverage read.
 Each `scripts` entry requires a repository-relative `path`.
-Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
+Optional fields are a string array `args`, a boolean `starts_server`, an object `files`, and a boolean `snippet_safe`.
 The command checks the script in the commit of its own build.
 Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
 A named script can run `bun` at the version pinned by `.bun-version` in the tool tree.
@@ -566,7 +575,7 @@ Together, the encoded set and file parts must fit in 1,000,000 characters of env
 The Job sets each variable to the staged file's path for that script only.
 
 Do not include anything more private than the set's query texts. Every submitter in `builds` can read the Job spec that carries these files.
-The Job frames the script's stdout and stderr as usual. Do not print the file's contents.
+The Job frames the script's exit status and line count; it frames its stdout and stderr on a seeded run, or on an export run when the entry sets `"snippet_safe": true`. Do not print the file's contents.
 
 To compare search latency on one copy, add this entry to the `head` build's `scripts` list:
 
@@ -579,7 +588,8 @@ To compare search latency on one copy, add this entry to the `head` build's `scr
 
 The Job checks out `main` for the script even if no build serves `main`.
 The script alternates the benchmark between `main` and `head` on the same database.
-The Job records the script's output and exit status.
+The Job records the script's exit status.
+It records the script's output only on a seeded run or when the entry sets `"snippet_safe": true`; on a copy of the export it otherwise records the output's line count, since such a script may print item text.
 
 For a build using `{cache_endpoint}`, `cache_upstream` selects a zero-based index in `cache.upstreams`.
 The default is `0`, so two builds can share the first upstream.
@@ -662,6 +672,8 @@ The command prints the name of the JSON run record on `record_issue`.
 The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
 For a protected comparison the `placement` record fingerprints the Workload and cluster. The pod template records only the worker fingerprint as `metadata.annotations.requested_worker`, not the deployment's annotation key or value.
 Other runs retain the Workload and cluster names and replace each encoded set or file part in the manifest with its SHA-256.
+An export record includes restored `search_items` counts and source rows by kind, each build's index wait, and counts of answers that read around an unbuilt index.
+Ordinary runs also record the main build's keyword-only hits from other kinds and its top 10 for `keyword-agreement`.
 For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.
 The bucket report lists new object generations other than scheduled export files.
 Without both inventories, the list of unexpected objects is `null`, not empty.

@@ -3,10 +3,13 @@
 import base64
 import gzip
 import hashlib
+import http.server
 import io
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -21,7 +24,7 @@ from unittest.mock import Mock, patch
 
 import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
-from copy_run import Refused, encode_run_plan, environment_parts, load_spec
+from copy_run import Refused, bucket_report, encode_run_plan, environment_parts, load_spec
 from copy_run_test import example_profile
 from quality_dispatch import read_seeded_items
 from quality_gate import GATE_RECORD
@@ -35,6 +38,7 @@ from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, hel
 from score_set import main as score_main
 
 HERE = Path(__file__).resolve().parent
+CORPUS_COPY = HERE.parents[1] / "packages/envoy/scripts/testdata/corpus-copy"
 
 
 class BootstrapTest(unittest.TestCase):
@@ -145,6 +149,49 @@ class ProbeTest(unittest.TestCase):
 
 
 class MetadataProbeTest(unittest.TestCase):
+    @patch.object(job, "HTTPSConnection")
+    @patch.object(job, "HTTPConnection")
+    def test_inventory_keeps_both_pages_and_flags_the_unlisted_dump(self, metadata, storage):
+        profile = example_profile()
+        pages = json.loads((CORPUS_COPY / "gcs-list.json").read_text())
+        info = metadata.return_value.getresponse.return_value.__enter__.return_value
+        info.status = 200
+        token = json.dumps({"access_token": "fixture"}).encode()
+        info.read.side_effect = [profile["google_account"].encode(), token, token]
+        listing = storage.return_value.getresponse.return_value.__enter__.return_value
+        listing.status = 200
+        listing.read.side_effect = [json.dumps(page).encode() for page in pages]
+
+        objects = job.bucket_objects(profile)
+        self.assertIn("pageToken=second%2B%3Dpage", storage.return_value.request.call_args.args[1])
+        self.assertCountEqual(
+            [item["name"] for item in objects],
+            ["dump/2026-01-02/issues.sql.gz", "dump/2026-01-01/embedding_sets.sql.gz",
+             *(f"dump/2026-01-01/{path.name}" for path in (CORPUS_COPY / "pgdump").glob("*.sql.gz"))])
+        keyword = {"name": "dump/2026-01-01/search_items.sql.gz", "generation": "2",
+                   "timeCreated": "2026-01-01T02:00:00Z"}
+        marker = keyword | {"name": "dump/2026-01-01/search_items_fill.sql.gz"}
+        progress = keyword | {"name": "dump/2026-01-01/embeddings_project_key_backfill.sql.gz"}
+        report = bucket_report([
+            {"kind": "bucket_objects", "phase": "start", "objects": [marker, progress]},
+            {"kind": "bucket_objects", "phase": "end", "objects": [*objects, keyword, marker, progress]},
+        ], "dump/")
+        self.assertEqual([item["name"] for item in report["unexpected"]],
+                         ["dump/2026-01-01/embedding_sets.sql.gz"])
+
+    def test_new_progress_files_are_unexpected_even_inside_the_export_window(self):
+        def entry(table, generation):
+            return {"name": f"dump/2026-01-02/{table}.sql.gz", "generation": generation,
+                    "timeCreated": "2026-01-02T02:10:00Z"}
+
+        progress = entry("embeddings_project_key_backfill", "2")
+        replaced = entry("search_items_fill", "3")
+        report = bucket_report([
+            {"kind": "bucket_objects", "phase": "start", "objects": [entry("search_items_fill", "1")]},
+            {"kind": "bucket_objects", "phase": "end", "objects": [entry("search_items", "2"), progress, replaced]},
+        ], "dump/")
+        self.assertEqual(report["unexpected"], [progress, replaced])
+
     @patch.object(job, "HTTPConnection")
     def test_metadata_200_keeps_only_the_member_names_and_types(self, connect):
         def encode(value):
@@ -1178,7 +1225,8 @@ class ScriptTest(JobFixture):
                     run.trees[commit] = main
 
                 def build_binary(commit, program, filename=None):
-                    self.assertEqual(commit, self.commit, f"Unexpected {program} build")
+                    expected = self.other if program == "dispatch-migrate" else self.commit
+                    self.assertEqual(commit, expected, f"Unexpected {program} build")
                     run.binaries[commit, program] = self.server
                     return self.server
 
@@ -1222,8 +1270,450 @@ class ScriptTest(JobFixture):
         self.assertEqual(record["output"], "read 1\n")
 
 
+class KeywordHitsTest(JobFixture):
+    def keyword_run(self, index, *queries, mode="keywords_only"):
+        # A run as the Job labels it (run_mode): the run, the build's place in the plan, the mode.
+        # Each query is the kinds of its results, in rank order.
+        return SavedRun(header={"mode": mode, "set_version": 2, "label": f"example-run-build-{index}-{mode}"},
+                        lines=[{"id": f"q{i}", "results": [{"id": f"x{r}", "kind": kind, "rank": r + 1}
+                                                            for r, kind in enumerate(kinds)]}
+                               for i, kinds in enumerate(queries)])
+
+    def job_with_builds(self, main="main"):
+        # A change build at main's commit is listed first: the plan's main build, which copy_run
+        # chose (copy_run.main_build), is the one read, not the first build at main's commit.
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        self.plan["builds"] = [self.build("change"), self.build("main"), self.build("other", self.other)]
+        self.plan["main_build"] = main
+        return self.job()
+
+    def test_a_non_issue_hit_in_mains_build_passes_and_frames_the_count(self):
+        run = self.job_with_builds()
+        run.keyword_hits_present([self.keyword_run(1, []), self.keyword_run(2, [], ["issue", "comment"], ["document"]),
+                                  self.keyword_run(2, mode="full"), self.keyword_run(3, [])])
+        [frame] = [r for r in self.records() if r["kind"] == "keyword_hits"]
+        self.assertEqual((frame["runs"], frame["main_build"], frame["build_commit"], frame["queries_with_hits"]),
+                         (3, "main", self.commit, 2))
+
+    def test_issue_hits_alone_fail_the_restored_run(self):
+        # A query that is only a key is answered by the named-key arm from issues, so issue hits
+        # appear with search_items empty: they prove nothing about the keyword half.
+        run = self.job_with_builds()
+        with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
+            run.keyword_hits_present([self.keyword_run(2, ["issue"], [], ["issue", "issue"])])
+
+    def test_hits_only_in_another_build_fail_the_restored_run(self):
+        # The change build shares main's commit and is listed first, but the plan names main.
+        run = self.job_with_builds()
+        with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
+            run.keyword_hits_present([self.keyword_run(1, ["comment"]), self.keyword_run(2, [], []),
+                                      self.keyword_run(3, ["comment"], ["document"])])
+
+    def test_the_plans_main_build_is_read_whatever_its_name(self):
+        run = self.job_with_builds(main="change")
+        run.keyword_hits_present([self.keyword_run(1, ["comment"]), self.keyword_run(2, [])])
+        [frame] = [r for r in self.records() if r["kind"] == "keyword_hits"]
+        self.assertEqual((frame["main_build"], frame["queries_with_hits"]), ("change", 1))
+
+    def test_a_copy_without_a_main_build_checks_its_first_builds_keyword_hits(self):
+        run = self.job_with_builds(main=None)
+        run.keyword_hits_present([self.keyword_run(1, ["comment"]), self.keyword_run(2, [])])
+        [frame] = [row for row in self.records() if row["kind"] == "keyword_hits"]
+        self.assertEqual((frame["main_build"], frame["queries_with_hits"]), (None, 1))
+
+    def test_an_ordinary_issue_only_copy_keeps_answers_without_keyword_evidence(self):
+        run = self.job_with_builds()
+        run.plan["require_keyword_hits"] = False
+        run.keyword_hits_present([self.keyword_run(2, ["issue"])])
+        [frame] = [row for row in self.records() if row["kind"] == "keyword_hits"]
+        self.assertEqual((frame["main_build"], frame["queries_with_hits"]), ("main", 0))
+
+    def test_no_keyword_run_of_the_main_build_fails_the_restored_run(self):
+        run = self.job_with_builds()
+        with self.assertRaisesRegex(job.JobError, "hold no hit but issues"):
+            run.keyword_hits_present([self.keyword_run(2, mode="full"), self.keyword_run(1, ["comment"])])
+
+
+class RestoredSearchItemsTest(JobFixture):
+    def check(self, restored):
+        self.plan["set"] = None
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        with patch.object(run, "psql", return_value=json.dumps(restored)):
+            run.restored_search_items()
+        return [r for r in self.records() if r["kind"] == "restored_search_items"]
+
+    sources = {"issue": 4, "document": 3, "comment": 9, "message": 2, "ask": 1}
+
+    def test_a_filled_copy_with_every_kind_passes_and_is_framed(self):
+        restored = {"items": {"issue": 4, "document": 3, "comment": 9, "message": 2, "ask": 1},
+                    "sources": self.sources}
+        [frame] = self.check(restored)
+        self.assertEqual({k: frame[k] for k in restored}, restored)
+
+    def test_an_empty_or_missing_kind_whose_sources_hold_rows_is_refused(self):
+        with self.assertRaisesRegex(job.JobError, "no row of comment, document, issue, whose"):
+            self.check({"items": {"message": 2, "ask": 1}, "sources": self.sources})
+
+    def test_a_search_items_with_no_row_at_all_is_refused_whatever_its_sources_hold(self):
+        empty = {"issue": 0, "document": 0, "comment": 0, "message": 0, "ask": 0}
+        for items, sources in ((empty, empty), ({}, empty), (empty, self.sources)):
+            with self.subTest(items=items, sources=sources):
+                self.output = io.StringIO()
+                self.writer = FrameWriter(self.output)
+                with self.assertRaisesRegex(job.JobError, "search_items holds no row:"):
+                    self.check({"items": items, "sources": sources})
+
+    def test_a_kind_with_no_source_rows_may_be_absent(self):
+        self.check({"items": {"issue": 4, "comment": 9},
+                    "sources": {"issue": 4, "document": 0, "comment": 9, "message": 0, "ask": 0}})
+
+
+class HistoricalPlacementTest(JobFixture):
+    def setUp(self):
+        super().setUp()
+        self.plan["source"] = {"kind": "export"}
+        self.plan["builds"] = [self.build("parent", "3b8d7cee3d2815d40826a34af33478fb8368651c"),
+                               self.build("placement", "43af488104861324adfd669a95f5cdaab64901e0")]
+
+    def test_an_export_with_keyword_rows_needs_one_completed_fill_row(self):
+        self.check_incomplete_marker()
+
+    def check_incomplete_marker(self):
+        run = self.job()
+        counts = json.dumps({"items": {"issue": 1}, "sources": {"issue": 1}})
+        with patch.object(run, "psql", side_effect=[counts, json.dumps({"rows": 1, "done": False, "completed_at": None})]):
+            with self.assertRaisesRegex(job.JobError, "search_items_fill"):
+                run.restored_search_items()
+
+    def check_served(self, builds, remaining, events):
+        run = self.job()
+        (self.tool / "packages/envoy/internal/dispatch/store/embedding_project_key_fill.go").touch()
+        for build in builds:
+            run.trees[build["commit"]] = self.tool
+            run.binaries[build["commit"], "dispatch"] = self.server
+
+        def progress(sql):
+            if "session_titles_backfill" not in sql:
+                return ""
+            left = next(remaining)
+            if isinstance(left, Exception):
+                raise left
+            events.append(left)
+            return str(left)
+
+        def probe(*args, **kwargs):
+            events.append("search")
+            return 200, ""
+
+        with (patch.object(run, "psql", side_effect=progress), patch.object(job.time, "sleep"),
+              patch.object(run, "boot", return_value="http://127.0.0.1:1"), patch.object(run, "healthz"),
+              patch.object(run, "coverage", side_effect=lambda *args: events.append("coverage")),
+              patch.object(job, "read_search_degraded", side_effect=probe), patch.object(run, "answer")):
+            for index, build in enumerate(builds):
+                run.serve(index, build, self.scratch / "set.jsonl.gz", runs=[])
+
+    def test_both_builds_wait_for_the_last_fill_before_the_first_probe(self):
+        events = []
+        self.check_served(self.plan["builds"], iter([1, 0, 2, 0]), events)
+        self.assertEqual(events, [1, 0, "coverage", "search", 2, 0, "coverage", "search"])
+
+    def test_each_build_records_its_initial_and_final_counts_before_coverage(self):
+        self.check_served(self.plan["builds"], iter([8, 2, 0, 3, 0]), [])
+        self.assertEqual([(row["build"], row["first"], row["last"]) for row in self.records()
+                          if row["kind"] == "retired_fills"], [("parent", 8, 0), ("placement", 3, 0)])
+
+    def test_another_older_build_also_waits_before_coverage(self):
+        events = []
+        self.check_served([self.build("other")], iter([1, 0]), events)
+        self.assertEqual(events, [1, 0, "coverage", "search"])
+
+    def test_an_unreadable_fill_stops_before_the_first_probe(self):
+        events = []
+        with self.assertRaisesRegex(job.JobError, "relation missing"):
+            self.check_served(self.plan["builds"], iter([job.JobError("relation missing")]), events)
+        self.assertEqual(events, [])
+
+    def test_a_current_measured_build_also_refuses_an_incomplete_marker(self):
+        self.plan["builds"] = [self.build("current")]
+        self.check_incomplete_marker()
+
+
+class SearchIndexesTest(JobFixture):
+    def answered(self, *degraded):
+        return SavedRun(header={"mode": "full", "set_version": 2}, lines=[
+            {"id": f"q{i}", "results": [], "requests": [{"status": 200, "degraded": d}]}
+            for i, d in enumerate(degraded)])
+
+    def test_answers_on_built_indexes_pass_and_frame_the_count(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        run.answers_read_built_indexes([self.answered(None, "", "meaning_timeout")])
+        [frame] = [r for r in self.records() if r["kind"] == "answers_indexed"]
+        self.assertEqual(frame["indexes_building_answers"], 0)
+
+    def test_an_answer_read_around_an_unbuilt_index_fails_the_run(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        with self.assertRaisesRegex(job.JobError, "1 answers were read around search indexes"):
+            run.answers_read_built_indexes([self.answered("", job.INDEXES_BUILDING)])
+
+    def test_the_wait_answers_only_once_the_probe_is_unmarked(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        # (200, None) is a 200 whose body the reader could not read as an object: not ready.
+        reads = iter([(503, None), (200, job.INDEXES_BUILDING), (200, None), (200, "")])
+        with patch.object(run, "check"):
+            run.wait_for_search_indexes(self.build("main"), "http://127.0.0.1:1",
+                                        read=lambda: next(reads), interval=0)
+        frames = [(r["status"], r["degraded"]) for r in self.records() if r["kind"] == "search_indexes"]
+        self.assertEqual(frames, [(503, None), (200, job.INDEXES_BUILDING), (200, None), (200, "")])
+
+    def test_the_wait_stops_at_the_run_deadline(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        with patch.object(run, "check", side_effect=job.JobError("Run deadline spent")):
+            with self.assertRaisesRegex(job.JobError, "deadline"):
+                run.wait_for_search_indexes(self.build("main"), "http://127.0.0.1:1",
+                                            read=lambda: (200, job.INDEXES_BUILDING), interval=0)
+
+    def serve_export(self, set_path, scripts=()):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_corpus")
+        run.binaries[self.commit, "dispatch"] = self.server
+        build = self.build("main")
+        build["scripts"] = list(scripts)
+        order = []
+        with (patch.object(run, "wait_for_search_indexes", side_effect=lambda *a: order.append("wait")),
+              patch.object(run, "answer", side_effect=lambda *a: order.append("answer")),
+              patch.object(run, "psql", return_value="")):
+            run.serve(1, build, set_path, runs=[])
+        return order
+
+    def test_an_export_build_waits_for_its_indexes_before_it_answers_or_runs_a_script(self):
+        self.assertEqual(self.serve_export(self.scratch / "set.jsonl.gz"), ["wait", "answer"])
+        self.assertEqual(self.serve_export(None, [{"path": "x.sh", "args": []}]), ["wait", "answer"])
+
+    def test_an_export_build_that_searches_nothing_does_not_wait(self):
+        self.assertEqual(self.serve_export(None), ["answer"])
+
+    def test_an_export_run_checks_its_restored_items_and_then_the_answers_it_kept(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        self.plan["builds"] = [self.build("main")]
+        run = self.job()
+        calls, kept = [], [SavedRun(header={"mode": "keywords_only"}, lines=[])]
+        note = lambda name: (lambda *a, **k: calls.append(name))
+        with (patch.object(run, "inventory"), patch.object(run, "build", return_value=self.server),
+              patch.object(run, "restore", side_effect=note("restore")),
+              patch.object(run, "psql", return_value='{"items": 0, "current": 0, "not_current": 0}'),
+              patch.object(run, "restored_search_items", side_effect=note("restored_search_items")),
+              patch.object(run, "start_services"), patch.object(run, "prepare_identity"),
+              patch.object(job, "set_file", return_value=self.scratch / "set.jsonl.gz"),
+              patch.object(run, "serve", side_effect=lambda *a, runs, last: (calls.append("serve"), runs.extend(kept))),
+              patch.object(run, "answers_read_built_indexes", side_effect=lambda runs: calls.append(("indexed", runs))),
+              patch.object(run, "keyword_hits_present", side_effect=lambda runs: calls.append(("keywords", runs)))):
+            run.run()
+        self.assertEqual(calls, ["restore", "restored_search_items", "serve", ("indexed", kept), ("keywords", kept)])
+
+
+class ReadSearchDegradedTest(unittest.TestCase):
+    def serve(self, status, body):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        answer = job.read_search_degraded(f"http://127.0.0.1:{server.server_port}", "probe-bearer", timeout=5)
+        return answer, seen
+
+    def test_the_probe_is_a_keyword_search_of_the_present_with_the_jobs_bearer(self):
+        _, [(path, auth)] = self.serve(200, b'{"results": []}')
+        self.assertEqual(path, "/api/v1/search/results?q=dispatch&keywords_only=true&limit=1")
+        self.assertEqual(auth, "Bearer probe-bearer")
+
+    def test_only_an_object_answer_reads_as_its_mark(self):
+        for status, body, want in (
+            (200, b'{"results": []}', (200, "")),
+            (200, b'{"results": [], "degraded": null}', (200, "")),
+            (200, b'{"results": [], "degraded": "indexes_building"}', (200, "indexes_building")),
+            (200, b'{"degraded": 7}', (200, None)),
+            (200, b'[]', (200, None)),
+            (200, b'not json', (200, None)),
+            (503, b'{"code": "SEARCH_ITEMS_NOT_FILLED"}', (503, None)),
+        ):
+            with self.subTest(status=status, body=body):
+                self.assertEqual(self.serve(status, body)[0], want)
+
+    def test_no_server_reads_as_no_answer(self):
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            port = unused.getsockname()[1]
+        self.assertEqual(job.read_search_degraded(f"http://127.0.0.1:{port}", "b", timeout=5), (None, None))
+
+
+class ScriptRedactionTest(JobFixture):
+    def run_script(self, *, seeded, snippet_safe):
+        if not seeded:
+            self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        path = self.tool / "smoke.sh"
+        path.write_text("#!/bin/sh\nprintf 'an item snippet\\nanother line\\n'\n", encoding="utf-8")
+        path.chmod(0o755)
+        run.run_script({"path": path.name, "args": [], "snippet_safe": snippet_safe},
+                       self.build("main"), run.work, self.tool, self.server, "http://127.0.0.1:12345")
+        [record] = [r for r in self.records() if r["kind"] == "script"]
+        return record
+
+    def test_a_copy_run_redacts_an_unsafe_scripts_output(self):
+        record = self.run_script(seeded=False, snippet_safe=False)
+        self.assertNotIn("output", record)
+        self.assertEqual((record["lines"], record["redacted"]), (2, True))
+        self.assertNotIn("sha256", record)
+        self.assertNotIn("item snippet", json.dumps(record))
+
+    def test_a_copy_run_keeps_a_snippet_safe_scripts_output(self):
+        record = self.run_script(seeded=False, snippet_safe=True)
+        self.assertEqual(record["output"], "an item snippet\nanother line\n")
+
+    def test_a_seeded_run_keeps_an_unsafe_scripts_output(self):
+        record = self.run_script(seeded=True, snippet_safe=False)
+        self.assertEqual(record["output"], "an item snippet\nanother line\n")
+
+
+class MeasuredSourceTest(JobFixture):
+    def setUp(self):
+        super().setUp()
+        self.plan.update(source={"kind": "export", "night": "2026-01-02"}, builds=[self.build("main")])
+        self.profile["export_prefix"] = "dump/"
+        self.files = [{"name": "dump/2026-01-02/" + table + ".sql.gz", "generation": gen,
+                       "timeCreated": "2026-01-02T02:10:00Z"} for table, gen in (
+                           ("search_items", "21"), ("search_items_fill", "22"), ("schema_migrations", "29"))]
+
+    def restore_inventory(self, run, inventory):
+        def source(args, **kwargs):
+            path = args[args.index("--report") + 1]
+            rows = [{"kind": "night", "night": "2026-01-02", "status": "selected"}]
+            rows.extend({"kind": "file", **row} for row in self.files)
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            return 0, "DATABASE_URL=" + job.local_database(job.PG_PORT, "dispatch_corpus")
+
+        with patch.object(job, "bucket_objects", return_value=inventory), patch.object(run, "command", side_effect=source):
+            run.inventory("start")
+            run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", None)
+
+    def test_a_stale_generation_at_download_stops_before_copy_ready(self):
+        run = self.job()
+        with self.assertRaisesRegex(job.JobError, "generation"):
+            self.restore_inventory(run, [self.files[0], self.files[1] | {"generation": "15"}, self.files[2]])
+        self.assertNotIn("copy_ready", [r["kind"] for r in self.records()])
+
+    def test_a_different_ledger_name_cannot_pass_as_the_original_ledger(self):
+        self.files[2]["name"] = "dump/2026-01-02/schema_migrations_backup.sql.gz"
+        with self.assertRaisesRegex(job.JobError, "same-night ledger"):
+            self.restore_inventory(self.job(), self.files)
+        self.assertNotIn("copy_ready", [r["kind"] for r in self.records()])
+
+    def test_a_duplicate_listed_marker_cannot_hide_a_replaced_generation(self):
+        inventory = [self.files[1] | {"generation": "15"}, *self.files]
+        with self.assertRaisesRegex(job.JobError, "generation"):
+            self.restore_inventory(self.job(), inventory)
+        self.assertNotIn("copy_ready", [r["kind"] for r in self.records()])
+
+    def test_a_replacement_or_disappearance_at_the_end_invalidates_the_measurement(self):
+        for i in range(len(self.files)):
+            for replacement in ([], [self.files[i] | {"generation": "40"}]):
+                with self.subTest(file=self.files[i]["name"], replacement=bool(replacement)):
+                    run = self.job()
+                    self.restore_inventory(run, self.files)
+                    after = self.files[:i] + replacement + self.files[i + 1:]
+                    with patch.object(job, "bucket_objects", return_value=after):
+                        with self.assertRaisesRegex(job.JobError, "generation"):
+                            run.inventory("end")
+
+    def test_marker_evidence_keeps_the_source_generation_and_database_result(self):
+        run = self.job()
+        self.restore_inventory(run, self.files)
+        counts = {"items": {"issue": 1}, "sources": {"issue": 1}}
+        marker = {"rows": 1, "done": True, "completed_at": "2026-01-01T18:00:00+00:00"}
+        with patch.object(run, "psql", side_effect=[json.dumps(counts), json.dumps(marker)]):
+            run.restored_search_items()
+        with patch.object(job, "bucket_objects", return_value=list(reversed(self.files))):
+            run.inventory("end")
+        [receipt] = [r for r in self.records() if r["kind"] == "search_fill"]
+        self.assertEqual(receipt, {"kind": "search_fill", "generation": "22", **marker})
+
+    def test_the_protected_worker_frames_marker_provenance_and_search_counts(self):
+        self.plan["blind_gate"] = True
+        self.plan["builds"][0]["slot"] = 1
+        run = self.job()
+        self.restore_inventory(run, self.files)
+        counts = {"items": {"issue": 7}, "sources": {"issue": 8}}
+        marker = {"rows": 1, "done": True, "completed_at": "2026-01-01T18:00:00+00:00"}
+        with patch.object(run, "psql", side_effect=[json.dumps(counts), json.dumps(marker)]):
+            run.restored_search_items()
+        [receipt] = [r for r in self.records() if r["kind"] == "search_fill"]
+        self.assertEqual(receipt, {"kind": "search_fill", "generation": 22, **marker})
+        [receipt] = [r for r in self.records() if r["kind"] == "restored_search_items"]
+        self.assertEqual(receipt, {"kind": "restored_search_items", **counts})
+
+
 class RestoreTest(JobFixture):
+    def marker_flag(self, *, selection=None, issue="ACME-1", fill_file=None, script=None):
+        self.plan.update(source={"kind": "export"}, set=selection, builds=[self.build("current")], record_issue=issue)
+        if script:
+            self.plan["builds"][0]["scripts"] = [{"path": script, "args": []}]
+        if fill_file:
+            (self.tool / "packages/envoy/internal/dispatch/store" / fill_file).touch()
+        run = self.job()
+        with patch.object(run, "command", return_value=(1, "")) as command:
+            with self.assertRaisesRegex(job.JobError, "corpus-copy.sh failed"):
+                run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", None)
+        return "--require-search-fill" in command.call_args.args[0]
+
+    def test_script_measurements_require_the_marker_on_an_unrelated_record_issue(self):
+        for path in ("packages/envoy/scripts/search-reads-compare.sh",
+                     "packages/envoy/scripts/search-latency-compare.sh",
+                     "scripts/search-measure/run_search.py", "scripts/search-measure/analyze.py"):
+            with self.subTest(path=path):
+                self.assertTrue(self.marker_flag(script=path))
+
+    def test_the_ordinary_smoke_script_does_not_require_retired_progress(self):
+        self.assertFalse(self.marker_flag(script="packages/envoy/scripts/search-smoke.sh"))
+
+    def test_measured_current_build_requires_the_exported_marker(self):
+        self.assertTrue(self.marker_flag(selection={"issue": "ACME-1"}))
+
+    def test_search_verification_requires_the_marker_even_without_a_set(self):
+        self.assertTrue(self.marker_flag(issue="INFRA-5540"))
+
+    def test_each_retired_fill_source_on_its_own_requires_the_marker(self):
+        for path in ("document_search_fill.go", "embedding_project_key_fill.go"):
+            with self.subTest(path=path):
+                fill = self.tool / "packages/envoy/internal/dispatch/store" / path
+                try:
+                    self.assertTrue(self.marker_flag(fill_file=path))
+                finally:
+                    fill.unlink()
+
+    def test_ordinary_current_restore_needs_no_retired_files(self):
+        self.assertFalse(self.marker_flag())
+
     def test_export_restore_uses_the_tools_script_and_mains_migrations(self):
+        self.plan["set"] = None
         self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
         self.plan["main_commit"] = self.other
         run = self.job()
@@ -1322,6 +1812,38 @@ class RoundTripRewriteTest(JobFixture):
                                  [{"name": f"public.{table}"} for table in job.TABLES if table in job.OPTIONAL_TABLES])
                 self.assertEqual(dumped, [table for table in job.TABLES if present or table not in job.OPTIONAL_TABLES])
 
+    def test_dispatch_migrate_is_built_from_the_main_commit_whose_files_it_applies(self):
+        self.plan["source"]["round_trip"] = {}
+        self.plan["set"] = None
+        self.plan["main_commit"] = self.other
+        self.plan["builds"] = [self.build("main", self.other, production=True)]
+        run = self.job()
+        main = self.scratch / "main"
+        self.write_migrations(main, SeedGuardAndCoverageLoopTest.ALL_CREATORS)
+        run.trees[self.other] = main
+        ledger = "\n".join(str(v) for v in SeedGuardAndCoverageLoopTest.ALL_CREATORS)
+        restored, seeded = [], []
+
+        def build(commit, program, filename=None):
+            return Path("/bin", commit, program)
+
+        def command(args, **_):
+            if args[0] == "bash":
+                self.assertEqual(args[args.index("--migrations-dir") + 1], main / job.MIGRATIONS_DIR)
+                restored.append(Path(args[args.index("--dispatch-migrate") + 1]))
+                return 0, f"DATABASE_URL={job.local_database(job.PG_PORT + 1, 'dispatch_corpus')}\n"
+            return 0, ""
+
+        with (patch.object(run, "build", side_effect=build),
+              patch.object(run, "seed", side_effect=lambda _seed, migrate: seeded.append(migrate)),
+              patch.object(run, "psql", side_effect=lambda sql, **_: ledger if "schema_migrations" in sql else ""),
+              patch.object(run, "serve"),
+              patch.object(run, "command", side_effect=command)):
+            run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+            run.run()
+        migrate = Path("/bin", self.other, "dispatch-migrate")
+        self.assertEqual((seeded, restored), ([migrate], [migrate]))
+
 
 class BuildTest(JobFixture):
     def test_only_the_dispatch_server_is_stamped_with_the_commit_it_serves(self):
@@ -1343,6 +1865,15 @@ class BuildTest(JobFixture):
 
 
 class RoundTripTest(unittest.TestCase):
+    def test_omitting_a_migration_preserves_the_other_rows_and_checksums(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dump = Path(directory, "schema_migrations.sql.gz")
+            shutil.copyfile(CORPUS_COPY / "pgdump" / dump.name, dump)
+            source = gzip.decompress(dump.read_bytes())
+            [row] = re.findall(rb"^20261124011834\t.*\n", source, re.MULTILINE)
+            job.omit_dump_version(dump, 20261124011834)
+            self.assertEqual(gzip.decompress(dump.read_bytes()), source.replace(row, b""))
+
     def test_only_the_named_version_inside_copy_is_removed(self):
         with tempfile.TemporaryDirectory() as directory:
             dump = Path(directory, "schema_migrations.sql.gz")

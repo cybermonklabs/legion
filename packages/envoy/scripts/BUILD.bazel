@@ -152,12 +152,27 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+tool_harness_test(
+    name = "corpus_copy_test",
+    size = "small",
+    src = "corpus-copy.test.sh",
+    data = [
+        "corpus-copy-probe.sh",
+        "corpus-copy-tables.txt",
+        "corpus-copy.sh",
+        "testdata/corpus-copy/gcs-list.json",
+    ] + glob(["testdata/corpus-copy/pgdump/*.sql.gz"]),
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
 filegroup(
     name = "reads_scripts_search_measure",
     srcs = [
         "corpus-copy-tables.txt",
         "fixtures/pg-url.json",
-    ],
+        "testdata/corpus-copy/gcs-list.json",
+    ] + glob(["testdata/corpus-copy/pgdump/*.sql.gz"]),
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 

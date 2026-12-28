@@ -28,6 +28,7 @@ import uuid  # noqa: E402
 from unittest import mock  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from copy_run_job import RESTORED_SEARCH_ITEMS_SQL  # noqa: E402
 import dispatch_read  # noqa: E402
 import harvest  # noqa: E402
 import load_fixture  # noqa: E402
@@ -382,6 +383,37 @@ class CopyIntoPostgresTest(unittest.TestCase):
         for (what, _), source, row in zip(AWKWARD, sources, read):
             with self.subTest(what=what):
                 self.assertEqual(row, source)
+
+    def test_restore_counts_each_kind_against_its_own_source(self):
+        load_fixture.psql(self.dsn, """
+            CREATE TABLE search_items (kind text);
+            CREATE TABLE issues (id integer);
+            CREATE TABLE comments (id integer);
+            CREATE TABLE messages (id integer);
+            CREATE TABLE asks (id integer);
+            CREATE TABLE projects (key text);
+            CREATE TABLE artifacts (id integer, project_key text, kind text);
+            CREATE TABLE document_search (artifact_id integer, number integer);
+            CREATE TABLE artifact_versions (artifact_id integer, number integer);
+            INSERT INTO search_items VALUES ('issue'), ('comment'), ('comment'), ('document'), ('message');
+            INSERT INTO issues VALUES (1), (2);
+            INSERT INTO comments VALUES (1), (2), (3);
+            INSERT INTO messages VALUES (1), (2), (3), (4);
+            INSERT INTO asks VALUES (1), (2), (3), (4), (5);
+            INSERT INTO projects VALUES ('FIX');
+            INSERT INTO artifacts VALUES (1, 'FIX', 'doc'), (2, 'MISSING', 'doc'),
+                (3, 'FIX', 'doc'), (4, 'FIX', 'file'), (5, 'FIX', 'doc');
+            INSERT INTO document_search VALUES (1, 2), (2, 1), (3, 2), (4, 1);
+            INSERT INTO artifact_versions VALUES (1, 1), (1, 2), (2, 1), (3, 1), (4, 1), (5, 1);
+            INSERT INTO artifacts SELECT id, 'FIX', 'doc' FROM generate_series(6, 10) AS id;
+            INSERT INTO document_search SELECT id, 1 FROM generate_series(6, 10) AS id;
+            INSERT INTO artifact_versions SELECT id, 1 FROM generate_series(6, 10) AS id;
+        """)
+        raw = pg.run(self.dsn, "-qAt", "-c", RESTORED_SEARCH_ITEMS_SQL)
+        self.assertEqual(json.loads(raw), {
+            "items": {"issue": 1, "comment": 2, "document": 1, "message": 1},
+            "sources": {"issue": 2, "comment": 3, "document": 6, "message": 4, "ask": 5},
+        })
 
 
 if __name__ == "__main__":

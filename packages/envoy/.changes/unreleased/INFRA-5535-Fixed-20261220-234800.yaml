@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A copy run restores `search_items` from the evaluation export. The Job refuses an empty keyword table or a missing kind with source rows.
+    The restore checks pg_textsearch in a transaction and rolls back its probe index. Long restores leave the server role's statement timeout unchanged.
+    The Job answers only after the server's search indexes are built, and refuses a run whose answers were read around a missing index or whose keyword half found nothing.
+    On a copy of the export, a build script's output reaches the run record only when its entry sets `"snippet_safe": true`.
+    Ordinary replay preserves the query's `status`, `author` and `since` filters. Scored comparisons keep their own filter restrictions.
+time: 2026-12-20T23:48:00.000000000Z
+custom:
+    Issue: INFRA-5535

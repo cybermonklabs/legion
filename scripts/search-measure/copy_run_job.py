@@ -60,6 +60,9 @@ TOOL_TREE = Path(__file__).resolve().parents[2]
 PUBLIC_REPOSITORY = "https://github.com/cybermonklabs/legion.git"
 PG_PORT = 55432
 GATEWAY_FILE = Path("/run/copy-run-gateway/token")
+# The degraded mark a search of the present carries while it reads around search indexes still
+# being built (Dispatch's contracts.SearchDegradedIndexesBuilding).
+INDEXES_BUILDING = "indexes_building"
 SET_PART = "DISPATCH_EVAL_SET_PART_"
 FILE_PART = "DISPATCH_EVAL_FILE_"
 SCRIPT_FILE_LIMIT = 262_144
@@ -128,6 +131,35 @@ SELECT json_build_object('items', count(*), 'current', count(*) FILTER (WHERE cu
                          'not_current', count(*) FILTER (WHERE current IS NOT TRUE))
 FROM items;
 """
+UNFINISHED_FILLS_SQL = """
+select (select count(*) from session_titles_backfill)
+     + (select count(*) from issue_sessions_fill)
+     + case when exists (select from document_search_backfill where done) then 0 else 1 end
+     + case when exists (select from embeddings_project_key_backfill where done) then 0 else 1 end
+     + case when exists (select from search_items_fill where done) then 0 else 1 end
+     + case when exists (select from issue_resolved_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fields_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_order_fill where done) then 0 else 1 end
+     + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
+"""
+# Count the restored keyword rows beside their sources before any build boots. A document
+# needs its project, document_search row and the version that row names (store.searchItemSources).
+RESTORED_SEARCH_ITEMS_SQL = """
+SELECT json_build_object(
+  'items', (SELECT coalesce(json_object_agg(kind, n), '{}'::json)
+            FROM (SELECT kind, count(*) AS n FROM public.search_items GROUP BY kind) k),
+  'sources', json_build_object('issue', (SELECT count(*) FROM public.issues),
+                               'document', (SELECT count(*) FROM public.artifacts a
+                                            JOIN public.projects p ON p.key = a.project_key
+                                            JOIN public.document_search d ON d.artifact_id = a.id
+                                            JOIN public.artifact_versions v
+                                              ON v.artifact_id = a.id AND v.number = d.number
+                                            WHERE a.kind = 'doc'),
+                               'comment', (SELECT count(*) FROM public.comments),
+                               'message', (SELECT count(*) FROM public.messages),
+                               'ask', (SELECT count(*) FROM public.asks)));
+"""
 TABLE_COUNTS_SQL = """
 SELECT table_name, (xpath('/row/n/text()', query_to_xml(
          format('SELECT count(*) AS n FROM public.%I', table_name), false, true, '')))[1]::text
@@ -147,10 +179,10 @@ class JobError(RuntimeError):
 
 
 PUBLIC_KINDS = (
-    "bucket_objects", "cache", "copy_ready", "coverage", "coverage_ready", "error", "healthz",
-    "items", "omitted_migration", "planted_orphan", "resources", "restore", "restored_coverage",
-    "saved_run", "schema_migrations", "script", "seed_plan", "server_failure", "start", "timing",
-    "token", "versions",
+    "answers_indexed", "bucket_objects", "cache", "copy_ready", "coverage", "coverage_ready", "error", "healthz",
+    "items", "keyword_hits", "omitted_migration", "planted_orphan", "resources", "restore", "restored_coverage",
+    "restored_search_items", "retired_fills", "saved_run", "schema_migrations", "script", "search_fill",
+    "search_indexes", "seed_plan", "server_failure", "start", "timing", "token", "versions",
 )
 PUBLIC_FRAME_FIELDS = (
     "answered_commit", "at", "build", "build_index", "bun", "code", "commit", "counts_after", "counts_before",
@@ -160,13 +192,16 @@ PUBLIC_FRAME_FIELDS = (
     "not_current", "objects", "outcome", "packages", "path", "pg_textsearch", "phase", "plan", "program",
     "python", "query_hits", "query_upstream", "report", "run_id", "schema_version", "search_failure",
     "search_mode", "seconds", "source", "status", "step", "table", "tool_commit", "total", "version", "versions",
+    "build_commit", "completed_at", "degraded", "done", "first", "generation", "indexes_building_answers",
+    "last", "main_build", "queries_with_hits", "rows", "runs", "sources",
 )
 PUBLIC_STEPS = (
     "boot", "bootstrap", "bucket-end", "bucket-start", "build", "bun-fetch", "bun-install", "bun-pin",
     "cache-start", "checkout", "clear-processes", "coverage-after", "coverage-before", "decode-set",
     "dump", "embedding-timestamp", "gateway-token", "healthz", "restore", "restored-coverage",
-    "rewrite", "run-plan", "schema-migrations", "script", "search", "seed", "seed-plan",
-    "seed-postgres", "seeded-items", "source", "stop",
+    "restored-search-items", "retired-fills", "rewrite", "run-plan", "schema-migrations", "script", "search",
+    "search-indexes", "keyword-hits", "answers-indexed", "seed", "seed-plan", "seed-postgres",
+    "seeded-items", "source", "stop",
 )
 ITEM_KINDS = quality_run.ITEM_KINDS
 
@@ -274,7 +309,8 @@ SEARCH_DELETION_IDS = {
     "ask_blocks": ("ask_id", "uuid"), "ask_block_texts": ("ask_id", "uuid"),
 }
 RESTORE_PARTS = (
-    "start", "download", "read_versions", "migrate", "prepare", "load", "sequences", "keys", "state",
+    "start", "download", "read_versions", "migrate", "prepare", "load", "sequences", "keys",
+    "labels", "projections", "state",
     "rewrite", "indexes", "analyze", "restart", "textsearch",
 )
 RESTORE_KINDS = (
@@ -430,6 +466,33 @@ def installed_versions(plan):
     return {"kind": "versions", "packages": dict(line.split("\t", 1) for line in versions.splitlines()),
             "pg_textsearch": textsearch, "python": platform.python_version(),
             "go": subprocess.check_output(["go", "version"], text=True, stderr=stderr).strip()}
+
+
+def read_search_degraded(url, bearer, timeout):
+    """Answer a probe keyword search of the present's status and its degraded mark.
+
+    The mark is "" for a 200 whose body is a JSON object with no degraded value, the value where it
+    has one, and None for anything else: no answer, another status, or a body that is not such an
+    object, which wait_for_search_indexes never reads as ready."""
+    target = urlsplit(url)
+    path = "/api/v1/search/results?" + urlencode({"q": "dispatch", "keywords_only": "true", "limit": "1"})
+    try:
+        with closing(HTTPConnection(target.hostname, target.port, timeout=timeout)) as connection:
+            connection.request("GET", path, headers={"Authorization": "Bearer " + bearer})
+            with connection.getresponse() as answer:
+                status, body = answer.status, answer.read()
+    except (OSError, HTTPException):
+        return None, None
+    if status != 200:
+        return status, None
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        return status, None
+    if not isinstance(answer, dict):
+        return status, None
+    degraded = answer.get("degraded")
+    return status, degraded if isinstance(degraded, str) else ("" if degraded is None else None)
 
 
 def bun_pin(tool_tree):
@@ -899,6 +962,9 @@ class CopyJob:
         self.pg_data = []
         self.trees = {plan["tool_commit"]: tool_tree}
         self.binaries = {}
+        self.initial_inventory = []
+        self.measured_files = []
+        self.marker_generation = None
         self.bun = None
         self.bearer, self.signing_key = secrets.token_hex(32), secrets.token_hex(32)
         self.token_file = self.work / "bearer"
@@ -1124,6 +1190,26 @@ class CopyJob:
         with self.stage("seed"):
             self.command([binary, "--database-url", self.database, "--scale", scale])
 
+    def runs_retired_fills(self, build):
+        tree = self.trees[build["commit"]]
+        store = tree / MIGRATIONS_DIR.parent
+        return (store / "document_search_fill.go").is_file() or (store / "embedding_project_key_fill.go").is_file()
+
+    def requires_search_fill(self):
+        if self.source["kind"] != "export":
+            return False
+        if self.plan.get("set") is not None or self.plan.get("record_issue") == "INFRA-5540":
+            return True
+        for build in self.plan["builds"]:
+            if self.runs_retired_fills(build):
+                return True
+            for script in build["scripts"]:
+                path = script["path"]
+                if path.startswith("scripts/search-measure/") or path in (
+                        "packages/envoy/scripts/search-reads-compare.sh", "packages/envoy/scripts/search-latency-compare.sh"):
+                    return True
+        return False
+
     def restore(self, source, migrate, rewrite, *, port=PG_PORT):
         profile = self.plan["profile"]
         data = self.work / "restore-pg"
@@ -1136,6 +1222,8 @@ class CopyJob:
                 main / MIGRATIONS_DIR, "--report", report]
         if not self.seeded:
             args += ["--account", profile["google_account"]]
+            if self.requires_search_fill():
+                args.append("--require-search-fill")
             if self.source.get("night"):
                 args += ["--night", self.source["night"]]
         if rewrite:
@@ -1146,7 +1234,8 @@ class CopyJob:
             args.append("--no-textsearch")
         log = self.work / "restore.log"
         with self.stage("restore"):
-            refusal = None
+            refusal = night = None
+            files = []
             try:
                 status, output = self.command(args, capture=True, check=False, error_log=log)
             finally:
@@ -1157,6 +1246,10 @@ class CopyJob:
                             self.emit("restore", report=public_restore(record) if self.public else record)
                             if record["kind"] == "refused":
                                 refusal = record["message"]
+                            elif record["kind"] == "night" and record["status"] == "selected":
+                                night = record["night"]
+                            elif record["kind"] == "file":
+                                files.append(record)
             if status:
                 if refusal is not None and not self.public:
                     raise JobError(refusal)
@@ -1166,6 +1259,18 @@ class CopyJob:
             expected = local_database(port, "dispatch_corpus")
             if output.splitlines()[-1:] != [f"DATABASE_URL={expected}"]:
                 raise JobError("Restore did not return its loopback database URL")
+            if self.requires_search_fill() and str(source).startswith("gs://"):
+                if not night or self.source.get("night") not in (None, night):
+                    raise JobError("Missing or wrong measurement night")
+                prefix = profile["export_prefix"].rstrip("/") + "/" + night + "/"
+                names = {row["name"] for row in files}
+                marker = prefix + "search_items_fill.sql.gz"
+                if (len(names) != len(files) or any(not name.startswith(prefix) for name in names)
+                        or not {prefix + "schema_migrations.sql.gz", prefix + "search_items.sql.gz", marker} <= names):
+                    raise JobError("The measurement lacks its same-night ledger, search_items or search_items_fill")
+                self.measured_files = files
+                self.check_generations(self.initial_inventory)
+                self.marker_generation = next(row["generation"] for row in files if row["name"] == marker)
             self.database = expected
             self.emit("copy_ready", seconds=job_elapsed())
 
@@ -1233,10 +1338,23 @@ class CopyJob:
                     f"held by build {commit}; omit source.seed_commit or use head, main or a commit that holds them"
                 )
 
+    def check_generations(self, objects):
+        if not self.measured_files:
+            return
+        expected = {row["name"]: (row["generation"], row["timeCreated"]) for row in self.measured_files}
+        listed = [row for row in objects if row["name"] in expected]
+        actual = {row["name"]: (row["generation"], row["timeCreated"]) for row in listed}
+        if len(listed) != len(expected) or actual != expected or any(not generation for generation, _ in actual.values()):
+            raise JobError("A restored file is missing, repeated or changed generation during the measurement")
+
     def inventory(self, phase):
         with self.stage(f"bucket-{phase}"):
             profile = self.plan["profile"]
             objects = bucket_objects(profile)
+            if phase == "start":
+                self.initial_inventory = objects
+            else:
+                self.check_generations(objects)
             if self.public:
                 phase = choice(phase, ("start", "end"), "inventory phase")
                 objects = [public_bucket_item(row, profile["export_prefix"]) for row in objects]
@@ -1368,6 +1486,30 @@ class CopyJob:
             self.check()
             return answer
 
+    def wait_for_search_indexes(self, build, url, *, read=None, interval=30):
+        # On a copy of production's size the server builds search_items' search indexes in the
+        # background after boot, which can take over an hour, and meanwhile answers each search of
+        # the present marked degraded=indexes_building, reading around the indexes not built yet:
+        # its keywords may miss items and its ranking across kinds differs. A gate scored on such
+        # answers measures that path, not the build. So the Job answers only once a probe keyword
+        # search answers 200 with a JSON object that carries no degraded mark: the server checks its
+        # whole index list for every search of the present (searchIndexesMissing), whatever the
+        # mode, so a keyword-only probe sees any index still missing. Anything else, an answer it
+        # cannot read included, is not ready. Each probe is framed with its time, so the record
+        # shows how long the indexes took.
+        read = read or (lambda: read_search_degraded(url, self.bearer, timeout=60))
+        with self.stage("search-indexes", build=build["name"]):
+            while True:
+                status, degraded = read()
+                if self.public and degraded is not None:
+                    degraded = (choice(degraded, quality_run.DEGRADED_REASONS) if degraded in quality_run.DEGRADED_REASONS
+                                else phrase("unknown"))
+                self.emit("search_indexes", build=build["name"], status=status, degraded=degraded, at=time.time())
+                if status == 200 and degraded == "":
+                    return
+                self.check()
+                time.sleep(interval)
+
     def run_mode(self, build, url, directory, set_path, mode):
         path = directory / f"{mode}.jsonl.gz"
         error_log = directory / f"{mode}.stderr.log"
@@ -1453,8 +1595,19 @@ class CopyJob:
                     status, _ = self.command(args, cwd=tree, env=env | inputs, output=stream, check=False)
             finally:
 
-                self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
-                          exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
+                # A script's output goes in a frame every build submitter can read. On a run of a
+                # copy of production, only a script marked snippet_safe (it runs with --no-snippets,
+                # so it prints result identifiers and no item text) may put its output there; any
+                # other script reports only its exit status and its line count: no digest either,
+                # since a digest of a short output lets a reader confirm a guessed title. A
+                # seeded run holds only synthetic text, so it reports the output.
+                text = script_log.read_text(encoding="utf-8", errors="replace")
+                frame = {"build": build["name"], "commit": build["commit"], "path": script["path"],
+                         "exit_status": status}
+                if self.seeded or script.get("snippet_safe"):
+                    self.emit("script", **frame, output=text)
+                else:
+                    self.emit("script", **frame, lines=text.count("\n"), redacted=True)
 
     def seeded_items(self, set_path, runs, url):
         if not self.seeded:
@@ -1519,6 +1672,21 @@ class CopyJob:
             try:
                 with self.stage("boot", build=name):
                     url = self.boot(build, directory, tree, binary, log)
+                if not self.seeded and self.runs_retired_fills(build):
+                    with self.stage("retired-fills", build=name):
+                        first = None
+                        while True:
+                            count = self.psql(UNFINISHED_FILLS_SQL)
+                            if not count.isdecimal():
+                                raise JobError("Cannot read the unfinished fill count")
+                            remaining = int(count)
+                            if first is None:
+                                first = remaining
+                            if remaining == 0:
+                                break
+                            self.check()
+                            time.sleep(1)
+                        self.emit("retired_fills", build=name, first=first, last=remaining)
                 self.coverage(build, url, counts_log, "before")
                 seconds = time.monotonic() - boot_at
                 self.healthz(build, url)
@@ -1528,6 +1696,8 @@ class CopyJob:
                         newest = public_timestamp(newest)
                 self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
                 if not prepare_only:
+                    if not self.seeded and (set_path is not None or build["scripts"]):
+                        self.wait_for_search_indexes(build, url)
                     self.answer(build, directory, tree, binary, url, counts_log, set_path, runs, last)
             except BaseException:
                 if self.server is not None:
@@ -1585,7 +1755,9 @@ class CopyJob:
         self.active_build = None
         if any("{main_tree}" in arg for build in builds for script in build["scripts"] for arg in script["args"]):
             self.checkout(main)
-        migrate = self.build(tool, "dispatch-migrate")
+        # The restore applies main's migration files, and only main's runner reads their format
+        # (baselines, replaces lines) as main's server will.
+        migrate = self.build(main, "dispatch-migrate")
         restore_identity = next((build["identity"] for build in builds
                                  if build["production_model"] and not build["mark"]), None)
         if self.seeded:
@@ -1600,6 +1772,7 @@ class CopyJob:
                 if self.public:
                     counts = public_counts(counts, ("items", "current", "not_current"))
                 self.emit("restored_coverage", **counts)
+            self.restored_search_items()
         self.start_services()
         if "round_trip" in self.source:
             self.round_trip(self.source["round_trip"], builds, migrate, restore_identity)
@@ -1616,8 +1789,78 @@ class CopyJob:
             previous = build["identity"]
         self.active_build = None
         if not self.seeded:
+            if set_path is not None:
+                self.answers_read_built_indexes(runs)
+                self.keyword_hits_present(runs)
             self.inventory("end")
         self.check()
+
+    def restored_search_items(self):
+        with self.stage("restored-search-items"):
+            restored = json.loads(self.psql(RESTORED_SEARCH_ITEMS_SQL))
+            if self.requires_search_fill():
+                marker = json.loads(self.psql(
+                    "SELECT json_build_object('rows', count(*), 'done', bool_and(done), "
+                    "'completed_at', max(completed_at)) FROM public.search_items_fill;"))
+                generation = self.marker_generation
+                if self.public:
+                    generation = int(generation) if generation is not None else None
+                    if marker["completed_at"] is not None:
+                        marker["completed_at"] = public_timestamp(marker["completed_at"])
+                self.emit("search_fill", generation=generation, **marker)
+                if marker["rows"] != 1 or marker["done"] is not True:
+                    raise JobError("search_items_fill must hold one completed row for this copy")
+            counts = {key: public_counts(restored[key], ITEM_KINDS) for key in ("items", "sources")} if self.public else restored
+            self.emit("restored_search_items", **counts)
+            if not any(restored["items"].values()):
+                raise JobError("search_items holds no row: every keyword query of the copy would find "
+                               "nothing, whatever its source tables hold")
+            empty = sorted(kind for kind, rows in restored["sources"].items()
+                           if rows and not restored["items"].get(kind))
+            if empty:
+                raise JobError(f"search_items holds no row of {', '.join(empty)}, whose source tables "
+                               "hold rows: the keyword half would miss them")
+
+    def keyword_hits_present(self, runs):
+        # An issue key can return an issue without reading search_items.
+        with self.stage("keyword-hits"):
+            keyword = [run for run in runs if run.mode == "keywords_only"]
+            name = self.plan["main_build"]
+            builds = self.plan["builds"]
+            probe = name if name is not None else builds[0]["name"]
+            place = next((index for index, build in enumerate(builds, 1) if build["name"] == probe), None)
+            if self.public and place is not None:
+                label = f"build-{builds[place - 1]['slot']}-keywords_only"
+            else:
+                label = f"{self.plan['run_id']}-build-{place}-keywords_only"
+            main = next((run for run in keyword if run.header.get("label") == label), None)
+            hits = 0 if main is None else sum(
+                1 for line in main.lines if any(result["kind"] != "issue" for result in line["results"]))
+            commit = builds[place - 1]["commit"] if place is not None else None
+            if self.public:
+                name = token(name, "baseline build", "build") if name is not None else None
+                commit = output_commit(commit, "baseline commit") if commit is not None else None
+            self.emit("keyword_hits", runs=len(keyword), main_build=name, build_commit=commit,
+                      queries_with_hits=hits)
+            if hits == 0 and self.plan.get("require_keyword_hits", True):
+                raise JobError("keyword-only answers on the restored copy hold no hit but issues: "
+                               "the run did not exercise restored keyword results",
+                               public_message=phrase("keyword-only answers hold no non-issue hit"))
+
+    def answers_read_built_indexes(self, runs):
+        # The wait before answering (wait_for_search_indexes) can pass, then an index be dropped and
+        # rebuilt, or a later build's server need an index the first did not build. So the run is
+        # held to the answers it kept that carry the mark: one answered while the server read
+        # around an unbuilt index (degraded=indexes_building) measured that path. A full-mode answer
+        # the meaning half already marked carries that mark instead (search.go), so this sees
+        # keyword-only answers and unmarked full ones; the wait before each build covers the rest.
+        with self.stage("answers-indexed"):
+            marked = sum(1 for run in runs for line in run.lines for request in line["requests"]
+                         if request.get("degraded") == INDEXES_BUILDING)
+            self.emit("answers_indexed", runs=len(runs), indexes_building_answers=marked)
+            if marked:
+                raise JobError(f"{marked} answers were read around search indexes still being built "
+                               f"(degraded={INDEXES_BUILDING})")
 
     def close(self):
         if self.gateway is not None:

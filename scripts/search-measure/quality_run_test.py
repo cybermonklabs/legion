@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import read_saved_run, run_set
+from quality_run import RunRefused, read_saved_run, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
 
@@ -187,3 +187,93 @@ class RunnerTest(unittest.TestCase):
     def assert_utc(self, text):
         self.assertTrue(text.endswith("Z"), text)
         self.assertEqual(datetime.fromisoformat(text[:-1] + "+00:00").utcoffset(), timedelta())
+
+    def test_a_recorded_searchs_status_author_and_since_reach_the_route(self):
+        # A frozen set copies a person's search record's filters as recorded (quality_candidates.py),
+        # so a query can narrow by status, author or since. /api/v1/search/results takes each, since
+        # as updated_since (parseSearchFilters), the one window bound /api/v1 names.
+        filters = {"project": "ACME", "status": "done", "author": "fixture-user@example.invalid",
+                   "since": "2026-12-17T08:00:00Z"}
+        write_rows(self.set_path, self.meta, {**self.a, "filters": filters})
+        self.server.answers = [(200, {"results": []})]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        self.assertEqual(self.server.requests[0][2], {
+            "q": ["find a parcel"], "limit": ["50"], "project": ["ACME"], "status": ["done"],
+            "author": ["fixture-user@example.invalid"], "updated_since": ["2026-12-17T08:00:00Z"]})
+
+    def test_the_route_s_boundary_values_pass(self):
+        # The last value of each rule the route still takes: an author of 320 UTF-16 units, a status
+        # at each end of the lifecycle, and the widest offsets.
+        for filters in ({"author": "a" * 320}, {"author": "\U0001F600" * 160}, {"status": "triage"},
+                        {"status": "done"}, {"since": "2024-02-29T23:59:59.999999999+23:59"},
+                        {"since": "2026-12-17T00:00:00-23:59"}):
+            with self.subTest(filters=filters):
+                self.server.requests.clear()
+                write_rows(self.set_path, self.meta, {**self.a, "filters": filters})
+                self.server.answers = [(200, {"results": []})]
+                run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(len(self.server.requests), 1)
+
+    def test_a_null_filter_names_nothing_and_sends_no_parameter(self):
+        # Set v3 on INFRA-4896 holds 244 queries whose project is null: the search named no project.
+        write_rows(self.set_path, self.meta,
+                   {**self.a, "filters": {"project": None, "status": None, "author": None, "since": None}})
+        self.server.answers = [(200, {"results": []})]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        self.assertEqual(self.server.requests[0][2], {"q": ["find a parcel"], "limit": ["50"]})
+
+    def test_a_recorded_searchs_number_project_kinds_and_as_of_reach_the_route(self):
+        # /api/v1/search/results also takes number_project, a repeated kind (parseSearchKinds) and
+        # as_of (asOfGate), and a record keeps them as the route parsed them: the kinds it ranked in
+        # the route's order (searchKinds.ranked) and the cut in RFC 3339 UTC.
+        filters = {"number_project": "ACME", "kinds": ["issue", "document"], "as_of": "2026-12-17T08:00:00.123456Z"}
+        write_rows(self.set_path, self.meta, {**self.b, "filters": filters})
+        self.server.answers = [(200, {"results": []})]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        self.assertEqual(self.server.requests[0][2], {
+            "q": ["a box"], "limit": ["50"], "number_project": ["ACME"], "kind": ["issue", "document"],
+            "as_of": ["2026-12-17T08:00:00.123456Z"]})
+
+    def test_a_filter_the_v1_route_cannot_replay_is_refused_before_any_request(self):
+        # A record's until and several projects (projects, project_count) have no /api/v1 form:
+        # the route takes one project and no window end, so a run that dropped one would answer a
+        # different search than the person made.
+        for name, value in (("until", "2026-12-18T00:00:00Z"), ("projects", ["ACME", "BETA"]),
+                            ("project_count", 2)):
+            with self.subTest(filter=name):
+                write_rows(self.set_path, self.meta, {**self.a, "filters": {name: value}})
+                with self.assertRaisesRegex(RunRefused, rf"Q1: unknown filter {name}"):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(self.server.requests, [])
+
+    def test_a_filter_value_the_route_would_refuse_is_refused_before_any_request(self):
+        # Each is a value the route answers 400, which would stop the run part way.
+        cases = (({"author": ["fixture-user@example.invalid"]}, "author"), ({"status": 3}, "status"),
+                 ({"since": "last week"}, "since"), ({"since": "2026-12-17T08:00Z"}, "since"),
+                 ({"since": "20261217T080000Z"}, "since"), ({"since": "2026-12-17T08:00:00+0530"}, "since"),
+                 ({"since": "2026-12-17t08:00:00z"}, "since"), ({"since": "2026-12-17T25:00:00Z"}, "since"),
+                 ({"as_of": "2026-12-17"}, "as_of"), ({"number_project": "acme"}, "number_project"),
+                 ({"kinds": "issue"}, "kinds"), ({"kinds": []}, "kinds"), ({"kinds": ["issue", "party"]}, "kinds"),
+                 ({"status": "bogus"}, "status"),
+                 ({"author": "two words"}, "author"), ({"author": ""}, "author"), ({"author": "a" * 321}, "author"),
+                 ({"author": "\U0001F600" * 161}, "author"),
+                 ({"since": "2026-12-17T08:00:00+00:99"}, "since"), ({"since": "2026-13-17T08:00:00Z"}, "since"),
+                 ({"since": "2026-02-29T08:00:00Z"}, "since"), ({"since": "２０２６-12-17T08:00:00Z"}, "since"),
+                 ({"as_of": "0001-01-01T00:30:00+01:00"}, "as_of"))
+        for filters, word in cases:
+            with self.subTest(filters=filters):
+                write_rows(self.set_path, self.meta, self.a, {**self.b, "filters": filters})
+                with self.assertRaisesRegex(RunRefused, rf"Q2: .*{word}"):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(self.server.requests, [])
+
+
+    def test_rfc_3339_forms_the_route_takes_pass(self):
+        for since in ("2026-12-17T08:00:00Z", "2026-12-17T08:00:00.123456789Z", "2026-12-17T08:00:00+05:30",
+                      "2026-12-17T08:00:00.5-08:00"):
+            with self.subTest(since=since):
+                self.server.requests.clear()
+                write_rows(self.set_path, self.meta, {**self.a, "filters": {"since": since}})
+                self.server.answers = [(200, {"results": []})]
+                run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(self.server.requests[0][2]["updated_since"], [since])

@@ -53,7 +53,8 @@ RESTORE_PARTS = ("download", "load", "keys", "rewrite", "indexes", "analyze")
 WORKER_RECEIPT_KINDS = ("healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache",
                         "token", "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan",
                         "server_failure", "probe_env", "probe_metadata", "versions", "omitted_migration",
-                        "copy_ready", "probe_chunk")
+                        "copy_ready", "probe_chunk", "keyword_hits", "search_indexes", "answers_indexed",
+                        "restored_search_items", "search_fill", "retired_fills")
 WORKER_NUMERICS = ("seconds", "at", "status", "schema_version", "memory_peak_bytes", "meminfo_peak_bytes",
                    "exit_status", "log_lines", "hits", "misses", "version")
 LOG_KINDS = (*WORKER_RECEIPT_KINDS, "start", "error", "restore", "saved_run", "items", "bucket_objects")
@@ -294,8 +295,8 @@ def _validate_build(build, source):
         raise Refused(f"{name}.scripts: expected an array")
     scripts = []
     for script in build["scripts"]:
-        _object(script, f"{name}.script", required=("path",), optional=("args", "starts_server", "files"))
-        script = {"args": [], "starts_server": False, **script}
+        _object(script, f"{name}.script", required=("path",), optional=("args", "starts_server", "files", "snippet_safe"))
+        script = {"args": [], "starts_server": False, "snippet_safe": False, **script}
         path = script["path"]
         _string(path, f"{name}.script.path")
         if PurePosixPath(path).is_absolute() or any(part in ("", ".", "..") for part in path.split("/")):
@@ -303,6 +304,8 @@ def _validate_build(build, source):
         _strings(script["args"], f"{name}.script.args")
         if type(script["starts_server"]) is not bool:
             raise Refused(f"{name}.script.starts_server: expected a boolean")
+        if type(script["snippet_safe"]) is not bool:
+            raise Refused(f"{name}.script.snippet_safe: expected a boolean")
         if script["starts_server"] and build["rows"].get("DISPATCH_DEV_SIGNIN", "").strip() == "1":
             raise Refused(f"{name}: {path} starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
         if "files" in script:
@@ -612,8 +615,21 @@ def build_run_plan(profile, spec, builds, estimate, *, tool_commit, main_commit,
         source["seed_commit"] = _resolve_commit(source["seed_commit"], main_commit, tool_commit)
     return {key: spec[key] for key in ("set", "record_issue", "cache", "gateway_token", "test", "probe")} | {
         "builds": plan_builds, "profile": job_profile, "tool_commit": tool_commit, "main_commit": main_commit,
-        "session_id": session_id, "run_id": run_id, "source": source,
+        "main_build": main_build(spec, builds, main_commit), "session_id": session_id, "run_id": run_id,
+        "source": source,
     }
+
+
+def main_build(spec, builds, main_commit):
+    """The build whose answers stand for main: the comparison's main where the spec names one, else
+    the build named main at main's commit, else the first build at main's commit, else None. The
+    Job's keyword-hits check and the record's keyword control both read this one build, so a build
+    at main's commit that is not main - a change with other rows, listed first - is never read."""
+    comparison = spec["gate"] or spec["dry_run"]
+    if comparison:
+        return comparison["main"]
+    candidates = [build["name"] for build in builds if build["commit"] == main_commit]
+    return "main" if "main" in candidates else next(iter(candidates), None)
 
 
 def encode_run_plan(plan):
@@ -633,12 +649,25 @@ def strip_set(query_set, *, seeded, blind_gate=False):
     for number, query in enumerate(query_set.queries, 2):
         if query_set.version >= 3:
             token(query.id, "saved query id", "query_id")
-        if query.filters.keys() - {"project"}:
+        if blind_gate and query.filters.keys() - {"project"}:
             identifier = "<held-out>" if blind_gate and query.held_out else query.id
             problem = "the runner only accepts a project filter"
             raise with_diagnostics(Refused(f"query {identifier}: {problem}"),
                                    Diagnostic("frozen set", problem, row=number, query_id=query.id),
                                    blind=blind_gate, query_ids={query.id})
+        try:
+            quality_run.check_search_query(query.id, query.text, query.filters)
+        except quality_run.RunRefused as error:
+            if not blind_gate:
+                raise Refused(str(error)) from None
+            identifier = "<held-out>" if query.held_out else query.id
+            problem = "the runner cannot replay the query's filters"
+            raise with_diagnostics(Refused(f"query {identifier}: {problem}"),
+                                   Diagnostic("frozen set", problem, row=number, query_id=query.id),
+                                   blind=True, query_ids={query.id}) from None
+        if not seeded and query.filters.get("as_of") is not None:
+            raise Refused(f"query {query.id}: a search at a cut (as_of) reads keyword history, which a copy "
+                          "of the export does not carry (no event log)")
         row = {"id": query.id, "text": query.text, "filters": query.filters}
         if seeded:
             row["pool"] = list(query.pool)
@@ -1311,7 +1340,8 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
     ]
     kinds = {"healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
-             "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready"}
+             "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready", "keyword_hits",
+             "search_indexes", "answers_indexed", "restored_search_items", "search_fill", "retired_fills"}
     for row in records:
         kind = row["kind"]
         if kind == "probe_chunk":
@@ -1320,10 +1350,8 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
             target = builds[row["build"]] if row.get("build") in builds else record
             target.setdefault(kind, []).append(row)
     if spec["source"]["kind"] == "export" and paths:
-        comparison = spec["gate"] or spec["dry_run"]
-        candidates = [build["name"] for build in plan["builds"] if build["commit"] == plan["main_commit"]]
-        main = comparison["main"] if comparison else ("main" if "main" in candidates else next(iter(candidates), None))
-        if main is not None:
+        main = plan["main_build"]
+        if main is not None and plan.get("require_keyword_hits", True):
             saved = quality_run.read_saved_run(paths[main, "keywords_only"])
             record["keyword_control"] = _keyword_control(main, saved)
     return record
@@ -1436,6 +1464,28 @@ def _public_worker_record(row, kind, build):
             value.update(fields(phase=choice(row["phase"], ("booted", "restored"))))
         if isinstance(versions := row.get("versions"), list) and all(type(version) is int for version in versions):
             value.update(fields(versions=versions))
+    if kind == "retired_fills":
+        value.update(_public_counts(row, ("first", "last")))
+    elif kind == "search_fill":
+        value.update(_public_counts(row, ("rows", "generation")))
+        if type(row.get("done")) is bool:
+            value.update(fields(done=row["done"]))
+        if row.get("completed_at") is not None:
+            value.update(fields(completed_at=_validated_timestamp(row["completed_at"])))
+    elif kind == "restored_search_items":
+        value.update(fields(items=_public_counts(row["items"], quality_run.ITEM_KINDS),
+                            sources=_public_counts(row["sources"], quality_run.ITEM_KINDS)))
+    elif kind == "search_indexes":
+        degraded = row.get("degraded")
+        if degraded in (*quality_run.DEGRADED_REASONS, "unknown"):
+            value.update(fields(degraded=choice(degraded, (*quality_run.DEGRADED_REASONS, "unknown"))))
+    elif kind == "answers_indexed":
+        value.update(_public_counts(row, ("runs", "indexes_building_answers")))
+    elif kind == "keyword_hits":
+        value.update(_public_counts(row, ("runs", "queries_with_hits")))
+        if row.get("main_build") is not None:
+            value.update(fields(main_build=token(row["main_build"], "baseline build", "build"),
+                                build_commit=commit(row["build_commit"], "baseline commit")))
     return value
 
 
@@ -1779,6 +1829,9 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     plan = build_run_plan(profile, spec, pack_script_files(builds, environment), estimate,
                           tool_commit=tool, main_commit=main,
                           session_id=session, run_id=uuid.uuid4().hex)
+    if query_set is not None and spec["source"]["kind"] == "export":
+        plan["require_keyword_hits"] = blind_gate or any(
+            set(query.filters.get("kinds") or ()) != {"issue"} for query in query_set.queries)
     if blind_gate:
         plan["blind_gate"] = True
     entry = Path(entry_path or HERE / "copy_run_entry.sh").read_text(encoding="utf-8")

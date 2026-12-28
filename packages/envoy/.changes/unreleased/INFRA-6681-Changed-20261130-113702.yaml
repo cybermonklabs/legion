@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    `corpus-copy.sh` restores a search corpus in a `builds` Job. It restores a local dump for its own tests now; the nightly evaluation-export path is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535).
+    `corpus-copy.sh` restores a search corpus in a `builds` Job: the nightly evaluation export, or for its own tests a local dump.
     In that Job, pass `search-smoke.sh --no-snippets` to report result identifiers without item text.
     `dispatch-migrate` applies a selected set of migrations, and `dispatch-seed --plan` reports searchable item counts without writing a database.
     The old `restore-dispatch-dump.sh` helper is removed.

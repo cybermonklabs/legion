@@ -28,11 +28,12 @@ done
 source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
 pg_bin=${PG_BIN:-}
 no_textsearch=false
+require_search_fill=false
 while (($#)); do
   case $1 in
     --source|--account|--night|--pg-data|--port|--pg-bin|--dispatch-migrate|--migrations-dir|--rewrite-identity|--report|--omit-table)
       [[ -n ${2:-} && $2 != --* ]] || usage_error "missing value for $1" ;;
-    --no-textsearch) ;;
+    --no-textsearch|--require-search-fill) ;;
     *) usage_error "unknown argument: $1" ;;
   esac
   case $1 in
@@ -48,9 +49,15 @@ while (($#)); do
     --report) report=$2 ;;
     --omit-table) omit=$2 ;;
     --no-textsearch) no_textsearch=true; shift; continue ;;
+    --require-search-fill) require_search_fill=true; shift; continue ;;
   esac
   shift 2
 done
+if $require_search_fill; then
+  tables+=(search_items_fill embeddings_project_key_backfill)
+  listed[search_items_fill]=required
+  listed[embeddings_project_key_backfill]=optional
+fi
 [[ -n $source_path ]] || usage_error '--source is required'
 [[ -n $pg_data ]] || usage_error '--pg-data is required'
 [[ -n $port ]] || usage_error '--port is required'
@@ -315,6 +322,9 @@ read_versions() {
     report_copy_refusal
     return 1
   fi
+  if $require_search_fill && grep -qx 20261228100954 "$work/versions"; then
+    fail 'migration 20261228100954 drops the fill tables required by this copy'
+  fi
   for version in 20261101182501 20261109120100 20261117100016 20261124011834 20261201082431 \
     20261203101734 20261204124952 20261205103102 20261206010102 20261206095644; do
     grep -qx "$version" "$work/versions" || lacking+=("$version")
@@ -574,15 +584,9 @@ restart_postgres() {
   started=true
 }
 
+# corpus-copy-probe.sh says what it checks and why it rolls back.
 probe_textsearch() {
-  psql_copy >> "$report" <<'SQL'
-BEGIN;
-CREATE EXTENSION IF NOT EXISTS pg_textsearch;
-CREATE INDEX copy_run_probe_bm25 ON public.issues USING bm25 (title) WITH (text_config = 'english');
-SELECT jsonb_build_object('kind','textsearch','extension',extname,'version',extversion,
-  'index','copy_run_probe_bm25') FROM pg_extension WHERE extname = 'pg_textsearch';
-ROLLBACK;
-SQL
+  "$here/corpus-copy-probe.sh" "$pg_bin" "$database_url" >> "$report"
 }
 
 declare -A dumps=()

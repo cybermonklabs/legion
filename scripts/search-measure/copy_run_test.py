@@ -678,6 +678,45 @@ class ManifestTest(CommandTest):
                 self.assertEqual([row["id"] for row in reply.lines], [query["id"]])
                 self.assertEqual(search.return_value.search.call_args.args[0]["project"], "ACME")
 
+    def test_the_set_in_the_job_keeps_each_filter_the_runner_replays(self):
+        # Set v3 on INFRA-4896 holds part (c) queries narrowed by author and by since, as people
+        # searched; the Job's set keeps them for the runner, which replays them on the v1 route.
+        filters = {"project": "ACME", "author": "fixture-user@example.invalid", "since": "2026-12-17T08:00:00Z", "status": "done"}
+        query = quality_set_test.agent(context=quality_set_test.context(), filters=filters)
+        queries = quality_set_test.data(query, meta=quality_set_test.header(2))
+        manifest = self.manifest(spec("export", [build(rows=AZURE)], set={"issue": "ACME-2", "version": None}),
+                                 client=Dispatch(queries))
+        [_, row] = [json.loads(line) for line in gzip.decompress(manifest_set(manifest)).splitlines()]
+        self.assertEqual(row["filters"], filters)
+
+    def test_a_query_the_runner_would_refuse_is_refused_before_the_job(self):
+        # The Job's runner checks each query as score_set.py does (quality_run.check_search_query);
+        # the copy runner checks them first, so a query that would stop the run part way, after the
+        # restore and the index build, stops it before any Job starts.
+        for filters, reason in (({"until": "2026-12-18T00:00:00Z"}, "unknown filter until"),
+                                ({"since": "2026-12-17T08:00Z"}, "the since filter must be an RFC 3339 time"),
+                                ({"since": "2026-12-17T08:00:00+00:99"}, "the since filter must be an RFC 3339 time"),
+                                ({"status": "bogus"}, "the status filter must be one of"),
+                                ({"author": "two words"}, "the author filter must be one actor id")):
+            with self.subTest(filters=filters):
+                query = quality_set_test.agent(context=quality_set_test.context(), filters=filters)
+                queries = quality_set_test.data(query, meta=quality_set_test.header(2))
+                self.refused(spec("export", [build(rows=AZURE)], set={"issue": "ACME-2", "version": None}),
+                             f"query {query['id']}: {reason}", client=Dispatch(queries))
+
+    def test_a_search_at_a_cut_is_refused_on_a_copy_of_the_export_before_the_job(self):
+        # The server builds the keyword table's history from the event log (textversions), which no
+        # export carries, so a copy answers a search at a cut 409 or from an empty history. A seeded
+        # database holds the events its seed wrote, so a seeded run keeps the query.
+        query = quality_set_test.agent(context=quality_set_test.context(), filters={"as_of": "2026-12-17T08:00:00Z"})
+        queries = quality_set_test.data(query, meta=quality_set_test.header(2))
+        self.refused(spec("export", [build(rows=AZURE)], set={"issue": "ACME-2", "version": None}),
+                     f"query {query['id']}: a search at a cut (as_of)", client=Dispatch(queries))
+        manifest = self.manifest(spec("seeded", [build(rows=DEV)], set={"issue": "ACME-2", "version": None}),
+                                 client=Dispatch(queries))
+        [_, row] = [json.loads(line) for line in gzip.decompress(manifest_set(manifest)).splitlines()]
+        self.assertEqual(row["filters"], {"as_of": "2026-12-17T08:00:00Z"})
+
     def test_each_set_part_is_at_most_100000_characters_and_the_parts_rebuild_the_set(self):
         text = base64.b64encode(random.Random(81).randbytes(170_000)).decode("ascii")
         query = quality_set_test.agent(text=text, context=quality_set_test.context(), **{"class": "exact"})
@@ -1162,6 +1201,22 @@ class RefusalTest(CommandTest):
         script = {"path": "scripts/example.sh", "starts_server": True}
         self.refused(spec(builds=[build(scripts=[script])]), "starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
 
+    def test_a_scripts_starts_server_and_snippet_safe_must_be_booleans(self):
+        # snippet_safe decides whether a script's output reaches the record on a copy of the export
+        # (copy_run_job.run_script), so a string or a number is refused rather than read as truth.
+        for field in ("starts_server", "snippet_safe"):
+            for value in ("true", 1, None):
+                with self.subTest(field=field, value=value):
+                    script = {"path": "scripts/example.sh", field: value}
+                    self.refused(spec("export", [build(rows=AZURE, scripts=[script])]),
+                                 f"local.script.{field}: expected a boolean")
+
+    def test_snippet_safe_reaches_the_plan_and_defaults_to_false(self):
+        scripts = [{"path": "scripts/safe.sh", "snippet_safe": True}, {"path": "scripts/plain.sh"}]
+        manifest = self.manifest(spec("export", [build(rows=AZURE, scripts=scripts)]))
+        plan = copy_run.decode_run_plan(container(manifest)["args"][0])
+        self.assertEqual([script["snippet_safe"] for script in plan["builds"][0]["scripts"]], [True, False])
+
     def test_export_and_model_runs_refuse_the_no_identity_and_default_accounts(self):
         client = Dispatch()
         gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
@@ -1193,13 +1248,25 @@ class RefusalTest(CommandTest):
                 self.assertIn("Bound seconds: 39600", self.out[0])
                 self.assertIn("Answer: refused", self.out[0])
 
+        request = spec(builds=[build(rows=base, mark=True)], test={"rate_items_per_minute": 10_000})
+        self.assertEqual(self.invoke(request, "--estimate"), 0, self.out)
+        self.assertFalse(self.runner.kube or self.runner.manifests)
+        estimate = self.out[:]
+        self.assertIn("  Rate (items/minute): 10000", estimate[0].splitlines())
+        self.assertIn("Answer: admitted", estimate[0])
+        self.manifest(request)
+        self.assertEqual(self.out[:1], estimate)
+
     def test_estimate_creates_no_job(self):
-        self.assertEqual(self.invoke(spec(), "--estimate", manager=False), 0)
+        self.assertEqual(self.invoke(spec(), "--estimate"), 0)
         self.assertEqual(self.runner.kube, [])
         self.assertIn("Items: 1000", self.out[0])
         self.assertIn("Answer: admitted", self.out[0])
         estimate = self.out[:]
-        self.manifest(spec())
+        submitted = self.manifest(spec())
+        self.assertEqual(pod(submitted)["serviceAccountName"], self.profile["no_identity_service_account"])
+        [creation] = [argv for argv in self.runner.kube if argv[0] == "create" and "--dry-run=server" not in argv]
+        self.assertIn("-f", creation)
         self.assertEqual(self.out[:1], estimate)
 
     def test_estimate_does_not_validate_a_supplied_manager_kubeconfig(self):
@@ -1786,6 +1853,38 @@ class ScorePropagationTest(CommandTest):
         self.assertFalse(self.runner.scores)
 
 
+class MainBuildTest(CommandTest):
+    def test_the_comparison_names_main_else_the_build_named_main_at_mains_commit_else_the_first_at_it(self):
+        head, main, other = build("head", MAIN), build("main", MAIN), build("other", HEAD)
+        for comparison, builds, expected in (({"main": "head", "change": "other"}, [head, main, other], "head"),
+                                             (None, [head, main, other], "main"),
+                                             (None, [head, other], "head"),
+                                             (None, [other], None)):
+            with self.subTest(comparison=comparison, builds=[row["name"] for row in builds]):
+                self.assertEqual(copy_run.main_build({"gate": None, "dry_run": comparison}, builds, MAIN), expected)
+
+    def test_the_plan_names_the_main_build_the_job_and_the_record_read(self):
+        manifest = self.manifest(spec(builds=[build("change", "main"), build("main", "main")]))
+        self.assertEqual(copy_run.decode_run_plan(container(manifest)["args"][0])["main_build"], "main")
+
+    def test_issue_only_copy_publishes_answers_without_a_keyword_agreement_claim(self):
+        query = quality_set_test.agent(context=quality_set_test.context(), filters={"kinds": ["issue"]})
+        client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
+        request = spec("export", [build("main", "main", AZURE)], set={"issue": "ACME-2", "version": None})
+        self.runner.saved_answers[query["id"]] = {"results": [hit("issue", "ACME-1")]}
+        manifest = self.manifest(request, client=client)
+        plan = copy_run.decode_run_plan(container(manifest)["args"][0])
+        self.assertIs(plan["require_keyword_hits"], False)
+        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertNotIn("keyword_control", record)
+        answers = {name.rsplit("-", 1)[-1]: list(map(json.loads, gzip.decompress(data).splitlines()))[1:]
+                   for _, name, data in self.uploads if name.startswith("answers-")}
+        self.assertEqual(answers.keys(), {"full.jsonl.gz", "keywords_only.jsonl.gz"})
+        for [answer] in answers.values():
+            self.assertEqual(answer["id"], query["id"])
+            self.assertEqual(answer["results"], [hit("issue", "ACME-1")])
+
+
 class ScoringJoinTest(CommandTest):
     def query_set(self):
         query = quality_set_test.agent(context=quality_set_test.context())
@@ -1957,6 +2056,9 @@ class ScoringJoinTest(CommandTest):
             {"kind": "healthz", "build": "build 1", "commit": HEAD, "answered_commit": HEAD,
              "status": 200, "schema_version": 27, "detail": diagnostic},
             {"kind": "script", "build": "build 1", "commit": HEAD, "exit_status": 0, "output": diagnostic},
+            {"kind": "search_fill", "rows": 1, "done": True, "generation": 22,
+             "completed_at": "2026-01-01T18:00:00+00:00", "detail": diagnostic},
+            {"kind": "retired_fills", "build": "build 2", "first": 8, "last": 0, "detail": diagnostic},
         ]
         self.runner.saved_header = {"label": hidden, "settings": {"X": setting}, "program_version": "1",
                                     "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:04:00Z",
@@ -1991,6 +2093,11 @@ class ScoringJoinTest(CommandTest):
         self.assertEqual(receipt["builds"]["build 1"]["commit"], HEAD)
         self.assertEqual(receipt["builds"]["build 1"]["healthz"][0]["schema_version"], 27)
         self.assertEqual(receipt["builds"]["build 1"]["healthz"][0]["answered_commit"], HEAD)
+        [marker] = receipt["search_fill"]
+        self.assertEqual((marker["rows"], marker["done"], marker["generation"], marker["completed_at"]),
+                         (1, True, 22, "2026-01-01T18:00:00+00:00"))
+        [fill] = receipt["builds"]["build 2"]["retired_fills"]
+        self.assertEqual((fill["first"], fill["last"]), (8, 0))
         self.assertIs(receipt["placement"]["matches_profile"], True)
         self.assertIs(receipt["placement"]["matches_local_worker"], True)
         pod_template = receipt["manifest"]["spec"]["template"]
@@ -2204,6 +2311,16 @@ class ScoringJoinTest(CommandTest):
                                      "parts": {"download": 0, "load": 1, "keys": 2, "rewrite": 3, "indexes": 4,
                                                "analyze": 5},
                                      "export_night": "2026-01-01", "job": "example-copy-run-abcde", "tool_commit": HEAD})
+
+    def test_the_record_keeps_marker_provenance_and_each_builds_fill_counts(self):
+        marker = {"kind": "search_fill", "rows": 1, "done": True, "generation": "22",
+                  "completed_at": "2026-01-01T18:00:00+00:00"}
+        counts = {"kind": "retired_fills", "build": "main", "first": 8, "last": 0}
+        self.runner.extra_records = [marker, counts]
+        self.assertEqual(self.invoke(spec("export", [build("main", "main", AZURE)])), 0, self.error)
+        record = json.loads(self.uploads[0][2])
+        self.assertEqual(record.get("search_fill"), [marker])
+        self.assertEqual(record["builds"]["main"].get("retired_fills"), [counts])
 
     def test_bucket_report_counts_new_generations_except_nightly_export_files(self):
         prefix = self.profile["export_prefix"]

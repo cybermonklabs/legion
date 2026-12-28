@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -14,7 +15,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
@@ -25,6 +26,26 @@ from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnost
 MODES = ("full", "keywords_only")
 ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
 DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
+# Each filter a set query may carry, as a person's search record holds it (searchRecordFiltersOf,
+# through quality_candidates.py), and the /api/v1/search/results parameter that replays it:
+# project and number_project as the route reads them (search), status, author, and since as
+# updated_since (parseSearchFilters), kinds as one kind parameter each (parseSearchKinds), and as_of,
+# the cut (asOfGate). A record's until and several projects (projects, project_count) have no
+# /api/v1 form - the route takes one project and no end of a window - so a query that carries one
+# is refused rather than run as a different search than the person made.
+REPLAYED_FILTERS = {"project": "project", "number_project": "number_project", "status": "status",
+                    "author": "author", "since": "updated_since", "kinds": "kind", "as_of": "as_of"}
+# The route's kind vocabulary (searchIndexedKinds) and project key (contracts.ProjectKeyPattern).
+SEARCH_KINDS = ("issue", "document", "comment", "ask", "message")
+PROJECT_KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}")
+ISSUE_STATUSES = ("triage", "icebox", "backlog", "todo", "in_progress", "testing", "needs_review", "retro", "done")
+AUTHOR = re.compile(r"[^\t\n\f\r ]+")
+AUTHOR_MAX_UNITS = 320
+# RFC 3339 as Go's time.RFC3339 and asof.ParseCut both accept it: an upper-case T and Z, two-digit
+# fields, a period fraction and a colon offset. Each field's range is checked in _rfc3339, since the
+# pattern alone admits a month 13 or an offset minute 99 that Go refuses.
+RFC3339 = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:(Z)|([+-])(\d\d):(\d\d))",
+                     re.ASCII)
 
 
 class RunRefused(ValueError):
@@ -279,18 +300,56 @@ def check_search_query(qid, text, filters):
         raise RunRefused("set: query id is empty")
     if not isinstance(text, str) or not isinstance(filters, dict):
         raise RunRefused(f"query {qid}: expected text and filters")
-    unknown = filters.keys() - {"project"}
+    unknown = filters.keys() - REPLAYED_FILTERS.keys()
     if unknown:
         raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
-    project = filters.get("project")
-    if project is not None and not isinstance(project, str):
-        raise RunRefused(f"query {qid}: expected a project string")
+    # A null filter names nothing, as a record's null project does. Any other value is one the route
+    # takes, since a value it refuses answers 400 and stops the run part way.
+    named = {name: value for name, value in filters.items() if value is not None}
+    for name, value in named.items():
+        if name == "kinds":
+            if not (isinstance(value, list) and value
+                    and all(isinstance(kind, str) and kind in SEARCH_KINDS for kind in value)):
+                raise RunRefused(f"query {qid}: expected the kinds filter as a list of {', '.join(SEARCH_KINDS)}")
+        elif not isinstance(value, str):
+            raise RunRefused(f"query {qid}: expected a {name} string")
+        elif name in ("project", "number_project") and not PROJECT_KEY.fullmatch(value):
+            raise RunRefused(f"query {qid}: the {name} filter must be a project key")
+        elif name == "status" and value not in ISSUE_STATUSES:
+            raise RunRefused(f"query {qid}: the status filter must be one of {', '.join(ISSUE_STATUSES)}")
+        elif name == "author" and not (value == value.strip() and AUTHOR.fullmatch(value)
+                                        and len(value.encode("utf-16-le")) // 2 <= AUTHOR_MAX_UNITS):
+            raise RunRefused(f"query {qid}: the author filter must be one actor id with no white space, "
+                             f"of at most {AUTHOR_MAX_UNITS} characters")
+        elif name in ("since", "as_of") and not _rfc3339(value):
+            raise RunRefused(f"query {qid}: the {name} filter must be an RFC 3339 time")
     try:
         text.encode("utf-8")
-        if project is not None:
-            project.encode("utf-8")
+        for value in named.values():
+            for part in value if isinstance(value, list) else [value]:
+                part.encode("utf-8")
     except UnicodeError as error:
         raise RunRefused(f"query {qid}: cannot encode search parameters as UTF-8") from error
+
+
+def _rfc3339(value):
+    match = RFC3339.fullmatch(value)
+    if match is None:
+        return False
+    year, month, day, hour, minute, second, zulu, sign, offset_hour, offset_minute = match.groups()
+    if zulu:
+        offset = timedelta(0)
+    elif int(offset_hour) > 23 or int(offset_minute) > 59:
+        return False
+    else:
+        offset = (1 if sign == "+" else -1) * timedelta(hours=int(offset_hour), minutes=int(offset_minute))
+    try:
+        # The instant in UTC must exist too: asof.ParseCut refuses one before the year 1.
+        datetime(int(year), int(month), int(day), int(hour), int(minute), int(second),
+                 tzinfo=timezone(offset)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return False
+    return True
 
 
 def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
@@ -340,7 +399,7 @@ class _SearchDispatch(ReadOnlyDispatch):
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def search(self, parameters, *, result_hook=None):
-        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters, doseq=True)
         request = urllib.request.Request(self.base + path, method="GET", headers={
             "Authorization": "Bearer " + self.token, "User-Agent": self.user_agent,
         })
@@ -462,8 +521,9 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
     last_start = None
     for row, (qid, text, filters) in enumerate(queries, 1):
         parameters = {"q": text, "limit": limit}
-        if filters.get("project") is not None:
-            parameters["project"] = filters["project"]
+        for name, parameter in REPLAYED_FILTERS.items():
+            if filters.get(name) is not None:
+                parameters[parameter] = filters[name]
         if mode == "keywords_only":
             parameters["keywords_only"] = "true"
         requests = []
