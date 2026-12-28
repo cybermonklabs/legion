@@ -19,5 +19,5 @@
 -		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 +		return today, nil
  	case admission.TwoSubscribes:
- 		today.PublishDeny = []string{">"}
- 		return today, nil
+ 		subscribes, err := natsgrant.Session(session)
+ 		if err != nil {
