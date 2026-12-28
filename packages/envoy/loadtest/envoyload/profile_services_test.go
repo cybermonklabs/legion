@@ -606,10 +606,10 @@ func TestAReadersDrainWaitsForTheLastStoredMessageOfItsFilter(t *testing.T) {
 	const subject = "notifications.legion.wake"
 	last := rig.stored(t, "notifications.github.acme.repo.push").StreamSeq + 1
 	rig.work.tracker.recordStored(StoredMessage{StreamSeq: last, Subject: subject, StoredAt: time.Now().UTC()}, nil, "")
-	name := readers.readers[len(schedule.resolved.profile.serviceRoles)-1].name
-	reads := 0
-	if _, err := rig.work.conn.Subscribe("$JS.API.CONSUMER.INFO."+bus.Stream+"."+name, func(*nats.Msg) {
-		if reads++; reads == 2 {
+	reads, published := map[string]int{}, false
+	if _, err := rig.work.conn.Subscribe("$JS.API.CONSUMER.INFO."+bus.Stream+".*", func(read *nats.Msg) {
+		if reads[read.Subject]++; reads[read.Subject] == 2 && !published {
+			published = true
 			_ = rig.work.conn.Publish(subject, []byte("{}"))
 		}
 	}); err != nil {
@@ -621,8 +621,18 @@ func TestAReadersDrainWaitsForTheLastStoredMessageOfItsFilter(t *testing.T) {
 	if err := readers.Drain(rig.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if info := rig.info(t, name); info.Delivered.Stream != last || info.AckFloor.Stream != last {
-		t.Errorf("the drain ended with %s delivered message %d and acknowledged through %d, want %d, the last stored message of its filter", name, info.Delivered.Stream, info.AckFloor.Stream, last)
+	drained := 0
+	for _, reader := range readers.readers {
+		if reader.real || !serviceFilterMatches(reader.filters, subject) {
+			continue
+		}
+		drained++
+		if info := rig.info(t, reader.name); info.Delivered.Stream != last || info.AckFloor.Stream != last {
+			t.Errorf("the drain ended with %s delivered message %d and acknowledged through %d, want %d, the last stored message of its filter", reader.name, info.Delivered.Stream, info.AckFloor.Stream, last)
+		}
+	}
+	if drained == 0 {
+		t.Errorf("no reader of the harness reads %s", subject)
 	}
 }
 
