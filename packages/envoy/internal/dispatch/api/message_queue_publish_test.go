@@ -269,9 +269,10 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		cutoff error
+		noSend bool
 	}{
-		{"not started", errQueuedPublishNotStartedAtExit},
-		{"wait ended", errQueuedPublishWaitAtExit},
+		{"not started", errQueuedPublishNotStartedAtExit, true},
+		{"wait ended", errQueuedPublishWaitAtExit, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			listener := stoppedAndLive(t)
@@ -282,8 +283,12 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 			message := requireCreatedMessage(t, postAgentMessage(t, handler, "ghost", map[string]any{
 				"body": "Can you pick up the deploy?", "delivery": "steer",
 			}, "alice"))
-			if err := relayOnce(t, served, database, message.ID); !errors.Is(err, row.cutoff) {
+			err := relayOnce(t, served, database, message.ID)
+			if !errors.Is(err, row.cutoff) {
 				t.Fatalf("the relay's try answered %v, want the cutoff %v", err, row.cutoff)
+			}
+			if marked := errors.Is(err, model.ErrRelayUnsent); marked != row.noSend {
+				t.Fatalf("the relay's try answered %v, saying it made no send: %t; want %t", err, marked, row.noSend)
 			}
 			if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
 				got[0].State != model.DeliveryStatePending || got[0].Error != nil || got[0].EnvelopeID != nil {
@@ -297,6 +302,10 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 	}
 }
 
+// A session that answers its pending attempt while the relay's queued publish waits moves the
+// attempt out of pending, so its reply records the receipt that move owes, the attempt's one sent
+// receipt. The publish then meets the exit cutoff, and the relay's settle follows that receipt and
+// appends none.
 func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -329,8 +338,9 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
 		"body": "Already on it.",
 	}))
-	if receipts := messageDeliveryReceiptRows(t, database, messageID); len(receipts) != 0 {
-		t.Fatalf("delivery receipts before the publisher returns = %#v, want none", receipts)
+	want := deliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}
+	if receipts := messageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
+		t.Fatalf("delivery receipts once the reply committed = %#v, want the one %#v its move out of pending commits", receipts, want)
 	}
 	releasePublish()
 
@@ -343,9 +353,8 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		got[0].Error != nil || got[0].EnvelopeID != nil || got[0].Duplicate {
 		t.Fatalf("stored attempts = %#v, want attempt 1 sent with reply %s and no publish result", got, reply.ID)
 	}
-	want := deliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}
 	if receipts := messageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
-		t.Fatalf("delivery receipts = %#v, want exactly one %#v for the actual reply", receipts, want)
+		t.Fatalf("delivery receipts = %#v, want only the reply's %#v: the cutoff's settle follows it", receipts, want)
 	}
 }
 

@@ -60,9 +60,9 @@ func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 // fresh holder.
 func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.UUID) error {
 	_, err := database.Pool.Exec(ctx, `
-		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')
-		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
-	`, publisherHold, holder)
+		insert into duty_holds (name, holder, expires_at, token_write) values ($1, $2, now() + interval '1 hour', $3)
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at, token_write = excluded.token_write
+	`, publisherHold, holder, unfenced{}.TakeID())
 	return err
 }
 
@@ -791,8 +791,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 }
 
 // In one batch, an owner's send to a session waits for the answers to the owner's earlier topic
-// sends (chainSend.after). The first event goes to both issue subjects in order. The second
-// event's topic and session sends wait until NATS has answered both first-event sends.
+// sends (chainSend.after), there the fast batch that carries both events' topic sends.
 func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -808,40 +807,33 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
 	second := write(model.Actor{Kind: "user", ID: "alice"}, "second, by a person")
 	publisher := &heldPublisher{}
-	stop := run(t, database, publisher, broker)
+	stop := scanOn(t, database, outboxOn(database, publisher, broker))
 	defer stop()
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	session := contracts.LegacyAgentSubject("S")
-	publisher.waitFor(t, "the first event's topic sent", func() bool { return len(publisher.sent()) >= 1 })
-	if got := publisher.sent()[0]; got != topic {
-		t.Fatalf("sent %s first, want the first event's topic %s", got, topic)
+	publisher.waitFor(t, "the topic family's batch", func() bool { return len(publisher.batched()) == 1 })
+	if got, want := publisher.batched()[0], []string{topic, projectTopic, topic, projectTopic}; !slices.Equal(got, want) {
+		t.Fatalf("the batch holds %v, want both events' topic sends in order %v", got, want)
 	}
+	publisher.coverThrough(0, 1)
+	publisher.waitFor(t, "the first event's topic answer read", func() bool { return publisher.batchRead(0) == 1 })
+	if got := publisher.sent(); len(got) != 0 {
+		t.Fatalf("sent %v before the first event's project subject was answered, want nothing beside the batch", got)
+	}
+	publisher.coverThrough(0, 2)
+	publisher.waitFor(t, "the second event's session send", func() bool { return len(publisher.sent()) >= 1 })
+	if got, after := publisher.sent(), publisher.sentAfterBatchAnswers(); !slices.Equal(got, []string{session}) || after[0] != 2 {
+		t.Fatalf("sent %v after %v answers of the batch were read, want the second event's session send after both of the first event's topic answers", got, after)
+	}
+	publisher.cover(0)
 	publisher.accept(0, 1)
-	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 2 })
-	if got := publisher.sent(); !slices.Equal(got, []string{topic, projectTopic}) {
-		t.Fatalf("sent %v before the first event's project subject was answered, want only its two issue subjects", got)
-	}
-	publisher.accept(1, 2)
-	publisher.waitFor(t, "the second event's topic and session sends", func() bool { return len(publisher.sent()) >= 4 })
-	if after := publisher.answeredBefore(); after[2] != 2 || after[3] != 2 {
-		t.Fatalf("the second event's first sends saw %v answers, want both after both first-event topic answers", after[2:4])
-	}
-	if got := publisher.sent()[2:]; !slices.Contains(got, topic) || !slices.Contains(got, session) {
-		t.Fatalf("sent %v after the first event was answered, want the second event's legacy subject and %s", got, session)
-	}
-	publisher.accept(2, 4)
-	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 5 })
-	if got := publisher.sent()[4]; got != projectTopic {
-		t.Fatalf("sent %s last, want the second event's project subject %s", got, projectTopic)
-	}
-	publisher.accept(4, 5)
 	waitFor(t, "both events marked published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
-	if got := publisher.sent(); len(got) != 5 {
-		t.Fatalf("the batch sent %v, want the five destinations once each", got)
+	if got := publisher.sent(); len(got) != 1 {
+		t.Fatalf("sent %v beside the batch, want the session send once", got)
 	}
 	if again := publisher.sentAgain(); len(again) > 0 {
 		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
@@ -1084,6 +1076,7 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // the comment_fallback_copies read among them: a scan that read the lookups more than once - per
 // event, per owner, or once again - fails it. The second issue's events ask a kind the first's
 // ask too (a reply to a message on it), so a read per owner runs that kind's statement twice.
+// Unmark these events so the batch must read recipients rather than committed rows.
 func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1155,6 +1148,9 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Fine", InReplyTo: &otherMessage},
 	})
 	seeded = appendEvents(t, database, broker, seeded...)
+	for _, event := range seeded {
+		unmark(t, database, event.ID)
+	}
 
 	// The batch the scan is about to read, read the same way, with its lookups run through a
 	// queryer that counts them (resolveDestinations): the scan's own statements are many more than
@@ -1162,7 +1158,7 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	ctx := context.Background()
 	reading := Deps{Store: database}
 	reading.lanes = newLanes(func() {})
-	pending, stopped, _, err := readBatch(ctx, reading)
+	pending, stopped, _, err := readBatch(ctx, reading, holding(t, reading).instance)
 	if err != nil || stopped {
 		t.Fatalf("read the batch: stopped %v, %v", stopped, err)
 	}
@@ -1239,6 +1235,7 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 // that asked it, and costs the batch a run of each half of the refused statement's ids, and of each
 // refused half's halves down to that id alone (loadRecipients): at most 2*ceil(log2(n)) more
 // statements for n ids, where a run of each id alone would cost n.
+// Unmark the edits so the batch must read the broken credit.
 func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t *testing.T) {
 	t.Parallel()
 	const n = 64
@@ -1247,6 +1244,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	seedIssue(t, database, "T-1", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	edits := make([]model.Event, n)
+	var broken string
 	for index := range n {
 		issueKey := fmt.Sprintf("T-%d", index+1)
 		if index > 0 {
@@ -1260,7 +1258,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		author := model.Actor{Kind: "session", ID: fmt.Sprintf("author-%d", index)}
 		document := seedDocument(t, database, new(issueKey), "spec", author, []model.Actor{author})
 		if index == n/3 {
-			breakDocumentCredits(t, database, document)
+			broken = document
 		}
 		edits[index] = model.Event{
 			IssueKey: new(issueKey), Type: "artifact.human_edited", Actor: alice,
@@ -1268,6 +1266,10 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		}
 	}
 	edits = appendEvents(t, database, broker, edits...)
+	for _, edit := range edits {
+		unmark(t, database, edit.ID)
+	}
+	breakDocumentCredits(t, database, broken)
 
 	tracer := &statementTracer{}
 	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
@@ -1863,9 +1865,9 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	}
 	done, failing, behind := message("T-1"), message("T-2"), message("T-2")
 	publisher := &recordingPublisher{failTopic: roleTopic}
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher}))
-	// Another process holds the hold now.
-	holdRow(t, database, uuid.New())
+	outbox := holding(t, withHeldRoles(Deps{
+		Store: database, Publisher: takenOverPublisher{publisher, func() { holdRow(t, database, uuid.New()) }},
+	}))
 
 	end := outbox.scan(ctx, unfenced{})
 	if !end.fenced {
