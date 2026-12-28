@@ -404,7 +404,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each subject's rule comes with the pull request that makes its imports hold, so the file holds only rules that pass.
   The same file holds the wire families' rule, under which a family imports only the standard library and `dispatchwire` and never `net/http`, and lib's rules: lib imports no pgx and no `net/http`, and from the Envoy module only its own packages and what lib's note depends on outside Dispatch.
   Lib's rule also denies each Dispatch directory's own import-path prefix and allows lib's packages by longer exact lines, so it holds lib to its own packages without relying on the Envoy module's path.
-  Its rule for the independent evaluation, `internal/dispatch/evals/independent`, lets it import nothing of the Envoy module but its own package, so the evaluation shares none of the code that it evaluates.
+  The independent evaluation, `internal/dispatch/evals/independent`, may import nothing of the Envoy module but its own package, so it shares none of the code that it evaluates.
   The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 

@@ -3,8 +3,8 @@ body: |-
   depguard holds the order of Dispatch's subjects: checks/subject-order/depguard.yml says, for each
   subject, which subjects' packages it may not import, and that a package of no subject that
   imports none today keeps importing none. It holds the rules of access, issues, asks,
-  conversations, documents, checks and delivery, which pass today; each other subject's rule
-  comes with its pull request. The same file holds the wire families' rule (only the standard
+  conversations, documents, checks, delivery and going, which pass today; each other subject's
+  rule comes with its pull request. The same file holds the wire families' rule (only the standard
   library and dispatchwire, never net/http) and lib's rules (no pgx, no net/http, no Dispatch
   package but lib's own, and from the Envoy module only lib's own packages and what lib's note
   depends on outside Dispatch). golangci-lint reads generated files too.
