@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var everyProjectViewer = *model.ServerViewer
@@ -43,16 +44,20 @@ func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, pro
 }
 
 // accessWrite commits write in a transaction of its own. A write that hides rows is refused while row security is off,
-// as released, so accessWrite turns it on, as an operator does before the first of them, and writes again. It goes on
-// being refused while the test holds a transaction open. Such writes share one lock until they commit, so a second one
-// waits for good while the test holds the first open.
+// as released, so accessWrite turns it on, as an operator does before the first of them, and writes again until the
+// transactions from before the switch have ended. A test that holds one open calls storetest.TurnRowSecurityOn before
+// it begins it. Such writes share one lock until they commit, so a second one waits for good while the test holds the
+// first open.
 func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
 	err := pgx.BeginFunc(ctx, database.Pool, write)
 	if errors.Is(err, store.ErrRowSecurityNotReady) {
 		storetest.TurnRowSecurityOn(t, database)
-		err = pgx.BeginFunc(ctx, database.Pool, write)
+		testwait.Eventually(t, "the transactions from before the switch to end, to "+what, func() bool {
+			err = pgx.BeginFunc(ctx, database.Pool, write)
+			return !errors.Is(err, store.ErrRowSecurityNotReady)
+		})
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)

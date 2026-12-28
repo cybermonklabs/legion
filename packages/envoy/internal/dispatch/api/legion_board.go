@@ -440,6 +440,8 @@ func legionAdmissionIssueKeys(admission *legion.Admission) []string {
 	return keys
 }
 
+const withheldRankReason = "The daemon has no current delivery rank."
+
 func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {
 	if admission == nil {
 		return
@@ -459,6 +461,9 @@ func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {
 	})
 	if admission.Rank != nil {
 		admission.Rank.Order = slices.DeleteFunc(admission.Rank.Order, hidden)
+		if admission.Rank.Unread != nil {
+			admission.Rank.Unread.Reason = withheldRankReason
+		}
 	}
 }
 
