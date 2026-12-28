@@ -20,7 +20,7 @@ router=$tree/$router_rel
 [ ! -e "$tree/$overlay_rel" ] || { printf 'exported tree already has %s\n' "$overlay_rel" >&2; exit 2; }
 [ ! -e "$evidence" ] || { printf 'evidence directory already exists: %s\n' "$evidence" >&2; exit 2; }
 source=$(<"$router")
-anchor=$'\tbackground := api.Register(mux, r.ctx.lifetime, deps)'
+anchor=$'\tbackground := api.Register(mux, '
 [[ $source == *"$anchor"* ]] || { printf 'router has no api.Register mount anchor\n' >&2; exit 2; }
 after=${source#*"$anchor"}
 [[ $after != *"$anchor"* ]] || { printf 'router has more than one api.Register mount anchor\n' >&2; exit 2; }
