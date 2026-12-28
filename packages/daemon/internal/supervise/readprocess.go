@@ -66,7 +66,7 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 	}
 	m.log.Info("supervise: the claim's process was read at the caller's request",
 		"incarnation", incarnation, "observed", string(observation.Kind), "detail", observation.Detail)
-	read := processReadOf(observation.Kind)
+	read := ProcessReadOf(observation.Kind)
 	if read == ProcessUnanswered && observation.Kind != runtime.Uncertain {
 		m.log.Error("supervise: the runtime answered the read with a verdict this daemon does not know; reading it as no answer",
 			"incarnation", incarnation, "observed", string(observation.Kind))
@@ -79,7 +79,8 @@ var clearUnwritten = storeFailureLines{
 	stopped: "supervise: the read of the claim's process found it running, and the daemon's stop cut short the write of what the read cleared; the write is owed",
 }
 
-func processReadOf(kind runtime.ObservationKind) ProcessRead {
+// ProcessReadOf is the one rule that reads a runtime observation of a recorded process as running, gone or unanswered.
+func ProcessReadOf(kind runtime.ObservationKind) ProcessRead {
 	switch kind {
 	case runtime.Gone, runtime.NotRecordedProcess:
 		return ProcessGone

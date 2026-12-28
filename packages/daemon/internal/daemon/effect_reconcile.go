@@ -270,15 +270,16 @@ func (r effectReconciler) launched(ctx context.Context, row store.EffectReconcil
 	if p.unread != "" {
 		return effectPends(p.unread + "; " + effectNoSecondSpawn)
 	}
-	switch p.observed.Kind {
-	case runtime.Alive:
+	evidence := map[string]string{"incarnation": row.Incarnation, "probe": string(p.observed.Kind)}
+	switch supervise.ProcessReadOf(p.observed.Kind) {
+	case supervise.ProcessRuns:
 		if p.machine != nil {
-			return effectSettles(alive, map[string]string{"incarnation": row.Incarnation, "probe": string(runtime.Alive)})
+			return effectSettles(alive, evidence)
 		}
 		return effectPends(fmt.Sprintf("the runtime runs incarnation %s, which claim %s does not hold; %s",
 			row.Incarnation, row.Claim, effectNoSecondSpawn))
-	case runtime.Gone, runtime.NotRecordedProcess:
-		return effectSettles(effectAbsent, map[string]string{"incarnation": row.Incarnation, "probe": string(p.observed.Kind)})
+	case supervise.ProcessGone:
+		return effectSettles(effectAbsent, evidence)
 	}
 	return effectPends(fmt.Sprintf("the runtime reads incarnation %s as %s (%s); %s",
 		row.Incarnation, p.observed.Kind, p.observed.Detail, effectNoSecondSpawn))

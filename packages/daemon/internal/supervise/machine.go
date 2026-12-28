@@ -3480,7 +3480,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
 	cleared, delivery, outlived := m.recordProcessVerdict(observation)
-	marked := processReadOf(observation.Kind) == ProcessGone && m.markObservedProcessEnd(observation)
+	marked := ProcessReadOf(observation.Kind) == ProcessGone && m.markObservedProcessEnd(observation)
 	defer func() {
 		if marked && err != nil && m.refusal == nil && !m.claim.ProcessEndedAt().IsZero() {
 			err = errors.Join(err, m.persistEndedObservation(ctx))
@@ -3552,14 +3552,14 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 
 func (m *Machine) recordProcessVerdict(observation runtime.Observation) (cleared, delivery, outlived bool) {
 	cleared, delivery = m.reportedProcess(observation)
-	if processReadOf(observation.Kind) == ProcessRuns {
+	if ProcessReadOf(observation.Kind) == ProcessRuns {
 		outlived = m.outlivedEnd()
 	}
 	return cleared, delivery, outlived
 }
 
 func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, delivery bool) {
-	switch processReadOf(observation.Kind) {
+	switch ProcessReadOf(observation.Kind) {
 	case ProcessGone:
 		m.processGone, m.goneDeath = true, observation
 	case ProcessRuns:
