@@ -604,8 +604,21 @@ function literalTopics(argument: string): string[] | null | undefined {
   return [...items.matchAll(/'([^']*)'|"([^"]*)"/g)].map((m) => m[1] ?? m[2] ?? "");
 }
 
+function outsideGate(code: string, bare: string, js: boolean): string | undefined {
+  if (/[^\x20-\x7e\n\t]/.test(code)) return "a character other than printable ASCII, LF or tab";
+  if (js && (code.includes("<!--") || code.includes("-->") || code.startsWith("#!")))
+    return "<!--, --> or a leading #!";
+  if (!js && /^[ \t]*[%!]/m.test(code)) return "a line whose first non-blank character is % or !";
+  if (js && bare.includes("\\")) return "a backslash in code";
+  return undefined;
+}
+
 function evalCall(at: number, code: string, js: boolean) {
+  if (!envoyName.test(code)) return null;
   const { bare, hidden } = codeOnly(code, js);
+  const outside = outsideGate(code, bare, js);
+  if (outside !== undefined)
+    return { unparsed: `eval cell outside the scanner's gate (${outside})` };
   const inHidden = hidden.find(({ from, to }) => envoyName.test(code.slice(from, to)));
   if (inHidden !== undefined) return { unparsed: `eval call name ${inHidden.where}` };
   for (const name of bare.matchAll(new RegExp(envoyName.source, "g")))
@@ -637,8 +650,12 @@ function evalCall(at: number, code: string, js: boolean) {
  * unparsed one, is unparsed. An omp `eval`
  * cell counts only through the `topics` argument of its own `envoy_subscribe(...)` or
  * `envoy_unsubscribe(...)` call, written as literal strings; a topic written elsewhere in the cell
- * gives nothing. The cell's code is read without a guess: a comment ends at its language's line
- * end (JavaScript LF, CR, U+2028, U+2029; Python LF, CR), a call name in a plain string or a
+ * gives nothing. A whole cell that names an Envoy call is read only inside a gate, and is unparsed
+ * outside it: the cell holds printable ASCII, LF and tab alone; in JavaScript, it holds no `<!--`
+ * or `-->` and does not start with `#!` (comment forms of a script); in Python, no line's first
+ * non-blank character is `%` or `!` (omp rewrites such a line); in JavaScript, no backslash stands
+ * in code outside a string, a comment or a regex (an identifier escape). Inside the gate the code
+ * is read without a guess: a comment ends at LF, a call name in a plain string or a
  * comment is text, and a call name is unparsed where the reader cannot tell code from text (in a
  * string's interpolation, from its first `${` or `{` to the string's end; in a JavaScript regex;
  * after a JavaScript slash that may divide or start a regex, which follows `)`, `]`, `}`, a word
