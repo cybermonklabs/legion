@@ -167,7 +167,7 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // listener the relay resolves through): only the holder's copy waits for it. Were every session's
 // copy to wait, each comment that mentions a role would cost one extra batch, and a relay whose
 // role lookup keeps failing would hold every session's copy - and the owner's later events to
-// those sessions - for as long as the intent retries (model.IntentMaxRetryAge, a day).
+// those sessions - for as long as the intent retries (model.RolePostMaxTryAge).
 //
 // A role whose holder cannot be read may be held by sessionID, so the copy waits, until the
 // attempt reads abandoned (model.MentionAbandonedSQL): no send is coming for the attempt while it

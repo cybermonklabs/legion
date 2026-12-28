@@ -3,10 +3,14 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // DeliveryIntent is one row of delivery_intents: one delivery of one post to one addressee, which
@@ -60,8 +64,8 @@ type DeliveryIntent struct {
 	// right before its listener send, and no try writes it again. A try includes looking up the
 	// session, so one that the look-up's answer ends has a first try and no send. It is nil while
 	// no try has come so far, so an intent that ends without one keeps none. The listener
-	// take-over window is counted from it, which an intent held behind an earlier event of its
-	// owner reaches long after its creation.
+	// take-over window and the bound of a role's intent (RetryDeadline) are counted from it, which
+	// an intent held behind an earlier event of its owner reaches long after its creation.
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
@@ -79,8 +83,34 @@ func (intent DeliveryIntent) GivesUp() bool {
 }
 
 // IntentMaxRetryAge is the bound from an intent's commit. An intent still pending at the bound
-// settles failed without another send, whether or not it was tried before.
+// settles failed without another send, whether or not it was tried before. A tried intent of a role
+// has RolePostMaxTryAge in its place.
 const IntentMaxRetryAge = 24 * time.Hour
+
+// RolePostMaxTryAge is how long the relay tries a post to a role, from its first try, and
+// RoleEventMaxTryAge how long the outbox tries an event's copy for one. A role can stay without an
+// agent for days, so both wait as long as a repeat is safe: Envoy's stream drops one for this time,
+// and a later try could show a message twice whose first answer was lost.
+const (
+	RolePostMaxTryAge  = contracts.DeliveryDuplicateWindow
+	RoleEventMaxTryAge = contracts.DeliveryDuplicateWindow
+)
+
+// RetryDeadline is when the relay stops trying the intent.
+func (intent DeliveryIntent) RetryDeadline() time.Time {
+	if intent.FirstTriedAt != nil && strings.HasPrefix(intent.Target, "role:") {
+		return intent.FirstTriedAt.Add(RolePostMaxTryAge)
+	}
+	return intent.CreatedAt.Add(IntentMaxRetryAge)
+}
+
+// IntentRetryDeadlineSQL is RetryDeadline of the delivery_intents row named row.
+func IntentRetryDeadlineSQL(row string) string {
+	return fmt.Sprintf(`(case when %[1]s.first_tried_at is not null and %[1]s.target like 'role:%%'
+		then %[1]s.first_tried_at + interval '%[2]d seconds'
+		else %[1]s.created_at + interval '%[3]d seconds' end)`,
+		row, int64(RolePostMaxTryAge/time.Second), int64(IntentMaxRetryAge/time.Second))
+}
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
