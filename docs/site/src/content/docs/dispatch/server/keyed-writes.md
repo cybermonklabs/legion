@@ -31,7 +31,7 @@ Every caller but the daemon of the issue's project is refused before a key is cl
 A limited token, such as a read-only one, is refused before that with its own code, such as `403 READ_ONLY_TOKEN`.
 So through this route no other caller of the daemon's person can read the kept answer or leave a refusal under the daemon's key.
 A handler's refusal after key claim, such as `403 ACTOR_SESSION_MISMATCH`, keeps the ordinary stored-answer rule and can replay for 24 hours.
-The outbox keeps its row after a refusal that a repair or time can lift: malformed `artifact_refusal` metadata, a missing route, a failed rendering, a reused key, or any other `401`, `403`, `408`, `429` or 5xx.
+The outbox keeps its row after a refusal that a repair or time can lift: malformed `artifact_refusal` metadata, a missing route, a failed rendering, a reused key, `409 KEY_IN_FLIGHT` while the first request under the key still runs, or any other `401`, `403`, `408`, `429` or 5xx.
 A kept status reason holds later status rows of that issue, while a standalone notice adds no barrier.
 A refusal of the notice's own text, such as one over an ordinary limit, is final: the outbox drops the row and tells its architect, and a status whose reason was refused is still written.
 
