@@ -111,7 +111,7 @@ from typing import NamedTuple
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import LABEL_VARIABLE, bazel_args, flag_value, manifest_of  # noqa: E402
+from bazel_patterns import LABEL_VARIABLE, bazel_args, flag_value, manifest_of, named_test_args  # noqa: E402
 from go_build_tags import compiled, compiled_files  # noqa: E402
 
 
@@ -1055,9 +1055,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         tag = None
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
             tag = before[before.index("--tagged") + 2]
-        if "--test" in before and before.index("--test") + 1 < len(before):
-            passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = inner._replace(args=passed, tag=tag)
+        tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -1099,8 +1097,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             before, args = args[:at], args[at + 1:]
             if "--tagged" in before and before.index("--tagged") + 2 < len(before):
                 tag = before[before.index("--tagged") + 2]
-            if "--test" in before and before.index("--test") + 1 < len(before):
-                args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
+            args = named_test_args(before) + args
         servers = frozenset(absolute(item, package) for item in strings(attributes_of(service), "services"))
         tests[label] = inner._replace(args=args, tag=tag, services=servers)
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
