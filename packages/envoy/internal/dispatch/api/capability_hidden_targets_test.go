@@ -352,7 +352,7 @@ func requireHiddenPairFixtures(t *testing.T, rig capabilityRig, class credential
 			projectPathComment, projectPathMessage, projectPathResult, projectPathSession,
 		} {
 			pair := targets.byPath[kind]
-			key := sightStatements[kind].value
+			key := sightRows[kind].value
 			found, sees, err := readSightRow(ctx, tx, kind, stepPath{key: pair.hidden}, caller.viewer)
 			if err != nil {
 				t.Fatalf("read hidden target kind %d (%s) as %s: %v", kind, pair.hidden, class.name, err)
@@ -381,7 +381,7 @@ func requireHiddenPairFixtures(t *testing.T, rig capabilityRig, class credential
 			projectPathComment, projectPathMessage, projectPathResult, projectPathSession,
 		} {
 			pair := targets.byPath[kind]
-			key := sightStatements[kind].value
+			key := sightRows[kind].value
 			found, sees, err := readSightRow(ctx, tx, kind, stepPath{key: pair.hidden}, caller.viewer)
 			if err != nil || !found || !sees {
 				t.Fatalf("owner sight check for hidden target kind %d (%s): found=%t sees=%t err=%v, want found=true sees=true",

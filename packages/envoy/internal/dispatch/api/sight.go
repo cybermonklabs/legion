@@ -369,7 +369,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
-		if _, addressed := sightStatements[route.ProjectOf]; !addressed {
+		if _, addressed := sightRows[route.ProjectOf]; !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
@@ -527,26 +527,25 @@ var (
 	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
-var sightStatements = map[projectPath]sightRow{
-	projectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
-	projectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
-	projectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
-	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
-	projectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
-	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
-	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
-	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+var sightRows = map[projectPath]sightRow{
+	projectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue"},
+	projectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project"},
+	projectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document"},
+	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask"},
+	projectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment"},
+	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message"},
+	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session"},
+	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result"},
 }
 
 type sightRow struct {
 	value, kind string
 	code        apicode.Code
 	noun        string
-	statement   string
 }
 
 func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
-	row, held := sightStatements[of]
+	row, held := sightRows[of]
 	if !held {
 		return apicode.NotFound, "row"
 	}
@@ -557,7 +556,7 @@ func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 }
 
 func readSightRow(ctx context.Context, q queryer, of projectPath, path pathValues, viewer model.Viewer) (found, sees bool, err error) {
-	read, held := sightStatements[of]
+	read, held := sightRows[of]
 	if !held {
 		return false, false, fmt.Errorf("api: no sight rule for row kind %d", of)
 	}
@@ -571,14 +570,36 @@ func readSightRow(ctx context.Context, q queryer, of projectPath, path pathValue
 	} else if of == projectPathIssue && hidesIssue(ctx, value) {
 		return false, false, nil
 	}
-	return scanSeen(q.QueryRow(ctx, read.statement, value, access.VisibilityArgument(viewer)), "the "+read.noun+" "+value)
+	var row pgx.Row
+	visibility := access.VisibilityArgument(viewer)
+	switch of {
+	case projectPathIssue:
+		row = q.QueryRow(ctx, sightIssueStatement, value, visibility)
+	case projectPathProject:
+		row = q.QueryRow(ctx, sightProjectStatement, value, visibility)
+	case projectPathArtifact:
+		row = q.QueryRow(ctx, sightArtifactStatement, value, visibility)
+	case projectPathAsk:
+		row = q.QueryRow(ctx, sightAskStatement, value, visibility)
+	case projectPathComment:
+		row = q.QueryRow(ctx, sightCommentStatement, value, visibility)
+	case projectPathMessage:
+		row = q.QueryRow(ctx, sightMessageStatement, value, visibility)
+	case projectPathSession:
+		row = q.QueryRow(ctx, sightSessionStatement, value, visibility)
+	case projectPathResult:
+		row = q.QueryRow(ctx, sightResultStatement, value, visibility)
+	default:
+		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
+	}
+	return scanSeen(row, "the "+read.noun+" "+value)
 }
 
 func sightClassRefusals(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		_, addressed := sightStatements[route.ProjectOf]
+		_, addressed := sightRows[route.ProjectOf]
 		pathHeld := sightReadsPathRow(route.Sight)
 		switch {
 		case route.Sight == sightUnset:

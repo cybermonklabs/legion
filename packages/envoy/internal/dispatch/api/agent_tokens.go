@@ -677,7 +677,7 @@ const tokenExpiresHeader = "Dispatch-Token-Expires"
 // for a socket's upgrade, whose 101 is written to the connection it takes over and not from w's
 // header map, w with the header written into that 101 too (docs.WithUpgradeHeader). Each place
 // that resolves a personal token calls it once it has and before it answers anything, the
-// limited-token gate (limitedTokenGate) and the page's admission (pageLogin), so a refusal there
+// limited-token gate (refuseLimitedToken) and the page's admission (pageLogin), so a refusal there
 // or by any layer behind carries the header as a success does.
 func nameTokenExpiry(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
 	credential := resolvedCredential(r.Context())

@@ -99,7 +99,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 		walked, ran := 0, 0
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
-			row, addressed := sightStatements[route.ProjectOf]
+			row, addressed := sightRows[route.ProjectOf]
 			spellings := []bool{false}
 			if addressed && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
 				spellings = append(spellings, true)
@@ -741,7 +741,7 @@ func (seenSightRow) Scan(dest ...any) error {
 func TestEverySightRowKindReadsItsOwnStatement(t *testing.T) {
 	t.Parallel()
 	read := map[string]string{}
-	for of, row := range sightStatements {
+	for of, row := range sightRows {
 		reads := &sightRowReads{}
 		found, sees, err := readSightRow(context.Background(), reads, of, stepPath{row.value: "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1e"}, model.Viewer{})
 		if err != nil || !found || !sees || len(reads.statements) != 1 {

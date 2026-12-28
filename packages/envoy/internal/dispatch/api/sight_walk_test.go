@@ -83,7 +83,7 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	}
 	path := f.path(route, of, false)
 	calls := []sightCall{{target: path, sent: sent(path)}}
-	if row, held := sightStatements[route.ProjectOf]; held && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
+	if row, held := sightRows[route.ProjectOf]; held && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
 		short := f.path(route, of, true)
 		calls = append(calls, sightCall{target: short, sent: append(sent(short), sightPrefix(f.value(route, "id", of))), short: true})
 	}
@@ -119,7 +119,7 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 }
 
 func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
-	held := f.value(route, sightStatements[route.ProjectOf].value, f.hidden)
+	held := f.value(route, sightRows[route.ProjectOf].value, f.hidden)
 	if call.file {
 		held = f.hiddenFile
 	}
