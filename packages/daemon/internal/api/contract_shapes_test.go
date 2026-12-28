@@ -568,7 +568,7 @@ func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
 		}
 	}
 	for _, answer := range Answers() {
-		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords || answer.ID == AnswerWaveRelease; got != want {
+		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords || answer.ID == AnswerWaveRelease || answer.ID == AnswerPodReleaseRecords; got != want {
 			t.Errorf("the %s answer (routes %v) is retired: %t, want %t", answer.ID, answer.Routes, got, want)
 		}
 	}
@@ -1111,7 +1111,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional && !underEmptyArrayStandIn(path, carried) {
+		if optional := optionalKeyNoLongerWritten(key.answer, path); !carried[path] && !optional && !underEmptyArrayStandIn(path, carried) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
@@ -1161,19 +1161,37 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
 	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261225163407): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
-	{answer: AnswerRefusal, path: "heldPods"}:            heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*"}:          heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.issue"}:    heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.pause"}:    heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:   heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.claims"}:   heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods"}:                 heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*"}:               heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.issue"}:         heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.pause"}:         heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:        heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims"}:        heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}:      heldPodsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "podReleaseRecords"}:    podReleaseRecordsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.podReleaseRecords"}: podReleaseRecordsNoLongerWritten,
 
 	{answer: AnswerState, path: "issues.*.architectStalls"}:   architectStallsNoLongerWritten,
 	{answer: AnswerState, path: "issues.*.architectStalls.*"}: architectStallsNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "architectStalls"}:      architectStallsNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "architectStalls.*"}:    architectStallsNoLongerWritten,
 }
+
+func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
+	for {
+		if _, ok := optionalKeysNoLongerWritten[answerKeyPath{answer: answer, path: path}]; ok {
+			return true
+		}
+		dot := strings.LastIndexByte(path, '.')
+		if dot < 0 {
+			return false
+		}
+		path = path[:dot]
+	}
+}
+
+const podReleaseRecordsNoLongerWritten = "round-and-close-read-nothing (20261228072956): the daemon records no workspace read or consent; " +
+	"every reader since workspaceReleaseConfirmationContract takes podReleaseRecords as optional"
 
 const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause holds a pod after the project's resume, so no " +
 	"refusal names a held pod; only a project release's PROJECT_PAUSED refusal while a pod was held ever carried the key " +

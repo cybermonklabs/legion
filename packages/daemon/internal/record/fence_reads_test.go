@@ -312,9 +312,6 @@ var silentRefusals = []string{
 	"store PodRecords.RecordVolumeNotice",
 	"store PodRecords.VolumeNoticeCounts",
 	"store Store.AdvanceControllerPublication",
-	"store Store.ConfirmPodRelease",
-	"store Store.DeclineLeftPodClose",
-	"store Store.DeclinePodReplacement",
 	"store Store.EndPauseStop",
 	"store Store.EndPodHoldStreaks",
 	"store Store.HoldPodReplacement",
@@ -325,12 +322,9 @@ var silentRefusals = []string{
 	"store Store.RecordPodReplacement",
 	"store Store.RecordProjectRelease",
 	"store Store.ReleaseIdleIssue",
-	"store Store.ReleaseIdleIssueTx",
 	"store Store.Resume",
-	"store Store.StartKeptPod",
 	"store Store.StartProjectRelease",
 	"store Store.TakeProject",
-	"store Store.UsePodReleaseConfirmation",
 }
 
 var silentEmpty = []string{

@@ -340,7 +340,7 @@ func (r *idleRig) podBuiltFrom(repo string) {
 
 func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 	t.Parallel()
-	rig, _ := noRoleRig(t, true)
+	rig := noRoleRig(t)
 	ctx := context.Background()
 	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", rig.issue.Key, renameFrom); err != nil {
 		t.Fatal(err)
@@ -364,7 +364,7 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 
 	idlePasses(rig)
 	rig.drain(t)
-	if _, suspended := rig.rt.reads(); suspended != 1 {
+	if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
 		t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
 	}
 	if names := storedRepositoryNames(t, rig.pool, rig.issue.Key); !namedAll(names, renameTo) {
@@ -380,7 +380,7 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 
 func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	t.Parallel()
-	rig, _ := noRoleRig(t, true)
+	rig := noRoleRig(t)
 	ctx := context.Background()
 	key := rig.issue.Key
 	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
@@ -400,8 +400,8 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 
 	idlePasses(rig)
 	rig.drain(t)
-	if _, suspended := rig.rt.reads(); suspended != 1 || launcherReads(rig) != 1 {
-		t.Fatalf("Sandbox teardowns = %d after %d workspace reads, want the close's one after its one read", suspended, launcherReads(rig))
+	if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
+		t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
 	}
 	if atTeardown.err != nil || atTeardown.repo != renameFrom {
 		t.Fatalf("at the close's teardown %s's record names %q (%v), want %s", key, atTeardown.repo, atTeardown.err, renameFrom)
@@ -452,7 +452,7 @@ func TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 		{name: "a pod end that keeps no volume", kept: false, want: renameTo, issues: renameTableTally{written: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig, _ := noRoleRig(t, true)
+			rig := noRoleRig(t)
 			ctx := context.Background()
 			key := rig.issue.Key
 			if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
@@ -469,7 +469,7 @@ func TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 
 			idlePasses(rig)
 			rig.drain(t)
-			if _, suspended := rig.rt.reads(); suspended != 1 {
+			if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
 				t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
 			}
 			if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, tc.want) {

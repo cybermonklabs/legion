@@ -73,8 +73,6 @@ var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/operator/project/p0-bound":       sameBuild + " (`legion project set-p0-bound`)",
 	"POST /legion/v1/operator/project/p0-bound/clear": sameBuild + " (`legion project clear-p0-bound`)",
 	"POST " + OperatorCheckRescheduleRoute:            sameBuild + " (`legion project reschedule-check`)",
-
-	"POST /legion/v1/operator/issues/pod-release-confirmation": sameBuild + " (`legion issue confirm-pod-release`)",
 }
 
 var routesReadingNoBody = map[string]bool{

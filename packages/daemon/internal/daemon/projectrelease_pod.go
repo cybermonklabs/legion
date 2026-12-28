@@ -606,3 +606,17 @@ func unendedRound(token claim.Token, round, why string) string {
 	return fmt.Sprintf("%s is still in pod update round %s, which the release could not end: %s",
 		token, round, storetext.FarSideError(why))
 }
+
+func readWithMergedHeads(ctx context.Context, st interface {
+	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
+}, project, issue string, read func(heads []string) (runtime.WorkspaceWork, error)) (runtime.WorkspaceWork, error) {
+	heads, err := st.MergedHeads(ctx, project, issue)
+	if err != nil {
+		return runtime.WorkspaceWork{}, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
+	}
+	work, err := read(heads)
+	if err == nil {
+		work.MergedHeads = heads
+	}
+	return work, err
+}

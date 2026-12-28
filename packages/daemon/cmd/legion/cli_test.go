@@ -135,7 +135,7 @@ var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
 	{"start"}, {"stop"}, {"state"}, {"rank-readers"}, {"legions"}, {"status"},
-	{"issue"}, {"issue", "confirm-pod-release"}, {"issue", "pod-release-records"},
+	{"issue"},
 	{"restart"},
 	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"},
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"},

@@ -55,7 +55,6 @@ import {
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
-  LegionOperatorPodReleaseConfirmationRequest,
   LegionOperatorProjectP0BoundRequest,
   LegionOperatorProjectPauseRequest,
   LegionOwedRequest,
@@ -65,8 +64,6 @@ import {
   LegionPhaseBackwardRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
-  LegionPodReleaseConfirmationRequest,
-  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundRequest,
@@ -315,7 +312,6 @@ const schemas: Record<string, z.ZodType> = {
   "intake-discard.json": LegionIntakeDiscardResponse,
   "defect-report.json": LegionDefectReportResponse,
   "defect-withdraw.json": LegionDefectWithdrawResponse,
-  "pod-release-confirmation.json": LegionPodReleaseRecordsResponse,
   "released-contracts.json": z.array(z.number().int().positive()).min(1),
   "stall-defaults.json": z.strictObject({
     callGraceMs: z.number().int().positive(),
@@ -571,7 +567,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "pod-update": [LegionPodUpdateResponse],
   "defect-report": [LegionDefectReportResponse],
   "defect-withdraw": [LegionDefectWithdrawResponse],
-  "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
   "claim-task": [LegionClaimTaskResponse],
   "task-take": [LegionTaskTakeResponse],
@@ -869,6 +864,43 @@ test("the build's table serves no answer on a route an entry removed", () => {
     ?.answers.find((row) => row.id === "agent-action");
   for (const route of removed) {
     expect(composedRow?.routes).toContain(route);
+  }
+});
+
+test("the pod release routes and records are retired without losing their contract history", () => {
+  const build = daemonApiRecords(fixtureDir);
+  const added = build.entries.find((entry) => entry.name.endsWith("_workspace-release-confirmation"));
+  const retired = build.entries.find((entry) => entry.name.endsWith("_round-and-close-read-nothing"));
+  if (added === undefined || retired === undefined) {
+    throw new Error("the daemon contract history must contain the consent and removal entries");
+  }
+
+  const answer = "pod-release-records";
+  const route = "POST /legion/v1/issues/pod-release-confirmation";
+  const historical = build.records.filter((record) => record.contract === added.number);
+  const current = build.records.filter((record) => record.contract === retired.number);
+  const requests = build.requests.filter((request) => request.contract === retired.number);
+  expect(
+    build.requests.find((request) => request.contract === added.number && request.route === route)
+      ?.fieldPaths
+  ).toContain("podUid");
+  expect(historical.find((record) => record.answer === answer)?.keyPaths).toContain("observations");
+  expect(requests.some((request) => request.route === route)).toBeFalse();
+  expect(current.some((record) => record.answer === answer)).toBeFalse();
+  expect(build.answers.find((row) => row.id === answer)?.routes).toEqual([]);
+  expect(
+    requests.find((request) => request.route === "POST /legion/v1/claims/ready-for-update")
+      ?.fieldPaths
+  ).toContain("head");
+
+  for (const [id, root] of [
+    ["issue-record", "podReleaseRecords"],
+    ["state", "issues.*.podReleaseRecords"],
+  ] as const) {
+    expect(historical.find((record) => record.answer === id)?.keyPaths).toContain(root);
+    const keys = current.find((record) => record.answer === id)?.keyPaths;
+    expect(keys).toContain(id === "state" ? "issues.*.key" : "key");
+    expect(keys?.some((key) => key === root || key.startsWith(`${root}.`))).toBeFalse();
   }
 });
 
@@ -1703,23 +1735,6 @@ test("every request the plugin sends parses and names its required fields", () =
         secret: CLAIM_SECRET,
       },
     ],
-    [
-      "pod release confirmation",
-      LegionPodReleaseConfirmationRequest,
-      {
-        grantId: "controller-grant-1",
-        issue: "LEGION-208",
-        podUid: "pod-a",
-        reason: "The person answered the ask and lets the workspace go.",
-        confirmedBy: "a person",
-        source: "dispatch://ACME-1115/ask/7",
-      },
-    ],
-    [
-      "operator pod release confirmation",
-      LegionOperatorPodReleaseConfirmationRequest,
-      { issue: "LEGION-208", podUid: "pod-a", reason: "The operator lets the workspace go." },
-    ],
   ];
 
   for (const [name, schema, request] of requests) {
@@ -1762,41 +1777,6 @@ test("a defect answer is read with every field optional and its state as a word"
   expect(LegionDefectWithdrawResponse.parse({})).toEqual({});
   expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, state: "" }).success).toBeFalse();
   expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, defect: 41 }).success).toBeFalse();
-});
-
-test("the pod release records are read with every field optional and each word as a string", () => {
-  const records = fixture("pod-release-confirmation.json") as {
-    observations: Record<string, unknown>[];
-    confirmations: Record<string, unknown>[];
-  };
-  expect(LegionPodReleaseRecordsResponse.parse(records)).toEqual(records);
-  expect(LegionPodReleaseRecordsResponse.parse({})).toEqual({});
-  expect(
-    LegionPodReleaseRecordsResponse.parse({ observations: [{}], confirmations: [{}] })
-  ).toEqual({
-    observations: [{}],
-    confirmations: [{}],
-  });
-  const later = {
-    observations: [{ operation: "a_later_act", architectNotice: { outcome: "a later outcome" } }],
-    confirmations: [{ caller: { kind: "a_later_caller" }, usedAct: "a_later_act" }],
-  };
-  expect(LegionPodReleaseRecordsResponse.parse(later)).toEqual(later);
-  for (const wrong of [
-    { observations: [{ podUid: "" }] },
-    { observations: [{ observedAt: "not a time" }] },
-    { observations: [{ lastReadAt: "not a time" }] },
-    { observations: [{ lastEvidence: "one line" }] },
-    { observations: [{ architectNotice: { outboxId: 0 } }] },
-    { confirmations: [{ id: "3" }] },
-    { confirmations: [{ confirmedBy: "" }] },
-    { confirmations: [{ startedRow: -1 }] },
-  ]) {
-    expect(
-      LegionPodReleaseRecordsResponse.safeParse(wrong).success,
-      JSON.stringify(wrong)
-    ).toBeFalse();
-  }
 });
 
 const CLOSE_WAIT = {

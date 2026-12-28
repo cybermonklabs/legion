@@ -170,6 +170,8 @@
 ["TestALingerHandsOverTheAdmittedChildThatStillWaits"]	300
 ["TestALingerHandsOverTheParentStillWaitingForItsChildren"]	300
 ["TestALingerKeepsOnlyTheOpenChecksWaitingWorkerReachable"]	300
+["TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod"]	300
+["TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod"]	300
 ["TestALingeringRootEndsEachMembersStep"]	300
 ["TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold"]	300
 ["TestALinkMovedToAnotherIssueHoldsItsCloseUntilItsRead"]	300
@@ -728,7 +730,7 @@
 ["TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree"]	300
 ["TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop"]	300
 ["TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs"]	300
-["TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst"]	300
+["TestTheCloseOfALeftPodNamesItsLiveRoles"]	300
 ["TestTheCoresEndOfTheRunOfAPlaceStartingAgainComesBeforeTheStart"]	300
 ["TestTheCountIsSpentWithTheRowWhateverBecomesOfIt"]	300
 ["TestTheDaemonBuiltFactsKeepAnInheritedPriority"]	300
@@ -737,7 +739,6 @@
 ["TestTheDefaultStepsGiveNoAgentANameAKeyHeld"]	300
 ["TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork"]	300
 ["TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork"]	300
-["TestTheDiskHoldOfAPodNoRoleRuns"]	300
 ["TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone"]	300
 ["TestTheEndNamesTheModelThatAnswered"]	300
 ["TestTheEngineReadsNoPullRequestARunNamesInTheRepositoryItsIssueLeft"]	300

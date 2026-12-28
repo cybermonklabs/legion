@@ -373,9 +373,6 @@
 ["TestPauseStateTxReadsThePauseThroughTheStatesSnapshot"]	300
 ["TestPlanRatingCasesGolden"]	300
 ["TestPluginSourceOfMasksOnlyTheURLForm"]	300
-["TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod"]	300
-["TestPodReleaseConfirmationRouteGolden"]	300
-["TestPodReleaseRecordsAnswerOnlyAStateReader"]	300
 ["TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease"]	300
 ["TestProjectReleaseOverlapsControllerRetry"]	300
 ["TestProjectReleaseRefusalContractBoundary"]	300

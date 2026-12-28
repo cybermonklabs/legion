@@ -189,8 +189,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if launched := r.rt.launchesOf(E); len(launched) != 1 {
 		t.Fatalf("E was launched %d times, want only its boot launch: its parked relaunch does not run", len(launched))
 	}
-	if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
-		t.Fatalf("%d releases declined while the project is paused, want none: the pause marks no release", declined)
+
+	if deleted := r.rt.deletedPods(); len(deleted) != 0 {
+		t.Fatalf("the runtime deleted the pods of %v while the project is paused, want none", deleted)
 	}
 	held := r.state().Paused.Held
 

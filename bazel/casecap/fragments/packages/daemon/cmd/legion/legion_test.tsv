@@ -174,7 +174,6 @@
 ["TestConfigCheckValidatesAndStartsNothing"]	300
 ["TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm"]	300
 ["TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero"]	300
-["TestConfirmPodReleaseCommandDrivesTheDaemonOperation"]	300
 ["TestDirectCurlReadsKeepTheirProcessOwnerAndSession"]	300
 ["TestDoneGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile"]	300
 ["TestEitherCallerValidatorBypassesTheCacheWithoutTouchingIt"]	300

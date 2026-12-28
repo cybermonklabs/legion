@@ -37,7 +37,6 @@ const (
 	OutboxKindPhaseEnded               OutboxKind = "phase_ended"
 	OutboxKindHookPrompt               OutboxKind = "hook_prompt"
 	OutboxKindUpdateAsk                OutboxKind = "update_ask"
-	OutboxKindIssueBundle              OutboxKind = "issue_bundle"
 	OutboxKindGatedStepsPublish        OutboxKind = "gated_steps_publish"
 	OutboxKindProjectControllerPublish OutboxKind = "project_controller_publish"
 	OutboxKindClaimRelease             OutboxKind = "claim_release"
@@ -78,7 +77,7 @@ const (
 )
 
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
@@ -119,7 +118,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	}
 	switch payload.OutboxKind() {
 	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindReportReturn, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
-		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle:
+		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue:
 		return true
 	}
 	return false
@@ -215,8 +214,6 @@ var validNoticeKinds = []NoticeKind{
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
-	WorkspaceKeptNotice, WorkspaceTakenNotice,
-	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
 	CoreObligationOwnerNotice,
 	ClosedCheckFailedNotice,
@@ -241,9 +238,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	IntakeGaveUpNotice:             ClassWake,
 	CoreObligationControllerNotice: ClassWake,
 	"worker-died":                  ClassWake,
-	WorkspaceKeptNotice:            ClassWake,
-	WorkspaceTakenNotice:           ClassWake,
-	WorkspaceNoReaderNotice:        ClassWake,
 	UpdateStalledNotice:            ClassWake,
 	AgentQuestionNotice:            ClassWake,
 	AgentDecisionNotice:            ClassWake,
@@ -383,12 +377,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindIssueSuspend:
 		value := IssueSuspend{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindIssueBundle:
-		value := IssueWorkspaceCheck{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

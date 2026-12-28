@@ -589,52 +589,6 @@ const legionClaimLeft = z.object({
   at: optionalTimestamp,
 });
 
-const legionNoReaderNotice = z.object({
-  outboxId: z.number().int().positive().optional(),
-  queued: z.boolean().optional(),
-  attempts: z.number().int().nonnegative().optional(),
-  lastError: z.string().optional(),
-  nextAt: timestamp.optional(),
-  outcome: z.string().optional(),
-  deliveredAt: timestamp.optional(),
-});
-
-const legionPodReleaseRecords = z.object({
-  observations: z
-    .array(
-      z.object({
-        podUid: nonEmptyString.optional(),
-        operation: z.string().optional(),
-        evidence: z.array(z.string()).optional(),
-        observedAt: timestamp.optional(),
-        lastReadAt: timestamp.optional(),
-        lastEvidence: z.array(z.string()).optional(),
-        architectNotice: legionNoReaderNotice.optional(),
-        controllerNotice: legionNoReaderNotice.optional(),
-      })
-    )
-    .optional(),
-  confirmations: z
-    .array(
-      z.object({
-        id: z.number().int().positive().optional(),
-        podUid: nonEmptyString.optional(),
-        caller: z
-          .object({ kind: z.string().optional(), session: nonEmptyString.optional() })
-          .optional(),
-        confirmedBy: nonEmptyString.optional(),
-        source: nonEmptyString.optional(),
-        reason: nonEmptyString.optional(),
-        confirmedAt: timestamp.optional(),
-        startedRow: z.number().int().nonnegative().optional(),
-        turnStart: timestamp.optional(),
-        usedAt: timestamp.optional(),
-        usedAct: z.string().optional(),
-      })
-    )
-    .optional(),
-});
-
 export const LEGION_REVIEW_EVENTS = ["approve", "request_changes", "comment"] as const;
 
 const legionSubmittedReview = z.object({
@@ -734,7 +688,6 @@ const legionIssue = z.object({
     )
     .optional(),
   tasks: z.array(legionTaskView).optional(),
-  podReleaseRecords: legionPodReleaseRecords.optional(),
 });
 
 const daemonInfo = /* @__PURE__ */ lazySchema("daemonInfo", () =>
@@ -1807,17 +1760,6 @@ export const LegionControllerNoticeResponse = /* @__PURE__ */ lazySchema(
     })
 );
 
-export const LegionPodReleaseConfirmationRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  podUid: nonEmptyString,
-  reason: nonEmptyString,
-  confirmedBy: nonEmptyString,
-  source: nonEmptyString,
-});
-
-export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
-
 export const LegionOperatorClaimResponse = /* @__PURE__ */ lazySchema(
   "LegionOperatorClaimResponse",
   () =>
@@ -2251,14 +2193,6 @@ export const LegionOperatorProjectP0BoundClearRequest = /* @__PURE__ */ lazySche
       reason: nonEmptyString,
     })
 );
-
-export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
-  issue: nonEmptyString,
-  podUid: nonEmptyString,
-  reason: nonEmptyString,
-  confirmedBy: nonEmptyString.optional(),
-  source: nonEmptyString.optional(),
-});
 
 export const LegionGateRegisterRequest = /* @__PURE__ */ lazySchema(
   "LegionGateRegisterRequest",

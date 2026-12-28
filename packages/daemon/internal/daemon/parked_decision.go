@@ -104,41 +104,6 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-// Reuse the original notice's settlement source so repeated delivery reports cannot create another fallback.
-const workspaceNoticeFallbackSource = "workspace-kept-controller"
-
-func diskNotice(kind record.NoticeKind) bool {
-	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
-}
-
-func (r *outbox) keepDiskNoticeOnIssue(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
-	if !diskNotice(notice.Kind) || !claim.IsIssueKey(issue) || architect == "" {
-		return nil
-	}
-	text := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(alertText(notice))
-	body := fmt.Sprintf("Architect of %s: Legion could not deliver this workspace notice.\n\n    %s",
-		issue, strings.ReplaceAll(text, "\n", "\n    "))
-	copied, err := record.NewOutboxRow(issue, record.MessagePost{Body: body, NoticeFallback: true}, r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("the issue fallback for the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
-	}
-	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, workspaceNoticeFallbackSource, key)
-		if err != nil || !fresh {
-			return err
-		}
-		pg.OnCommit(ctx, func() {
-			r.log.Info("outbox workspace notice queued for its issue", args...)
-		})
-		return r.records.Enqueue(ctx, tx, copied)
-	}); err != nil {
-		return fmt.Errorf("queue the %s notice on %s: %w", notice.Kind, issue, err)
-	}
-	return nil
-}
-
 func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, gave bool) error {
 	if payload.Kept == nil {
 		return nil

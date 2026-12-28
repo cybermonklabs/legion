@@ -113,7 +113,6 @@ packages/daemon/internal/daemon/review_permission_test.go 2
 packages/daemon/internal/daemon/rig_smoke_live_test.go 1
 packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go 18
 packages/daemon/internal/daemon/role_profile_live_test.go 10
-packages/daemon/internal/daemon/round_read_full_checkout_live_test.go 1
 packages/daemon/internal/daemon/session_conflicts_test.go 2
 packages/daemon/internal/daemon/shared_review_live_test.go 1
 packages/daemon/internal/daemon/step_models_live_test.go 1

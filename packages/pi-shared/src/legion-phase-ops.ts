@@ -526,8 +526,7 @@ export function legionToolDescription(host: {
     "Each role's last report must also show no running subagent or background job. " +
     "A missing answer does not delay the round past its deadline. Ending a turn is not an answer. " +
     "If a subagent or job finishes after your answer, push its work and answer again with the same `round`.\n\n" +
-    "The daemon normally keeps the pod if it finds work that origin does not hold. " +
-    "If the round addresses a change that breaks the pod, the daemon replaces it anyway. " +
+    "The daemon does not check the workspace before it replaces the pod. " +
     "Your answer completes no phase. If the pod is replaced, Legion holds your next task until your process returns in the same session.\n\n" +
     "`declare_wait` does not complete a step. For a worker wait, give `waiting_on` and `wake_at`. " +
     "Use an RFC 3339 time with seconds. Give a time at most 24 hours ahead. A past time is due immediately.\n\n" +

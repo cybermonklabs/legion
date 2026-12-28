@@ -71,8 +71,6 @@ const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
-const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
-
 const OwnerStepNotice NoticeKind = "owner-step"
 
 const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
@@ -82,10 +80,6 @@ const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
-
-const WorkspaceKeptNotice NoticeKind = "workspace-kept"
-
-const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)

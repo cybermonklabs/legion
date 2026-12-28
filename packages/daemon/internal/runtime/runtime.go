@@ -122,11 +122,7 @@ type TakenPod struct {
 	Why        string
 	Act        RecordedAct
 	WithPod    bool
-	Work       WorkspaceWork
-	Err        error
 }
-
-func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
 

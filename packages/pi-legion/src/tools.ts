@@ -24,7 +24,6 @@ import { parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
-  LegionDaemonApiError,
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
   type StateReader,
@@ -104,7 +103,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_build",
     "read_state",
     "replace_pod",
-    "confirm_pod_release",
     ...AGENT_ACTIONS,
     "pause",
     "resume",
@@ -127,7 +125,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
   replace_pod: ["issue"],
-  confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
   resume: [],
@@ -509,7 +506,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound, confirm_pod_release and discard_give_up. For register_gate, give reason with basis and basisVersion, or omit all three."
+        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up. For register_gate, give reason with basis and basisVersion, or omit all three."
       )
       .optional(),
     summary: phaseOp.summary,
@@ -565,24 +562,6 @@ function toolSchema(pi: PiApi): unknown {
       .boolean()
       .describe(
         "For set_p0_bound, use true instead of bound to remove the limit on P0 slots, even if legion.yaml sets one."
-      )
-      .optional(),
-    pod_uid: z
-      .string()
-      .describe(
-        "For confirm_pod_release, copy the exact pod UID from the workspace-no-reader notice and the person's answer."
-      )
-      .optional(),
-    confirmed_by: z
-      .string()
-      .describe(
-        "For confirm_pod_release, name the person who answered Done on the Dispatch ask for that pod UID."
-      )
-      .optional(),
-    source: z
-      .string()
-      .describe(
-        "For confirm_pod_release, give the reference to the person's answer, such as dispatch://<KEY>/ask/<id>."
       )
       .optional(),
   });
@@ -953,11 +932,8 @@ export function createLegionTool(deps: {
         "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
         "Legion asks affected roles to push and answer `ready_for_update`. " +
         "The round can proceed early if every role it asks answers, no turn runs and activity reports since the last turns show no running background work. " +
-        "At the bound Legion stops waiting for these conditions. It still checks the workspace before replacement.\n" +
-        "  - Use this response's `reasons`, even if `opened` is false and the round was already open. " +
-        "The round normally keeps the pod if the read fails or finds work that no branch or tag on origin holds. " +
-        "If the reasons start with `[breaks the pod]`, an ordinary read can fail or find work and the round can still replace the pod. " +
-        "A valid `confirm_pod_release` can also allow replacement when no reader can read the pod. Preserve work rather than relying on a failed read.\n" +
+        "At the bound Legion stops waiting for these conditions. Legion does not check the workspace before replacement.\n" +
+        "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
         "  - An unready repository cache that the replacement needs can hold the round past its bound. " +
         "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
         "Legion still checks the cache resources needed for provisioning. " +
@@ -969,21 +945,12 @@ export function createLegionTool(deps: {
         "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means Legion kept the pod. " +
         "A failed read or a record with no current pod UID does not show whether Legion kept the pod.\n" +
         "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
-        "No update round opens while paused. If no reader can read the pod, the `workspace-no-reader` notice tells the issue's architect what to do.\n" +
+        "No update round opens while paused.\n" +
         "  - Retry after the reported change, limit or delay clears (`POD_CHANGING`, `POD_UPDATE_LIMITED`, `POD_UPDATE_BUSY`). " +
         "On `NO_CLAIM`, check the issue's project. For your project, wait for a live claim. " +
         "For another project, leave the pod to that project's controller. For `NO_POD`, check the message. " +
         "If no claim has a process in a pod, wait for one to run. If a pod has no worker that can answer, retry a failed agent or wait for registration. " +
         "On `POD_UPDATE_NOT_RECORDED` or `POD_UPDATE_FAILED`, check the claims' `updateRound` before retrying. The round can still open.\n" +
-        "- `confirm_pod_release (issue, pod_uid, reason, confirmed_by, source)`: Record a person's Done on a Dispatch ask for the exact pod UID. " +
-        "Use all five fields after Legion keeps the current pod because no reader can read it. " +
-        "If an earlier read found work, have a role push it and wait for a later read that finds it gone. " +
-        "To preserve work, use `docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`. " +
-        "Confirm once no role of the issue is in a turn. On `POD_UNREAD`, check again later. " +
-        "The result lists the failed reads and confirmations, not whether the pod was deleted. Read the issue's pod UID to check.\n" +
-        "  - This records permission to delete a disk no reader can read. It does not stop a role or delete the disk itself.\n" +
-        "  - A repeat for the same pod returns the original confirmation if the checks still pass and no role has since started or begun a turn. " +
-        "After a role start or turn, confirm again only on a person's Done that covers the new work.\n" +
         "\n#### Agents\n\n" +
         "- For `stop`, `retry`, `fresh_session` and `compact`, give only `claim`, the agent token from `read_state`. " +
         "Do not pass `issue` or `role`. These actions cannot target the controller's own claim. " +
@@ -1131,30 +1098,6 @@ export function createLegionTool(deps: {
             const reason = requiredString(parameters, operation, "reason");
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
-          }
-          if (operation === "confirm_pod_release") {
-            const request = {
-              issue: requiredString(parameters, operation, "issue"),
-              podUid: requiredString(parameters, operation, "pod_uid"),
-              reason: requiredString(parameters, operation, "reason"),
-              confirmedBy: requiredString(parameters, operation, "confirmed_by"),
-              source: requiredString(parameters, operation, "source"),
-            };
-            const { grantId } = await controllerGrant(active.sessionID);
-            try {
-              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
-            } catch (error) {
-              if (
-                error instanceof LegionDaemonApiError &&
-                error.status === 404 &&
-                error.code === undefined
-              ) {
-                throw new Error(
-                  "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded."
-                );
-              }
-              throw error;
-            }
           }
           if (operation === "replace_pod") {
             const issue = requiredString(parameters, operation, "issue");

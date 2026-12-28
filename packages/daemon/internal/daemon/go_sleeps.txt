@@ -14,6 +14,5 @@ issue_reconcile_test.go 1 timing-as-subject droppingDispatch.EventsAfter: TestAS
 listener_credential_test.go 1 timing-as-subject TestTheBootRefusesAListenerThatRefusesTheDaemonsToken: the broker's first token lives 1 s, and the stand-in listener holds its 503 for that second, so that the token lapses while the listener holds its answer and the next lookup must trade again.
 owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: Signal the daemon decision pass before checking settlementTold, standingWait and holdsNoSlot instead of using liveSettle as the time for an incorrect wake to appear.
 role_profile_live_test.go 10 pending
-round_read_full_checkout_live_test.go 1 convertible INFRA-7828: two sweeps of the restarted daemon: the live test sleeps two fullCheckoutSweep periods to see no adoption, refused adoption or relaunch of the pod in the daemon's log; check that the log holds none of those lines over the same span with testwait.Holds.
 shared_review_live_test.go 1 pending
 tasks_live_test.go 1 pending

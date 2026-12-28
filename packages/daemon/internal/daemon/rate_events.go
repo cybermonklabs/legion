@@ -30,7 +30,7 @@ var rateCallers = []string{
 	callerPullRequestReads, callerOutbox,
 	callerDefaultBranch, callerRoleFile, callerProjectVisibility,
 	callerRepositoryRefresh, callerAppLogins, callerAppKeyProof, callerIntakePrepare, callerBootRename,
-	callerRateReading, callerPodUpdate,
+	callerRateReading,
 	api.ControllerCredentialCaller, appauth.TokenIdentityCaller, appauth.TokenMintCaller,
 	leakguard.CheckCaller, supervise.LaunchCaller, runtime.CredentialRefreshCaller, runtime.OrphanSweepCaller,
 	githubrate.Other,

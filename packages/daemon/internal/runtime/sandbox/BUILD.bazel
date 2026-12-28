@@ -174,6 +174,7 @@ go_test(
         "launch_bound_test.go",
         "launch_credential_test.go",
         "launch_failing_cache_test.go",
+        "launch_replacement_reads_nothing_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
         "launcher_rebind_test.go",

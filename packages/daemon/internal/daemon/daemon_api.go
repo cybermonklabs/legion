@@ -97,10 +97,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 	}
-	var issuePods runtime.IssuePodReader
-	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
-		issuePods = reader
-	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun)
@@ -175,8 +171,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		IssueLocks:           issueLocks,
 		Pause:                pauses,
 		P0BoundConfigured:    cfg.AdmissionP0Bound,
-		PodReleases:          st,
-		IssuePods:            issuePods,
 	})
 
 	group, serving := errgroup.WithContext(ctx)

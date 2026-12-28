@@ -264,9 +264,10 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 			t.Fatalf("the tick queued %v while the release holds, want nothing", queued)
 		}
 		rig.w.releaseMark.unmark()
-		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"issue_bundle"}) {
-			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its workspace check", queued)
+		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"issue_suspend"}) {
+			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its suspension", queued)
 		}
+		requireLeftCloseFence(t, rig, "issue_suspend", "", releasedPodUID, time.Time{})
 	})
 
 	t.Run("the controller keeper", func(t *testing.T) {
@@ -340,7 +341,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCheckWake:       {{"a check's wake", record.CheckWakeDue{}, true}},
 		record.OutboxKindCheckBound:      {{"a check's bound", record.CheckBound{}, true}},
 		record.OutboxKindWaitDue:         {{"the time of a worker's declared wait", record.WaitDue{}, true}},
-		record.OutboxKindIssueBundle:     {{"a left pod close's workspace check", record.IssueWorkspaceCheck{}, true}},
 		record.OutboxKindDispatchStatus:  {{"a status write", record.StatusWrite{}, false}},
 		record.OutboxKindDispatchMessage: {{"a message post", record.MessagePost{}, false}},
 		record.OutboxKindClaimRelease: {

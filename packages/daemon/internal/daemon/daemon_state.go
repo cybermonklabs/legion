@@ -222,16 +222,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	releases, err := store.WorkspaceReleaseRecordsOfProjectTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	for key, records := range releases {
-		if view, shown := state.Issues[key]; shown {
-			view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(records))
-			state.Issues[key] = view
-		}
-	}
 	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	state.Paused, state.LastPause = paused, lastPause
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
@@ -342,13 +332,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	}
 	if standing {
 		view.PodHold = api.PodHoldViewOf(hold)
-	}
-	releases, err := store.WorkspaceReleaseRecordsTx(ctx, tx, s.projectToken, key)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
-		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
 	}
 	state.Issues[key] = view
 	placing, err := s.placingClaims(ctx, tx, caller)

@@ -46,6 +46,7 @@ type SuperviseRequest struct {
 	Linger               uint64         `json:"linger,omitempty"`
 	Reason               string         `json:"reason,omitempty"`
 	TurnStart            *time.Time     `json:"turnStart,omitempty"`
+	PodUID               string         `json:"podUid,omitempty"`
 	CutsTurn             bool           `json:"cutsTurn,omitempty"`
 	Release              bool           `json:"release,omitempty"`
 	FoldedClose          bool           `json:"foldedClose,omitempty"`

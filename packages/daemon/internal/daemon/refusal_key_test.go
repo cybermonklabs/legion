@@ -2015,7 +2015,7 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 		}
 	}
 	rows := append(slices.Clone(refusalRows),
-		refusalRow{name: "a copy of an architect's notice", kind: record.OutboxKindNotice, queue: queueNoReaderNoticeCopy})
+		refusalRow{name: "a copy of an architect's notice", kind: record.OutboxKindNotice, queue: queueNoticeCopy})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -2129,4 +2129,20 @@ func TestAGoalCheckRetriesARefusalUnderANewKeyWithItsCurrentPlan(t *testing.T) {
 			t.Fatalf("attempt %d notice = %+v, want opening %s and plan version %d", i+1, notice, opening, version)
 		}
 	}
+}
+
+func queueNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	ctx := context.Background()
+	runner, original, topic := queueNotice(t, listener, supervise.StateWorking, "ses_live")
+	if _, err := runner.pool.Exec(ctx, `delete from outbox where id = $1`, original); err != nil {
+		t.Fatalf("finish the architect's row %d: %v", original, err)
+	}
+	copied := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request", Resends: 1, ResendOf: original}
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", copied, time.Now()))
+	var id int64
+	if err := runner.pool.QueryRow(ctx, `select id from outbox where kind = 'notice' and (payload->>'resend_of')::bigint = $1`, original).Scan(&id); err != nil {
+		t.Fatalf("read the copy of the architect's row %d: %v", original, err)
+	}
+	return runner, id, topic
 }
