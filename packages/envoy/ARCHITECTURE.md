@@ -19,8 +19,9 @@ The three share one module, which pins their dependency versions, and one image;
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
-- `eventline` writes one structured line on standard error for each event the traffic measurement counts, in the listener, Dispatch, the webhook intake receiver and the daemon (`docs/architecture.md`, "Event lines").
-  It sits at the module's root and imports no package of this module, since the daemon imports it.
+- `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
+  The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
+  It sits at the module's root and imports no package of this module, so that the daemon, another Go module, can import it.
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
@@ -387,7 +388,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
   So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
 
-- The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root: `listenerwire`, which every Go client of the listener's `/v1` API uses, and `eventline`.
+- The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root: `listenerwire`, which every Go client of the listener's `/v1` API uses, and `eventline`, whose lines the listener, Dispatch, the webhook intake receiver and the daemon write (`docs/architecture.md`, "Event lines").
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
