@@ -12,8 +12,10 @@ import {
   T0,
 } from "./records-test-fixtures";
 import { REPEAT_CASES } from "./repeat-cases";
+
 const repeatsForGood = (held: HandledIdentity, next: HandledIdentity): boolean =>
   repeats(heldAs(held, T0), next, T0 + 73 * HOUR);
+
 describe("source-bound handled identities", () => {
   test("keeps source sender words and unrelated content-grouping events distinct", () => {
     const session: HandledIdentity = {

@@ -49,7 +49,7 @@ import { codexHostRecordsFile } from "./codex-thread-id"
 
 export { codexHostRecordsFile }
 
-const RUN_SAVE_MAX_MS = 1_000
+const RUN_SAVE_MAX_MS = 10_000
 
 export type CodexRunOutcome = "queued" | "refused" | "not-known"
 

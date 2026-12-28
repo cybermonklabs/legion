@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import { writeFileSync } from "node:fs"
+import { existsSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
@@ -99,6 +99,70 @@ test("the lines of an outage start no turn and leave no record, and a restart th
       identity: expect.objectContaining({ person: expect.objectContaining({ id: FIRST_SEND }) }),
     }),
   ])
+})
+
+test.each([
+  { row: "is written after that end", isWritten: true, fate: "done" },
+  { row: "is never written", isWritten: false, fate: "queued" },
+] as const)(
+  "a card shown before the terminal ended is $fate at the next start where its row $row",
+  async ({ isWritten, fate }) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal)
+    const card = run.mail("evt-end", "shown before the end")
+    run.send(card)
+    const queued = await run.nextRun()
+    queued.end()
+    await run.end()
+    if (isWritten) journal.append(...inputRows(queued.message, queued.clientId))
+    await run.start(journal)
+    expect(await run.relay(card)).toBe(fate)
+  },
+)
+
+test("a server that still looks for a row makes no removed state directory again, and ends", async () => {
+  const run = open(THREAD)
+  await run.start(run.rollout({ made: 1 }))
+  run.send(run.mail("evt-gone", "its row never comes"))
+  ;(await run.nextRun()).end()
+  renameSync(run.state, `${run.state}.gone`)
+  await span(1_500, "a look that leaves the directory removed leaves nothing to wait for")
+  await run.end()
+  expect(existsSync(run.state)).toBe(false)
+})
+
+test("a server ends with its terminal although a sync of its rollout never returns", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const hung = join(run.root, "hung-rollout")
+  const preload = join(run.root, "hang-a-sync.ts")
+  writeFileSync(
+    preload,
+    `import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { open } from "node:fs/promises"
+const probe = await open(import.meta.path)
+const handles = Object.getPrototypeOf(probe)
+await probe.close()
+const { sync } = handles
+const hung = ${JSON.stringify(hung)}
+handles.sync = async function () {
+  if (existsSync(hung) && readFileSync(hung, "utf8") === String((await this.stat()).ino)) {
+    writeFileSync(hung + ".reached", "")
+    await new Promise((resolve) => setTimeout(resolve, 2 ** 31 - 1))
+  }
+  return await sync.call(this)
+}
+`,
+  )
+  await run.start(journal, { preload })
+  run.send(run.mail("evt-hung", "its row is never synced"))
+  const queued = await run.nextRun()
+  queued.end()
+  writeFileSync(hung, String(statSync(journal.path).ino))
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the sync that never returns", () => existsSync(`${hung}.reached`))
+  await run.end()
 })
 
 test("the lines of an outage during a turn go to the hook with the message behind them, and only the message is recorded", async () => {

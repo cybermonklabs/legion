@@ -442,6 +442,20 @@ const PLACES: readonly Place[] = [
     outcome: "withdrawn",
   },
   {
+    where: "waits at the bridge as a card, since Dispatch did not give the accept to this session",
+    hosts: POD,
+    async reach(process, raw) {
+      process.dispatch.storesAccepted(raw)
+      process.harness("has not written it")
+      const reply = process.relay(raw)
+      await until("the bridge to hold the message", process.holds)
+      return reply
+    },
+    named: true,
+    answer: "done",
+    outcome: "withdrawn",
+  },
+  {
     where: "went back to Envoy when its link to the bridge broke, while the bridge still has it",
     hosts: POD,
     async reach(process, raw) {
@@ -482,6 +496,36 @@ const PLACES: readonly Place[] = [
   },
 ]
 
+type Form = "as the person's turn" | "as a card"
+const FORMS: readonly Form[] = ["as the person's turn", "as a card"]
+
+function storesFor(form: Form, machine: Machine, raw: string): void {
+  if (form === "as a card") machine.dispatch.storesAccepted(raw)
+  else machine.dispatch.stores(raw)
+}
+
+async function waitingOnce(form: Form, isGiven = false) {
+  const raw = personMail()
+  const machine = await new Machine().create()
+  storesFor(form, machine, raw)
+  const process = await claudeProcess("the bridge of a pod", machine)
+  process.harness(isGiven ? "took it and lost its row" : "has not written it")
+  const again = process.relay(raw)
+  await until("the bridge to hold the message", process.holds)
+  return { machine, process, raw, again }
+}
+
+async function waitingTwice(form: Form, isGiven: boolean) {
+  const once = await waitingOnce(form, isGiven)
+  const { process, raw } = once
+  await process.link.lose("given")
+  expect(await process.settled(once.again)).toBe("nak")
+  process.harness("has not written it")
+  const again = process.relay(raw)
+  await until("the bridge to hold the second copy", () => process.link.queued() === 2)
+  return { ...once, again }
+}
+
 describe("a Stop names a message by where it is, and only once that is saved", () => {
   test.each(
     PLACES.flatMap((place) => place.hosts.map((host) => [host, place.where, place] as const)),
@@ -511,19 +555,21 @@ describe("a Stop names a message by where it is, and only once that is saved", (
     expect([...process.dispatch.replies, ...back.dispatch.replies]).toEqual([])
   })
 
-  test("a message that the bridge withdraws with no Stop of this session is refused to its person", async () => {
-    const raw = personMail()
-    const machine = await new Machine().create()
-    machine.dispatch.stores(raw)
-    const process = await claudeProcess("the bridge of a pod", machine)
-    process.harness("has not written it")
-    const reply = process.relay(raw)
-    await until("the bridge to hold the message", process.holds)
-    process.link.withdraw()
-    expect(await process.settled(reply)).toBe("done")
-    expect(process.dispatch.replies).toEqual([notice(expect.stringContaining("did not run"))])
-    expect(await machine.outcome()).toBe("refused")
-  })
+  test.each([
+    ["as the person's turn", "once"],
+    ["as a card", "once"],
+    ["as the person's turn", "twice"],
+  ] as const)(
+    "a message that the bridge got %s, and holds %s, is refused to its person when the bridge withdraws it with no Stop of this session",
+    async (form, copies) => {
+      const { machine, process, again } =
+        copies === "twice" ? await waitingTwice(form, false) : await waitingOnce(form)
+      process.link.withdraw()
+      expect(await process.settled(again)).toBe("done")
+      expect(process.dispatch.replies).toEqual([notice(expect.stringContaining("did not run"))])
+      expect(await machine.outcome()).toBe("refused")
+    },
+  )
 
   test("a Stop names no message while the session has no records open", async () => {
     const raw = personMail()
@@ -539,16 +585,23 @@ describe("a Stop names a message by where it is, and only once that is saved", (
   })
 
   test.each([
-    ["prepares it", "has no line of the first copy", "stop-not-known"],
-    ["reads its whole body", "has no line of the first copy", "stop-not-known"],
-    ["prepares it", "holds the first copy", "conversation"],
-    ["reads its whole body", "holds the first copy", "conversation"],
+    ["as the person's turn", "prepares it", "has no line of the first copy", "stop-not-known"],
+    [
+      "as the person's turn",
+      "reads its whole body",
+      "has no line of the first copy",
+      "stop-not-known",
+    ],
+    ["as the person's turn", "prepares it", "holds the first copy", "conversation"],
+    ["as the person's turn", "reads its whole body", "holds the first copy", "conversation"],
+    ["as a card", "prepares it", "has no line of the first copy", "stop-not-known"],
+    ["as a card", "reads its whole body", "has no line of the first copy", "stop-not-known"],
   ] as const)(
-    "a message that a broken link gave to the bridge, and that comes again, is not called withdrawn by a Stop while the plugin %s and the conversation %s",
-    async (step, _, outcome) => {
+    "a message that a broken link gave to the bridge %s, and that comes again, is not called withdrawn by a Stop while the plugin %s and the conversation %s",
+    async (form, step, _, outcome) => {
       const raw = cutMail()
       const machine = await new Machine().create()
-      machine.dispatch.stores(raw)
+      storesFor(form, machine, raw)
       const process = await claudeProcess("the bridge of a pod", machine)
       process.harness("took it and lost its row")
       const first = process.relay(raw)
@@ -584,6 +637,33 @@ describe("a Stop names a message by where it is, and only once that is saved", (
       const back = await restart("the bridge of a pod", machine, process)
       expect(await back.settled(back.relay(raw))).toBe("done")
       expect(await machine.shown()).toBe(outcome === "conversation" ? 1 : 0)
+    },
+  )
+
+  test.each(
+    FORMS.flatMap((form) => [
+      [form, "still waits there", "withdrawn"] as const,
+      [form, "is with Claude Code", "stop-not-known"] as const,
+      [form, "is in the conversation", "conversation"] as const,
+    ]),
+  )(
+    "a message that went to the bridge %s, comes again after a broken link and waits there as a card, starts no turn after a Stop while its first copy %s",
+    async (form, _, outcome) => {
+      const { machine, process, raw, again } = await waitingTwice(form, outcome !== "withdrawn")
+      if (outcome === "conversation") await process.link.echo()
+      const named = await process.stop()
+      machine.dispatch.takesStop(named)
+      expect(await process.settled(again)).toBe("done")
+      const shown = outcome === "conversation" ? 1 : 0
+      expect(await machine.shown()).toBe(shown)
+      expect(named).toEqual(outcome === "withdrawn" ? [MESSAGE] : [])
+      expect(await machine.outcome()).toBe(outcome)
+      const notices = outcome === "stop-not-known" ? [notice(CLAUDE_STOP_NOT_KNOWN)] : []
+      expect(process.dispatch.replies).toEqual(notices)
+
+      const back = await restart("the bridge of a pod", machine, process)
+      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await machine.shown()).toBe(shown)
     },
   )
 })

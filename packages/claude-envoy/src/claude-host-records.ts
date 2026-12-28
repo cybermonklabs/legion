@@ -68,7 +68,13 @@ export interface ClaudeHostRecords extends HostFileRecords {
   findChangedRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
   /** The row under `uuid`, unless it is the card of another message. */
   findNamedRow(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
-  listLegacyRows(): Promise<HostRead<readonly ClaudeLegacyRow[]>>
+  /**
+   * The rows that show a message. `olderPosts` gives the post in each row that an earlier release named.
+   * Such a row, or one that these records name, is a card only where it prints the ID of its post.
+   */
+  listLegacyRows(
+    olderPosts: ReadonlyMap<string, string>,
+  ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
@@ -153,6 +159,22 @@ function unnamedNoteRow(
     if (row !== undefined) held.add(row.uuid)
   }
   return undefined
+}
+
+function recordedPosts(records: RecordView["records"]): ReadonlyMap<string, string> {
+  const posts = new Map<string, string>()
+  for (const { record } of records) {
+    if (record?.kind !== "person-row") continue
+    const { payload } = record
+    const person = "attribution" in payload ? payload.attribution : payload.row.person
+    if (person !== undefined) posts.set(person.uuid, person.id)
+  }
+  return posts
+}
+
+function cardOf(row: ClaudeRecordRow, posts: ReadonlyMap<string, string>): ClaudeRecordRow["card"] {
+  const post = posts.get(row.uuid) ?? posts.get(row.inputUuid)
+  return post === undefined || row.text.includes(post) ? row.card : undefined
 }
 
 export function claudeHostRecordsFile(configDir: string, sessionId: string): string {
@@ -351,7 +373,8 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
           return { kind: "found", value: { ...shown.row.reference, person: named } }
         }
       }
-      const metadata = view.kind === "found" ? view.value.records[0] : undefined
+      const saved = view.kind === "found" ? view.value.records : []
+      const [metadata] = saved
       if (metadata === undefined) return { kind: "absent" }
       const { kind, payload, recordedAt } = JSON.parse(metadata.raw) as {
         readonly kind: string
@@ -361,6 +384,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       const secret = kind === "file-metadata" ? payload?.secret : undefined
       if (secret === undefined) return { kind: "absent" }
       const { rows } = snapshot.value
+      const posts = recordedPosts(saved)
       const wanted = new Set(marksOf(identity, secret))
       const marked = rows.filter((row) => row.marks?.some((mark) => wanted.has(mark)))
       const found =
@@ -371,11 +395,12 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
           asOf,
         ) ??
         findRepeat(
-          rows.flatMap(({ at, card, reference }) =>
-            card === undefined || at === undefined || at >= recordedAt
-              ? []
-              : [{ at, card, reference }],
-          ),
+          rows.flatMap((row) => {
+            const { at, reference } = row
+            if (at === undefined || at >= recordedAt) return []
+            const card = cardOf(row, posts)
+            return card === undefined ? [] : [{ at, card, reference }]
+          }),
           ({ at, card }) => heldAs(card.identity, at),
           identity,
           asOf,
@@ -577,18 +602,17 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         ? { kind: "absent" }
         : { kind: "found", value: row.reference }
     },
-    async listLegacyRows() {
+    async listLegacyRows(olderPosts) {
       const snapshot = await scanner.read()
       if (snapshot.kind !== "found") return snapshot
+      const view = await records.read(binding)
+      const saved = view.kind === "found" ? view.value.records : []
+      const posts = new Map([...olderPosts, ...recordedPosts(saved)])
       const rows: ClaudeLegacyRow[] = []
       for (const candidate of snapshot.value.rows) {
-        if (candidate.card !== undefined)
-          rows.push({
-            row: candidate.reference,
-            identity: candidate.card.identity,
-          })
+        const card = cardOf(candidate, posts)
+        if (card !== undefined) rows.push({ row: candidate.reference, identity: card.identity })
       }
-      const view = await records.read(binding)
       if (view.kind === "found")
         for (const preserved of view.value.records) {
           const record = preserved.record

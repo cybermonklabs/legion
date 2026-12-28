@@ -194,6 +194,7 @@ interface BridgeLink {
   readonly giveAbilities: () => void
   readonly withdraw: () => void
   readonly echo: () => Promise<void>
+  readonly queued: () => number
 }
 
 interface Claude {
@@ -246,8 +247,15 @@ async function bridge(around: Around): Promise<Claude> {
     readonly kind?: string
     readonly content: string
     readonly inputUuid?: string
+    readonly message?: string
+    readonly repeats?: string
   }
   const held: { readonly line: Line; readonly answer: (fields: object) => void }[] = []
+  const given = new Set<Line>()
+  const run = async (line: Line, answer: (fields: object) => void): Promise<void> => {
+    await machine.row(identity.id, line.inputUuid ?? crypto.randomUUID(), line.content)
+    answer({ ok: true })
+  }
   let lost: Line | undefined
   let turns = 0
   const path = join(sockets(), "inbox.sock")
@@ -264,17 +272,34 @@ async function bridge(around: Around): Promise<Claude> {
       if (gives) offer()
       else withheld.push(offer)
     } else if (line.kind === "stop") {
-      const known = around.harness() === "has not written it"
-      const code = known ? "withdrawn" : "not_known"
-      for (const input of held) input.answer({ ok: false, code, error: "stopped by a test" })
-      const withdrawn = known && held.length > 0 ? [MESSAGE] : []
-      lost = held.splice(0)[0]?.line
-      answer({ ok: true, outcome: "stopped", withdrawn })
-    } else if (line.inputUuid !== undefined && around.harness() !== "writes its row") {
+      lost = held[0]?.line
+      const withdrawn: string[] = []
+      const notKnown: string[] = []
+      const staying: typeof held = []
+      const mayRun = ({ line: { message = "", repeats }, line }: (typeof held)[number]): boolean =>
+        given.has(line) ||
+        notKnown.includes(message) ||
+        [...given].some(({ inputUuid }) => inputUuid !== undefined && inputUuid === repeats)
+      for (const input of held.splice(0)) {
+        const { message } = input.line
+        if (message === undefined) {
+          staying.push(input)
+          continue
+        }
+        const isInDoubt = mayRun(input)
+        const named = isInDoubt ? notKnown : withdrawn
+        named.push(message)
+        const code = isInDoubt ? "not_known" : "withdrawn"
+        input.answer({ ok: false, code, error: "stopped by a test" })
+      }
+      const doubted = notKnown.length === 0 ? {} : { notKnown }
+      answer({ ok: true, outcome: "stopped", withdrawn, ...doubted })
+      for (const input of staying) await run(input.line, input.answer)
+    } else if (around.harness() !== "writes its row") {
+      if (around.harness() === "took it and lost its row") given.add(line)
       held.push({ line, answer })
     } else {
-      await machine.row(identity.id, line.inputUuid ?? crypto.randomUUID(), line.content)
-      answer({ ok: true })
+      await run(line, answer)
     }
   }
   const server = createServer((socket) => {
@@ -335,10 +360,11 @@ async function bridge(around: Around): Promise<Claude> {
         for (const input of held.splice(0)) input.answer({ ok: false, code: "withdrawn", error })
       },
       async echo() {
-        const [input] = held.splice(0)
-        if (input?.line.inputUuid === undefined) throw new Error("the bridge holds no message")
-        await machine.row(identity.id, input.line.inputUuid, input.line.content)
+        const line = held.shift()?.line
+        if (line === undefined) throw new Error("the bridge holds no message")
+        await machine.row(identity.id, line.inputUuid ?? crypto.randomUUID(), line.content)
       },
+      queued: () => held.length,
     },
     startTurn: () => `bridge-turn-${++turns}`,
     endTurn: async () => undefined,

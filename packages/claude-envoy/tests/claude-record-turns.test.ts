@@ -13,6 +13,7 @@ import {
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
+import type { ChannelNotificationOutcome } from "../src/envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"

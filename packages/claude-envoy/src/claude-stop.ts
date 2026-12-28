@@ -28,7 +28,10 @@ export type ClaudeStopCapability =
 
 export interface StopQueueMark {
   ids?(): Promise<readonly string[]>
-  finish(stopped: readonly string[] | undefined): readonly string[]
+  finish(
+    stopped: readonly string[] | undefined,
+    notKnown?: readonly string[] | undefined,
+  ): readonly string[]
 }
 
 export interface ClaudeStop {
@@ -100,7 +103,8 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
       log(session, turn, "cannot_stop", [], began)
       return { outcome: "cannot_stop", reason: messageFor(error) }
     }
-    const waiting = marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
+    const stopped = result.outcome === "stopped" ? result : undefined
+    const waiting = marked.finish(stopped?.withdrawn, stopped?.notKnown)
     host.bridgeSettled?.(result.outcome)
     if (result.outcome === "stopped") {
       const ids = new Set(result.withdrawn)

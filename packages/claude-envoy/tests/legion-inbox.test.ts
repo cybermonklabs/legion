@@ -383,6 +383,57 @@ test.each([
   },
 )
 
+test.each([
+  {
+    copy: "repeats an input",
+    says: "that the message is withdrawn",
+    ends: "withdrawn",
+    line: { repeats: inputUuid },
+    answer: { withdrawn: ["person"] },
+  },
+  {
+    copy: "repeats an input",
+    says: "nothing of the message",
+    ends: "not-known",
+    line: { repeats: inputUuid },
+    answer: { withdrawn: [] },
+  },
+  {
+    copy: "names no earlier input",
+    says: "that the message is not known",
+    ends: "not-known",
+    line: {},
+    answer: { withdrawn: [], notKnown: ["person"] },
+  },
+])(
+  "a person's card that $copy and waits for the bridge's capabilities is $ends by a Stop whose answer says $says",
+  async ({ line: copy, answer, ends }) => {
+    const asked = Promise.withResolvers<{ readonly id: string; readonly socket: Socket }>()
+    const { socketPath, lines } = await inbox((line, socket) => {
+      if (line.kind === "stop") return { id: line.id, ok: true, outcome: "stopped", ...answer }
+      if (line.kind !== "capabilities") return { id: line.id, ok: true }
+      asked.resolve({ id: line.id, socket })
+      return undefined
+    })
+    const notifier = createInboxNotifier(socketPath)
+    const capabilities = notifier.capabilities()
+    const card = notifier.notification({
+      ...notification("card", "evt-card"),
+      messageId: "person",
+      ...copy,
+    })
+    const { id, socket } = await asked.promise
+    expect(await notifier.stopTurn("bridge-turn")).toEqual({ outcome: "stopped", ...answer })
+    expect(await card).toEqual({ outcome: ends, reason: expect.any(String) })
+    send(socket, offer(id))
+    await capabilities
+    expect(await notifier.notification(notification("next", "evt-next"))).toBe("taken")
+    expect(lines.filter((line) => line.kind === undefined).map((line) => line.id)).toEqual([
+      "evt-next",
+    ])
+  },
+)
+
 test("a Stop reaches the bridge after the link of the deliveries broke", async () => {
   const { socketPath } = await inbox((line, socket) => {
     if (line.kind === "stop") return { id: line.id, ok: true, outcome: "nothing" }

@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import {
   appendFile,
@@ -164,6 +165,20 @@ test("new absence differs from disappearance of an indexed transcript", async ()
   expect((await rows.read()).kind).toBe("found")
   await rename(path, path + ".moved")
   expect((await rows.read()).kind).toBe("unavailable")
+})
+
+test("a scanner that has read its transcript never makes a removed directory again, and a new one makes its own", async () => {
+  const directory = join(temp(), "workspace")
+  const path = join(directory, "transcript.jsonl")
+  const scanner = () => createClaudeRecordRows({ binding, path: async () => path })
+  const rows = scanner()
+  expect(await rows.read()).toEqual({ kind: "absent" })
+  await rm(directory, { recursive: true })
+  expect((await rows.read()).kind).toBe("unavailable")
+  expect(existsSync(directory)).toBe(false)
+  expect(await scanner().read()).toEqual({ kind: "absent" })
+  expect(existsSync(directory)).toBe(true)
+  expect(await rows.read()).toEqual({ kind: "absent" })
 })
 
 test("a cut first checkpoint is made again at the start, and later starts keep the new one", async () => {

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import * as fs from "node:fs/promises"
@@ -19,6 +19,7 @@ import {
 import { replayStateFile } from "../src/replay-state"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markCommandStarted, userTurnStateFile } from "../src/user-turn-state"
+import { personSendFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("claude-takeover-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -128,21 +129,23 @@ test("a command an earlier release left queued imports as result not known", asy
 
 const PLUGIN = { kind: "plugin", name: "claude-envoy" }
 const GITHUB_CARD = "envoy:\n  from: github\n  id: evt-github\n  summary: the build is green"
-const SESSION_CARD = renderInbound(
-  JSON.stringify({
-    event_id: "evt-github",
-    source: "agent",
-    source_session: "github",
-    source_event_id: "source-1",
-    topic: `notifications.agent.${sessionId}`,
-    dedupe_key: "publish.0123456789abcdef0123456789abcdef",
-    issued_at: 100,
-    payload_summary: "hello",
-    trace_id: "trace-1",
-  }),
-  sessionId,
-  `notifications.agent.${sessionId}`,
-).content
+const renderedCard = (fields: object = {}): string =>
+  renderInbound(
+    JSON.stringify({
+      event_id: "evt-github",
+      source: "github",
+      source_event_id: "source-1",
+      topic: `notifications.agent.${sessionId}`,
+      dedupe_key: "publish.0123456789abcdef0123456789abcdef",
+      issued_at: 100,
+      payload_summary: "hello",
+      trace_id: "trace-1",
+      ...fields,
+    }),
+    sessionId,
+    `notifications.agent.${sessionId}`,
+  ).content
+const SESSION_CARD = renderedCard({ source: "agent", source_session: "github" })
 
 test.each([
   ["a card that the mod wrote", "handled", GITHUB_CARD, { origin: PLUGIN, entrypoint: "cli" }],
@@ -165,6 +168,12 @@ test.each([
     { origin: { kind: "human" }, promptSource: "typed", entrypoint: "cli" },
   ],
   [
+    "a person's post that an idle terminal took",
+    "unseen",
+    GITHUB_CARD,
+    { origin: { ...PLUGIN, asUser: true }, promptSource: "system", entrypoint: "cli" },
+  ],
+  [
     "a card of a session that calls itself github",
     "unseen",
     SESSION_CARD,
@@ -174,23 +183,82 @@ test.each([
   "at the upgrade, a GitHub event with the id of %s is %s",
   async (_, kind, text, stamps) => {
     const f = await setup()
-    await writeFile(
-      f.transcriptPath,
-      `${JSON.stringify({
-        type: "user",
-        sessionId,
-        uuid: "row",
-        timestamp: new Date(100).toISOString(),
-        message: { role: "user", content: text },
-        ...stamps,
-      })}\n`,
-    )
+    await writeFile(f.transcriptPath, eventRow("row", text, stamps))
     const result = await takeOverClaudeRecords({ ...f, now: () => 101 })
     if (result.kind !== "found") throw new Error(JSON.stringify(result))
-    const event = { sessionId, source: "github", eventId: "evt-github" }
-    expect(decideDelivery(result.value, event, undefined, 102).kind).toBe(kind)
+    expect(decideDelivery(result.value, GITHUB_EVENT, undefined, 102).kind).toBe(kind)
   },
 )
+
+const eventRow = (uuid: string, content: string, stamps: object): string =>
+  `${JSON.stringify({
+    type: "user",
+    sessionId,
+    uuid,
+    timestamp: new Date(100).toISOString(),
+    message: { role: "user", content },
+    ...stamps,
+  })}\n`
+const GITHUB_EVENT = { sessionId, source: "github", eventId: "evt-github" }
+const ROUTES = {
+  "into a running turn of a terminal": { origin: PLUGIN, isMeta: true, entrypoint: "cli" },
+  "through the pod's bridge": { promptSource: "sdk", entrypoint: "sdk-cli" },
+} as const
+
+describe.each(Object.entries(ROUTES))("a row that came %s", (_, stamps) => {
+  test.each([
+    [
+      "a person's post that is only a card does not hide",
+      "shows",
+      "row",
+      renderedCard(),
+      GITHUB_EVENT,
+    ],
+    ["the plugin's own card hides", "hidden", "other-row", renderedCard(), GITHUB_EVENT],
+    [
+      "the plugin's own card of a Dispatch message, which today's file names too, hides",
+      "hidden",
+      "row",
+      renderInbound(
+        personSendFrame({
+          session: sessionId,
+          eventId: "evt-post",
+          messageId: message,
+          body: "Go.",
+        }),
+        sessionId,
+        `notifications.agent.${sessionId}`,
+      ).content,
+      { sessionId, source: "dispatch", eventId: "evt-post" },
+    ],
+  ] as const)(
+    "%s the card's event after the upgrade, and after a later start without today's file",
+    async (_, expected, named, content, event) => {
+      const f = await setup()
+      const turns = userTurnStateFile(f.stateDirectory, sessionId)
+      await writeFile(f.transcriptPath, eventRow("row", content, stamps))
+      await writeFile(
+        turns,
+        JSON.stringify({
+          handled: [],
+          commands: [],
+          rows: [named, "a-later-row"].map((row) => ({ row, message_id: message })),
+        }),
+      )
+      const seen: string[] = []
+      for (const now of [101, 201]) {
+        const records = f.open()
+        const taken = await takeOverClaudeRecords({ ...f, records, now: () => now })
+        if (taken.kind !== "found") throw new Error(JSON.stringify(taken))
+        const isNew = decideDelivery(taken.value, event, undefined, now + 1).kind === "unseen"
+        const line = await records.findRepeat(binding, event, now + 1)
+        seen.push(isNew && line.kind === "absent" ? "shows" : "hidden")
+        await rm(turns, { force: true })
+      }
+      expect(seen).toEqual([expected, expected])
+    },
+  )
+})
 
 test("a kill in the first write of the journal file leaves records that a restart reads", async () => {
   for (const cut of ["", '{"incarnation":"cut","si']) {
@@ -583,8 +651,8 @@ test.each(Object.keys(BAD_ROWS))(
     const f = await firstStart(oldCards(2 * CHANGED) + NOTE)
     const records = {
       ...f.records,
-      async listLegacyRows() {
-        const listed = await f.records.listLegacyRows()
+      async listLegacyRows(olderPosts: ReadonlyMap<string, string>) {
+        const listed = await f.records.listLegacyRows(olderPosts)
         const card = listed.kind === "found" ? listed.value[CHANGED] : undefined
         if (listed.kind !== "found" || card === undefined) throw new Error(JSON.stringify(listed))
         const row = await bad.change(card.row, f.transcriptPath)

@@ -379,17 +379,21 @@ export function codexConversations() {
         if (pathname === `/v1/interests/${thread}`) {
           return Response.json({ ...interest, topics: options.follows ?? [] })
         }
-        const respond = async (): Promise<Response | undefined> =>
-          await dispatch.answer(url, {
+        const respond = async (): Promise<Response> =>
+          (await dispatch.answer(url, {
             method: request.method,
             headers: request.headers,
             body: JSON.stringify(read.body),
-          })
-        const step = /\/(accept|reply)$/.exec(pathname.replace(/direct-replies$/, "reply"))?.[1]
+          })) ??
+          (request.method === "DELETE"
+            ? new Response(null, { status: 200 })
+            : Response.json({ error: "not found" }, { status: 404 }))
+        const called = pathname.replace(/direct-replies$/, "reply").replace(/\/state$/, "/accept")
+        const step = /\/(accept|reply)$/.exec(called)?.[1]
         const hold = holds.get(step as DispatchStep)
         if (hold !== undefined) {
           holds.delete(step as DispatchStep)
-          const { promise, resolve } = Promise.withResolvers<Response | undefined>()
+          const { promise, resolve } = Promise.withResolvers<Response>()
           hold({
             store: async () => {
               await respond()
@@ -398,10 +402,7 @@ export function codexConversations() {
           })
           return await promise
         }
-        const answered = await respond()
-        if (answered !== undefined) return answered
-        if (request.method === "DELETE") return new Response(null, { status: 200 })
-        return Response.json({ error: "not found" }, { status: 404 })
+        return await respond()
       },
     })
     stops.push(() => {
@@ -477,6 +478,13 @@ exit "$(cat "$call/exit")"
       killed.kill("SIGKILL")
       await killed.exited
       await waitUntil("the killed server's connection to close", () => hub.liveConnections === 0)
+    }
+    const end = async (): Promise<void> => {
+      const ending = server
+      if (ending === undefined) throw new Error("no Codex Envoy server runs")
+      await ending.stdin.end()
+      await waitUntil("the server to end with its input", () => ending.exitCode !== null)
+      server = undefined
     }
     stops.push(async () => {
       server?.kill("SIGKILL")
@@ -716,6 +724,7 @@ exit "$(cat "$call/exit")"
       },
       start,
       kill,
+      end,
       subscribed,
       takesNoMail,
       waitsForRecords,
