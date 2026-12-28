@@ -145,7 +145,6 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
-	NativeRemovalStep         bool               `pulumi:"nativeRemovalStep,optional"`
 	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
 	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
 	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
@@ -678,7 +677,6 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	issueCreateOutageProjects                   []string
-	nativeRemovalStep                           bool
 	meaningGraphBuildMemory                     *string
 	meaningGraphBuildCPUs                       *int
 	meaningGraphBuildWorkers                    *int
@@ -1067,7 +1065,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
-		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
 		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
 		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
@@ -2046,7 +2043,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
-	s.nativeRemovalStep = args.NativeRemovalStep
 	if err := refuseDispatchMeaning(args); err != nil {
 		return dispatchSettings{}, err
 	}
