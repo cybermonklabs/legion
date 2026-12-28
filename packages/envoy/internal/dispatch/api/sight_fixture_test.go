@@ -28,9 +28,11 @@ type sightFixture struct {
 	seen, hidden, empty       projectFixture
 	hiddenChild, seenWaiting  string
 	hiddenSession, hiddenFile string
+	seenSession, seenReading  string
 	hiddenHandoff             string
 	walkValues, seenValues    map[string]string
 	walkMarkers               []string
+	hiddenTexts               []string
 	hiddenNoLonger            func(t *testing.T)
 }
 
@@ -114,6 +116,9 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 	case "session_id":
 		if of.key == sightHidden {
 			return f.hiddenSession
+		}
+		if of.key == sightSeen && f.seenSession != "" {
+			return f.seenSession
 		}
 	case "key":
 		if route.ProjectOf == projectPathProject {

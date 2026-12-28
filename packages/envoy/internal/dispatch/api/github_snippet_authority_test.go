@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -141,7 +142,7 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.serve(t)})
 	person := &snippetPrincipalIdentity{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
+		store: storetest.JudgedStore(t, storetest.Open(t)), app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
 	})
 	person.header = headerIdentity(database)
 	other, _, _, second := newRegisteredTestServer(t, testServerOptions{
