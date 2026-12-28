@@ -6,7 +6,7 @@
 2026-12-28T10:00:06.0006078Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
 2026-12-28T10:00:07.0007091Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
 2026-12-28T10:00:08.0008104Z if [ -e "$marks" ]; then
-2026-12-28T10:00:09.0009117Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:09.0009117Z   : || state=lost
 2026-12-28T10:00:10.0010130Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
 2026-12-28T10:00:11.0011143Z fi
 2026-12-28T10:00:12.0012156Z if [ -e "$marks.lost" ]; then
