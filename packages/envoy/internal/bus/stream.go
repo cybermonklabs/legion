@@ -1610,8 +1610,6 @@ func writeAnswer(err error) *nats.APIError {
 				return nil
 			}
 			err = joined[0]
-		case interface{ Unwrap() error }:
-			err = wrapped.Unwrap()
 		default:
 			return nil
 		}
