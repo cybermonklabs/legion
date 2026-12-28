@@ -439,6 +439,18 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["armed"]},
 )
 
+# keep
+go_binary(
+    name = "listener_test_paced_relay",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
+    x_defs = {
+        "main.relayPauseFirstBuild": "250ms",
+        "main.relayReceiptWaitBuild": "500ms",
+    },
+)
+
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
     "observation_fast_health": [

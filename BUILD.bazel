@@ -26,14 +26,7 @@ tool_harness_test(
         ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
-        ".github/workflows/aws-provider.yaml",
-        ".github/workflows/dispatch-ci-inputs.yaml",
-        ".github/workflows/dispatch-grant-backfill.yaml",
-        ".github/workflows/release.yaml",
-        ".github/workflows/release-envoy-infra.yaml",
-        ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/worker-image.yaml",
-    ],
+    ] + glob([".github/workflows/*.y*ml"]),
     tools = ["pyyaml"],
 )
 
@@ -180,6 +173,15 @@ tool_harness_test(
 
 # keep
 harness_test(
+    name = "ci_disk_guard_test",
+    size = "small",
+    src = ".github/scripts/ci-disk-guard.test.sh",
+    data = [".github/scripts/ci-disk-guard.py"],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
@@ -201,32 +203,39 @@ tool_harness_test(
 )
 
 # keep
-[
-    tool_harness_test(
-        name = module,
-        size = "small",
-        src = "//bazel/sh:python-unittest.sh",
-        args = [
-            ".github/scripts",
-            module,
-        ],
-        data = [
-            ".github/scripts/test-target.py",
-            ".github/scripts/test_target_fixture.py",
-            ".github/scripts/" + module + ".py",
-            "//bazel/go:test2json",
-        ],
-        env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
-        tags = ["block-network"],
-        tools = ["git"],
-    )
-    for module in [
-        "test_target_test",
-        "test_target_bep_test",
-        "test_target_stream_test",
-        "test_target_reports_test",
-    ]
-]
+tool_harness_test(
+    name = "ci_trusted_helpers_test",
+    size = "small",
+    src = ".github/scripts/ci-trusted-helpers.test.sh",
+    data = [
+        ".github/workflows/ci.yaml",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "test_target_cache_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_cache_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_cache_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
 
 # keep
 harness_test(
@@ -411,6 +420,22 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "release_pin_test",
+    size = "small",
+    src = ".github/scripts/release-pin.test.sh",
+    data = [
+        ".github/private-names.toml",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-push.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_build_legion_test",
     size = "medium",
     src = ".github/scripts/release-build-legion.test.sh",
@@ -435,6 +460,7 @@ tool_harness_test(
     src = ".github/scripts/release-plan.test.sh",
     data = [
         ".github/scripts/release-bump.sh",
+        ".github/scripts/release-current-source.sh",
         ".github/scripts/release-plan.sh",
     ],
     tools = [
@@ -444,27 +470,228 @@ tool_harness_test(
     ],
 )
 
+# A program's packages are those of the go_library rules it is built from on any platform.
+_RELEASE_PROGRAMS = {
+    "legion": [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legion-harness",
+        "//packages/daemon/cmd/legion-toolwrap",
+        "//packages/daemon/cmd/legiond",
+    ],
+    "legion_envoy": [
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipher-helper",
+        "//packages/envoy/cmd/dispatch-grant",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/merge-bot-check",
+    ],
+}
+
+# keep
+[
+    genquery(
+        name = family + "_release_packages",
+        expression = "kind('go_library rule', deps(set(%s)))" % " ".join(programs),
+        opts = [
+            "--noimplicit_deps",
+            "--notool_deps",
+        ],
+        scope = programs,
+    )
+    for family, programs in _RELEASE_PROGRAMS.items()
+]
+
+# keep
+harness_test(
+    name = "release_paths_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_paths_test",
+    ],
+    data = [
+        ".github/release-version-args.json",
+        ".github/scripts/release-build-agent-secrets.sh",
+        ".github/scripts/release-build-legion.sh",
+        ".github/scripts/release_paths_test.py",
+        ".github/workflows/release.yaml",
+        ":legion_envoy_release_packages",
+        ":legion_release_packages",
+        "//packages/cipher-client:package.json",
+        "//packages/claude-envoy:package.json",
+        "//packages/contracts:package.json",
+        "//packages/envoy-client:package.json",
+        "//packages/pi-envoy:package.json",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-shared:package.json",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_reservation_test",
+    size = "small",
+    src = ".github/scripts/release-publish.test.sh",
+    args = ["reservation"],
+    data = [
+        ".github/private-names.toml",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-push.sh",
+    ],
+    tools = [
+        "git",
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_publication_test",
+    size = "small",
+    src = ".github/scripts/release-publish.test.sh",
+    args = ["publication"],
+    data = [
+        ".github/private-names.toml",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-publish-npm.sh",
+        ".github/scripts/release-push.sh",
+    ],
+    tools = [
+        "git",
+        "jq",
+        "tar",
+    ],
+)
+
 # keep
 tool_harness_test(
     name = "release_publish_test",
     size = "small",
-    src = ".github/scripts/release-publish.test.sh",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_workflows_test",
+    ],
     data = [
         ".github/actions/setup-bazel/action.yml",
         ".github/actions/setup-bazel/downloader.cfg",
         ".github/actions/setup-bazel/home-rc.sh",
         ".github/actions/worker-notice-sources/action.yml",
+        ".github/envoy-infra-targets.json",
+        ".github/go-release-targets.json",
         ".github/private-names.toml",
+        ".github/release-version-args.json",
         ".github/scripts/check-private-names.sh",
         ".github/scripts/ci-tools.sh",
+        ".github/scripts/release-bump.sh",
         ".github/scripts/release-create.sh",
-        ".github/scripts/release-publish-npm.sh",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
         ".github/scripts/release-push.sh",
+        ".github/scripts/release-version-args.jq",
+        ".github/scripts/release_workflows_test.py",
+        ".github/workflows/aws-provider.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-plan-reserve.yaml",
         ".github/workflows/worker-image.yaml",
     ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_publish_states_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_workflows_states_test",
+    ],
+    data = [
+        ".github/actions/setup-bazel/action.yml",
+        ".github/actions/setup-bazel/downloader.cfg",
+        ".github/actions/setup-bazel/home-rc.sh",
+        ".github/actions/worker-notice-sources/action.yml",
+        ".github/envoy-infra-targets.json",
+        ".github/go-release-targets.json",
+        ".github/private-names.toml",
+        ".github/release-version-args.json",
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release-version-args.jq",
+        ".github/scripts/release_workflows_states_test.py",
+        ".github/scripts/release_workflows_test.py",
+        ".github/workflows/aws-provider.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-plan-reserve.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_publish_images_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_workflows_images_test",
+    ],
+    data = [
+        ".github/actions/setup-bazel/action.yml",
+        ".github/actions/setup-bazel/downloader.cfg",
+        ".github/actions/setup-bazel/home-rc.sh",
+        ".github/actions/worker-notice-sources/action.yml",
+        ".github/envoy-infra-targets.json",
+        ".github/go-release-targets.json",
+        ".github/private-names.toml",
+        ".github/release-version-args.json",
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release-version-args.jq",
+        ".github/scripts/release_workflows_images_test.py",
+        ".github/scripts/release_workflows_test.py",
+        ".github/workflows/aws-provider.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-plan-reserve.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
+    tags = ["block-network"],
     tools = [
         "git",
         "jq",
