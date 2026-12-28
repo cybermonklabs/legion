@@ -286,6 +286,28 @@ func TestWireARoleWorksUnderTheSessionsOwnPermissions(t *testing.T) {
 	}
 }
 
+func TestWireARefusalAndAReleaseGoOutLikeTheOtherCalls(t *testing.T) {
+	t.Parallel()
+	_, answer := signIn(t, "agent-7", 7)
+	w := newWire(t, answer)
+	w.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never("not for this agent")) }
+	w.serve(t)
+	w.start(t)
+	w.awaitHeld(t, w.under[0].Authority)
+	w.svc.store(reviewer, "one")
+	testwait.Eventually(t, "the refusal ends the message", func() bool { return w.svc.unread(reviewer) == 0 })
+	w.Release(reviewer)
+	testwait.Eventually(t, "the release frees the role", func() bool { return w.svc.leaseOf(reviewer).free })
+	w.End(testwait.Context(t))
+	w.judge(t, w.under[0])
+	verbs := wireVerbs(w.messages(nil))
+	for _, verb := range []string{native.RoleCallVerbRefuse, native.RoleCallVerbRelease} {
+		if !slices.Contains(verbs, verb) {
+			t.Errorf("%q went out, and no %s among them", verbs, verb)
+		}
+	}
+}
+
 func TestWireEachSignInIsStatedAsItWasGiven(t *testing.T) {
 	t.Parallel()
 	var texts []string

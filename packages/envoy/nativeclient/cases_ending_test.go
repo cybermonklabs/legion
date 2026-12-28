@@ -958,6 +958,10 @@ func TestCase_K18(t *testing.T) {
 			"has no answer":   {loseRequest: true},
 			"is told to wait": {answer: unavailable(native.RoleCallVerbRelease, time.Minute)},
 		} {
+			waits := 5 * time.Second
+			if !first.loseRequest {
+				waits = time.Minute
+			}
 			t.Run(fmt.Sprintf("the first call %s, and the host hands the role back at last %t", name, handsBack), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					r := newRig(t, reviewer)
@@ -981,6 +985,7 @@ func TestCase_K18(t *testing.T) {
 					if len(sent) != 2 || sent[1].release.Mode != want {
 						t.Fatalf("the releases are %+v, want two, and the second to %q", sent, want)
 					}
+					pushWithin(t, "the release goes again after", sent[1].At.Sub(sent[0].At), waits, waits*5/4+4*lag)
 					if l := r.svc.leaseOf(reviewer); l.handedBack != handsBack || l.free == handsBack {
 						t.Errorf("the lease is %+v", l)
 					}
@@ -1364,6 +1369,71 @@ func TestAReceiptWaitsAnewUnderANewHold(t *testing.T) {
 				}
 				if words := wordsOf(r, reviewer, nativeclient.WordStill); len(words) != 0 {
 					t.Errorf("the host heard that the role stands still since %v, and no call waited for two minutes", words[0].Since)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_E3_TheReceiptsTakeTheirTimeOnANewConnection(t *testing.T) {
+	t.Parallel()
+	const receipt, release = native.RoleCallVerbReceipt, native.RoleCallVerbRelease
+	for name, run := range map[string]struct {
+		back, take, goes time.Duration
+		told             bool
+	}{
+		"it comes after the bound":            {back: 15 * time.Second, take: time.Second, goes: time.Second},
+		"the bound ends meanwhile":            {back: 9 * time.Second, take: 4 * time.Second, goes: 4 * time.Second},
+		"the receipts get no answer in time":  {back: 9 * time.Second, take: 7 * time.Second, goes: 5 * time.Second},
+		"the bound is far, and they are slow": {back: 2 * time.Second, take: 7 * time.Second, goes: 7 * time.Second},
+		"the service told them to wait":       {back: 15 * time.Second, take: time.Second, told: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				r.svc.store(reviewer, "two")
+				dead, slow, told := false, false, run.told
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch {
+					case told && q.Verb == receipt:
+						return &treatment{answer: unavailable(q.Verb, time.Minute)}
+					case dead:
+						return &treatment{loseRequest: true}
+					case slow && q.Verb == receipt:
+						return &treatment{delay: run.take}
+					}
+					return nil
+				}
+				r.start(t)
+				after(10 * time.Second)
+				r.svc.with(func() { dead = true })
+				for _, g := range r.host.open(reviewer) {
+					r.host.answer(g, nativeclient.Handled)
+				}
+				after(500 * time.Millisecond)
+				r.svc.with(func() { told = false })
+				r.Release(reviewer)
+				after(run.back)
+				before := len(r.svc.sent(release, reviewer))
+				r.svc.with(func() { dead, slow = false, true })
+				r.svc.lose(nil)
+				back := time.Now()
+				after(time.Minute)
+				all := r.svc.sent(release, reviewer)
+				if len(all) <= before {
+					t.Fatal("no release went out over the new connection")
+				}
+				if goes := all[before].At.Sub(back); goes < run.goes || goes > run.goes+time.Second {
+					t.Errorf("the release goes %s after the new connection, want about %s", goes, run.goes)
+				}
+				if n := r.svc.unread(reviewer); n != 0 && run.take < 5*time.Second && !run.told {
+					t.Errorf("the host handled both messages, and %d are left for the next holder", n)
+				}
+				if l := r.svc.leaseOf(reviewer); !l.free {
+					t.Errorf("the lease is %+v, want a free one", l)
 				}
 			})
 		})

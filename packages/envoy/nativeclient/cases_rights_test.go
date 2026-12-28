@@ -137,6 +137,38 @@ func TestCase_A1(t *testing.T) {
 	}
 }
 
+func TestCase_A1_AHandBackGaveWayToTheClaim(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const verb = native.RoleCallVerbRelease
+		r := newRig(t, planner)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == verb && n == 1 {
+				return &treatment{answer: unavailable(verb, time.Minute)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Second)
+		r.HandBack(planner)
+		after(2 * time.Second)
+		r.SetRights(rights("narrow"))
+		after(2 * time.Second)
+		tenureClaim(t, r, planner, false)
+		after(2 * time.Minute)
+		sent := r.svc.sent(verb, planner)
+		if len(sent) != 2 || sent[0].release.Mode != native.RoleReleaseModeHandBack || sent[1].release.Mode != native.RoleReleaseModeRelease {
+			t.Errorf("the releases are %+v, want the hand-back that was told to wait and then a release", sent)
+		}
+		if l := r.svc.leaseOf(planner); !l.free {
+			t.Errorf("the lease is %+v, want it free", l)
+		}
+		if heard := r.host.heard(planner); len(heard) == 0 || heard[len(heard)-1] != nativeclient.WordNotAllowed {
+			t.Errorf("the host heard %q, want at last that the role is not allowed", heard)
+		}
+	})
+}
+
 func TestCase_A2(t *testing.T) {
 	t.Parallel()
 	const long = 3 * time.Hour

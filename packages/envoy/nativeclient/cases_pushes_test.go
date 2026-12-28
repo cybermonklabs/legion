@@ -87,8 +87,10 @@ func pushConnections(r *rig) (n int) {
 func pushReconnect(r *rig) {
 	n := pushConnections(r)
 	r.svc.lose(nil)
-	for pushConnections(r) == n {
-		after(time.Millisecond)
+	for begun := time.Now(); pushConnections(r) == n; after(time.Millisecond) {
+		if time.Since(begun) > time.Hour {
+			r.svc.t.Fatal("the session makes no new connection")
+		}
 	}
 }
 
@@ -988,9 +990,7 @@ func TestAPushBeforeTheLastPageBringsNoFurtherRead(t *testing.T) {
 				r.svc.with(func() { r.svc.mail[reviewer][0].hidden = true })
 				r.svc.storeCopy(reviewer, body("two"), "envoy.roles.v1.send.session."+otherSession+".c1", false)
 				r.start(t)
-				for len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)) == 0 {
-					after(time.Millisecond)
-				}
+				r.svc.await(native.RoleCallVerbCatchup, reviewer, 1, time.Millisecond)
 				after(run.at)
 				r.svc.push(reviewer)
 				after(5 * time.Second)

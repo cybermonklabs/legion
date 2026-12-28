@@ -272,12 +272,6 @@ func (h *holder) nextAsk(now time.Time) *call {
 		if now.Before(h.releaseBy) && (h.row.busy() || len(h.ends) > 0) {
 			return nil
 		}
-		for _, c := range h.ends {
-			if c.went.IsZero() && !h.due(c).After(now) {
-				h.releaseBy = now.Add(h.s.times.Repeat)
-				return nil
-			}
-		}
 		return h.newRelease()
 	case h.ending:
 		return nil
@@ -799,7 +793,9 @@ func (h *holder) connected(l *link, changed bool) {
 	h.askLoss = h.stopLosing() || h.askLoss
 	for _, c := range h.ends {
 		c.again(now)
-		c.went = time.Time{}
+		if by := now.Add(h.s.times.Repeat); !h.due(c).After(now) && by.After(h.releaseBy) {
+			h.releaseBy = by
+		}
 	}
 	switch {
 	case h.ending || h.force || h.askBlind || h.claims():

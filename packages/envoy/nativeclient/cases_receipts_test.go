@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -646,9 +647,14 @@ func TestCase_G4(t *testing.T) {
 				if lines := r.logs.lines("ERROR"); len(lines) != 1 {
 					t.Errorf("the errors are %q, want one for the gap", lines)
 				}
+				connections := 1
 				if breaks {
 					pushReconnect(r)
-					after(7 * time.Second)
+					connections = 2
+				}
+				after(10 * time.Minute)
+				if lines := r.logs.lines("ERROR"); len(lines) != connections || !strings.Contains(lines[0], `"gap"`) {
+					t.Errorf("the errors of ten minutes are %q, want one for the gap on each connection", lines)
 				}
 				refused := len(gaps())
 				if n := len(r.host.of(reviewer)) - refused; n != 0 {
