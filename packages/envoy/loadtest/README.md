@@ -4754,7 +4754,7 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -v1-forms -log <dispatch.log>
   2. the route over the window's last 5 minutes has the same;
   3. no read of a whole list of more than 5,000 issues answers 5xx or ends early;
   4. each form of fewer than 100 reads has a median of at most 300 ms, and each of its reads ends whole with its first byte within 1 s;
-  5. each form of 100 reads or more is within the route's limits;
+  5. each form of 100 reads or more is within the route's limits, and none of its reads was cut short where the server's line calls it whole;
   6. each body that closed holds each key once and as many issues as SQL counts;
   7. each read of the slow readers ends whole with its first byte within 1 s;
   8. the load ran as asked: the route at 4.98 requests a second or more, the lists of one priority at 1 in all,
@@ -5148,7 +5148,7 @@ mode, which the script's header describes in full:
   Each of its servers reaches PostgreSQL through a latency proxy of its own (`loadgen proxy -rtt 1ms`), and `pairs.md` gives the round trips of each list beside its times.
   Both use the Job's own PostgreSQL 18, as `check-stream` starts it, and seed their own corpora.
   A part that fails does not keep the later ones from running, and the last line names each that failed.
-  `ISSUE_LIST_PROFILE=tenth` seeds part 1 at a tenth of production's size, to try the harness: the `check:` rows of the values `Tenfold` holds are then not judged.
+  `ISSUE_LIST_PROFILE=tenth`, given to `render`, seeds part 1 at a tenth of production's size, to try the harness: the `check:` rows of the values `Tenfold` holds are then not judged.
 - `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
   run against the Job's own PostgreSQL 18
   (an `initdb` of its own, with pgvector,
@@ -5166,8 +5166,9 @@ mode, which the script's header describes in full:
   7,558-issue listing: for each fixed block of 250, 500 and 1,000 rows, the same binary runs the
   first-row test and the heap test again, each in a run of its own, with
   `DISPATCH_ISSUE_STREAM_TEST_BLOCK` at that block, which those two tests give their server through
-  `setIssueStreamBlockSize`; beside them, the tree's default (`defaultIssueStreamBlockSize` rows
-  first and `defaultIssueStreamBlockCap` in each next fetch) is read from the
+  `setIssueStreamBlockSize`; beside them, the tree's default (up to `defaultIssueStreamBlockCap` keys
+  in the first fetch; a list of more has a first block of `defaultIssueStreamBlockSize` rows and up to
+  `defaultIssueStreamBlockCap` in each next one) is read from the
   head's own runs. Its report names the fixed block the plan's rule takes, the smallest whose
   `db_ms` is within 5% of the largest block's.
 

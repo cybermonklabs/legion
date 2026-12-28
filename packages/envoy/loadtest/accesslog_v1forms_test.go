@@ -163,6 +163,8 @@ func TestTheV1FormsJudgeHoldsEachRuleApart(t *testing.T) {
 			}
 			run.spoil("v1-page", 11, nil)
 		}, map[string]string{route: "11 5xx in 10863 is over 1 in 1000", many: "v1-page: 11 5xx in 9000 is over 1 in 1000"}, ""},
+		{"100 reads or more with a cut read that the server's line calls whole", func(run *v1JudgeRun) { run.spoil("v1-one-priority-1", 1, nil) },
+			map[string]string{many: "v1-one-priority-1: 1 of 1800 reads did not end whole, and no line of the server says so"}, ""},
 		{"the last 5 minutes alone over 300 ms", func(run *v1JudgeRun) {
 			pages := run.lines["v1-page"]
 			slower(pages[len(pages)-1500:], 14, 400)

@@ -31,6 +31,7 @@ type v1FormRow struct {
 	issues     int64
 	sent       int
 	whole      int
+	wrongReads int
 	wrong      []string
 	slowestMs  int64
 	bytes      int64
@@ -128,9 +129,11 @@ func v1RowOf(rt route, lines []accessLine, sent summaryReads, issues int64, from
 			r.whole = reads
 			continue
 		}
+		r.wrongReads += reads
 		r.wrong = append(r.wrong, fmt.Sprintf("%d reads hold %d issues where SQL counts %d", reads, count, issues))
 	}
 	for why, reads := range sent.Whole.Wrong {
+		r.wrongReads += reads
 		r.wrong = append(r.wrong, fmt.Sprintf("%d reads: %s", reads, why))
 	}
 	slices.Sort(r.wrong)
@@ -188,7 +191,7 @@ func (rep *v1FormsReport) judge() {
 	lastRule.fails = rep.last.Failures
 	large := v1Rule{name: "each read of a whole list of more than 5,000 issues: no 5xx and no early end"}
 	few := v1Rule{name: "each form of fewer than 100 reads: a median of at most 300 ms, and every read whole with its first byte within 1 s"}
-	many := v1Rule{name: "each form of 100 reads or more: the route's limits"}
+	many := v1Rule{name: "each form of 100 reads or more: the route's limits, and no read cut short that the server's lines call whole"}
 	body := v1Rule{name: "each body that closed: every key once, and as many issues as SQL counts"}
 	readers := v1Rule{name: "the readers of the last 5 minutes: every read whole with its first byte within 1 s"}
 	load := v1Rule{name: "the load: the route at 4.98 requests a second or more, the lists of one priority at 1, and each form as often as its list's size asks"}
@@ -208,6 +211,9 @@ func (rep *v1FormsReport) judge() {
 		}
 		if r.large() && r.Faults > 0 {
 			large.fail("%s: %d of %d reads", r.Route, r.Faults, r.Completed)
+		}
+		if unseen := r.sent - r.whole - r.wrongReads - r.Faults; r.Completed >= fewReads && unseen > 0 {
+			many.fail("%s: %d of %d reads did not end whole, and no line of the server says so", r.Route, unseen, r.sent)
 		}
 		if r.Completed < fewReads {
 			r.judgeEach(&few)

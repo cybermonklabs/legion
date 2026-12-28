@@ -48,19 +48,23 @@ func TestTheLoadClientJudgesABodyToItsLastByte(t *testing.T) {
 		return fmt.Sprintf(`{"issues":%s,"total":%d,"limit":%d,"offset":%d}`, issuesJSON(keys...), total, limit, offset)
 	}
 	for _, c := range []struct {
-		name, body string
-		cutAt      int
-		status     int
-		count      int64
-		wrong      string
+		name, query, body string
+		cutAt             int
+		status            int
+		count             int64
+		wrong             string
 	}{
 		{name: "a list", body: issuesJSON(long...) + "\n", count: 5000},
 		{name: "an empty list", body: "[]\n"},
-		{name: "a page", body: page(164710, 2, 0, "P01-1", "P01-2"), count: 164710},
-		{name: "a last page", body: page(3, 2, 2, "P01-3"), count: 3},
-		{name: "a page past the end", body: page(3, 2, 4), count: 3},
-		{name: "a page that lacks an issue", body: page(3, 2, 0, "P01-1"), wrong: "the page holds 1 issues, and its total, limit and offset leave it 2"},
-		{name: "a page with no total", body: `{"issues":[],"limit":2,"offset":0}`, wrong: "the page lacks its issues, total, limit or offset"},
+		{name: "a page", query: "?limit=2", body: page(164710, 2, 0, "P01-1", "P01-2"), count: 164710},
+		{name: "a last page", query: "?limit=2&offset=2", body: page(3, 2, 2, "P01-3"), count: 3},
+		{name: "a page past the end", query: "?limit=2&offset=4", body: page(3, 2, 4), count: 3},
+		{name: "a page that lacks an issue", query: "?limit=2", body: page(3, 2, 0, "P01-1"), wrong: "the page holds 1 issues, and its total, limit and offset leave it 2"},
+		{name: "a page with no total", query: "?limit=2", body: `{"issues":[],"limit":2,"offset":0}`, wrong: "the page lacks its issues, total, limit or offset"},
+		{name: "a page in place of a list", body: page(2, 2, 0, "P01-1", "P01-2"), wrong: "the issues open with"},
+		{name: "a list in place of a page", query: "?limit=2", body: issuesJSON("P01-1", "P01-2"), wrong: "the page opens with"},
+		{name: "a page of another size", query: "?limit=2", body: page(9, 1, 0, "P01-1"), wrong: "the page states limit 1 where the request asks for 2"},
+		{name: "a page of another place", query: "?limit=2&offset=2", body: page(9, 2, 0, "P01-1", "P01-2"), wrong: "the page states offset 0 where the request asks for 2"},
 		{name: "a repeated key", body: issuesJSON("P01-1", "P01-2", "P01-1"), wrong: "it holds P01-1 twice"},
 		{name: "an issue with no key", body: `[{"title":"x"}]`, wrong: "an issue has no key"},
 		{name: "no list", body: `"P01-1"`, wrong: "the issues open with"},
@@ -98,7 +102,7 @@ func TestTheLoadClientJudgesABodyToItsLastByte(t *testing.T) {
 				defer srv.Close()
 				mix := mustMix(t, "1 v1-x token GET /api/v1/issues "+encoding+" whole")
 				rt := &mix.Routes[0]
-				res, _ := rt.send(context.Background(), newAPI(srv.URL, "token", 1), "/api/v1/issues", who{person: "person-0"})
+				res, _ := rt.send(context.Background(), newAPI(srv.URL, "token", 1), "/api/v1/issues"+c.query, who{person: "person-0"})
 				summary := summarizeRequests([]reqRec{requestRecord(rt, res, "")}, 0, nil, 0, 0).Routes[rt.Name]
 				if c.cutAt > 0 || c.status != 0 {
 					if res.cut != (c.cutAt > 0) || res.whole != nil || summary.Whole != nil || summary.EarlyEnds != len(summary.Status)-min(1, c.status) || summary.Failures != 1 {
@@ -226,6 +230,27 @@ func declaredV1ListKeys(t *testing.T) []string {
 		t.Fatal("GET /api/v1/issues declares no query key")
 	}
 	return keys
+}
+
+// TestARowTakenInTurnGoesRoundItsValues: a mix with a list read whole takes its rows in turn, and a
+// row that goes round the priorities sends the next one each time it is taken.
+func TestARowTakenInTurnGoesRoundItsValues(t *testing.T) {
+	mix := mustMix(t, "1 v1-all token GET /api/v1/issues identity whole\n1 v2-priority token GET /api/v2/issues?priority=0&limit=2&offset={il_page_offset} identity cycle-priority")
+	if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+		t.Fatal(err)
+	}
+	st := newStep(runConfig{sessions: 1, duration: time.Second, routes: mix}, planFixtureSeed(1), log.New(io.Discard, "", 0), 0)
+	st.openWindow(time.Now())
+	r := rand.New(rand.NewPCG(1, 1))
+	sent := map[string]bool{}
+	for range 2 * len(mix.Routes[1].cycle.order) {
+		if rt, _ := st.requestPath(st.pops[0], r, 0); rt.Caller != "v1-all" {
+			sent[rt.value] = true
+		}
+	}
+	if len(sent) != len(mix.Routes[1].cycle.routes) || len(sent) < 2 {
+		t.Fatalf("one round of the priority row sends the values %v, want each of its %d", sent, len(mix.Routes[1].cycle.routes))
+	}
 }
 
 // TestTheV1TenfoldMixReadsEveryFilterPagedAndWhole holds the mix to the query keys that
@@ -441,27 +466,30 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 }
 
 // TestTheV1TenfoldRenderRefusesAPartItsSideDoesNotRun holds job/issue-list-run.sh render to a refusal
-// (exit 2) of a part that is none of v1-tenfold's three, of a part given to another mode, and of the
-// base side without part 1, since parts 2 and 3 build the head's server; the head's parts and the
-// base's part 1 it does not refuse.
+// (exit 2) of a part that is none of v1-tenfold's three, of a profile that is not one of its two, of
+// either given to another mode, and of the base side without part 1, since parts 2 and 3 build the
+// head's server; the head's parts and the base's part 1 it does not refuse.
 func TestTheV1TenfoldRenderRefusesAPartItsSideDoesNotRun(t *testing.T) {
-	for _, c := range []struct{ mode, side, part, refusal string }{
-		{"v1-tenfold", "head", "", ""},
-		{"v1-tenfold", "head", "3", ""},
-		{"v1-tenfold", "base", "1", ""},
-		{"v1-tenfold", "head", "4", "is none of 1, 2, 3 and empty"},
-		{"v1-tenfold", "base", "", "runs v1-tenfold's part 1 alone"},
-		{"v1-tenfold", "base", "2", "runs v1-tenfold's part 1 alone"},
-		{"load", "head", "1", "is v1-tenfold's alone"},
+	for _, c := range []struct{ mode, side, part, profile, refusal string }{
+		{"v1-tenfold", "head", "", "", ""},
+		{"v1-tenfold", "head", "3", "", ""},
+		{"v1-tenfold", "base", "1", "", ""},
+		{"v1-tenfold", "head", "1", "tenth", ""},
+		{"v1-tenfold", "head", "4", "", "is none of 1, 2, 3 and empty"},
+		{"v1-tenfold", "base", "", "", "runs v1-tenfold's part 1 alone"},
+		{"v1-tenfold", "base", "2", "", "runs v1-tenfold's part 1 alone"},
+		{"v1-tenfold", "head", "1", "half", "is neither tenfold nor tenth"},
+		{"load", "head", "1", "", "is v1-tenfold's alone"},
+		{"load", "head", "", "tenth", "ISSUE_LIST_PROFILE is v1-tenfold's alone"},
 	} {
-		t.Run(c.mode+" "+c.side+" "+c.part, func(t *testing.T) {
+		t.Run(c.mode+" "+c.side+" "+c.part+" "+c.profile, func(t *testing.T) {
 			cmd := exec.Command("bash", heapOnlyScript, "render", c.mode)
 			cmd.Env = append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
 				"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
 				"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40), "ISSUE_LIST_RUN=v1-tenfold-1",
-				"ISSUE_LIST_SIDE="+c.side, "ISSUE_LIST_V1_PART="+c.part, "ISSUE_LIST_V2_START_STATE=", "ISSUE_LIST_QUALITY_REPORT=")
+				"ISSUE_LIST_SIDE="+c.side, "ISSUE_LIST_V1_PART="+c.part, "ISSUE_LIST_PROFILE="+c.profile, "ISSUE_LIST_V2_START_STATE=", "ISSUE_LIST_QUALITY_REPORT=")
 			output, _ := cmd.CombinedOutput()
-			refused := strings.Contains(string(output), "ISSUE_LIST_V1_PART") && cmd.ProcessState.ExitCode() == 2
+			refused := strings.Contains(string(output), "issue-list-run: render: ISSUE_LIST_") && cmd.ProcessState.ExitCode() == 2
 			if refused != (c.refusal != "") || !strings.Contains(string(output), c.refusal) {
 				t.Fatalf("render exited %d saying %.300q, want the refusal %q", cmd.ProcessState.ExitCode(), output, c.refusal)
 			}

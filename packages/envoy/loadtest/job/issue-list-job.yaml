@@ -38,6 +38,7 @@
 #   ${ISSUE_LIST_V2_START_STATE}  v2-tenfold alone: skip makes its start state a reading of issues with
 #                              no update and no refusal (the script's header); else empty
 #   ${ISSUE_LIST_V1_PART}      v1-tenfold alone: 1, 2 or 3, its one part to run; else empty
+#   ${ISSUE_LIST_PROFILE}      v1-tenfold alone: tenth seeds a tenth of production's issues; else empty
 #   ${ISSUE_LIST_IMAGE}        the worker image the issue pod runs, by digest: Go, git, curl, jq,
 #                              gcloud, and PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin
 #   ${ISSUE_LIST_BUCKET}       the build bucket's output prefix for this issue,
@@ -184,6 +185,8 @@ spec:
               value: "${ISSUE_LIST_V2_START_STATE}"
             - name: ISSUE_LIST_V1_PART
               value: "${ISSUE_LIST_V1_PART}"
+            - name: ISSUE_LIST_PROFILE
+              value: "${ISSUE_LIST_PROFILE}"
             - name: ISSUE_LIST_BUCKET
               value: "${ISSUE_LIST_BUCKET}"
             - name: ISSUE_LIST_REPO

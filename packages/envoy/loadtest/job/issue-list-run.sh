@@ -312,8 +312,9 @@
 #                 7,558-issue listing: for each fixed B of 250, 500 and 1,000, the same binary runs
 #                 the first-row test and the heap test again, each in a run of its own, with
 #                 DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, which those two tests serve their streams with
-#                 (setIssueStreamBlockSize), and the tree's default, defaultIssueStreamBlockSize rows
-#                 first and defaultIssueStreamBlockCap in each next fetch, is read
+#                 (setIssueStreamBlockSize), and the tree's default (up to defaultIssueStreamBlockCap
+#                 keys in the first fetch; a list of more has a first block of
+#                 defaultIssueStreamBlockSize rows and up to defaultIssueStreamBlockCap in each next one) is read
 #                 from the head's own runs; each heap run's streamed 7,558-issue listing gives the
 #                 first byte (first_byte_ms) and the summed db_ms of its request line and the heap it
 #                 adds (the test's "streamed heap delta"), and the report names the fixed B that the
@@ -448,7 +449,7 @@
 #                           else empty
 #   ISSUE_LIST_V1_PART      v1-tenfold alone: 1, 2 or 3, the one part to run; else empty, for the three
 #                           in turn; the base side takes 1 alone
-#   ISSUE_LIST_PROFILE      v1-tenfold alone: the seed's profile, default tenfold; tenth seeds a tenth of
+#   ISSUE_LIST_PROFILE      v1-tenfold alone: the seed's profile, tenfold where empty; tenth seeds a tenth of
 #                           production's issues, to try the harness
 #   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
@@ -792,6 +793,11 @@ render() {
     refused+=("ISSUE_LIST_V2_START_STATE is v2-tenfold's alone, and $mode was given '${ISSUE_LIST_V2_START_STATE}'")
   fi
   v1_part_refusal "$mode" "${ISSUE_LIST_V1_PART:-}" "${ISSUE_LIST_SIDE:-}" || refused+=("$v1_part_refused")
+  if [ -n "${ISSUE_LIST_PROFILE:-}" ] && [ "$mode" != v1-tenfold ]; then
+    refused+=("ISSUE_LIST_PROFILE is v1-tenfold's alone, and $mode was given '$ISSUE_LIST_PROFILE'")
+  elif [[ ! ${ISSUE_LIST_PROFILE:-tenfold} =~ ^(tenfold|tenth)$ ]]; then
+    refused+=("ISSUE_LIST_PROFILE='$ISSUE_LIST_PROFILE' is neither tenfold nor tenth")
+  fi
   if ((${#refused[@]} > 0)); then
     printf 'issue-list-run: render: %s\n' "${refused[@]}" >&2
     return 2
@@ -807,6 +813,7 @@ render() {
       ISSUE_LIST_CPU_LIMIT=$cpu_limit ISSUE_LIST_MEMORY=$memory ISSUE_LIST_BASE_COMMIT=${ISSUE_LIST_BASE_COMMIT:-} \
       ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} ISSUE_LIST_DISK=$disk \
       ISSUE_LIST_V2_START_STATE=${ISSUE_LIST_V2_START_STATE:-} ISSUE_LIST_V1_PART=${ISSUE_LIST_V1_PART:-} \
+      ISSUE_LIST_PROFILE=${ISSUE_LIST_PROFILE:-} \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z][A-Z0-9_]*\}"))) |= envsubst(nu) |
         (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int" |
         with(select(strenv(ISSUE_LIST_TIMED) == "true");
@@ -1190,7 +1197,7 @@ run_check_stream() {
     printf '| Test | Head |\n| --- | --- |\n'
     printf '%s\n' "${rows[@]}"
     printf '\n## The block B on the 7,558-issue listing\n\n'
-    printf 'The tree'"'"'s default fetches B = %s rows first and %s in each next fetch; its row, default, is the head'"'"'s own stream and heap runs. Each numbered B is the head'"'"'s test binary run with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, a fixed block, which the first-row and heap tests serve their streams with; each reading is one listing of the heap test, streamed: its request line'"'"'s first_byte_ms, db_ms (summed over the stream'"'"'s statements), elapsed_ms, bytes and stream_fetches, and the heap delta the test logs.\n\n' "$block_default" "$block_cap"
+    printf 'The tree'"'"'s default fetches up to %s keys first; a list of more has a first block of B = %s rows and up to %s in each next one. Its row, default, is the head'"'"'s own stream and heap runs. Each numbered B is the head'"'"'s test binary run with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, a fixed block, which the first-row and heap tests serve their streams with; each reading is one listing of the heap test, streamed: its request line'"'"'s first_byte_ms, db_ms (summed over the stream'"'"'s statements), elapsed_ms, bytes and stream_fetches, and the heap delta the test logs.\n\n' "$block_cap" "$block_default" "$block_cap"
     awk -F '\t' 'NR == 1 { h = "|"; s = "|"; for (i = 1; i <= NF; i++) { h = h " " $i " |"; s = s " --- |" } print h; print s; next }
       { r = "|"; for (i = 1; i <= NF; i++) r = r " " $i " |"; print r }' "$out/block.tsv"
     printf '\nThe plan'"'"'s rule (the smallest fixed B whose db_ms is within 5%% of the largest B'"'"'s) takes B = %s.\n' "$rule"

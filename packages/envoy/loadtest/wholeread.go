@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -30,7 +32,7 @@ func (f *routeForm) readWhole(resp *http.Response) (*wholeRead, int64, error) {
 		return nil, wire.n, err
 	}
 	read := &wholeRead{}
-	if read.count, err = decodeWhole(body); err != nil {
+	if read.count, err = decodeWhole(body, resp.Request.URL.Query()); err != nil {
 		read.wrong = err.Error()
 	}
 	if _, err := io.Copy(io.Discard, body); err != nil {
@@ -53,12 +55,12 @@ func (p *pacedReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func decodeWhole(body io.Reader) (int64, error) {
+func decodeWhole(body io.Reader, asked url.Values) (int64, error) {
 	dec := jsontext.NewDecoder(body, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	var count int64
 	var err error
-	if dec.PeekKind() == '{' {
-		count, err = decodePage(dec)
+	if asked.Has("limit") {
+		count, err = decodePage(dec, asked)
 	} else {
 		count, err = countIssues(dec)
 	}
@@ -74,9 +76,11 @@ func decodeWhole(body io.Reader) (int64, error) {
 	return count, errors.New("the body goes on after its end")
 }
 
-func decodePage(dec *jsontext.Decoder) (total int64, err error) {
-	if _, err := dec.ReadToken(); err != nil {
+func decodePage(dec *jsontext.Decoder, asked url.Values) (total int64, err error) {
+	if open, err := dec.ReadToken(); err != nil {
 		return 0, err
+	} else if open.Kind() != '{' {
+		return 0, fmt.Errorf("the page opens with %s", open.Kind())
 	}
 	issues, limit, offset := int64(-1), int64(-1), int64(-1)
 	total = -1
@@ -108,6 +112,12 @@ func decodePage(dec *jsontext.Decoder) (total int64, err error) {
 	}
 	if issues < 0 || total < 0 || limit < 0 || offset < 0 {
 		return total, errors.New("the page lacks its issues, total, limit or offset")
+	}
+	if got := strconv.FormatInt(limit, 10); got != asked.Get("limit") {
+		return total, fmt.Errorf("the page states limit %s where the request asks for %s", got, asked.Get("limit"))
+	}
+	if got, want := strconv.FormatInt(offset, 10), cmp.Or(asked.Get("offset"), "0"); got != want {
+		return total, fmt.Errorf("the page states offset %s where the request asks for %s", got, want)
 	}
 	if want := min(limit, max(0, total-offset)); issues != want {
 		return total, fmt.Errorf("the page holds %d issues, and its total, limit and offset leave it %d", issues, want)

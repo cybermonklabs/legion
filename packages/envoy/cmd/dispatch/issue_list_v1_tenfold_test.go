@@ -44,6 +44,9 @@ type v1ListForm struct {
 	where       string
 	arguments   []any
 	fullTime    bool
+	// baseEnds marks a list that the base ends as a 500 at Tenfold, so its reading there may be left
+	// out. A base that ends another list fails the pair.
+	baseEnds bool
 
 	listenerDown bool
 }
@@ -170,7 +173,7 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 			priority := v1Query("advances", corpus.Priorities[0].ID)
 			readForms := func(forms []v1ListForm) {
 				for _, form := range forms {
-					if tenfold && !pair.baseAnswersWhole(t, form) {
+					if tenfold && form.baseEnds && !pair.baseAnswersWhole(t, form) {
 						continue
 					}
 					if again := pair.read(t, form, 1); again > 0 {
@@ -182,9 +185,9 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 				}
 			}
 			readForms([]v1ListForm{
-				{name: "all issues", reads: 20},
-				{name: "open=true", query: "open=true", reads: 20},
-				{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20},
+				{name: "all issues", reads: 20, baseEnds: true},
+				{name: "open=true", query: "open=true", reads: 20, baseEnds: true},
+				{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20, baseEnds: true},
 				{name: "advances=any", query: "advances=any", reads: 20},
 				{name: "advances=none", query: "advances=none", reads: 20},
 				{name: "the largest priority", query: priority, reads: 20, fullTime: !tenfold},

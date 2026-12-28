@@ -1260,7 +1260,7 @@ func (rp *requestPicker) pick(r *rand.Rand, at time.Time) (*route, string, bool)
 func (st *step) requestPath(p *population, r *rand.Rand, group int) (*route, string) {
 	var rt *route
 	if p.routes.inTurn {
-		rt = p.routes.nextInTurn()
+		rt = p.routes.nextInTurn().nextRequest()
 	} else {
 		rt = p.routes.pickIn(r.Float64(), group).nextRequest()
 	}
