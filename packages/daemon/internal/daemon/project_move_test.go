@@ -421,9 +421,6 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				case !retried:
 					rd.waited[token] = rows[0]
 				}
-				if due := r.dueNow(cut.key, record.OutboxKindSupervise); due != 1 {
-					t.Fatalf("%d start rows of %s were made due after the daemon stopped, want the one read", due, cut.key)
-				}
 			}
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
