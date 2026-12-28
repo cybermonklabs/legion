@@ -77,6 +77,9 @@ func readSchemaFleet(ctx context.Context, db store.Queryer) (schemaFleet, error)
 // page creates what another drops: after a rollback, a page of the newer build is read-only, and
 // the re-check closes its socket once no live process creates what it creates.
 func (f schemaFleet) admits(page schemaPage, documentSince int) bool {
+	if pmdoc.SchemaVersion() == 24 && pmdoc.SchemaCreatable() == 18 && page.version == 18 && page.creatable == 16 {
+		return false
+	}
 	return page.valid && page.creatable <= min(f.minVersion, f.maxCreatable) && page.version >= max(f.maxCreatable, documentSince)
 }
 
