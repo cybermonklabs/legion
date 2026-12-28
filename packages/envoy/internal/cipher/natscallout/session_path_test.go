@@ -462,8 +462,10 @@ func TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken(t *testin
 	_, err = connectSession(t, hub, actor, nil)
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted an actor that was not moved")
 	testwait.Eventually(t, "the refusal to be counted by its reason", func() bool { return refusedFor(t, registry, "path_not_moved") == 1 })
+	state, err := paths.Read(t.Context(), "ses_actor")
+	require.NoError(t, err)
 	_, change, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: "ses_actor", Transfer: strings.Repeat("a", 32),
-		From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+		From: string(sessionpath.Legacy), To: string(sessionpath.Native), After: state.Link, By: "example-operator", Operator: true})
 	require.NoError(t, err)
 	require.Nil(t, change, "the operator's move")
 	errs := make(chan error, 4)

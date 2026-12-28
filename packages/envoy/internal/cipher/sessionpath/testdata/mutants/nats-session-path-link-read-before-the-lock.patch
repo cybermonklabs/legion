@@ -1,0 +1,26 @@
+# nats-session-path-link-read-before-the-lock: the path and its link are read before the session's row is held, so a move and a new link at once are both made.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAMoveAndANewLinkAtOnceMeetAtTheSessionsRow/the-move-first
+# must fail: TestAMoveAndANewLinkAtOnceMeetAtTheSessionsRow/the-new-link-first
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -113,6 +113,10 @@
+ }
+ 
+ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
++	early, seen, err := s.storedPath(ctx, tx, r.Session, "")
++	if err != nil {
++		return verdict{}, err
++	}
+ 	now, err := s.lockAndTakeTheTime(ctx, tx, r.Session)
+ 	if err != nil {
+ 		return verdict{}, err
+@@ -125,7 +129,7 @@
+ 	if err != nil {
+ 		return verdict{}, err
+ 	}
+-	path, link := pathThatCounts(row, found, newest)
++	path, link := pathThatCounts(early, seen, newest)
+ 	stands := answer(path, newest)
+ 	transfer, err := s.usesOf(ctx, tx, r)
+ 	if err != nil {

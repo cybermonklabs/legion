@@ -4,12 +4,12 @@
 # must fail: TestAnotherMoveWaitsForTheEndOfThePathBefore
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -273,7 +273,7 @@
- 	case path != Path(r.From):
- 		return RefusedOtherPath
+@@ -297,7 +297,7 @@
+ 	case r.From == FromAny:
+ 		return "", ""
  	case newest != nil && newest.Transfer != r.Transfer && !newest.FromPathEnded:
--		return RefusedChangeOpen
-+		return RefusedOtherPath
+-		return RefusedChangeOpen, ""
++		return RefusedOtherPath, ""
  	case transfer.elsewhere:
- 		return RefusedTransferUsed
+ 		return RefusedTransferUsed, ""
  	case !row.actor && !slices.Contains(row.programs, Path(r.To)):

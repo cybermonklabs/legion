@@ -1,0 +1,15 @@
+# nats-session-path-new-link-answered-as-made: a late request for a new link is answered as if it had been made.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestANewLinkWhoseAnswerWasLostIsAskedForWithTheLinkThatStandsNow
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -139,6 +139,9 @@
+ 	}
+ 	if !r.restores() {
+ 		code, why := refusedByState(rules, r, path, link, row, newest, transfer)
++		if code == RefusedOtherPath && r.From == FromAny {
++			return verdict{changed: Changed{Path: word(path), Link: link}}, nil
++		}
+ 		if code != "" {
+ 			return verdict{refused: &ChangeRefused{Code: code, Why: why, Changed: stands}, ends: r.Transfer != "" && endsTheMove(code, transfer.here)}, nil
+ 		}

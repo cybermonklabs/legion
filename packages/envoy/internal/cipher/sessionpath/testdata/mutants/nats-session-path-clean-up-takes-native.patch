@@ -1,0 +1,16 @@
+# nats-session-path-clean-up-takes-native: the clean-up also deletes the rows of sessions on native, so the link of the newest change counts again after a new one.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheCleanUpKeepsTheNewLinkOfASessionThatIsLongAway
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -325,8 +325,8 @@
+ func (s Store) Sweep(ctx context.Context) error {
+ 	for range 10 {
+ 		tag, err := s.Pool.Exec(ctx, `delete from `+s.table("session_paths")+` where session in (select session from `+s.table("session_paths")+`
+-			where path = 'legacy' and used_at <= clock_timestamp() - interval '31 days' order by used_at limit $1)
+-			and path = 'legacy' and used_at <= clock_timestamp() - interval '31 days'`, sweepBatch)
++			where used_at <= clock_timestamp() - interval '31 days' order by used_at limit $1)
++			and used_at <= clock_timestamp() - interval '31 days'`, sweepBatch)
+ 		if err != nil {
+ 			return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
+ 		}
