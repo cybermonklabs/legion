@@ -228,13 +228,12 @@ def found_reports(dirs, bep=None, targets=None):
     """({target path: {(report path below its directory, layout, directory or None): [each copy]}},
     {target path: [(directory with test.log and no test.xml, layout)]}). Each directory's layout comes
     from its own reports and logs (layout_of): the target's paths there, else every path there; another
-    directory may hold another tree. ci's collector writes test-xml-index.json beside the directories it
-    fills (.github/workflows/ci.yaml), so that file shows ci's layout too. With targets, the target
-    paths a build event file names, another target's stale paths show nothing. ci copies each attempt's
-    report into one of the directories, so a report at the same path under two ci directories is one
-    report; each copy is read, and the slower time of each case counts. In another layout each
-    directory's report is its own. A directory that is absent is unreadable, except with a build event
-    file, which counts the reports each target must have."""
+    directory may hold another tree. A directory that ci's collector filled (collected_by_ci) shows
+    ci's layout too. With targets, the target paths a build event file names, another target's stale
+    paths show nothing. ci copies each attempt's report into one of the directories, so a report at the
+    same path under two ci directories is one report; each copy is read, and the slower time of each
+    case counts. In another layout each directory's report is its own. A directory that is absent is
+    unreadable, except with a build event file, which counts the reports each target must have."""
     reports, bare = defaultdict(lambda: defaultdict(list)), defaultdict(list)
     for top in dirs:
         if not Path(top).is_dir():
@@ -258,7 +257,7 @@ def found_reports(dirs, bep=None, targets=None):
                     seen[target].append(str(below / name))
             if "test.log" in files and "test.xml" not in files:
                 logs[target].append(directory)
-        collected = (top.parent / "test-xml-index.json").is_file()
+        collected = collected_by_ci(top)
         everywhere = layout_of([path for target, paths in seen.items() if targets is None or target in targets
                                 for path in paths], collected)
         for target in set(found) | set(logs):
@@ -267,6 +266,18 @@ def found_reports(dirs, bep=None, targets=None):
                 reports[target][(report, layout, None if layout == "ci" else str(top))].append(xml)
             bare[target] += [(directory, layout) for directory in logs[target]]
     return {target: dict(found) for target, found in reports.items() if found}, bare
+
+
+def collected_by_ci(top):
+    """Whether ci's collector filled the directory: the test-xml-index.json it writes beside the
+    directories it fills (.github/workflows/ci.yaml) names a report in this one. A sibling directory
+    that the index does not name may hold another tree."""
+    try:
+        index = json.loads((top.parent / "test-xml-index.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(index, dict) and any(isinstance(path, str) and Path(path).parts[:1] == (top.name,)
+                                           for path in index.values())
 
 
 def read_bep(path):

@@ -51,6 +51,12 @@ def own_report(seconds):
             f'duration="{seconds}" time="{seconds}"></testcase></testsuite></testsuites>')
 
 
+def ci_index(*reports):
+    """The test-xml-index.json ci's collector writes beside its directories: each copied report's
+    cache address, and its path below the collector's directory."""
+    return json.dumps({f"bytestream://cache/blobs/{number}": report for number, report in enumerate(reports)})
+
+
 class CaseTimes(unittest.TestCase):
     def judge(self, files, rows="", bep=None, bep_text=None, dirs=("logs",), last=True):
         with tempfile.TemporaryDirectory() as top:
@@ -664,12 +670,33 @@ class CaseTimes(unittest.TestCase):
             with self.subTest(index=index, first=first, retry=retry):
                 status, output = self.judge(
                     {"failed-tests/pkg/go_test/test.xml": self.broken_report(), **other,
-                     **({"test-xml-index.json": "{}\n"} if index else {})},
+                     **({"test-xml-index.json": ci_index("failed-tests/pkg/go_test/test.xml")} if index else {})},
                     dirs=("failed-tests", "test-reports"),
                     bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis=first),
                          result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis=retry),
                          summary("//pkg:go_test", "FLAKY"), result("//pkg:other_test", 1, status="PASSED"),
                          result("//pkg:other_test", 2, status="PASSED"), summary("//pkg:other_test", "PASSED")])
+                self.assertEqual(status, expected)
+                if expected:
+                    self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_cis_index_marks_only_the_directories_it_names(self):
+        # The index names test-reports alone. Raw bazel-testlogs beside it hold another tree: the bare
+        # report is the last attempt (the 3 s retry; the 61 s first attempt's test.xml is missing), or,
+        # with test_attempts/, a layout of its own.
+        index = {"test-xml-index.json": ci_index("test-reports/pkg/other_test/test.xml")}
+        other = {"test-reports/pkg/other_test/test.xml": go_report(3, ("TestOther", 3))}
+        first = {"bazel-testlogs/pkg/go_test/test_attempts/attempt_1.xml": self.broken_report()}
+        for first_report, expected in ((False, 1), (True, 0)):
+            with self.subTest(first_report=first_report):
+                status, output = self.judge(
+                    {"bazel-testlogs/pkg/go_test/test.xml": go_report(3, ("TestFast", 3)), **other, **index,
+                     **(first if first_report else {})},
+                    dirs=("bazel-testlogs", "test-reports"),
+                    bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="61000"),
+                         result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="3000"),
+                         summary("//pkg:go_test", "FLAKY"), result("//pkg:other_test", status="PASSED"),
+                         summary("//pkg:other_test", "PASSED")])
                 self.assertEqual(status, expected)
                 if expected:
                     self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
@@ -684,7 +711,7 @@ class CaseTimes(unittest.TestCase):
                      "failed-tests/pkg/stale_test/shard_2_of_2/test.xml": go_report(3, ("TestStale", 3)),
                      "test-reports/pkg/other_test/test.xml": go_report(3, ("TestOther", 3)),
                      "test-reports/pkg/other_test/run-1-shard-2-attempt-1/test.xml": go_report(3, ("TestOther", 3)),
-                     **({"test-xml-index.json": "{}\n"} if index else {})},
+                     **({"test-xml-index.json": ci_index("failed-tests/pkg/go_test/test.xml")} if index else {})},
                     dirs=("failed-tests", "test-reports"),
                     bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="3000"),
                          result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="61000"),
