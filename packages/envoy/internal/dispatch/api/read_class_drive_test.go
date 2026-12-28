@@ -550,7 +550,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	}
 }
 
-// TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
+// TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1 to Part4: every read row of the table
 // (readWritesNothing), sent on a seeded store (newDriveWorld) by two pairs of credentials, each
 // a read-only credential and its writer: the golden file's answer of a machine login's narrowed
 // token (read-person, P, session S) and the same answer with the project scope person and no
@@ -583,12 +583,15 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // row's drive names, and the refresh's claim of the connection and the rotated pair it writes
 // (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
-// The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
-// seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
-// each other inside the test's own -parallel slot, and each sends its rows one after another, so
-// a window reads its own world's pool alone and holds no statement of a row another world sends
-// beside it.
-// The rows the worlds drove are held to the rows the table reads.
+// The rows are dealt, in the table's order, to four top-level tests, Part1 to Part4 (driveParts,
+// driveReadPartOf), so no one test sends them all. Each part deals every row of the table and
+// fails where a row is dealt to no part, so the parts drive every row between them. In each part
+// the rows dealt to it are dealt again, in order, to two worlds (driveWorlds), each a store
+// cloned from the seeded template, with a server and a tracer of its own (newDriveWorld). The
+// worlds run at once, beside each other inside the part's own -parallel slot, and each sends its
+// rows one after another, so a window reads its own world's pool alone and holds no statement of
+// a row another world sends beside it.
+// The rows a part's worlds drove are held to the rows dealt to the part.
 // Statements between windows are checked too. Each world finishes with a two-second observation
 // after its last row, so an unregistered worker cannot escape by writing between requests or
 // after the last response. Such a failure may name the following row or the end of the world,
@@ -608,11 +611,60 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // any row, and each window holds its writes to the closed list (readMayWrite).
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
-// "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
-// If this test fails because it is brittle, delete it.
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
+// "GET <pattern>"); unset, every read row runs. A part dealt none of the rows it names skips; in
+// each other part the calibration and the pre-check run either way.
+// If these tests fail because they are brittle, delete them.
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1(t *testing.T) {
+	driveReadPart(t, 0)
+}
+
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart2(t *testing.T) {
+	driveReadPart(t, 1)
+}
+
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart3(t *testing.T) {
+	driveReadPart(t, 2)
+}
+
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart4(t *testing.T) {
+	driveReadPart(t, 3)
+}
+
+// driveParts is the number of top-level tests the read rows are dealt to. Each part is a test of
+// its own, so the case cap holds each part, and each part pays its own template, worlds,
+// calibration and pre-check.
+const driveParts = 4
+
+// driveReadPartOf deals the read row at index at of the table's read rows (drivenRows) to a part,
+// round robin, so each part gets rows from every stretch of the table.
+func driveReadPartOf(at int) int {
+	return at % driveParts
+}
+
+// driveWorlds is the number of worlds each part deals its rows to. Each world sends its rows
+// serially, so two halve a part's serial row time; each world costs its own clone, server,
+// calibration and pre-check.
+const driveWorlds = 2
+
+func driveReadPart(t *testing.T, part int) {
 	t.Parallel()
-	rows, drives := drivenRows(t, readWritesNothing)
+	all, drives := drivenRows(t, readWritesNothing)
+	var rows []string
+	for at, name := range all {
+		dealt := driveReadPartOf(at)
+		if dealt < 0 || dealt >= driveParts {
+			t.Fatalf("the read row %s is dealt to part %d, which is none of the %d parts", name, dealt+1, driveParts)
+		}
+		if dealt == part {
+			rows = append(rows, name)
+		}
+	}
+	if len(rows) == 0 {
+		if os.Getenv(driveRowsVariable) != "" {
+			t.Skipf("%s deals none of its %d rows to part %d of %d", driveRowsVariable, len(all), part+1, driveParts)
+		}
+		t.Fatalf("part %d of %d is dealt none of the %d read rows", part+1, driveParts, len(all))
+	}
 	worlds := max(1, min(len(rows), driveWorlds))
 	driven := make([]int, worlds)
 	t.Run("worlds", func(t *testing.T) {
@@ -649,12 +701,10 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 		total += count
 	}
 	if total != len(rows) {
-		t.Fatalf("the %d worlds drove %d read rows, want every one of the %d the table reads", worlds, total, len(rows))
+		t.Fatalf("the %d worlds of part %d drove %d read rows, want every one of the %d dealt to it of the table's %d", worlds, part+1, total, len(rows), len(all))
 	}
-	t.Logf("the %d worlds drove every one of the %d read rows", worlds, len(rows))
+	t.Logf("the %d worlds of part %d of %d drove every one of the %d read rows dealt to it, of the table's %d", worlds, part+1, driveParts, len(rows), len(all))
 }
-
-const driveWorlds = 2
 
 func (w *driveWorld) calibrate(t *testing.T) {
 	t.Helper()
