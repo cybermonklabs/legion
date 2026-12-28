@@ -530,6 +530,66 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 	}
 }
 
+// The row of a role past model.MaxRoleSubjectBytes is all that the event's record holds of the role's
+// copy, so a batch that lost the hold writes it though it records nothing else of the event: the next
+// holder's batch reads the route as it stands then and writes the row of its addressee alone.
+func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const movedTo = "session-the-route-moved-to"
+	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1)
+	roleSubject := contracts.RoleTopicPrefix + role
+	seedIssue(t, database, "T-1", new("role:"+role))
+	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "message.created",
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "message-1", "issue_key": "T-1", "body": "Next"}})
+	publisher := &countingPublisher{failTopics: map[string]error{}}
+	for _, subject := range laneSubjects() {
+		publisher.failTopics[subject] = errors.New("the stream answered that its storage is full")
+	}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleClaims: liveClaim("session-holder"), Sessions: liveClaim("session-holder")}
+	lost, next := holding(t, deps).instance, uuid.New()
+	publisher.published = func(topic string) {
+		if topic != roleSubject {
+			return
+		}
+		if err := writePublisherHold(ctx, database, next); err != nil {
+			t.Errorf("give the hold to the next holder once the role has its copy: %v", err)
+		}
+	}
+	roleRow := fmt.Sprintf("role route of %d bytes", len(role))
+
+	if _, err := scanBatch(ctx, deps, unfenced{}, lost); err != nil {
+		t.Fatalf("scan the batch that loses the hold: %v", err)
+	}
+	if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.attempts != 0 || len(row.destinations) != 0 || !slices.Contains(publisher.attempted(), roleSubject) {
+		t.Fatalf("after the lost hold the message has published_at %v, %d attempts and %d destinations, want none of them, having reached the role",
+			row.publishedAt, row.attempts, len(row.destinations))
+	}
+	if rows := rowsInBrief(t, database, event.ID); !slices.Equal(rows, []string{roleRow}) {
+		t.Errorf("after the lost hold the message has the rows %v, want the role's", rows)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'T-1'`, "session:"+movedTo); err != nil {
+		t.Fatalf("move the route to %s: %v", movedTo, err)
+	}
+	publisher.mu.Lock()
+	publisher.failTopics = nil
+	publisher.mu.Unlock()
+	if _, err := scanBatch(ctx, deps, unfenced{}, next); err != nil {
+		t.Fatalf("scan the next holder's batch: %v", err)
+	}
+	row := readEventRow(t, database, event.ID)
+	if want := append(laneSubjects(), contracts.LegacyAgentSubject(movedTo)); row.publishedAt == nil || !slices.Equal(row.destinations, want) {
+		t.Fatalf("after the next holder's batch the message has published_at %v and the destinations %v, want it published to %v", row.publishedAt, row.destinations, want)
+	}
+	rows := rowsInBrief(t, database, event.ID)
+	slices.Sort(rows)
+	if want := []string{roleRow, fmt.Sprintf("session route of %d bytes", len(movedTo))}; !slices.Equal(rows, want) {
+		t.Errorf("after the next holder's batch the message has the rows %v, want %v", rows, want)
+	}
+}
+
 func rowsInBrief(t *testing.T, database *store.Store, event int64) []string {
 	t.Helper()
 	var rows []string
