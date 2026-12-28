@@ -255,8 +255,8 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if err != nil {
 		return faultError(row, err.Error())
 	}
-	if declared != nil && declared.Faults[f.Name] != "" {
-		ran, err := s.runDeclaredGoTest(ctx, m, test, depth, row, declared, declared.Faults[f.Name])
+	if m.Kind == "quint" && declared != nil && declared.Faults[f.Name] != "" {
+		ran, err := s.runDeclaredGoTest(ctx, m, test, exe, depth, row, declared, declared.Faults[f.Name])
 		if err != nil {
 			return faultError(row, err.Error())
 		}
