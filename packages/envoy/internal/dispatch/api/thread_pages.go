@@ -444,7 +444,7 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 		if rows[i].Thread != nil {
 			threaded, threads = append(threaded, ask), append(threads, rows[i].Thread)
 		}
-		rows[i].shapedAsk.shape(ctx, reader)
+		rows[i].shapedAsk.shape(reader)
 	}
 	if err := s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads); err != nil {
 		return nil, err

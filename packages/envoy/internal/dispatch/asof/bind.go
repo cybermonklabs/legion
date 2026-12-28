@@ -12,6 +12,10 @@ const refusedStatementLength = 80
 // decides which events a bound statement reads, so the argument only keeps the function from finding those after the cut.
 const Through = `('infinity'::timestamptz /* the cut */)`
 
+// EveryAsk, in a statement that chooses among all asks, has Bind find the states of all of them in one call. Without it
+// the asks shadow makes one call for each ask that the statement reads, which costs less where the statement names them.
+const EveryAsk = `/* every ask */`
+
 type RefusedError struct {
 	Statement string
 	Reason    string
@@ -55,7 +59,7 @@ func Bind(sql string, cut Cut) (string, error) {
 	if scan.named == ([len(shadows)]bool{}) {
 		return sql, nil
 	}
-	list := shadowList(cut, &scan.named)
+	list := shadowList(cut, &scan.named, strings.Contains(sql, EveryAsk))
 	bound := sql[:first.start] + "with " + list + "\n" + sql[first.start:]
 	if head.with {
 		bound = sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:]

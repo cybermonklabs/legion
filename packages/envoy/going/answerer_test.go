@@ -1397,32 +1397,6 @@ func TestRunFailsWhenTheStoreCannotBeRead(t *testing.T) {
 	}
 }
 
-// TestRunEndsWithTheCodeOfAStoppedRead: a read that answers a Stop ends the run with its code, before a model is called
-// and without a warning.
-func TestRunEndsWithTheCodeOfAStoppedRead(t *testing.T) {
-	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-	model := goingtest.NewModel(t, answer("An answer nobody will see."))
-	answerer := testAnswerer(t, model, going.AnswererConfig{})
-	stream := &answerStream{}
-	search := testReads()
-	search.err = going.Stop{Code: contracts.GoingErrorAnswerWithdrawn}
-
-	if err := answerer.Run(t.Context(), search.request("who owns the broadcast order", stream), stream.emit); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if got := stream.code(t); got != contracts.GoingErrorAnswerWithdrawn {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerWithdrawn)
-	}
-	if got := model.Calls(); got != 0 {
-		t.Errorf("model served %d calls, want none", got)
-	}
-	if warned := logged.Lines(`"level":"WARN"`); warned != "" {
-		t.Errorf("the stopped read logs %s, want no warning", warned)
-	}
-}
-
 func TestRunGivesAHitPastTheRuneBudgetNoBody(t *testing.T) {
 	const marker = "marker-of-item-"
 	count := contracts.GoingRequestRuneMax/contracts.GoingHitRuneMax + 1

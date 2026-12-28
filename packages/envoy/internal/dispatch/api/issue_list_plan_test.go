@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -108,7 +109,11 @@ func analyzedPlanOf(t *testing.T, raw []byte) (analyzedNode, string) {
 	return plans[0].Plan, string(raw)
 }
 
-func asListProjectReader() context.Context {
+// asListProjectReader is a limited member of LIST. While one exists the policies judge each request, so it turns row
+// security on.
+func asListProjectReader(t *testing.T, database *store.Store) context.Context {
+	t.Helper()
+	storetest.TurnRowSecurityOn(t, database)
 	return store.WithViewer(context.Background(), store.Viewer{Sees: []string{"LIST"}})
 }
 
@@ -133,7 +138,7 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 		t.Run(listing.name, func(t *testing.T) {
 			viewer, wantWalks, wantValues := asRequest(fixture.server), speedPageWalks, 0
 			if listing.limited {
-				viewer, wantWalks, wantValues = asListProjectReader(), 1, 1
+				viewer, wantWalks, wantValues = asListProjectReader(t, fixture.database), 1, 1
 			}
 			plan, text := analyzePlanOn(t, viewer, fixture.server.deps.Store.Pool, listing.statement, listing.arguments...)
 			name, limit := listing.name, listing.limit
@@ -276,7 +281,7 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 		viewer, statement, reader := asRequest(fixture.server), listingTextsV1.walk.unpaged, ""
 		climb, climbedBy, function := "CTE priority_inherited_chain", "Recursive Union", ""
 		if limited {
-			viewer, statement, reader = asListProjectReader(), listingTextsV1Limited.walk.unpaged, ", read by a limited viewer"
+			viewer, statement, reader = asListProjectReader(t, fixture.database), listingTextsV1Limited.walk.unpaged, ", read by a limited viewer"
 			climb, climbedBy, function = "CTE priority_inherited_values", "Function Scan", inheritedValuesFunction
 		}
 		for _, listing := range []struct {

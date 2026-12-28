@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -272,7 +273,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		next := page.Checks[limit-1].ID
 		page.NextAfter = &next
 	}
-	if err := projectNearCopyParents(r.Context(), pool, page.Checks); err != nil {
+	if err := s.projectNearCopyChecks(r.Context(), pool, page.Checks); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -289,7 +290,7 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	check, err := readNearCopyCheck(r.Context(), pool, id)
+	check, err := s.readNearCopyCheck(r.Context(), pool, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NearCopyCheckNotFound, "near-copy check "+id+" not found")
 		return
@@ -301,7 +302,7 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, check)
 }
 
-func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
+func (s *server) readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
 	var checks [1]model.NearCopyCheck
 	err := scanNearCopyCheck(q.QueryRow(ctx, `
 		select `+nearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
@@ -309,10 +310,30 @@ func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.N
 	if err != nil {
 		return model.NearCopyCheck{}, err
 	}
-	if err := projectNearCopyParents(ctx, q, checks[:]); err != nil {
+	if err := s.projectNearCopyChecks(ctx, q, checks[:]); err != nil {
 		return model.NearCopyCheck{}, err
 	}
 	return checks[0], nil
+}
+
+func (s *server) projectNearCopyChecks(ctx context.Context, q store.Queryer, checks []model.NearCopyCheck) error {
+	if err := projectNearCopyParents(ctx, q, checks); err != nil {
+		return err
+	}
+	actors := make([]model.Actor, len(checks))
+	for index, check := range checks {
+		actors[index] = model.Actor{Kind: check.ActorKind, ID: check.ActorID}
+	}
+	hides, err := hiddenActorsOf(ctx, q, actors...)
+	if err != nil {
+		return err
+	}
+	for i := range checks {
+		if check := &checks[i]; hides(actors[i]) {
+			check.ActorKind, check.ActorID = "system", contracts.DispatchHiddenWorkflowActorID
+		}
+	}
+	return nil
 }
 
 func projectNearCopyParents(ctx context.Context, q store.Queryer, checks []model.NearCopyCheck) error {

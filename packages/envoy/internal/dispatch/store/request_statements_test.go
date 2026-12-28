@@ -128,7 +128,7 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 
 	var want []string
 	for sql, role := range ranAs {
-		if role == RequestRole {
+		if IsRequestRole(role) {
 			want = append(want, sql)
 		}
 	}

@@ -40,6 +40,7 @@ func issueRowSecurityKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
 			if !slices.Equal(held, want) {
 				t.Errorf("issues in phase %s = %v, want %v", phase, held, want)
 			}
+			turnRowSecurityOnForTest(t, database)
 			request, err := openRequestPool(ctx, database.Pool, asRequestRole, 1)
 			if err != nil {
 				t.Fatal(err)

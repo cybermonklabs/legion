@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The background fill of row keys gives an agent session from before this release the project of its earliest log entry that names one, so the session is hidden with that project once it is private. At the end of this step it logs how many sessions stay without a project, and how many of them wrote in the last 30 days. Each line `dispatch: key fill` now names its `step`.
+time: 2026-12-27T23:40:00Z
+custom:
+  Issue: INFRA-10019

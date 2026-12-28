@@ -49,9 +49,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
+	"github.com/sjawhar/envoy/internal/lint/restrictionwriters"
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
 	"github.com/sjawhar/envoy/internal/lint/revisionfence"
+	"github.com/sjawhar/envoy/internal/lint/rosterreads"
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
@@ -106,9 +108,11 @@ func Analyzers() []*analysis.Analyzer {
 		projectionwrites.Analyzer,
 		querykeys.Analyzer,
 		regexguard.Analyzer,
+		restrictionwriters.Analyzer,
 		revieworder.Analyzer,
 		reviewwrite.Analyzer,
 		revisionfence.Analyzer,
+		rosterreads.Analyzer,
 		routefiles.Analyzer,
 		schemawake.Analyzer,
 		searchcallers.Analyzer,

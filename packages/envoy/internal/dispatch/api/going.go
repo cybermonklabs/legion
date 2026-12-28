@@ -349,20 +349,14 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-const goingDocumentGone = `select exists (select from unnest($1::uuid[]) as source(id)
-	where not exists (select from public.artifacts a where a.id = source.id))`
-
 func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
 	if len(hits) == 0 {
 		return nil
 	}
 	kinds, ids := make([]string, 0, len(hits)), make([]string, 0, len(hits))
-	var documents, comments, messages []string
+	var comments, messages []string
 	for _, hit := range hits {
 		kinds, ids = append(kinds, hit.Kind), append(ids, hit.ID)
-		if hit.Kind == "document" {
-			documents = append(documents, hit.ID)
-		}
 		if _, given := texts[hit.Key()]; !given {
 			continue
 		}
@@ -383,19 +377,10 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 	`, requestID, kinds, ids, comments, messages); err != nil {
 		return err
 	}
-	batch := &pgx.Batch{}
-	store.QueueLockWait(batch, "", `
+	if err := store.ExecLockWait(ctx, tx, `
 		select 1 from going_requests where id = $1::uuid for no key update
-	`, requestID)
-	gone := false
-	if len(documents) > 0 {
-		batch.Queue(goingDocumentGone, documents).QueryRow(func(row pgx.Row) error { return row.Scan(&gone) })
-	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	`, requestID); err != nil {
 		return err
-	}
-	if gone {
-		return going.Stop{Code: contracts.GoingErrorAnswerWithdrawn}
 	}
 	_, err = tx.Exec(ctx, `
 		with sources as (

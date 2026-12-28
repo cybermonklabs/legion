@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -282,30 +281,44 @@ func TestModelRecordBackgroundWordsStayInSubjectProject(t *testing.T) {
 	}
 }
 
-func TestModelRecordDefinitionFirstAttemptKeepsCallerAccess(t *testing.T) {
+// TestADefinitionIsMadeWithTheEarlierWordsOfItsOwnProject: everybody who sees the project may read the stored meaning, so
+// once something is hidden from anyone, the model does not get the words that the person asked about elsewhere.
+func TestADefinitionIsMadeWithTheEarlierWordsOfItsOwnProject(t *testing.T) {
 	t.Parallel()
-	rig, ask := modelRecordRig(t, true)
-	viewer, err := access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor("alice"))
-	if err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name     string
+		restrict func(t *testing.T, rig *rewriteRig)
+		holds    bool
+	}{
+		{"everything is public", func(*testing.T, *rewriteRig) {}, true},
+		{"the other project is private", func(t *testing.T, rig *rewriteRig) {
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, "VAULT", "alice")
+		}, false},
+		{"a limited member sees one of the two", func(t *testing.T, rig *rewriteRig) {
+			seedMember(t, rig.database, rig.served.deps, "carol", "restricted", "RWD")
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, nil)
+			elsewhere := rig.askAt("/api/v1/issues/"+createInteractionIssue(t, rig.handler, "VAULT", "Another project", "A spec.\n").Key+"/asks", nil)
+			here := rig.ask(rewriteQuestion)
+			row.restrict(t, rig)
+			rig.define("alice", map[string]any{"ask_id": elsewhere, "words": []string{"store"}})
+			rig.define("alice", map[string]any{"ask_id": here, "words": []string{"node"}})
+			rig.define("alice", map[string]any{"ask_id": here, "words": []string{"lane"}})
+			requests := modelRecordRequests(rig, defineMarker)
+			if len(requests) != 3 {
+				t.Fatalf("three Defines made %d model calls, want 3", len(requests))
+			}
+			if !strings.Contains(requests[2].Text, "- node") {
+				t.Errorf("the model lacks the word asked about before in the same project:\n%s", requests[2].Text)
+			}
+			if got := strings.Contains(requests[2].Text, "- store"); got != row.holds {
+				t.Errorf("the model gets the word asked about in another project = %t, want %t:\n%s", got, row.holds, requests[2].Text)
+			}
+		})
 	}
-	ctx := rig.served.requestContext(withHeldViewer(rig.served.postContext(), viewer))
-	subject, err := reviewer.AskSubject(ctx, rig.served.deps.Store, ask)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject.Reader = "alice"
-	record, err := reviewer.BuildRecord(ctx, rig.served.deps.Store, subject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := modelPendingDefinition(t, rig, ask, "alice")
-	rig.served.runDefinition(run, &record, model.BrowserActor("alice"))
-	requests := modelRecordRequests(rig, defineMarker)
-	if len(requests) != 1 {
-		t.Fatalf("first definition model calls = %d, want one", len(requests))
-	}
-	requireModelRecordText(t, requests[0].Text, true)
 }
 
 func TestModelRecordRecoveredDocumentUsesItsSubjectProject(t *testing.T) {

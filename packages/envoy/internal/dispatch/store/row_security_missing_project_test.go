@@ -31,6 +31,7 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
 				values ('broker-alpha', 'ALPHA', true, '{}')`)
 
+			turnRowSecurityOnForTest(t, database)
 			request, err := OpenRequestPool(ctx, database.Pool)
 			if err != nil {
 				t.Fatal(err)

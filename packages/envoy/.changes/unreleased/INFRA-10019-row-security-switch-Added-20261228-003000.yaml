@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-dispatch row-security on`, `off` and `status` turn the row policies of the Dispatch database on and off for requests, and say what stands in the way of the first private project. The policies start switched off. `on` refuses while a key fill has not ended or the checks of the stored keys are not validated, and this release has no such checks yet. `off` refuses while a project is private or being made private, or a person is limited.
+time: 2026-12-28T00:30:00Z
+custom:
+  Issue: INFRA-10019

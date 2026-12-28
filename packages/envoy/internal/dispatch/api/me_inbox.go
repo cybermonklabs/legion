@@ -230,7 +230,7 @@ func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInb
 	for index := range sums {
 		tag.Write(sums[index][:])
 	}
-	if answerNotModified(w, r, quotedTag(tag.Sum(nil))) {
+	if answerNotModified(w, r, sightedTag(r.Context(), quotedTag(tag.Sum(nil)))) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -269,8 +269,8 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	identity := projectionViewer(ctx)
 	page.Viewer.Person, page.Viewer.Session = identity.Person, identity.Session
-	projectionCtx := withHeldViewer(ctx, page.Viewer)
-	projectApprovalGates(projectionCtx, gates)
+	page.Viewer.HeldTo, page.Viewer.Restricted = identity.HeldTo, !page.Viewer.Open
+	recordAnswerViewer(ctx, page.Viewer)
 	shapeBuilt(request.Trees, func(reader *displayTreeReader) {
 		for _, gate := range gates {
 			registerApprovalGateTrees(reader, gate)
@@ -423,8 +423,12 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 		}
 		reads[index] = inboxAskRead{ask: ask, thread: thread}
 	}
+	reaches := make([]*askReach, len(reads))
 	for index := range reads {
-		pointers[index] = &reads[index].ask.Ask
+		pointers[index], reaches[index] = &reads[index].ask.Ask, &reads[index].thread.reach
+	}
+	if err := hideClaimants(ctx, s.deps.Store.Pool, reaches); err != nil {
+		return nil, nil, err
 	}
 	if !atCut {
 		applyAskBacklinkCounts(pointers, counts)
@@ -502,7 +506,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		parts.followers = append(parts.followers, follower)
 	}
 	if row.Reach.Held() {
-		_, reach, err := scanAskReach(ctx, row.Reach)
+		_, reach, err := scanAskReach(row.Reach)
 		if err != nil {
 			return askThreadParts{}, err
 		}

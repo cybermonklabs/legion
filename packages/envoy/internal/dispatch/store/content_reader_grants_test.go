@@ -24,6 +24,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 	t.Parallel()
 	database := openContentReaderGrantStore(t)
 	producers := []string{
+		"20261225163007_row_security_switch.up.sql",
 		"20261225163050_key_fills.up.sql",
 		"20261225163100_agent_sessions.up.sql",
 		"20261225192310_search_records_row_security.up.sql",

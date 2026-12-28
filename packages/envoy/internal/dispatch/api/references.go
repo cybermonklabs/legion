@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -64,32 +65,28 @@ func hiddenApprovalReferenceRequesters(ctx context.Context, q queryer, ids []str
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		select a.id::text, a.author, coalesce(i.project_key, ar.project_key, '')
+		select a.id::text, a.author
 		from asks a
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
 		where a.id = `+canonicalIDs("$1")+` and a.kind = 'approval'
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read approval reference attribution: %w", err)
 	}
-	defer rows.Close()
-	var hidden map[string]model.Actor
-	sees := referenceSeen(ctx)
-	for rows.Next() {
-		var id, source string
-		var author model.Actor
-		if err := rows.Scan(&id, &author, &source); err != nil {
-			return nil, err
-		}
-		if hidesDispatchActor(author, source, sees) {
-			if hidden == nil {
-				hidden = make(map[string]model.Actor)
-			}
-			hidden[id] = author
-		}
+	requesters := make(map[string]model.Actor)
+	var id string
+	var author model.Actor
+	if _, err := pgx.ForEachRow(rows, []any{&id, &author}, func() error {
+		requesters[id], author = author, model.Actor{}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read approval reference attribution: %w", err)
 	}
-	return hidden, rows.Err()
+	hides, err := hiddenActorsOf(ctx, q, slices.Collect(maps.Values(requesters))...)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(requesters, func(_ string, requester model.Actor) bool { return !hides(requester) })
+	return requesters, nil
 }
 
 func projectApprovalReferenceNodes(ctx context.Context, q queryer, nodes []*model.GraphNode) error {
@@ -1284,12 +1281,6 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	answer := artifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
 		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
-	}
-	for i := range answer.Outgoing {
-		if artifact := answer.Outgoing[i].Artifact; artifact != nil {
-			projected := visibleArtifactAttribution(r.Context(), *artifact)
-			answer.Outgoing[i].Artifact = &projected
-		}
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)

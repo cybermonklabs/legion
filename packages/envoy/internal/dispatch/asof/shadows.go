@@ -6,9 +6,13 @@ import "strings"
 // every column of Table, by name and type, as the table stood at the cut whose timestamptz
 // literal it is given. Inside a definition every base table has its schema (public.events), so
 // no shadow reads another shadow of the same WITH list by its name.
+//
+// Every, where a table has one, is the same table for a statement that holds EveryAsk. It answers a WITH member that
+// reads the past of every row in one call, and the definition that reads that member.
 type shadow struct {
 	Table      string
 	Definition func(cut string) string
+	Every      func(cut string) (member, definition string)
 }
 
 // shadows are the shadowed tables, in the order Shadows writes them. Each one is the plan's
@@ -29,7 +33,7 @@ var shadows = [...]shadow{
 	{Table: "issue_components", Definition: issueComponentsShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
-	{Table: "asks", Definition: asksShadow},
+	{Table: "asks", Definition: asksShadow, Every: everyAskShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
 	{Table: "messages", Definition: messagesShadow},
@@ -192,7 +196,8 @@ func historyEventsCount(post string, own postStates, cut string) string {
 //
 // A shadow names one item for each row it answers, since its definition does not know which rows the
 // statement around it asks for, so it calls the function once for each such row. A statement that is
-// given its ids names them all in one call (AskEventsAtCut, stateAroundTheCut).
+// given its ids names them all in one call (AskEventsAtCut, AskFollowersAt, stateAroundTheCut), and so
+// does one that chooses among all asks (EveryAsk).
 func ownEvents(keys, ids, types string) string {
 	return `select e.* from (
 				select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
@@ -203,26 +208,32 @@ func ownEvents(keys, ids, types string) string {
 
 func itemID(id string) string { return "array[" + id + "::text]" }
 
-type postStates struct{ keys, states, rewrites string }
+type postStates struct{ keys, states, creates, rewrites string }
 
 func (own postStates) events(ids string) string { return ownEvents(own.keys, ids, own.states) }
 
-// rewriteAfterCut is the select of the id and the created_at of the first edit or delete event
-// after the cut (cut, a timestamptz literal or parameter) of the post whose row the alias post
-// names; it answers no row where the post has none. It tests the type and the time, orders and
-// limits outside the read of the post's events (ownEvents).
-func rewriteAfterCut(post string, own postStates, cut string) string {
-	return `select r.id, r.created_at from (` + own.events(itemID(post+".id")) + `) r
-		where r.type in ` + own.rewrites + ` and r.created_at > ` + cut + `
-		order by r.id limit 1`
+// postAtCut is the select of one row from one read of the events of the post whose row the alias post names: whether its
+// creating event began at or before the cut (cut, a timestamptz literal or parameter), the payload of its newest event
+// then, and the id and the created_at of its first edit or delete after the cut. A post without such an event has null
+// there.
+func postAtCut(post string, own postStates, cut string) string {
+	return `with own as materialized (` + own.events(itemID(post+".id")) + `)
+		select exists (select from own r where r.type in ` + own.creates + ` and r.created_at <= ` + cut + `) as created,
+			newest.payload, rewrite.id as rewrite_id, rewrite.created_at as rewritten_at
+		from (select) one
+		left join (select r.payload from own r where r.created_at <= ` + cut + ` order by r.id desc limit 1) newest on true
+		left join (
+			select r.id, r.created_at from own r
+			where r.type in ` + own.rewrites + ` and r.created_at > ` + cut + `
+			order by r.id limit 1
+		) rewrite on true`
 }
 
 // postBodyAtCut is the body a comment or a message had at the cut, by decision 2's one clock,
 // the events'. post is the row's alias and column post_body_history's column that names it;
-// newest is the alias of its newest state event at the cut and later the alias of its first
-// edit or delete event after the cut (rewriteAfterCut; each with no row when there is none);
-// own is the kind of post whose events they are. A post deleted at any time reads with no body
-// (decision 14), as the present read gives it.
+// past is the alias of what its events say of it (postAtCut); own is the kind of post whose
+// events they are. A post deleted at any time reads with no body (decision 14), as the present
+// read gives it.
 //
 //   - No edit or delete after the cut: the row's body.
 //   - The first such event began at or after post_body_history did: the body that event
@@ -232,17 +243,17 @@ func rewriteAfterCut(post string, own postStates, cut string) string {
 //   - An edit made before that history began (no row holds what it replaced): the body of the
 //     newest event at the cut, unless that event cut it at 32,000 UTF-16 units
 //     (body_truncated), which the answer names absent (reason T).
-func postBodyAtCut(post, column, newest, later string, own postStates, cut string) string {
+func postBodyAtCut(post, column, past string, own postStates, cut string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
-			when ` + later + `.id is null then ` + post + `.body
-			when ` + later + `.created_at >= ` + postHistoryBegan + ` then coalesce((
+			when ` + past + `.rewrite_id is null then ` + post + `.body
+			when ` + past + `.rewritten_at >= ` + postHistoryBegan + ` then coalesce((
 				select h.body from public.post_body_history h
 				where h.` + column + ` = ` + post + `.id
 				order by h.edited_at, h.id
 				offset ` + historyEventsCount(post, own, cut) + ` limit 1), '')
-			when coalesce((` + newest + `.payload->>'body_truncated')::boolean, false) then ''
-			else coalesce(` + newest + `.payload->>'body', '')
+			when coalesce((` + past + `.payload->>'body_truncated')::boolean, false) then ''
+			else coalesce(` + past + `.payload->>'body', '')
 		end`
 }
 
@@ -264,12 +275,12 @@ func Shadows(cut Cut, tables ...string) string {
 			named[index] = true
 		}
 	}
-	return shadowList(cut, &named)
+	return shadowList(cut, &named, false)
 }
 
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
-// its place in shadows.
-func shadowList(cut Cut, named *[len(shadows)]bool) string {
+// its place in shadows, in the form of Every where every asks for it.
+func shadowList(cut Cut, named *[len(shadows)]bool, every bool) string {
 	literal := cut.Literal()
 	var list strings.Builder
 	for index := range shadows {
@@ -279,9 +290,18 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
+		definition := ""
+		if every && shadows[index].Every != nil {
+			var member string
+			member, definition = shadows[index].Every(literal)
+			list.WriteString(member)
+			list.WriteString(",\n")
+		} else {
+			definition = shadows[index].Definition(literal)
+		}
 		list.WriteString(shadows[index].Table)
 		list.WriteString(" as not materialized (")
-		list.WriteString(shadows[index].Definition(literal))
+		list.WriteString(definition)
 		list.WriteString(")")
 	}
 	return list.String()

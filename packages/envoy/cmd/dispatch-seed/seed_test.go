@@ -598,19 +598,40 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 }
 
+// TestSeedOnTheSchemaBeforeTheVersionForm: a save of this build calls functions that the schema of an earlier release
+// lacks, so --no-migrate refuses it, writes nothing and names the command that can fill it.
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	database := storetest.OpenBeforeVersionForm(t)
 	requireBeforeTheVersionForm(t, database, "before the seed")
+	before, err := rowCountsOf(database)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
-	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(oldSchemaScale), "--no-migrate"},
-		&stdout, &stderr); status != 0 {
+	status := run(context.Background(), []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(oldSchemaScale), "--no-migrate"}, &stdout, &stderr)
+	if status != 1 || stdout.Len() != 0 {
+		t.Errorf("dispatch-seed --no-migrate answered %d and reported %q, want 1 and no report", status, stdout.String())
+	}
+	for _, named := range []string{documentSaveFunction, "the dispatch-seed of the release that migrated it"} {
+		if !strings.Contains(stderr.String(), named) {
+			t.Errorf("the refusal does not name %q: %s", named, stderr.String())
+		}
+	}
+	requireBeforeTheVersionForm(t, database, "after the refusal")
+	if after, err := rowCountsOf(database); err != nil || !maps.Equal(after, before) {
+		t.Errorf("the refused seed left the rows %v (%v), want those of before: %v", after, err, before)
+	}
+}
+
+// TestTheReportCountsEachTableAsTheDatabaseDoes runs --no-migrate on the schema of this release, which it takes.
+func TestTheReportCountsEachTableAsTheDatabaseDoes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var stdout, stderr bytes.Buffer
+	if status := run(context.Background(), []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(oldSchemaScale), "--no-migrate"}, &stdout, &stderr); status != 0 {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
-	requireBeforeTheVersionForm(t, database, "after the seed")
-	assertNoOwedWork(t, database, staleExcerptCounts)
-
 	report := stdout.String()
 	for _, settled := range []string{"\n  document_search fill rows ", "\n  search items queue rows "} {
 		if !strings.Contains(report, settled) {
