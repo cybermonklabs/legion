@@ -754,6 +754,8 @@ _STUB_GROUP_OF = {
     for spec in group["specs"]
 }
 
+_FULL_SHARD_WORKERS = 4
+
 _BROWSER_GROUPS = [
     {
         "id": "real_%d" % (1001 + index),
@@ -800,6 +802,7 @@ _BROWSER_GROUPS = [
             index + 1,
             len(BROWSER_SPLIT_SPECS[spec]["shards"]),
         ),
+        "workers": BROWSER_SPLIT_SPECS[spec].get("workers", _FULL_SHARD_WORKERS),
     }
     for spec in sorted(BROWSER_SPLIT_SPECS)
     if spec in _ALL_BROWSER_SPECS
@@ -886,8 +889,6 @@ _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
-_FULL_SHARD_WORKERS = 4
-
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
@@ -927,7 +928,7 @@ _FULL_SHARD_WORKERS = 4
         ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
-            "DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS),
+            "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         } if group["mode"] == "real" else {}),
@@ -940,7 +941,7 @@ _FULL_SHARD_WORKERS = 4
         overlay = ":e2e_%s_closure" % group["id"],
         tags = [
             "browser",
-            "cpu:%d" % _FULL_SHARD_WORKERS,
+            "cpu:%d" % group.get("workers", _FULL_SHARD_WORKERS),
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "x86_64",
