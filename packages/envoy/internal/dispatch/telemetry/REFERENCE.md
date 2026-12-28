@@ -127,6 +127,7 @@ The table the reader inserts into: a Null table that keeps no row, whose view wr
 ### events.dispatch_events
 
 Dispatch's event log rows: every event of an issue, a document or a project, from its outbox, one row for each Dispatch event id.
+The rows hold what the outbox publishes, so an unsubscribe request, which Dispatch stores as `subscription.remove_requested`, is a `subscription.removed` here.
 `legion_reader` reads them through `events.dispatch_events_public`.
 The table has no version column. Until a merge folds them, it can hold two rows of one event, and the merge keeps the later insert: INFRA-979 row 63's repair of 2026-12-26 wrote a later row for 271 hand-offs (see `events.issue_facts`' `waits_for`). So a statement that copies a row's columns out of this table reads it with `FINAL`; without `FINAL` it can copy the earlier row last.
 
@@ -1693,8 +1694,8 @@ After Dispatch applies migration `20261222030200_tree_facts`, an agent fills the
 `TestTheTimelineReadsOneIssueInUnderASecond` holds one issue's timeline (`events.issue_timeline`) to INFRA-979 R6's bound, 1 s for one issue, each live per-issue view to `legion_dispatch_reader`'s limits, and each window view over a whole project to those limits and R6's 10 s, on the store the test fills and names.
 **R6's one issue's timeline is `events.issue_timeline`**: a reader of R6 reads no live per-issue view, and R6 does not bound them.
 `legion_dispatch_reader`'s 5 s are elapsed time, so other work on the machine stretches a read towards them.
-Where Bazel runs the tests on its own machine, such as a CI leg or a developer's machine, it therefore runs the targets of `_RUNS_ALONE` (this package's `BUILD.bazel`) with no other test beside them: a live read of theirs as that login takes about 1 s or more on a calm machine.
-`telemetry_containers_10_test` is in that list because its cases run two or three live reads at once.
+Where Bazel runs the tests on its own machine, such as a CI leg or a developer's machine, it therefore runs the targets of `_RUNS_ALONE` (this package's `BUILD.bazel`) with no other test beside them.
+In each of them but `telemetry_containers_10_test`, a live read as that login takes about 1 s or more on a calm machine; the cases of `telemetry_containers_10_test` run two or three live reads at once.
 On a remote executor the tags of that list hold nothing back (`bazel/remote/README.md`).
 
 The migration fills none of the timeline's tables from rows already stored: one-time data work is an agent's task. (It copies `events.project_visibility`'s stored rows into `events.project_visibility_ranked`, so that which projects are public does not change at the migration.)
