@@ -2107,6 +2107,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     };
     await expectNotStored("before the rows typed on a lost history were saved");
     const ours = await context.newPage();
+    const rootScopes = documentAdmissions(ours, document.id);
     await ours.goto("/favicon.svg");
     await seedRows(ours, lost);
     await ours.goto(document.path);
@@ -2118,7 +2119,8 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       .poll(async () => (await parkedRows(ours)).map(rowName), {
         message: `the rows typed on a lost history, kept and marked parked by ${builds.a}'s page`,
       })
-      .toEqual(lost.map(rowName));
+      .toEqual(lost.map(rowName))
+      .finally(() => console.log(`root c-pages on Dispatch A: ${JSON.stringify(rootScopes)}`));
     await ours.close();
     const storedBefore = await storedUpdates();
 
@@ -2289,10 +2291,12 @@ test(`residual R-1: a page of ${builds.b} admitted read-only by the server of ${
   await residualPass(browser, "R-1", true, "readonly", "pruned");
 });
 
-function documentAdmissions(page: Page): string[] {
+function documentAdmissions(page: Page, artifactId?: string): string[] {
   const scopes: string[] = [];
   page.on("websocket", (socket) => {
-    if (!/\/ws\/doc\//u.test(new URL(socket.url()).pathname)) return;
+    const pathname = new URL(socket.url()).pathname;
+    if (!pathname.startsWith("/ws/doc/")) return;
+    if (artifactId !== undefined && pathname !== `/ws/doc/${artifactId}`) return;
     socket.on("framereceived", ({ payload }) => {
       const frame = decodeFrame(typeof payload === "string" ? payload : frameBytes(payload));
       if (frame.kind !== "auth" || frame.subtype === "token") return;
