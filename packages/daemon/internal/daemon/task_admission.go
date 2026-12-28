@@ -141,6 +141,16 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 			fact.TodoMoveSeq = moved
+		} else if recorded != nil && unprovenTodoChild(*recorded, fact) {
+			_, moved, err := w.listingWrite(ctx, recorded, fact)
+			if err != nil {
+				w.log.Warn("could not read the event log of a todo child whose move back to todo nothing proves", "issue", fact.Key, "error", err)
+				if w.taskIssues != nil {
+					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				}
+				continue
+			}
+			fact.TodoMoveSeq = moved
 		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)

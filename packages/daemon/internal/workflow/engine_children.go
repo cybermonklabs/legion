@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -74,6 +75,29 @@ func recordedResolution(issue record.Issue) Resolution {
 	return Resolution{Repo: issue.Repo, DefaultBranch: issue.DefaultBranch, GitHubRepo: issue.GitHubRepo}
 }
 
+// ReadmissionOf is the move back to todo that a re-admission or re-entry of issue on fact records:
+// the move the fact proves, or else the move that opened the todo the record already holds
+// (record.Issue.TodoMoveSeq). Nothing else proves which move opened the issue's current todo.
+func ReadmissionOf(issue record.Issue, fact intake.DispatchIssue) (int64, bool) {
+	if move, proven := fact.ReadmissionSeq(); proven {
+		return move, true
+	}
+	if fact.Status == "todo" && issue.DispatchStatus == "todo" && issue.TodoMoveSeq > 0 {
+		return issue.TodoMoveSeq, true
+	}
+	return 0, false
+}
+
+// RereadOnCommit asks the issue reconcile, once the transaction commits, to read the issue again,
+// so that its Dispatch event log proves the move back to todo its re-admission records.
+func (e *Engine) RereadOnCommit(ctx context.Context, key string) {
+	if reread := e.cfg.RereadIssue; reread != nil {
+		pg.OnCommit(ctx, func() { reread(key) })
+	}
+}
+
+const unprovenReentryLine = "workflow: a child stays out of its tree on a todo whose move back to todo nothing proves; the issue reconcile reads its Dispatch event log for that move"
+
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
 	return e.reenterChild(ctx, tx, child, fact, nil)
 }
@@ -90,9 +114,13 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if len(retained) == 0 && RunsNextChange(child) {
 		return e.keepNextChange(ctx, tx, child, fact)
 	}
-	if _, proven := fact.ReadmissionSeq(); !proven {
+	move, proven := ReadmissionOf(child, fact)
+	if !proven {
+		e.logOnCommit(ctx, unprovenReentryLine, "issue", child.Key, "seq", fact.Seq)
+		e.RereadOnCommit(ctx, child.Key)
 		return nil
 	}
+	fact.TodoMoveSeq = move
 	next := child.Generation + 1
 	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
 		return err

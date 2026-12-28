@@ -49,6 +49,7 @@ type Config struct {
 	NoteUnread           func(key, resolved string)
 	HearRepository       func(ctx context.Context, repo string)
 	FollowIssue          func(key string)
+	RereadIssue          func(key string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
 	BootRelaunches       func(token claim.Token) bool

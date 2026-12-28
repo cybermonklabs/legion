@@ -1294,7 +1294,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		}
 		return a.readmit(ctx, tx, *stored, observed{
 			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
-			Status: "todo", Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq, ReadmittedSeq: readmitted,
+			Status: "todo", Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq, ReadmittedSeq: readmitted, TodoMove: readmitted,
 		}, false)
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
@@ -1330,6 +1330,22 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		a.logUnprovenReadmission(ctx, *stored, summary)
 		return nil
 	}
+	orphan, err := a.orphan(ctx, tx, *stored, summary.Status, handed)
+	if err != nil {
+		return err
+	}
+	if orphan {
+		move, proven := workflow.ReadmissionOf(*stored, summary)
+		if !proven {
+			a.logUnprovenReadmission(ctx, *stored, summary)
+			return nil
+		}
+		o.ReadmittedSeq, o.TodoMove = move, move
+		pg.OnCommit(ctx, func() {
+			a.log.Info("admission orphan", "issue", stored.Key, "parent", summary.Parent, "via", "listing")
+		})
+		return a.readmitOrphan(ctx, tx, *stored, o)
+	}
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
 			if stored.Behind(summary.Seq) {
@@ -1349,7 +1365,15 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if err := a.stampMovePastQueuedClose(ctx, tx, stored, summary); err != nil {
 		return err
 	}
-	return a.recordObservation(ctx, tx, *stored, o)
+	reenters := summary.Status == "todo" && summary.TodoMove() > 0 && stored.StrandedTodo() && stored.TodoMoveSeq == 0
+	if err := a.recordObservation(ctx, tx, *stored, o); err != nil || !reenters {
+		return err
+	}
+	refreshed, err := a.store.Issue(ctx, tx, stored.Key)
+	if err != nil || refreshed == nil {
+		return err
+	}
+	return a.engine.ReenterChild(ctx, tx, *refreshed, workflow.RecordedFact(*refreshed))
 }
 
 // stampMovePastQueuedClose records on the child's stored wait a move that is not the daemon's and
@@ -1426,9 +1450,10 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		return nil
 	}
 	handed := observation.HandedOver
+	readmitted, proven := workflow.ReadmissionOf(stored, observation)
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
-		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: observation.Seq, TodoMove: observation.TodoMove(),
+		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
 		o.Status = stored.Status
@@ -1438,11 +1463,18 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
 			return nil
 		}
+		if !proven {
+			return a.leaveUnproven(ctx, stored, observation)
+		}
+		o.TodoMove = readmitted
 		request := workflow.RequestOf(observation)
 		request.Recorded = stored.Status == "todo"
 		return a.continueChange(ctx, tx, stored, o, request)
 	}
 	if NativeOrdinaryRootAdmission(stored, observation) {
+		if !proven {
+			return a.leaveUnproven(ctx, stored, observation)
+		}
 		return a.readmit(ctx, tx, stored, o, false)
 	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
@@ -1456,6 +1488,9 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 				return err
 			}
 			if !handover.Cancelled && root != nil && root.LingersAt(handover.Generation) {
+				if !proven {
+					return a.leaveUnproven(ctx, stored, observation)
+				}
 				pg.OnCommit(ctx, func() {
 					a.log.Info("admission hand-over", "issue", stored.Key, "tree", handover.Tree, "linger", handover.Generation)
 				})
@@ -1464,17 +1499,31 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		}
 	}
 	if observation.Status == "todo" && handed && stored.Readmittable() {
+		if !proven {
+			return a.leaveUnproven(ctx, stored, observation)
+		}
 		return a.readmit(ctx, tx, stored, o, false)
 	}
 	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed)
 	if err != nil {
 		return err
 	}
+	if orphan && !proven {
+		return a.leaveUnproven(ctx, stored, observation)
+	}
 	if orphan {
 		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
 		return a.readmitOrphan(ctx, tx, stored, o)
 	}
 	return a.recordObservation(ctx, tx, stored, o)
+}
+
+const unprovenObservationLine = "admission: an event re-admits no issue whose move back to todo nothing proves; the issue reconcile reads its Dispatch event log for that move"
+
+func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, observation intake.DispatchIssue) error {
+	a.logOnCommit(ctx, unprovenObservationLine, "issue", stored.Key, "seq", observation.Seq, "recorded", stored.LastDispatchSeq)
+	a.engine.RereadOnCommit(ctx, stored.Key)
+	return nil
 }
 
 // NativeOrdinaryRootAdmission is the eligibility of a native ordinary root's re-admission on a
@@ -3655,7 +3704,7 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 		if child.Key == candidate.Key || child.Tree != candidate.Tree {
 			continue
 		}
-		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" || child.TodoMoveSeq == 0 {
+		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" {
 			continue
 		}
 		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {

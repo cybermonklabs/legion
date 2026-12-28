@@ -94,7 +94,7 @@ func TestNativeVerifiedReopenKeepsReadmissionWithoutALateFailure(t *testing.T) {
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen without a retained failure", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
-		Generation: 3, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: reopenSeq, ClosedOnChecksAt: new(fixedNow),
+		Generation: 3, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: reopenSeq, TodoMoveSeq: reopenSeq, ClosedOnChecksAt: new(fixedNow),
 	})
 	ctx := intake.WithTaskRootReopen(pg.InClass(t.Context(), pg.ClassFacts), root, reopenSeq)
 	if err := store.Transact(ctx, testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
