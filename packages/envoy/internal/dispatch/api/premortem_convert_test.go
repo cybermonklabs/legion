@@ -137,6 +137,7 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 			"-     sample\n",
 			"- ~~~\n  Example only\n  ~~~\n",
 			"1. ~~~\n   Example only\n   ~~~\n",
+			"  - ~~~\n    Example only\n    ~~~\n",
 		} {
 			item := "- **Early warning:** Watch latency.\n" + code
 			read, err := parsePremortem(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))

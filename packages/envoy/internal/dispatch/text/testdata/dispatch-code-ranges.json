@@ -317,5 +317,96 @@
       "`y`",
       "`z`"
     ]
+  },
+  {
+    "name": "a code span after a backtick run that nothing closes",
+    "body": "`` x `y` z",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with a named blockId, which opens no block",
+    "body": ":::note{blockId=\"q\"}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with a name written twice with no space between, which opens no block",
+    "body": ":::note{a=\"1\"a=\"2\"}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with a name written twice, which opens no block",
+    "body": ":::note{a=\"1\" a=\"1\"}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with an empty id mark, which opens no block",
+    "body": ":::note{#}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with two id marks, which opens no block",
+    "body": ":::note{#q#q}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with an empty named id, which opens no block",
+    "body": ":::note{id=\"\"}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with a value that nothing closes, which opens no block",
+    "body": ":::note{id=\"a}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with an empty class mark, which opens no block",
+    "body": ":::note{.}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with two classes in one word, which opens no block",
+    "body": ":::note{.x.x}\n    `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with one class",
+    "body": ":::note{.x}\n    `y`",
+    "code": [
+      "    `y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with a name written alone",
+    "body": ":::note{a}\n    `y`",
+    "code": [
+      "    `y`"
+    ]
+  },
+  {
+    "name": "an indented line after an opener with a named id",
+    "body": ":::note{id=\"a\"}\n    `y`",
+    "code": [
+      "    `y`"
+    ]
   }
 ]

@@ -38,6 +38,11 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
+- The attributes of a typed block's opener are read in Go (`text.ParseDirectiveAttributes`); `src/dispatch-block-ref.ts` copies that reader by hand.
+  The rows of `src/dispatch-code-ranges.ts` hold it to Go: a test keeps them equal to the rows that the Go reader runs, and the web app's reader runs them with the copy.
+
+- The scan for a document's ask blocks is written in Go (`pmdoc.QuestionBlocks`); `src/dispatch-block-reader.ts` copies it by hand, held to it by `ask-block-scanner.json` in `pmdoc`'s test data, which a test in each language reads.
+
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 

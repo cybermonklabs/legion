@@ -51,6 +51,7 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 }
 
 func TestTheReplayScannersSkipOnlyAClosedFrontMatter(t *testing.T) {
+	t.Parallel()
 	const sentence = "The first sentence stands in plain prose here."
 	for name, test := range map[string]struct {
 		text  string

@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -153,6 +154,33 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 			requireTaskCountRunStarts(t, database, artifactID, written.Version.Number, starts)
 		})
 	}
+}
+
+func TestAVersionsTaskRunStartsAreThoseOfTheTreeItsWriteStored(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service := newTestServiceOn(t, database)
+	artifactID := taskCountDocument(t, database, "TASKS-1", 1)
+	const markdown = ":::plan_task{#in-the-markdown}\nReview the change.\n:::\n"
+	tree, err := pmdoc.Parse(strings.ReplaceAll(markdown, "in-the-markdown", "in-the-tree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.SeedText(ctx, artifactID, markdown, alice); err != nil {
+			return err
+		}
+		ledger := ledgerFrom(ctx)
+		if err := ledger.wroteWholeText(ctx, ledger.writer, artifactID, markdown, tree, false); err != nil {
+			return err
+		}
+		_, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: markdown, Tree: tree}, []model.Actor{alice}, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("write version 1: %v", err)
+	}
+	requireTaskCountRunStarts(t, database, artifactID, 1, map[string]int{"in-the-tree": 1})
 }
 
 func requireTaskCountRunStarts(t *testing.T, database *store.Store, artifactID string, number int, want map[string]int) {
