@@ -414,6 +414,7 @@ func roleKeepWriteFailed(err error) (roleKeepDrainEnd, error) {
 type roleKeepGuards struct {
 	guards    sync.Map
 	started   sync.Map
+	unread    sync.Map
 	handovers context.Context
 	cancel    context.CancelFunc
 	running   inflight
@@ -761,7 +762,41 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	reportKeptRoleDrain(cfg, role, drainKeptRole(ctx, cfg, role, cfg.now))
+	endKeptRoleDrain(cfg, role, drainKeptRole(ctx, cfg, role, cfg.now))
+}
+
+func endKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err error) {
+	if hasUnreadLane(err) && retryUnreadLanes(cfg, role) {
+		err = withoutUnreadLanes(err)
+	}
+	reportKeptRoleDrain(cfg, role, err)
+}
+
+func retryUnreadLanes(cfg listenerDeliveryHandlerConfig, role string) bool {
+	retried := &cfg.roleKeepDrains.unread
+	if _, already := retried.LoadOrStore(role, true); already {
+		return true
+	}
+	started := startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+		defer retried.Delete(role)
+		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
+		defer cancel()
+		var err error
+		for pause := roleKeepDrainBackoff(0); cfg.clk().Sleep(ctx, pause) == nil; pause = roleKeepDrainBackoff(pause) {
+			if err = drainKeptRole(ctx, cfg, role, cfg.now); !hasUnreadLane(err) {
+				break
+			}
+		}
+		var failure *keptRoleDrainError
+		if errors.As(err, &failure) {
+			failure.shutDown, failure.windowEnded = handoverShutDown(ctx), errors.Is(ctx.Err(), context.DeadlineExceeded)
+		}
+		reportKeptRoleDrain(cfg, role, err)
+	})
+	if !started {
+		retried.Delete(role)
+	}
+	return started
 }
 
 func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) (admitted bool) {

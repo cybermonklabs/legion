@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -281,20 +283,21 @@ func (d *unreadableDrain) requireForwardedOnceReadable(t *testing.T) {
 	clk := clocktest.New(time.Now())
 	cfg := d.cfg
 	cfg.clock = clk
-	ctx, cancel := clk.WithTimeout(testwait.Context(t), 2*roleKeepDrainRetryPause)
-	t.Cleanup(cancel)
-	ended := startDrain(ctx, cfg, d.role, time.Now)
-	if end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended); !end.paused {
-		t.Fatalf("the drain of role %s ended (%v) without forwarding the copy at %d its lane read missed; want it to wait %s and read the lane again:\n%s",
-			d.role, end.err, d.kept, roleKeepDrainRetryPause, d.harness.logs.String())
+	startHandover(cfg, d.role, runKeptRoleDrain)
+	clk.AwaitArmedAt(t, "the next look at the lane NATS cannot read", clk.Now().Add(roleKeepDrainRetryPause))
+	release, free := cfg.roleKeepDrains.tryHold(d.role)
+	if !free {
+		t.Fatalf("role %s's lock is held while its lane waits to be read again", d.role)
 	}
+	release()
 	d.reads.Heal()
 	clk.Advance(roleKeepDrainRetryPause)
 	if forwarded := testwait.Receive(t, "the copy's forward to the role's holder", d.forwards); forwarded != d.item.EventID {
 		t.Fatalf("the drain forwarded event %s, want %s", forwarded, d.item.EventID)
 	}
-	if err := testwait.Receive(t, "the drain's end", ended); err != nil {
-		t.Fatalf("the drain ended with %v once the leader read the lane again", err)
+	awaitKeptHandoversIdle(t, &cfg, d.role)
+	if errorLine.MatchString(d.harness.logs.String()) {
+		t.Fatalf("a lane that was read again is reported at Error:\n%s", d.harness.logs.String())
 	}
 }
 
@@ -303,6 +306,87 @@ func TestAKeptRoleDrainDoesNotEndDrainedOnACopyItCannotRead(t *testing.T) {
 	d := newUnreadableDrain(t, "unread-copy")
 	d.reads.Fail(bustest.NextRead, bus.KeptRoleSubject(d.role), -1)
 	d.requireForwardedOnceReadable(t)
+}
+
+func TestTwoListenersHandOverAHealthyLaneBesideOneThatNATSCannotRead(t *testing.T) {
+	t.Parallel()
+	const role, holder, keepFor = "two-lanes-role", "ses_two_lanes_holder", 3 * time.Hour
+	reads, harness := unreadableHarness(t)
+	keep := func(name string, keep bus.Keep) (events []string) {
+		for i := range 3 {
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("%s-%d-%s", name, i, id.New()))
+			if _, err := keepRoleMessage(harness.config, role, item, keep); err != nil {
+				t.Fatalf("keep a message on the %s lane: %v", name, err)
+			}
+			events = append(events, item.EventID)
+		}
+		return events
+	}
+	healthy, damaged := keep("healthy", bus.Keep{}), keep("damaged", bus.Keep{For: keepFor, Key: "damaged"})
+	claimRoleWith(t, harness, holder, role, liveRoleActEntry)
+	reads.Fail(bustest.NextRead, (keptLane{role: role, keepFor: keepFor}).subject(), -1)
+
+	var mu sync.Mutex
+	var sent []string
+	forwarded := func(of []string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.DeleteFunc(slices.Clone(sent), func(event string) bool { return !slices.Contains(of, event) })
+	}
+	clocks := make([]*clocktest.Fake, 2)
+	listeners := make([]listenerDeliveryHandlerConfig, len(clocks))
+	for i := range listeners {
+		clocks[i] = clocktest.New(time.Now())
+		cfg := harness.config
+		cfg.clock, cfg.now, cfg.roleKeepDrains = clocktest.TimeoutsAtGiveUp(t, clocks[i]), clocks[i].Now, newRoleKeepGuards()
+		cfg.forwardRole = inlineForward(func(_ string, item contracts.Envelope, _ string, _ time.Duration) error {
+			mu.Lock()
+			defer mu.Unlock()
+			sent = append(sent, item.EventID)
+			return nil
+		})
+		listeners[i] = wireTestRoleForwarder(t, cfg)
+		startHandover(listeners[i], role, runKeptRoleDrain)
+	}
+	runUntil := func(what string, done func() bool) {
+		t.Helper()
+		testwait.Eventually(t, what, func() bool {
+			if done() {
+				return true
+			}
+			for _, clk := range clocks {
+				clk.AdvanceWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+					if len(armed) == 0 {
+						return time.Time{}, false
+					}
+					return slices.MinFunc(armed, time.Time.Compare), true
+				})
+			}
+			return false
+		})
+	}
+
+	runUntil("each listener to hand over the healthy lane and let the role's lock go", func() bool {
+		return len(forwarded(healthy)) == len(healthy) && !slices.ContainsFunc(listeners, func(cfg listenerDeliveryHandlerConfig) bool {
+			release, free := cfg.roleKeepDrains.tryHold(role)
+			if free {
+				release()
+			}
+			return !free
+		})
+	})
+	if early := forwarded(damaged); len(early) != 0 {
+		t.Fatalf("the damaged lane's messages %v were forwarded while NATS could not read it", early)
+	}
+	reads.Heal()
+	runUntil("both listeners' handovers to end", func() bool {
+		return !slices.ContainsFunc(listeners, func(cfg listenerDeliveryHandlerConfig) bool { return !cfg.roleKeepDrains.idle(role) })
+	})
+	for name, lane := range map[string][]string{"healthy": healthy, "damaged": damaged} {
+		if got := forwarded(lane); !slices.Equal(got, lane) {
+			t.Errorf("the listeners forwarded the %s lane's messages %v, want each once in the order %v", name, got, lane)
+		}
+	}
 }
 
 func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {

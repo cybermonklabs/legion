@@ -834,16 +834,64 @@ func TestAnEventForASilentHolderIsKeptAtOnceWhereNATSCannotReadTheKeptLane(t *te
 				rig.awaitLaneDrained(t)
 				rig.goesSilent()
 			}
-			release := rig.holdDrains(t)
 			reads.Fail(row.read, row.subject, -1)
 			receivePassed(t, "the second event", rig.start(t, passOf(t, passDispatch(), second))).require(t, "the second event", http.StatusAccepted)
-			rig.awaitDrains(t, "the send to have started the lane's drain", 1)
 			reads.Heal()
-			release()
 			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first, second)
 			rig.comesBack(t)
 			rig.awaitLaneDrained(t)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+		})
+	}
+}
+
+func TestAMessageWithItsOwnKeepTimeThatNATSCannotReadHoldsUpNoEvent(t *testing.T) {
+	t.Parallel()
+	const keepFor = 3 * time.Hour
+	lane := keptLane{role: passRole, keepFor: keepFor}
+	for _, row := range []struct {
+		name    string
+		read    bustest.ReadKind
+		subject string
+	}{
+		{"the lane's last message", bustest.LastRead, lane.subject()},
+		{"the lane's next message", bustest.NextRead, lane.subject()},
+		{"the lane's cursor", bustest.LastRead, lane.cursorSubject()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.goesSilent()
+			delivery := *rig.deps.delivery
+			delivery.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+			rig.deps.delivery = &delivery
+			damaged := passEnvelope(passRole, "agent", passSender, "damaged-"+id.New(), "a message with a keep time of its own")
+			if _, err := keepRoleMessage(delivery, passRole, damaged, bus.Keep{For: keepFor, Key: damaged.DedupeKey}); err != nil {
+				t.Fatalf("keep the message for %s: %v", keepFor, err)
+			}
+			awaitKeptHandoversIdle(t, &delivery, passRole)
+			if row.subject == lane.cursorSubject() {
+				if _, err := rig.harness.client.PublishCursorAt(testwait.Context(t), row.subject, []byte("{}"), 0); err != nil {
+					t.Fatalf("write the lane's cursor: %v", err)
+				}
+			}
+			reads.Fail(row.read, row.subject, -1)
+
+			first, second := passEvent(passRole), passEvent(passRole)
+			rig.send(t, passOf(t, passDispatch(), first)).require(t, "the event for a silent holder", http.StatusAccepted)
+			rig.holdSendClock()
+			rig.comesBack(t)
+			rig.send(t, passOf(t, passDispatch(), second)).require(t, "the event for a holder that is back", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+
+			reads.Heal()
+			testwait.Eventually(t, "the message to reach the holder once NATS reads it again", func() bool {
+				return len(rig.forwards(t, passHolder)) > 2
+			})
+			awaitKeptHandoversIdle(t, &delivery, passRole)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second, damaged)
 		})
 	}
 }

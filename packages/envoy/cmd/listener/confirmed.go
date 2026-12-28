@@ -277,7 +277,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		kept, err := s.keepForNextHolder()
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
-			if s.vouched != nil && !s.settleKeptCopy() {
+			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, s.role) {
 				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
 					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
 				return

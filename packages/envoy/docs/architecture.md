@@ -1660,7 +1660,10 @@ claim is answered before they are forwarded. One walk of a role's lane is bounde
 forwards, two hundred copies read, sixty seconds - and the handover around it walks the lane again,
 for the role's holder as it resolves it each time, until the lane is empty, a walk with no live
 holder stops at a copy inside its hour, or three walks running make no progress at all; a walk
-that failed is waited out on a widening cadence while the holder is live. The role's cursor,
+that failed is waited out on a widening cadence while the holder is live. A lane that NATS lists and
+cannot read (`bus.ErrUnreadableSubject`) ends its walk instead, so the role's lock and its other
+lanes do not wait for it: one retry for each role waits outside the lock and walks the lanes again on
+the same cadence, for the handover's ten minutes (`retryUnreadLanes`). The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
 so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
 write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse

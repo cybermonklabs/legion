@@ -236,15 +236,6 @@ func (s *roleSend) passUnreadKept(err error) {
 		slog.String("role", s.role), slog.String("event_id", s.item.EventID), slog.String("error", err.Error()))
 }
 
-func (s *roleSend) settleKeptCopy() bool {
-	if _, err := s.readOlderKept(s.ctx); errors.Is(err, bus.ErrUnreadableSubject) {
-		s.passUnreadKept(err)
-		startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
-		return true
-	}
-	return handOverKeptCopy(*s.d.delivery, s.role)
-}
-
 func (s *roleSend) reportOlderKept() {
 	if s.older == nil {
 		return
@@ -270,8 +261,8 @@ func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 		defer cancel()
 		lanes, err := drainKeptLanes(ctx, cfg, role, cfg.now)
-		reportKeptRoleDrain(cfg, role, err)
-		ended <- err == nil && ctx.Err() == nil && !slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled })
+		endKeptRoleDrain(cfg, role, err)
+		ended <- withoutUnreadLanes(err) == nil && ctx.Err() == nil && !slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled })
 	}) {
 		return false
 	}

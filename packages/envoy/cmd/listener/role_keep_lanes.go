@@ -193,6 +193,26 @@ func (e *keptRoleDrainError) Unwrap() []error {
 	return errs
 }
 
+func (l keptLaneFailure) unread() bool { return errors.Is(l.err, bus.ErrUnreadableSubject) }
+
+func hasUnreadLane(err error) bool {
+	var failure *keptRoleDrainError
+	return errors.As(err, &failure) && slices.ContainsFunc(failure.lanes, keptLaneFailure.unread)
+}
+
+func withoutUnreadLanes(err error) error {
+	var failure *keptRoleDrainError
+	if !errors.As(err, &failure) {
+		return err
+	}
+	left := *failure
+	left.lanes = slices.DeleteFunc(slices.Clone(failure.lanes), keptLaneFailure.unread)
+	if left.discovery == nil && len(left.lanes) == 0 {
+		return nil
+	}
+	return &left
+}
+
 type keptLaneHandover struct {
 	lane           keptLane
 	cfg            *listenerDeliveryHandlerConfig
@@ -258,6 +278,9 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 	}
 	if claimErr == nil && claimed != "" {
 		s.readErr, s.read = cause, line
+		if errors.Is(cause, bus.ErrUnreadableSubject) {
+			return false
+		}
 		s.waitOut()
 		return true
 	}
@@ -379,6 +402,9 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	case roleKeepLaneDrained, roleKeepCopyWaits:
 		return true
 	case roleKeepDrainFailed:
+		if errors.Is(failure, bus.ErrUnreadableSubject) {
+			return true
+		}
 		s.waitOut()
 		return false
 	case roleKeepLaneBusy:
