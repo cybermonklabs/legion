@@ -855,7 +855,6 @@
 //packages/envoy/internal/dispatch/legion/legiontest:legiontest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_measurements_test	medium	moderate	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	medium	moderate	-
-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	medium	moderate	-
 //packages/envoy/internal/dispatch/legion:legion_test	medium	eternal	3600
 //packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd_test	medium	moderate	-
 //packages/envoy/internal/dispatch/legionfacts/independent:independent_test	medium	moderate	-

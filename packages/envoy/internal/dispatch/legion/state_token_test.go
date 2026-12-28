@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	"github.com/sjawhar/envoy/internal/statetoken"
 )
 
 func stateReaderDaemon(t *testing.T, token string) (*httptest.Server, *atomic.Int32) {

@@ -1,0 +1,148 @@
+diff --git a/packages/envoy/cmd/dispatch/boot_config_core.go b/packages/envoy/cmd/dispatch/boot_config_core.go
+index e93734f4175a89478722b5ce1f4dbe0ccafbb51b..8023bf6e985c9e73748e57d8cece460812dee64d 100644
+--- a/packages/envoy/cmd/dispatch/boot_config_core.go
++++ b/packages/envoy/cmd/dispatch/boot_config_core.go
+@@ -26,7 +26,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/principal"
+ 	"github.com/sjawhar/envoy/internal/redact"
+ 	"github.com/sjawhar/envoy/internal/roles"
+-	statetokenpkg1 "github.com/sjawhar/envoy/internal/statetoken"
++	"github.com/sjawhar/envoy/internal/statetoken"
+ 	"github.com/sjawhar/envoy/internal/weborigin"
+ 	"github.com/sjawhar/envoy/listenfd"
+ 	"github.com/sjawhar/envoy/natsurl"
+@@ -98,8 +98,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
+ 			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
+ 		}
+ 	}
+-	if boot.LegionStateTokenURLs, err = statetokenpkg1.Parse(env.get(statetokenpkg1.URLsVariable)); err != nil {
+-		problems.invalid(statetokenpkg1.URLsVariable, err)
++	if boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable)); err != nil {
++		problems.invalid(statetoken.URLsVariable, err)
+ 	}
+ 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
+ 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
+diff --git a/packages/envoy/infra/gcp/dispatch.go b/packages/envoy/infra/gcp/dispatch.go
+index 58d166c8aef3e90273fc49ea4161b438fd74cd11..ee1a60992a6051e715ef37ce726870efb84c0f62 100644
+--- a/packages/envoy/infra/gcp/dispatch.go
++++ b/packages/envoy/infra/gcp/dispatch.go
+@@ -25,7 +25,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+ 	"github.com/sjawhar/envoy/internal/oidc"
+ 	"github.com/sjawhar/envoy/internal/principal"
+-	statetokenpkg1 "github.com/sjawhar/envoy/internal/statetoken"
++	"github.com/sjawhar/envoy/internal/statetoken"
+ 	"github.com/sjawhar/envoy/internal/weborigin"
+ )
+ 
+@@ -344,7 +344,7 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
+ 
+ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
+ 	keys = make([]string, 0, len(tokens))
+-	bindings := make([]statetokenpkg1.Binding, 0, len(tokens))
++	bindings := make([]statetoken.Binding, 0, len(tokens))
+ 	for i, token := range tokens {
+ 		if !dispatchProjectKey.MatchString(token.Project) {
+ 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
+@@ -352,7 +352,7 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
+ 		if slices.Contains(keys, token.Project) {
+ 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
+ 		}
+-		stateURL, refusal := statetokenpkg1.StateURL(token.StateURL)
++		stateURL, refusal := statetoken.StateURL(token.StateURL)
+ 		if refusal != "" {
+ 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s).stateUrl %s: it is the daemon URL that project's Legion setting names, the only URL Dispatch presents the token to", i, token.Project, refusal)
+ 		}
+@@ -360,9 +360,9 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
+ 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
+ 		}
+ 		keys = append(keys, token.Project)
+-		bindings = append(bindings, statetokenpkg1.Binding{Project: token.Project, URL: stateURL})
++		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
+ 	}
+-	return keys, statetokenpkg1.Format(bindings), nil
++	return keys, statetoken.Format(bindings), nil
+ }
+ 
+ var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+diff --git a/packages/envoy/internal/dispatch/api/settings_legion.go b/packages/envoy/internal/dispatch/api/settings_legion.go
+index 455a0f08050d99526aa74791555411daafdf0c48..7ccdb9d80b0a45939a19924df6e01ac67574e6bc 100644
+--- a/packages/envoy/internal/dispatch/api/settings_legion.go
++++ b/packages/envoy/internal/dispatch/api/settings_legion.go
+@@ -11,7 +11,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+ 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+-	statetokenpkg1 "github.com/sjawhar/envoy/internal/statetoken"
++	"github.com/sjawhar/envoy/internal/statetoken"
+ )
+ 
+ func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
+@@ -144,7 +144,7 @@ func (s *server) legionProject(w http.ResponseWriter, r *http.Request) (string,
+ }
+ 
+ func legionStateURL(raw string) (string, string) {
+-	stateURL, refusal := statetokenpkg1.StateURL(raw)
++	stateURL, refusal := statetoken.StateURL(raw)
+ 	if refusal != "" {
+ 		return "", "state_url " + refusal
+ 	}
+diff --git a/packages/envoy/internal/dispatch/legion/state_token_test.go b/packages/envoy/internal/dispatch/legion/state_token_test.go
+index caff807edeef7ba31dc7a48a0286314e2c53c5a1..2dcb4c5ad7ca441dc66755c6ec1f990410377421 100644
+--- a/packages/envoy/internal/dispatch/legion/state_token_test.go
++++ b/packages/envoy/internal/dispatch/legion/state_token_test.go
+@@ -14,7 +14,7 @@ import (
+ 	"testing"
+ 	"time"
+ 
+-	statetokenpkg1 "github.com/sjawhar/envoy/internal/statetoken"
++	"github.com/sjawhar/envoy/internal/statetoken"
+ )
+ 
+ func stateReaderDaemon(t *testing.T, token string) (*httptest.Server, *atomic.Int32) {
+@@ -132,7 +132,7 @@ func TestAWholeReadPresentsTheStateTokenOnlyToTheDaemonItIsBoundTo(t *testing.T)
+ 		t.Fatalf("a setting naming another host: a whole read = failure %v, want one refusing to present the token", read.failure)
+ 	}
+ 	stored := read.failure.Error()
+-	for _, named := range []string{project, statetokenpkg1.URLsVariable} {
++	for _, named := range []string{project, statetoken.URLsVariable} {
+ 		if !strings.Contains(stored, named) {
+ 			t.Errorf("a setting naming another host: the stored failure %q does not name %s", stored, named)
+ 		}
+@@ -156,8 +156,8 @@ func TestAWholeReadPresentsTheStateTokenOnlyToTheDaemonItIsBoundTo(t *testing.T)
+ 	}
+ 
+ 	unbound := fetchWhole(t.Context(), Settings{Project: project, StateURL: daemon.URL}, StateReaders{TokenDir: dir}, time.Now(), time.Now)
+-	if !errors.Is(unbound.failure, ErrUnavailable) || !strings.Contains(unbound.failure.Error(), statetokenpkg1.URLsVariable) || !strings.Contains(unbound.failure.Error(), project) {
+-		t.Errorf("a token bound to no URL: a whole read = failure %v, want one naming %s and %s", unbound.failure, statetokenpkg1.URLsVariable, project)
++	if !errors.Is(unbound.failure, ErrUnavailable) || !strings.Contains(unbound.failure.Error(), statetoken.URLsVariable) || !strings.Contains(unbound.failure.Error(), project) {
++		t.Errorf("a token bound to no URL: a whole read = failure %v, want one naming %s and %s", unbound.failure, statetoken.URLsVariable, project)
+ 	}
+ 	if n := daemonCalls.Load(); n != 0 {
+ 		t.Errorf("the daemon was called %d times, want none before a read of its bound URL", n)
+diff --git a/packages/envoy/internal/dispatch/legion/whole_read.go b/packages/envoy/internal/dispatch/legion/whole_read.go
+index f57651975933b53cbd666a55439017daf44e7283..735e1b078c7307f66f565cb96692c54f10adebc2 100644
+--- a/packages/envoy/internal/dispatch/legion/whole_read.go
++++ b/packages/envoy/internal/dispatch/legion/whole_read.go
+@@ -23,7 +23,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ 	"github.com/sjawhar/envoy/internal/redact"
+-	statetokenpkg1 "github.com/sjawhar/envoy/internal/statetoken"
++	"github.com/sjawhar/envoy/internal/statetoken"
+ )
+ 
+ // ReadRetryAfter is how long a project's whole read waits after the one before it began, for
+@@ -242,10 +242,10 @@ type tokenNotBound struct {
+ func (e *tokenNotBound) Error() string {
+ 	if e.bound == "" {
+ 		return fmt.Sprintf("%v: %s binds no daemon URL to %s's state reader token, so the read does not present it",
+-			ErrUnavailable, statetokenpkg1.URLsVariable, e.project)
++			ErrUnavailable, statetoken.URLsVariable, e.project)
+ 	}
+ 	return fmt.Sprintf("%v: %s binds %s's state reader token to another URL than the setting names, so the read does not present it",
+-		ErrUnavailable, statetokenpkg1.URLsVariable, e.project)
++		ErrUnavailable, statetoken.URLsVariable, e.project)
+ }
+ 
+ func (e *tokenNotBound) Unwrap() error { return ErrUnavailable }

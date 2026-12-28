@@ -1,0 +1,178 @@
+diff --git a/bazel/casecap/fragments/packages/envoy/internal/dispatch/legion/statetoken/statetoken_test.tsv b/bazel/casecap/fragments/packages/envoy/internal/dispatch/legion/statetoken/statetoken_test.tsv
+deleted file mode 100644
+index 185df6d711973655b514ef6dc328e71ce86097bf..0000000000000000000000000000000000000000
+--- a/bazel/casecap/fragments/packages/envoy/internal/dispatch/legion/statetoken/statetoken_test.tsv
++++ /dev/null
+@@ -1,3 +0,0 @@
+-["TestFormatRoundTripsThroughParse"]	300
+-["TestParseTakesOnlyProjectKeysAndStateURLs"]	300
+-["TestStateURLRefusesAHostHoldingTheBindingsSeparators"]	300
+diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
+index 1c1f288d522935d203b87f51255037b99516f932..6288b92741d32c2bcfc530462d50864649be51c8 100644
+--- a/bazel/test-case-exceptions.tsv
++++ b/bazel/test-case-exceptions.tsv
+@@ -22447,9 +22447,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTimeInIceboxIsParkedAndOutOfTheWorkTime"]	300	-
+ //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar"]	300	-
+ //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar"]	300	-
+-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestFormatRoundTripsThroughParse"]	300	-
+-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestParseTakesOnlyProjectKeysAndStateURLs"]	300	-
+-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestStateURLRefusesAHostHoldingTheBindingsSeparators"]	300	-
+ //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyCutShortPastTheCapStopsAtTheCap"]	3600	-
+ //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyOverTheCapIsAFailedRead"]	3600	-
+ //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain"]	3600	-
+diff --git a/bazel/test-size-exceptions.tsv b/bazel/test-size-exceptions.tsv
+index 525da3e3fe36a3eaa82b64cf8988c67823186705..4af6ab9026c108cba643979b561c1596a3bace04 100644
+--- a/bazel/test-size-exceptions.tsv
++++ b/bazel/test-size-exceptions.tsv
+@@ -855,7 +855,6 @@
+ //packages/envoy/internal/dispatch/legion/legiontest:legiontest_test	medium	moderate	-
+ //packages/envoy/internal/dispatch/legion/metrics:metrics_measurements_test	medium	moderate	-
+ //packages/envoy/internal/dispatch/legion/metrics:metrics_test	medium	moderate	-
+-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	medium	moderate	-
+ //packages/envoy/internal/dispatch/legion:legion_test	medium	eternal	3600
+ //packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd_test	medium	moderate	-
+ //packages/envoy/internal/dispatch/legionfacts/independent:independent_test	medium	moderate	-
+diff --git a/packages/envoy/cmd/dispatch/BUILD.bazel b/packages/envoy/cmd/dispatch/BUILD.bazel
+index e2231d2d058d7501e7232991b1a3ac337a7700f5..4535c08c74f7ea59a328c032e6c0371fcbdf2f5b 100644
+--- a/packages/envoy/cmd/dispatch/BUILD.bazel
++++ b/packages/envoy/cmd/dispatch/BUILD.bazel
+@@ -145,7 +145,6 @@ go_library(
+         "//packages/envoy/internal/dispatch/issuerecords",
+         "//packages/envoy/internal/dispatch/lanerepair",
+         "//packages/envoy/internal/dispatch/legion",
+-        "//packages/envoy/internal/dispatch/legion/statetoken",
+         "//packages/envoy/internal/dispatch/legionfacts",
+         "//packages/envoy/internal/dispatch/mergebot",
+         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+@@ -194,6 +193,7 @@ go_library(
+         "//packages/envoy/internal/principal",
+         "//packages/envoy/internal/redact",
+         "//packages/envoy/internal/roles",
++        "//packages/envoy/internal/statetoken",
+         "//packages/envoy/internal/weborigin",
+         "//packages/envoy/listenerwire",
+         "//packages/envoy/listenfd",
+diff --git a/packages/envoy/infra/gcp/BUILD.bazel b/packages/envoy/infra/gcp/BUILD.bazel
+index 09fa5ef382e281466ddfeb45cbc77504645ca5f8..5cc880c4b4767c04b17123a1d886f7e92f461068 100644
+--- a/packages/envoy/infra/gcp/BUILD.bazel
++++ b/packages/envoy/infra/gcp/BUILD.bazel
+@@ -49,11 +49,11 @@ go_library(
+         "//packages/envoy/internal/cipher/netaddr",
+         "//packages/envoy/internal/cipherclient",
+         "//packages/envoy/internal/contracts",
+-        "//packages/envoy/internal/dispatch/legion/statetoken",
+         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+         "//packages/envoy/internal/dispatch/roles",
+         "//packages/envoy/internal/oidc",
+         "//packages/envoy/internal/principal",
++        "//packages/envoy/internal/statetoken",
+         "//packages/envoy/internal/weborigin",
+         "//packages/envoy/natsgrant",
+         "//packages/envoy/natslayout",
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index a7ef91a75a393494077300da3b0d22f5ddf01e18..868e9543141b2929da820a55cf569c2b89b0df3d 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -89,7 +89,6 @@ go_library(
+         "//packages/envoy/internal/dispatch/issuetree",
+         "//packages/envoy/internal/dispatch/itemblocks",
+         "//packages/envoy/internal/dispatch/legion",
+-        "//packages/envoy/internal/dispatch/legion/statetoken",
+         "//packages/envoy/internal/dispatch/memorybudget",
+         "//packages/envoy/internal/dispatch/mergebot",
+         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+@@ -135,6 +134,7 @@ go_library(
+         "//packages/envoy/internal/pglisten",
+         "//packages/envoy/internal/ratelimit",
+         "//packages/envoy/internal/routing",
++        "//packages/envoy/internal/statetoken",
+         "//packages/envoy/listenerwire",
+         "//packages/envoy/listenerwire/native",
+         "//packages/envoy/poolguard",
+diff --git a/packages/envoy/internal/dispatch/legion/BUILD.bazel b/packages/envoy/internal/dispatch/legion/BUILD.bazel
+index 9c0ca70a5dfa3bd0ad37fed8e3205ba13c8c7c6a..e4f9b70ade43fe89e32c5cde02beeabe45d99eeb 100644
+--- a/packages/envoy/internal/dispatch/legion/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/legion/BUILD.bazel
+@@ -30,13 +30,13 @@ go_library(
+         "//packages/envoy/internal/contracts",
+         "//packages/envoy/internal/dispatch/delivery",
+         "//packages/envoy/internal/dispatch/duty",
+-        "//packages/envoy/internal/dispatch/legion/statetoken",
+         "//packages/envoy/internal/dispatch/model",
+         "//packages/envoy/internal/dispatch/processes",
+         "//packages/envoy/internal/dispatch/retry",
+         "//packages/envoy/internal/dispatch/store",
+         "//packages/envoy/internal/legionclaim",
+         "//packages/envoy/internal/redact",
++        "//packages/envoy/internal/statetoken",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
+         "@com_github_nats_io_nats_go//:nats_go",
+@@ -92,11 +92,11 @@ go_test(
+         "//packages/envoy/internal/contracts",
+         "//packages/envoy/internal/dispatch/delivery",
+         "//packages/envoy/internal/dispatch/duty",
+-        "//packages/envoy/internal/dispatch/legion/statetoken",
+         "//packages/envoy/internal/dispatch/model",
+         "//packages/envoy/internal/dispatch/store",
+         "//packages/envoy/internal/dispatch/store/storetest",
+         "//packages/envoy/internal/logtest",
++        "//packages/envoy/internal/statetoken",
+         "//packages/envoy/internal/testnats",
+         "//packages/envoy/internal/testport",
+         "//packages/envoy/internal/testwait",
+diff --git a/packages/envoy/internal/dispatch/legion/statetoken/BUILD.bazel b/packages/envoy/internal/dispatch/legion/statetoken/BUILD.bazel
+deleted file mode 100644
+index 5593b44211b3e84f1b7fbf61828fbc59e27f2482..0000000000000000000000000000000000000000
+--- a/packages/envoy/internal/dispatch/legion/statetoken/BUILD.bazel
++++ /dev/null
+@@ -1,19 +0,0 @@
+-load("//bazel/go:defs.bzl", "go_library", "go_test")
+-
+-go_library(
+-    name = "statetoken",
+-    srcs = ["statetoken.go"],
+-    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/statetoken",
+-    visibility = ["//packages/envoy:__subpackages__"],
+-    deps = [
+-        "//packages/envoy/internal/contracts",
+-        "//packages/envoy/internal/redact",
+-    ],
+-)
+-
+-go_test(
+-    name = "statetoken_test",
+-    srcs = ["statetoken_test.go"],
+-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/statetoken/statetoken_test.tsv",
+-    embed = [":statetoken"],
+-)
+diff --git a/packages/envoy/internal/statetoken/BUILD.bazel b/packages/envoy/internal/statetoken/BUILD.bazel
+index a7c010011d63ac35b4675c937f78c96a2d6c8ea1..f4c4e2564c6acd172b7b97d86169d351926db5e0 100644
+--- a/packages/envoy/internal/statetoken/BUILD.bazel
++++ b/packages/envoy/internal/statetoken/BUILD.bazel
+@@ -1,8 +1,22 @@
+-load("//bazel/go:defs.bzl", "go_library")
++load("//bazel/go:defs.bzl", "go_library", "go_test")
+ 
+ go_library(
+     name = "statetoken",
+-    srcs = ["doc.go"],
++    srcs = [
++        "doc.go",
++        "statetoken.go",
++    ],
+     importpath = "github.com/sjawhar/envoy/internal/statetoken",
+     visibility = ["//packages/envoy:__subpackages__"],
++    deps = [
++        "//packages/envoy/internal/contracts",
++        "//packages/envoy/internal/redact",
++    ],
++)
++
++go_test(
++    name = "statetoken_test",
++    size = "small",
++    srcs = ["statetoken_test.go"],
++    embed = [":statetoken"],
+ )
