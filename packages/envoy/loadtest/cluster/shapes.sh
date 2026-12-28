@@ -424,8 +424,8 @@ shape_prewarm_unlisted() {
 
 shape_run_json() {
   # shellcheck disable=SC2016
-  jq -n --arg c "$1" --argjson w "${OPT[wave]}" --arg k "${OPT[run-kind]}" --arg r "$3" --slurpfile u "$2" \
-    '{dump_snapshot: ($u[0].source.snapshot_time // null), copy: $c, wave: $w, kind: $k, replay_start: (if $r == "" then null else $r end)}' >"$RUN_DIR/run.json" ||
+  jq -n --arg c "$1" --argjson w "${OPT[wave]}" --arg k "${OPT[run-kind]}" --arg r "$3" --slurpfile u "$2" --argjson sp "$(sql_proxy_record)" \
+    '{dump_snapshot: ($u[0].source.snapshot_time // null), copy: $c, wave: $w, kind: $k, replay_start: (if $r == "" then null else $r end), sql_proxy: $sp}' >"$RUN_DIR/run.json" ||
     die "shape: writing $RUN_DIR/run.json failed"
   runner_put "$RUN_DIR/run.json" /work/steps/shape/run.json
   runner_put "$RUN_DIR/run.json" /work/steps/shape/run-measured.json

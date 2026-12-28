@@ -42,7 +42,7 @@ type testRun struct {
 	sqlProxy           any
 }
 
-// testSQLProxy is shape.json's sql_proxy of a run whose servers and driver connect through the Auth
+// testSQLProxy is run.json's sql_proxy of a run whose servers and driver connect through the Auth
 // Proxy of version.
 func testSQLProxy(version string) map[string]any {
 	size := map[string]any{"cpu": 12, "memory": "4Gi"}
@@ -189,14 +189,8 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	if proxy == nil {
 		proxy = testSQLProxy(testSQLProxyVersion + "-alpine")
 	}
-	settings["sql_proxy"] = proxy
 	write(shapeRecordFile, settings)
 	for name, v := range r.files {
-		if rec, ok := v.(map[string]any); ok && name == shapeRecordFile {
-			rec = maps.Clone(rec)
-			rec["sql_proxy"] = proxy
-			v = rec
-		}
 		write(name, v)
 	}
 	record := r.record
@@ -212,6 +206,8 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 			record["fleet"] = r.fleet
 		}
 	}
+	record = maps.Clone(record)
+	record["sql_proxy"] = proxy
 	if !r.noRecord {
 		write(shapeRunRecordFile, record)
 	}

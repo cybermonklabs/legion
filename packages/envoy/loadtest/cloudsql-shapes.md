@@ -257,9 +257,10 @@ A difference stops the run and names both, and the run deletes its instance.
 The sampler reads both proxies as the roles `dispatch-sql-proxy` and `runner-sql-proxy` of cgroup.jsonl.
 judge-input.json's `sql_proxies` keeps each one's cores and throttled seconds by minute, and the judge posts `sql_proxy.<pod>.cores.mean`, `.cores.p95_1m`, `.cores.max_1m`, `.cores.limit` and `.throttled_s`, none of them gated.
 shape.json and calibrate.json record the proxy as `sql_proxy`: its image, its connection name and the CPUs and memory of the servers' and the driver's, or null.
+A shape's run.json records the same, since it ships with the measured step: the campaign judges a run from then on, and its shape.json is written at the Job's end.
 
 `loadgen campaign` takes the same values as `-sql-proxy-image` and so on, with `-sql-proxy-version`, the version that production runs, and is refused without them unless it is a dry run.
-`loadgen shapes-report -sql-proxy-version` voids a run (class `sql_proxy`) whose servers, or whose neighbour load, connected directly or through another version, whatever its lines say.
+`loadgen shapes-report -sql-proxy-version` reads run.json, and voids a run (class `sql_proxy`) whose servers, or whose neighbour load, connected directly or through another version, whatever its lines say.
 A dry run may connect directly: none of its CPU figures is used, no run of it is void for its connections, and its shapes-result.md says how it connected.
 
 ## The campaign's records off its pod

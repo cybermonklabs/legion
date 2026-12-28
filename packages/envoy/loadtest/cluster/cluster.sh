@@ -1053,7 +1053,8 @@
 #       GitHub fake and server-network. Each target guard also proves, before any load, that the
 #       driver's proxy reaches the server that the direct address does (loadgen copy -proxy-address),
 #       and one that does not stops the run, naming both. shape.json's sql_proxy gives the image, the
-#       connection name and the CPUs and memory of the servers' and the driver's, or null.
+#       connection name and the CPUs and memory of the servers' and the driver's, or null, and run.json,
+#       which ships with the measured step, holds the same.
 #       Before the tool runs, --prepare-record and --search-index-fix refuse or let through the clone
 #       as derive's do (a derived copy's runs give its prepared copy's prepare.json).
 #       One shape's run, as one Job: the tool's clone of the prepared (or derived) instance from

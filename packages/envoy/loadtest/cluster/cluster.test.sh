@@ -9925,8 +9925,8 @@ shape_neighbour_minutes() {
     fail "shape did not select neighbour start $start and $minutes minutes: $(grep '^neighbour-' "$fake/runner-starts")"
   sql_proxy_direct "Dispatch of a run given no Auth Proxy" "$(sql_proxy_pod Deployment dispatch "$fake/applied.yaml")"
   sql_proxy_direct "the driving pod of a run given no Auth Proxy" "$(sql_proxy_pod Job runner "$fake/created.yaml")"
-  ! grep -qF -- '-proxy-address' "$fake/guard-runs" && jq -e 'has("sql_proxy") and .sql_proxy == null' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
-    fail "a run given no Auth Proxy proves one, or shape.json does not record that it had none: $(jq -c .sql_proxy "$fake/runner/work/steps/shape/shape.json")"
+  ! grep -qF -- '-proxy-address' "$fake/guard-runs" && jq -e 'has("sql_proxy") and .sql_proxy == null' "$fake/runner/work/steps/shape/shape.json" "$fake/runner/work/steps/shape/run-measured.json" >/dev/null ||
+    fail "a run given no Auth Proxy proves one, or shape.json or run-measured.json does not record that it had none: $(jq -c .sql_proxy "$fake/runner/work/steps/shape/shape.json")"
 }
 
 part_shape_neighbour_minutes() {

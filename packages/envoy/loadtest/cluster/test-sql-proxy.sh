@@ -105,12 +105,14 @@ in_order "guard=$(kline '-proxy-address 127.0.0.1:5432')" "serves=$(kline 'scale
 jq -e --arg i "$sql_proxy_image" --arg c "$connection" '.sql_proxy == {image: $i, connection_name: $c, servers: {cpu: 4, memory: "4Gi"}, driver: {cpu: 16, memory: "4Gi"}}' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
   fail "shape.json does not record the proxy: $(jq -c .sql_proxy "$fake/runner/work/steps/shape/shape.json")"
+jq -e --slurpfile s "$fake/runner/work/steps/shape/shape.json" '.sql_proxy == $s[0].sql_proxy' "$fake/runner/work/steps/shape/run-measured.json" >/dev/null ||
+  fail "run-measured.json, which the campaign judges the run by before its shape.json is written, does not record the proxy: $(cat "$fake/runner/work/steps/shape/run-measured.json")"
 for role in dispatch runner; do
   grep -qE "exec ${role}[^ ]* -c cloud-sql-proxy -- sh -c while" "$fake/kubectl.log" || fail "the sampler does not read the $role pod's proxy: $(grep -c -- '-- sh -c while' "$fake/kubectl.log") samplers"
   jq -e -s --arg r "$role-sql-proxy" 'any(.[]; .role == $r and .container == "cloud-sql-proxy")' "$run_dir/cgroup.jsonl" >/dev/null ||
     fail "cgroup.jsonl holds no role $role-sql-proxy: $(jq -r .role "$run_dir/cgroup.jsonl" | sort | uniq -c)"
 done
-pass "a shape run given the Auth Proxy puts it beside each replay Dispatch and beside the driver, on the connection name of the clone it made and at each one's size, sends Dispatch and the neighbour load through it, keeps the guard, the migrate step, pg-statements, the graph wait and server-network direct, holds the driver's proxy to the direct address before Dispatch serves, samples both proxies and records them in shape.json"
+pass "a shape run given the Auth Proxy puts it beside each replay Dispatch and beside the driver, on the connection name of the clone it made and at each one's size, sends Dispatch and the neighbour load through it, keeps the guard, the migrate step, pg-statements, the graph wait and server-network direct, holds the driver's proxy to the direct address before Dispatch serves, samples both proxies and records them in shape.json and, with the measured step, in run-measured.json"
 }
 
 part_sql_proxy_other_instance() {

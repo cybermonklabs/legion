@@ -701,7 +701,12 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			write(campaignHubStoreFile, testHubStreams(testHubGrowth))
 		}
 		rec := map[string]any{"dump_snapshot": snapshot, "copy": argAfter(a, "--prepared"), "wave": wave,
-			"kind": argAfter(a, "--run-kind"), "replay_start": replayStart}
+			"kind": argAfter(a, "--run-kind"), "replay_start": replayStart, "sql_proxy": nil}
+		if image := argAfter(a, "--sql-proxy-image"); image != "" {
+			size := func(cpu string) map[string]any { return map[string]any{"cpu": json.Number(cpu), "memory": "4Gi"} }
+			rec["sql_proxy"] = map[string]any{"image": image, "connection_name": "example-project:example-zone:" + inst,
+				"servers": size(cmp.Or(argAfter(a, "--sql-proxy-cpu"), "12")), "driver": size(cmp.Or(argAfter(a, "--driver-sql-proxy-cpu"), "16"))}
+		}
 		write(campaignMeasuredFile, rec)
 		if !j.ended || j.outcome == "ends-paused" || strings.HasSuffix(j.outcome, "ends-after-measured") {
 			return nil
@@ -714,11 +719,6 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			"index_upkeep": map[string]any{"in_build": len(production) > 0, "rebuilder_started": len(production) > 0}}
 		if j.outcome == "late-at-start" {
 			shapeRec["late"] = map[string]any{"cause": "own_steps", "at": f.clock.now(), "start_by": argAfter(a, "--start-by")}
-		}
-		if image := argAfter(a, "--sql-proxy-image"); image != "" {
-			size := func(cpu string) map[string]any { return map[string]any{"cpu": json.Number(cpu), "memory": "4Gi"} }
-			shapeRec["sql_proxy"] = map[string]any{"image": image, "connection_name": "example-project:example-zone:" + inst,
-				"servers": size(cmp.Or(argAfter(a, "--sql-proxy-cpu"), "12")), "driver": size(cmp.Or(argAfter(a, "--driver-sql-proxy-cpu"), "16"))}
 		}
 		write(shapeRecordFile, shapeRec)
 		write("verbs.json", []any{})

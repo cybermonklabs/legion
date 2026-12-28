@@ -53,6 +53,7 @@ type shapeRunRecord struct {
 	ServerCommit  string          `json:"server_commit"`
 	HarnessCommit string          `json:"harness_commit"`
 	Fleet         json.RawMessage `json:"fleet,omitempty"`
+	SQLProxy      *shapeSQLProxy  `json:"sql_proxy"`
 }
 
 const (
@@ -759,7 +760,6 @@ type shapeRun struct {
 	Reasons            []string                `json:"reasons,omitempty"`
 	Lines              []shapeLine             `json:"lines"`
 	IndexUpkeep        *shapeUpkeepHour        `json:"index_upkeep,omitempty"`
-	SQLProxy           *shapeSQLProxy          `json:"sql_proxy"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
@@ -1010,11 +1010,11 @@ type shapeSettings struct {
 	StartBy            *time.Time        `json:"start_by"`
 	Late               json.RawMessage   `json:"late"`
 	IndexUpkeep        *shapeIndexUpkeep `json:"index_upkeep"`
-	SQLProxy           *shapeSQLProxy    `json:"sql_proxy"`
 }
 
-// shapeSQLProxy is shape.json's record of the Auth Proxy that Dispatch's servers and the driver's
-// neighbour load connected through, nil on a run that connected directly.
+// shapeSQLProxy is run.json's record of the Auth Proxy that Dispatch's servers and the driver's
+// neighbour load connected through, nil on a run that connected directly. shape.json holds it too, but
+// a run is judged once its measured step has ended, before its shape.json is written.
 type shapeSQLProxy struct {
 	Image          string              `json:"image"`
 	ConnectionName string              `json:"connection_name"`
@@ -1194,9 +1194,8 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 			void(voidInstanceDiffers, "the instance differs from its shape: "+strings.Join(diff, "; "))
 		}
 	}
-	run.SQLProxy = settings.SQLProxy
 	if opts.sqlProxyVersion != "" {
-		if diff := run.SQLProxy.difference(opts.sqlProxyVersion, arg.Case == shapeShared); diff != "" {
+		if diff := run.Record.SQLProxy.difference(opts.sqlProxyVersion, arg.Case == shapeShared); diff != "" {
 			void(voidSQLProxy, "it did not connect as production does, so its database's CPU is not production's: "+diff)
 		}
 	}
@@ -3057,7 +3056,7 @@ A run is void, and counts for nothing, when:
   - with -table, its instance differs from its shape's: tier, edition, disk type and size, on
     Hyperdisk its provisioned IOPS and MiB/s, its data cache, and each server setting and the
     prewarm scope the table names, against shape.json;
-  - it did not connect as production does (void class sql_proxy): shape.json's sql_proxy records no
+  - it did not connect as production does (void class sql_proxy): run.json's sql_proxy records no
     Auth Proxy for Dispatch's servers, or none for the driver of a shared run's neighbour load, or an
     image of another version than -sql-proxy-version. It is void whatever its lines say, since its
     database's CPU lacks the proxy's part; a dry run's report (-recall-not-gating) holds no run to it;
@@ -3295,7 +3294,7 @@ none is.`)
 	cloneOf := shapeTexts{flag: "clone-of", key: "CLONE", text: "COPY", by: map[string]string{}}
 	fs.Var(&cloneOf, "clone-of", "a copy that is a clone of another with the same rows and graphs, as CLONE=COPY, each as run.json names it: it has no -recall of its own, and COPY's check on a dump decides CLONE's runs there (repeated)")
 	recallNotGating := fs.Bool("recall-not-gating", false, "post each -recall check and let none gate a verdict, as the dry run's checks on the seed (recall_not_gating): no run waits on its copy's check, none is void, held or moved for one, and no copy stops for one; refused with -host-lost")
-	sqlProxyVersion := fs.String("sql-proxy-version", "", "the version of Google's Cloud SQL Auth Proxy that production runs, as 2.26.2: a run whose shape.json records no proxy for its servers, or for its driver beside a neighbour load, or an image of another version, is void (required without -recall-not-gating: a dry run may connect directly)")
+	sqlProxyVersion := fs.String("sql-proxy-version", "", "the version of Google's Cloud SQL Auth Proxy that production runs, as 2.26.2: a run whose run.json records no proxy for its servers, or for its driver beside a neighbour load, or an image of another version, is void (required without -recall-not-gating: a dry run may connect directly)")
 	var limits shapeLimits
 	fs.Float64Var(&limits.cpuP95, "cpu-p95-limit", 0, "judge db.cpu.p95_1m against this share of the instance's CPU in place of the stored limit (default: the stored one)")
 	fs.Float64Var(&limits.cpuMax, "cpu-max-limit", 0, "judge db.cpu.max_1m against this share in place of the stored limit (default: the stored one)")
