@@ -141,7 +141,7 @@ func (k *controllerKeeper) keep() error {
 		return nil
 	}
 	err = m.Handle(ctx, request)
-	if supervise.IsSessionHeldElsewhere(err) {
+	if supervise.IsSessionHeldElsewhere(err) || state == supervise.StateQueued && err != nil {
 		request = supervise.RequestRetry{Claim: token, FreshSession: true}
 		if state == supervise.StateQueued {
 			request = supervise.RequestFreshSession{Claim: token, By: supervise.AskedByDaemon}
