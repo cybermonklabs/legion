@@ -57,7 +57,14 @@ if [[ -e $FREE_BLOCKS.hold ]]; then
 fi
 PATH=${PATH#*:} exec mktemp "$@"
 SH
-chmod +x "$work/launcher" "$work/bin/stat" "$work/bin/mktemp"
+cat >"$work/bin/du" <<'SH'
+#!/usr/bin/env bash
+(PATH=${PATH#*:} exec du "$@")
+if [[ -e $FREE_BLOCKS.deletes ]]; then
+  cat "$FREE_BLOCKS.deletes" >"$FREE_BLOCKS"
+fi
+SH
+chmod +x "$work/launcher" "$work/bin"/*
 
 launch() {
   local name=$1 mib=$2 own=${3:-$work/$1/tmp}
@@ -132,8 +139,8 @@ echo 0 >"$work/free-blocks"
 kill -TERM "$launched"
 wait "$launched" || true
 echo 25600 >"$work/free-blocks"
-check "a server that ends with the memory full says so" "$(contains "$(cat "$work/filled/stderr")" "ClickHouse: $shm is full")"
-check "and one that ends with room left does not" "$(is "$(grep -c 'is full' "$work/most/stderr")" 0)"
+check "a server that ends with the memory full says so" "$(contains "$(cat "$work/filled/stderr")" "ClickHouse: $shm has only 0 MiB free at this server's end")"
+check "and one that ends with room left does not" "$(is "$(grep -c 'has only' "$work/most/stderr")" 0)"
 
 kill -TERM "${together_launchers[@]}"
 wait "${together_launchers[@]}" || true
@@ -200,6 +207,20 @@ beside outgrown 1.other 3 50 50
 check "a server that outgrew its room takes no more" "$([[ $directory == "$shm"/* ]] && echo true || echo false)"
 beside outgrown-no-more 1.another 3 50 51
 check "and gives nothing back" "$(is "$directory" "$work/outgrown-no-more/tmp")"
+
+echo $(((51 - 3) * 256)) >"$work/free-blocks.deletes"
+beside deleted-between 6.deleting 3 45 45
+rm "$work/free-blocks.deletes"
+check "what a server deletes between two readings is not counted twice" "$(is "$directory" "$work/deleted-between/tmp")"
+
+start unread 1
+rm "$work/free-blocks"
+kill -TERM "$launched"
+wait "$launched" || true
+check "a stopped server's files are gone, also where the free space cannot be read" "$(absent "$directory")"
+start unreadable 1
+check "and no room is taken then" "$(is "$directory" "$work/unreadable/tmp")"
+echo 25600 >"$work/free-blocks"
 
 start killed-server 1
 kill -KILL "$server"

@@ -76,8 +76,9 @@ A container has 64 MiB of `/dev/shm` by default, room for one or two such server
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
-Put a test on such a service only where its server's directory stays under the room: past it, a small `/dev/shm` can run full, and the test fails with "No space left on device".
-Where `/dev/shm` is full when a server ends, the launcher says so in the test's log.
+Put a test on such a service only where its server's directory stays under the room: past it, a small `/dev/shm` can run full.
+A statement that finds no space there fails with exception 243 (`NOT_ENOUGH_SPACE`) or 75 (`No space left on device`), and so does its test.
+Where less than 4 MiB of `/dev/shm` is free at a server's end, the launcher's line in the test's log says so, with what that server used of its room.
 These files are memory, so the target's `resources:memory` tag has to cover the room beside the server's own limit.
 The health check follows the test directory's restore marker to the memory-backed data directory.
 An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.

@@ -18,7 +18,7 @@ filled_kib() {
 }
 
 take_memory() {
-  local entry name gate lock left unfilled=0 free
+  local entry name gate lock left unfilled=0 before free
   if [[ $(stat -f -c %T -- "$shm" 2>/dev/null) != tmpfs ]]; then
     reason="$shm is not tmpfs"
     return
@@ -28,6 +28,7 @@ take_memory() {
     reason="cannot lock $servers"
     return
   fi
+  before=$(free_kib) || before=0
   for entry in "$servers"/*; do
     name=${entry##*/}
     [[ $name =~ ^[0-9]+\. ]] || continue
@@ -40,7 +41,8 @@ take_memory() {
     fi
     exec {lock}<&-
   done
-  free=$(free_kib)
+  free=$(free_kib) || free=0
+  ((free <= before)) || free=$before
   if ((unfilled + room * 1024 > free)); then
     reason="$shm has $((free / 1024)) MiB free, the servers that run there may still fill $((unfilled / 1024)) MiB, and this one needs $room MiB"
   elif memory=$(mktemp -d "$servers/$room.XXXXXXXX" 2>/dev/null); then
@@ -53,14 +55,15 @@ take_memory() {
 }
 
 finish() {
-  local free
+  local free filled
   [[ -n $memory ]] || return 0
-  free=$(($(free_kib) / 1024))
-  if ((free < 4)); then
-    printf 'ClickHouse: %s is full: %d MiB free, and this server used %d of its %d MiB; a statement that found no space failed for that\n' \
-      "$shm" "$free" "$(($(filled_kib "$memory") / 1024))" "$room" >&2
-  fi
+  free=$(free_kib) || free=
+  filled=$(filled_kib "$memory")
   rm -rf -- "$memory"
+  if [[ -n $free ]] && ((free < 4096)); then
+    printf "ClickHouse: %s has only %d MiB free at this server's end, which used %d of its %d MiB\n" \
+      "$shm" "$((free / 1024))" "$((filled / 1024))" "$room" >&2
+  fi
 }
 
 stop() {
