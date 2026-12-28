@@ -69,9 +69,6 @@ func refuseUnprovenHeldReport(ctx context.Context, q queryer, actor model.Actor,
 }
 
 func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireBearerCaller(w, r, apicode.HeldForbidden, "held reports require an agent bearer token") {
-		return
-	}
 	input := v2Body[deliveryHeldInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -166,9 +163,6 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireBearerCaller(w, r, apicode.HeldForbidden, "held reports require an agent bearer token") {
-		return
-	}
 	input := v2Body[sessionHeldInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

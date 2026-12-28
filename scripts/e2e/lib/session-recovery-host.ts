@@ -84,6 +84,8 @@ export interface Attempt {
   accepted_at?: string | null;
   write_receipt?: string | null;
   written_at?: string | null;
+  handoff?: "pending" | "recorded" | null;
+  handed_over_at?: string | null;
   write_receipt_expired_at?: string | null;
   reply_id?: string | null;
   error?: string | null;
@@ -104,9 +106,12 @@ export interface Release {
 }
 
 export interface Gate {
-  kind: "accept" | "reply";
+  kind: "accept" | "reply" | "written" | "handoff";
   drop: boolean;
+  only?: string;
+  sticky?: boolean;
   id?: string;
+  attempt?: number;
   release: Release;
 }
 
@@ -127,7 +132,7 @@ export function sendRowSelector(id: string): string {
 
 export interface HttpObservation {
   at: number;
-  kind: "accept" | "recover" | "written" | "reply";
+  kind: "accept" | "recover" | "written" | "reply" | "handoff";
   phase: "request" | "response" | "dropped" | "released";
   id: string;
   attempt?: number;
@@ -209,7 +214,8 @@ export interface HostSetup extends RecoverySurface {
   initial: SessionProcess;
   session: string;
   listener: string;
-  arm: (kind: Gate["kind"], drop?: boolean) => Gate;
+  arm: (kind: Gate["kind"], drop?: boolean, only?: string, sticky?: boolean) => Gate;
+  disarm: (gate: Gate) => void;
   holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
   channelStderr: string;
   stopGroup: (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
@@ -819,20 +825,28 @@ export const RECOVERY_WINDOWS = [
   "slash-never",
   "before-bound",
   "after-bound",
+  "receipt-never",
 ] as const;
 export type RecoveryWindow = (typeof RECOVERY_WINDOWS)[number];
+
+export const UNDECIDED_GONE_LINE =
+  "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 
 export async function recoveryWindows(
   proof: HostProof,
   wire: readonly HttpObservation[],
   heartbeatMs: number,
+  goneHorizonMs: number,
   scenarios: readonly RecoveryWindow[] = RECOVERY_WINDOWS
 ): Promise<void> {
   const { host, page, emit, latest } = proof;
   const earlier = proof.session;
   for (const scenario of scenarios) {
     if (scenario === "accept-dropped") await proof.resume(earlier);
-    else if (!proof.alive(proof.current) || (scenario === "slash-never" && !proof.launched))
+    else if (
+      !proof.alive(proof.current) ||
+      ((scenario === "slash-never" || scenario === "receipt-never") && !proof.launched)
+    )
       await proof.fresh();
     await proof.open();
     const token = `recovery-${crypto.randomUUID()}`;
@@ -841,10 +855,26 @@ export async function recoveryWindows(
     const held =
       scenario === "slash-never"
         ? proof.arm("reply")
-        : proof.arm("accept", scenario === "accept-dropped");
+        : scenario === "receipt-never"
+          ? proof.arm("written", true, undefined, true)
+          : proof.arm("accept", scenario === "accept-dropped");
     const accept = scenario === "slash-never" ? proof.holdAnswer("accept") : undefined;
+    const record = scenario === "receipt-never" ? proof.arm("handoff") : undefined;
     const id = await proof.send(body);
     const sentAt = Date.now();
+    if (record !== undefined) {
+      await waitFor("the host's handoff request of the Send", () => record.id === id);
+      await span(
+        3 * heartbeatMs,
+        "three heartbeat intervals while the handoff request is held, to expose an early native write"
+      );
+      const native = proof.counts(token);
+      requireCondition(
+        native.users === 0 && native.cards === 0,
+        `the ${host} host took the Send before Dispatch recorded its handoff`
+      );
+      record.release.resolve();
+    }
     const refusedToken = host === "pi" ? id : token;
     if (accept !== undefined)
       await openAcceptRecovery({
@@ -864,9 +894,31 @@ export async function recoveryWindows(
           ),
         meets: host === "cc",
       });
-    await waitFor("the actual accept or refusal HTTP request", () => held.id === id);
+    await waitFor("the actual accept, refusal or written-receipt request", () => held.id === id);
+    if (record !== undefined)
+      requireCondition(
+        wire.some(
+          (row) =>
+            row.kind === "handoff" &&
+            row.id === id &&
+            row.attempt === record.attempt &&
+            row.phase === "response" &&
+            row.status === 200
+        ),
+        `Dispatch did not answer the ${host} host's handoff request 200`
+      );
     if (scenario === "slash-never") await proof.requireUnwrittenRefusal(id, refusedToken);
-    await proof.stop(scenario === "slash-never" ? "SIGKILL" : "SIGTERM");
+    if (scenario === "receipt-never") {
+      const native = proof.counts(token);
+      requireCondition(
+        native.users === 1 && native.cards === 0,
+        `invalid ${host} receipt-never premise: the host's written receipt does not follow exactly one native row`
+      );
+    }
+    await proof.stop(
+      scenario === "slash-never" || scenario === "receipt-never" ? "SIGKILL" : "SIGTERM"
+    );
+    if (scenario === "receipt-never") proof.disarm(held);
     held.release.resolve();
     if (scenario !== "accept-dropped")
       await waitFor(
@@ -975,6 +1027,58 @@ export async function recoveryWindows(
         throw new AggregateError(failures, "Resume proof and observer cleanup failed", {
           cause: failures[0],
         });
+    } else if (scenario === "receipt-never") {
+      await waitFor("the proxy to drop the stopped host's held written receipt", () =>
+        wire.some((row) => row.id === id && row.kind === "written" && row.phase === "dropped")
+      );
+      const accepted = await latest(id);
+      const acceptedAt = Date.parse(accepted.accepted_at ?? "");
+      requireCondition(
+        Number.isFinite(acceptedAt) &&
+          accepted.attempt === held.attempt &&
+          accepted.attempt === record?.attempt &&
+          accepted.handoff === "recorded" &&
+          !!accepted.handed_over_at &&
+          accepted.write_receipt === "pending" &&
+          !accepted.written_at,
+        `invalid ${host} receipt-never premise: ${JSON.stringify(accepted)}`
+      );
+      await waitFor("the listener to declare the killed host gone", proof.gone);
+      await span(
+        Math.max(0, acceptedAt + goneHorizonMs - Date.now()) + 15_000,
+        "the gone deadline plus time for Dispatch's reconciliation of a Send with a recorded handoff"
+      );
+      const kept = await latest(id);
+      requireCondition(
+        kept.attempt === accepted.attempt &&
+          kept.accepted_at === accepted.accepted_at &&
+          kept.handoff === "recorded" &&
+          kept.handed_over_at === accepted.handed_over_at &&
+          kept.write_receipt === "pending" &&
+          kept.state !== "failed" &&
+          !kept.written_at &&
+          !kept.write_receipt_expired_at,
+        `at its gone deadline Dispatch did not keep the ${host} host's accepted attempt pending: ${JSON.stringify(kept)}`
+      );
+      await page.reload();
+      const row = page.locator(sendRowSelector(id));
+      await row.getByText(UNDECIDED_GONE_LINE, { exact: true }).waitFor();
+      requireCondition(
+        (await row.getByText(/Not delivered:/).count()) === 0 &&
+          (await row.getByRole("button", { name: "Retry" }).count()) === 0,
+        "the live view calls the written Send not delivered or offers Retry"
+      );
+      await page.screenshot({
+        path: join(proof.evidence, "screenshots", `${host}-${id}-handed-gone.png`),
+      });
+      outcome = { kept, shown: await row.allInnerTexts() };
+      await proof.start(true);
+      await proof.once(id, token);
+      const written = await latest(id);
+      requireCondition(
+        written.attempt === accepted.attempt && written.accepted_at === accepted.accepted_at,
+        `the resumed ${host} host wrote a different attempt: ${JSON.stringify(written)}`
+      );
     } else {
       await proof.expire(id);
       if (scenario === "after-bound") {

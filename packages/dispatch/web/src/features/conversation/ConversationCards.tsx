@@ -18,6 +18,7 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useSending } from "../../hooks/useSending";
@@ -56,7 +57,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath, nodeRouteFromHref } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -164,6 +164,7 @@ function replyTargetFor(
     excerptTree: message.body_tree,
     id: message.id,
     parentKind: "message",
+    questionDocument: message.question_document,
     to: buildIssuePath({ id: message.id, key: issueKey, kind: "message" }),
     ...(thread === undefined ? {} : { thread }),
   };
@@ -218,7 +219,7 @@ function ConversationReply({
             taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey)}
+            source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
             surface="conversation-reply"
             tree={reply.body_tree}
             wholeText
@@ -252,7 +253,7 @@ function ConversationReply({
         edited: parent?.edited_at,
         excerpt: parent?.body ?? "",
         excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey),
+        source: textSourceOf("message", parent?.id, issueKey, parent?.question_document),
         to:
           reply.in_reply_to === null
             ? undefined
@@ -381,7 +382,7 @@ function MessageTurnText({
   onQuoteReply: QuoteReply | undefined;
 }): ReactNode {
   const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey);
+  const source = textSourceOf("message", item.root.id, issueKey, item.root.question_document);
   return (
     <QuotableText
       onQuote={
@@ -502,6 +503,7 @@ function commentReplyTarget(
     id: comment.id,
     mentions,
     parentKind: "comment",
+    questionDocument: comment.question_document,
     to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
   };
 }

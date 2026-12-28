@@ -62,12 +62,8 @@
 ["TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain"]	300
 ["TestAClonedForkAndItsRoomAreIndependent"]	300
 ["TestACloseForADeleteClosesTheRoomOfADocumentStillDeleted"]	300
-["TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedInBetweenWrote"]	300
 ["TestACloseForARefusedAppendLeavesTheRecordOfTheRoomThatLoadedInBetweenAlone"]	300
 ["TestACloseForARefusedAppendLeavesTheRoomThatLoadedInBetweenAlone"]	300
-["TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhileItWaited"]	300
-["TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotReadNone"]	300
-["TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereTheRecordsSourceAloneMoved"]	300
 ["TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep"]	300
 ["TestACloseOfAReplacedRoomIsNotRefusedByItsClosedIssue"]	300
 ["TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt"]	300
@@ -708,7 +704,6 @@
 ["TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect"]	300
 ["TestAnIssueOwedTwiceIsCountedOnceAndBothRowsGo"]	300
 ["TestAnIssuesCloseClosesARoomWhoseRecordAlreadyReadsItsIssueClosed"]	300
-["TestAnIssuesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapshot"]	300
 ["TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass"]	300
 ["TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand"]	300
 ["TestAnOpenAskIsNotRetractedByASettlementFromARoomBehindTheHead"]	300
@@ -1337,9 +1332,7 @@
 ["TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableHead"]	300
 ["TestTheAdapterReportsEachUpdateAsStoredOrNot"]	300
 ["TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed"]	300
-["TestTheAppendGatesCloseMovesTheRecordsLatestEditSourceToThePendingSettlementRow"]	300
 ["TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan"]	300
-["TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapshot"]	300
 ["TestTheAsksArmsAnswerEachRowOnce"]	300
 ["TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved"]	300
 ["TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked"]	300

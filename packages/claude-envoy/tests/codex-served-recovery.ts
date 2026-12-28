@@ -99,7 +99,7 @@ const router = createCodexUserTurnRouter({
     ),
   deliver: (item) => {
     emit({ kind: "queue-called", messageId: item.dispatchMessageId })
-    return new Promise<void>(() => undefined)
+    return args[0] === "take" ? new Promise<void>(() => undefined) : Promise.resolve()
   },
   ask: async () => {
     throw new Error("this proof sends no BTW")

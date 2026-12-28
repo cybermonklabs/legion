@@ -24,13 +24,16 @@ export const lazyPieces = {
     "the turns of an Inbox agent thread, each with the note the delivery rules give its latest " +
     "attempt (features/inbox/agent-thread-turns.tsx), which the thread's body loads the first " +
     "time a page opens one and draws no turn without (features/inbox/ThreadBody.tsx)",
+  "answer-card":
+    "the search bar's answer card (features/search/GoingCard.tsx), which the bar shows above " +
+    "its hits once a reader who turned the card on pauses on words that are no issue key and " +
+    "no hit's title, on a Dispatch with an answer model (features/search/SearchPalette.tsx)",
   "code-highlighting":
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
     "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
-  echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +

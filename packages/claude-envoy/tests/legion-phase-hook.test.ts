@@ -17,7 +17,7 @@ import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg from "../package.json" with { type: "json" }
@@ -456,10 +456,15 @@ function taskNotification(taskId: string): string {
 }
 
 test("a fresh launch whose first turn ends in StopFailure is reported by the timer that follows, with no background work", async () => {
+  let readsAtReport: number | undefined
   const { endpoint, record, reports, asked, boot, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
+    activity: () => {
+      readsAtReport ??= asked.length
+      return new Response(null, { status: 204 })
+    },
   })
   try {
     boot()
@@ -473,8 +478,11 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
     expect(reports).toEqual([])
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
 
-    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
-    expect(asked).toHaveLength(1)
+    await waitFor(
+      async () => readsAtReport !== undefined,
+      "the refused turn's timer's report to reach the daemon",
+    )
+    expect(readsAtReport).toBe(1)
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
@@ -499,7 +507,7 @@ test("a fresh launch whose refused turn ran a tool is reported by the timer as b
         lastAssistantMessage: "API Error: Overloaded",
       }),
     ).toEqual({})
-    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
+    await waitFor(async () => reports.length > 0, "the refused turn's timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({
       running: true,
@@ -519,7 +527,7 @@ test("a server restarted inside its launch repeats that launch's background work
   })
   try {
     boot()
-    await waitFor(async () => reports.length === 1, "the resume timer's report")
+    await waitFor(async () => reports.length > 0, "the resume timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({
       running: true,
@@ -539,7 +547,7 @@ test("a relaunch whose record holds the background work of the launch before it 
   })
   try {
     boot()
-    await waitFor(async () => reports.length === 1, "the resume timer's report")
+    await waitFor(async () => reports.length > 0, "the resume timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
@@ -589,7 +597,7 @@ test("a timer that clears the wake after a Stop repeats the background work that
       kinds: ["claude-background-task"],
     })
     expect(await record()).toMatchObject(backgroundReading(true, false))
-    await waitFor(async () => reports.length === 2, "the timer's report")
+    await waitFor(async () => reports.length > 1, "the timer's report")
     expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[1]?.activity.backgroundWork).toEqual({
       running: true,
@@ -1320,7 +1328,10 @@ test("a stop that ends a worker's turn reports its activity and arms the reminde
     jest.useFakeTimers()
     const stoppedAt = Date.now()
     expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
-    await reportStarted.promise
+    await settledInRealTime(
+      "the stop-settled activity report reaching the fake daemon",
+      reportStarted.promise,
+    )
     const wake = Date.parse(reports[0]?.activity.phase.nextReminderAt ?? "")
     const pace = Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"])
     expect(wake).toBe(stoppedAt + pace)

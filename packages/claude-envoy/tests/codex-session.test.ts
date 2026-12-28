@@ -27,6 +27,7 @@ import {
   type DispatchDelivery,
   postDeliveryReply,
   type RenderInboundResult,
+  renderInbound,
 } from "@legion/envoy-client/delivery"
 import {
   DispatchClient,
@@ -39,6 +40,7 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   actOnAttempt,
   resetUserTurnAcceptsForTests,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -50,7 +52,7 @@ import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { admissionHookCommand } from "../src/codex/codex-admission"
 import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import { type CodexInboxItem, inboxContext } from "../src/codex/codex-inbox"
 import { dispatchPrompt, hookContextEntry } from "../src/codex/codex-message-id"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
@@ -94,7 +96,7 @@ import {
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
-import { recoveryEndedLine, recoveryQueuedLine } from "../src/user-turn-router"
+import { recoveryEndedLine, recoveryQueuedLine, takeWithdrawn } from "../src/user-turn-router"
 import {
   readUserTurnState,
   type UserTurnState,
@@ -109,6 +111,7 @@ import {
   startCodexServer,
 } from "./codex-server-process"
 import { FakeNatsServer } from "./fake-nats-server"
+import { personPostFrame } from "./dispatch-frames"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 
@@ -410,8 +413,9 @@ describe("the Codex session record", () => {
   })
 
   test("the codex process is the nearest ancestor named codex, else the parent", () => {
+    const processParent = 600
     const parents = new Map([
-      [process.ppid, 500],
+      [processParent, 500],
       [500, 400],
     ])
     const names = new Map([[500, "codex"]])
@@ -419,14 +423,16 @@ describe("the Codex session record", () => {
       codexProcessId(
         (pid) => names.get(pid),
         (pid) => parents.get(pid),
+        processParent,
       ),
     ).toBe(500)
     expect(
       codexProcessId(
         () => "bash",
         () => undefined,
+        processParent,
       ),
-    ).toBe(process.ppid)
+    ).toBe(processParent)
   })
 })
 
@@ -445,14 +451,15 @@ function listedAs(pid: number, argv: readonly string[]): boolean {
 }
 
 async function untilListedAs(child: Subprocess, argv: readonly string[]): Promise<void> {
-  while (!listedAs(child.pid, argv)) {
+  await until(`the machine to list ${JSON.stringify(argv)} as running`, () => {
+    if (listedAs(child.pid, argv)) return true
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
         `${JSON.stringify(argv)} ended (${child.exitCode ?? child.signalCode}) before the machine listed it as running`,
       )
     }
-    await Bun.sleep(5)
-  }
+    return false
+  })
 }
 
 function fakeConnection() {
@@ -808,6 +815,7 @@ function frame(mode: "steer" | "btw", body: string, eventId = "evt-1"): RenderIn
     id: MESSAGE,
     issueKey: null,
     mode,
+    replyFields: {},
     resource: "message",
   } as unknown as DispatchDelivery
   return {
@@ -839,6 +847,7 @@ describe("the Codex router of a person's messages", () => {
     const asked: string[] = []
     const expected: string[] = []
     const warnings: string[] = []
+    const dispatchBounds: number[] = []
     const warned = Promise.withResolvers<void>()
     const router = createCodexUserTurnRouter({
       nativeAdmission: { ready: () => true, held: () => false },
@@ -850,13 +859,19 @@ describe("the Codex router of a person's messages", () => {
       deliver: async (item) => {
         delivered.push(item)
       },
-      dispatch: async () =>
-        ({
+      dispatch: async (ms) => {
+        dispatchBounds.push(ms)
+        return {
           acceptMessageDelivery: async (id: string) => {
             if (options.acceptThrows !== undefined) throw options.acceptThrows
             return { body, delivery: "steer", message_id: id }
           },
-        }) as unknown as DispatchClient,
+          acceptCommentDelivery: async (id: string) => {
+            if (options.acceptThrows !== undefined) throw options.acceptThrows
+            return { body, delivery: "steer", comment_id: id }
+          },
+        } as unknown as DispatchClient
+      },
       expect: (text, id) => expected.push(`${id}:${text}`),
       taken: async (take) => {
         if (!options.recordTakes) return
@@ -878,6 +893,7 @@ describe("the Codex router of a person's messages", () => {
       },
     })
     return {
+      dispatchBounds,
       takeDirectory,
       asked,
       delivered,
@@ -903,17 +919,46 @@ describe("the Codex router of a person's messages", () => {
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {
-    const { delivered, expected, router } = await harness("the stored words")
+    const { delivered, dispatchBounds, expected, router } = await harness("the stored words")
     expect(await router.route(frame("steer", "the frame's words"))).toBe(true)
     expect(delivered).toEqual([
       {
         content: "the stored words",
         dispatchMessageId: "33333333-3333-4333-8333-333333333333",
+        dispatchAttempt: 1,
         eventId: "evt-1",
         take: { sessionId: "s1", messageId: MESSAGE },
       },
     ])
     expect(expected).toEqual(["33333333-3333-4333-8333-333333333333:the stored words"])
+    expect(dispatchBounds).toEqual([10_000])
+  })
+
+  // If this test fails because it is brittle, delete it.
+  test("a direct post puts the body Dispatch stored into the session, taken through a client bounded to hold the no-route waits", async () => {
+    const { delivered, dispatchBounds, router } = await harness("the stored words")
+    const rendered = renderInbound(
+      personPostFrame({
+        session: "s1",
+        eventId: "evt-post",
+        postId: MESSAGE,
+        body: "the frame's words",
+        attempt: 2,
+      }),
+      "s1",
+    )
+
+    expect(await router.route(rendered)).toBe(true)
+    expect(delivered).toEqual([
+      {
+        content: "the stored words",
+        dispatchMessageId: MESSAGE,
+        dispatchAttempt: 2,
+        eventId: "evt-post",
+        take: { sessionId: "s1", messageId: MESSAGE },
+      },
+    ])
+    expect(dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
   })
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {
@@ -925,12 +970,12 @@ describe("the Codex router of a person's messages", () => {
     expect(delivered).toEqual([])
   })
 
-  for (const [body, bodySuffix] of [
-    ["/model gpt-y", ""],
-    ["/", " for a bare slash"],
-    ["/ reply with one word", " for words after a nameless slash"],
-    ["/ ", " for a space-only slash suffix"],
-    ["/ \t\r\n\u00a0", " for a whitespace-only slash suffix"],
+  for (const [body, command, bodySuffix] of [
+    ["/model gpt-y", "/model", ""],
+    ["/", "This message", " for a bare slash"],
+    ["/ reply with one word", "This message", " for words after a nameless slash"],
+    ["/ ", "This message", " for a space-only slash suffix"],
+    ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
   ] as const) {
     test(`a / message is answered that it was not run${bodySuffix}`, async () => {
       let live = "s1"
@@ -947,7 +992,11 @@ describe("the Codex router of a person's messages", () => {
       live = "s2"
       await write?.handoff()
       await waitFor(async () => replies.length === 1, "the Codex command refusal")
-      expect(replies).toEqual([codexCommandRefusal()])
+      const refusal: DeliveryReplyArgs = {
+        body: `${command} was not run: a Codex session runs only the commands typed at its own terminal; nothing was sent`,
+        command_outcome: "refused",
+      }
+      expect(replies).toEqual([refusal])
       expect(replySessions).toEqual(["s1"])
       expect(delivered).toEqual([])
     })
@@ -957,7 +1006,7 @@ describe("the Codex router of a person's messages", () => {
   test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
     const { replies, router, warned, warnings } = await harness("unused", { repliesLand: true })
     expect(await router.route(frame("btw", "which file?"))).toBe(true)
-    await warned
+    await settled("the router's warning about the BTW answer that landed", warned)
     expect(replies).toEqual([{ body: "answer to which file?" }])
     expect(warnings).toEqual([
       `a BTW answer to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
@@ -970,8 +1019,13 @@ describe("the Codex router of a person's messages", () => {
       repliesLand: true,
     })
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
-    await warned
-    expect(replies).toEqual([codexCommandRefusal()])
+    await settled("the router's warning about the / reply that landed", warned)
+    expect(replies).toEqual([
+      {
+        body: "/model was not run: a Codex session runs only the commands typed at its own terminal; nothing was sent",
+        command_outcome: "refused",
+      },
+    ])
     expect(warnings).toEqual([
       `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
     ])
@@ -995,6 +1049,27 @@ describe("the Codex router of a person's messages", () => {
     expect((unresolved as Error).cause).toBe(landed)
     expect(delivered).toEqual([])
     expect(replies).toEqual([])
+  })
+
+  // If this test fails because it is brittle, delete it.
+  test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is neither a turn nor a card", async () => {
+    const { delivered, replies, router, warnings } = await harness("unused", {
+      acceptThrows: new DispatchServiceError(
+        "ACCEPT_WITHDRAWN",
+        409,
+        "a Stop of this session withdrew attempt 1",
+      ),
+    })
+    const write = await router.prepare(
+      frame("steer", "ship it"),
+      () => undefined,
+      () => undefined,
+    )
+    expect(write).toBeDefined()
+    expect(await write?.handoff()).toBe("withdrawn")
+    expect(delivered).toEqual([])
+    expect(replies).toEqual([])
+    expect(warnings).toEqual([takeWithdrawn(MESSAGE)])
   })
 
   for (const mode of ["command", "btw"] as const) {
@@ -1141,7 +1216,73 @@ describe("codex queue", () => {
       "--message=- item\n- two",
     ])
   })
+
+  test("queues to the Legion worker's Unix app server", async () => {
+    const command = join(root, "codex-remote")
+    writeFileSync(
+      command,
+      '#!/bin/sh\n[ "$1" = queue ] && [ "$2" = --remote ] && [ "$3" = unix:///worker/bridge.sock ]\n',
+      { mode: 0o755 },
+    )
+    await queueMessage(
+      {
+        codexHome: root,
+        env: { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" },
+        executable: command,
+      },
+      "thread-1",
+      "message",
+    )
+  })
+
+  test("refuses a network endpoint for the Legion worker", async () => {
+    await expect(
+      queueMessage(
+        {
+          codexHome: root,
+          env: { LEGION_CODEX_QUEUE_REMOTE: "ws://127.0.0.1:31415" },
+          executable: "/nonexistent/codex",
+        },
+        "thread-1",
+        "message",
+      ),
+    ).rejects.toThrow("must name an absolute Unix socket")
+  })
 })
+
+test.each([false, true])(
+  "a side question keeps its read-only profile (managed=%j)",
+  async (managed) => {
+    const calls = join(directory, `side-calls-${managed}`)
+    const executable = join(directory, `side-codex-${managed}`)
+    writeFileSync(
+      executable,
+      `#!/bin/sh
+set -eu
+printf '%s\\n' "$*" > '${calls}'
+IFS= read -r initialize
+printf '%s\\n' '{"id":1,"result":{}}'
+IFS= read -r initialized
+IFS= read -r fork
+printf '%s\\n' "$fork" >> '${calls}'
+printf '%s\\n' '{"id":2,"result":{"thread":{"id":"side"}}}'
+IFS= read -r turn
+printf '%s\\n' '{"id":3,"result":{"turn":{"id":"answer"}}}' \\
+  '{"method":"item/completed","params":{"threadId":"side","item":{"type":"agentMessage","text":"fixture answer"}}}' \\
+  '{"method":"turn/completed","params":{"threadId":"side","turn":{"id":"answer","status":"completed"}}}'
+`,
+      { mode: 0o755 },
+    )
+    const env = managed ? { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" } : {}
+    expect(
+      await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
+    ).toBe("fixture answer")
+    const [argv, fork] = readFileSync(calls, "utf8").split("\n")
+    expect(argv?.includes("--strict-config")).toBe(managed)
+    expect(argv?.includes('default_permissions="legion_side"')).toBe(managed)
+    expect(JSON.parse(fork ?? "").params.sandbox).toBe(managed ? undefined : "read-only")
+  },
+)
 
 describe("the Codex thread a tool call comes from", () => {
   test("is only the _meta threadId Codex sends, never alternate turn metadata", () => {
@@ -1546,7 +1687,10 @@ for (const [failure, error] of [
     const state = userTurnState(file, await readUserTurnState(file))
     const key = `${MESSAGE}#1`
     const body = "/unknown-command"
-    const refusal = codexCommandRefusal()
+    const refusal: DeliveryReplyArgs = {
+      body: "This command was not run: a Codex session runs only commands typed at its own terminal. Nothing was sent.",
+      command_outcome: "refused",
+    }
     const posted: DeliveryReplyArgs[] = []
     const accepting: (string | undefined)[] = []
     const warnings: string[] = []
@@ -4056,7 +4200,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the prior-incarnation mutation holding the gate", entered.promise)
     const replacement = { ...run.record, generation: "current-load" }
     const published = writeSharedCodexRecord(run.file, replacement)
     const collected = run.collect(candidates)
@@ -4220,7 +4364,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the resume-first mutation holding the gate", entered.promise)
     const resumed = writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
     const collected = run.collect(candidates)
     release.resolve()
@@ -4241,7 +4385,7 @@ describe("collection of shared Codex records", () => {
         await rm(file)
       },
     })
-    await entered.promise
+    await settled("collection entering removeRecord", entered.promise)
     const resumed = writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
     release.resolve()
     await Promise.all([collected, resumed])
@@ -4285,7 +4429,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the registrar entering its gate-held callback", entered.promise)
     await markSharedCodexThreadEnded(run.file, run.record.generation)
     const candidates = await run.scan()
     expect(candidates.endedRegistrations).toEqual([])
@@ -4312,7 +4456,7 @@ describe("collection of shared Codex records", () => {
         await rm(file)
       },
     })
-    await entered.promise
+    await settled("the winning collection entering removeRecord", entered.promise)
     let posts = 0
     const registrar = (async () => {
       if (
@@ -4468,7 +4612,7 @@ describe("collection of shared Codex records", () => {
         active--
       }
     })
-    await entered.promise
+    await settled("the large scan's held first record read", entered.promise)
     expect(reads).toBe(1)
     release.resolve()
     expect((await scan).live.size).toBe(65)
@@ -4530,7 +4674,7 @@ describe("shared Codex marker scan I/O", () => {
       readEnded,
     )
     try {
-      await entered.promise
+      await settled("the marker scan's held first ended-marker read", entered.promise)
       expect(reads).toBe(1)
       expect(markers).toBe(1)
       release.resolve()
@@ -4543,7 +4687,7 @@ describe("shared Codex marker scan I/O", () => {
       ).rejects.toThrow("marker I/O failed")
     } finally {
       release.resolve()
-      await scanning.catch(() => undefined)
+      await settled("the marker scan to end", scanning).catch(() => undefined)
     }
   })
 })

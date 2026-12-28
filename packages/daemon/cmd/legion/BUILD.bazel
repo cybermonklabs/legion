@@ -1,7 +1,13 @@
+# gazelle:build_tags legion_move_fixture
+# gazelle:build_tags legion_prepush_fixture
 # gazelle:exclude move_fixture.go
 # gazelle:exclude prepush_fixture.go
+# gazelle:exclude legion_dependencies_test.go
 
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
+load(":harness_boundary.bzl", "harness_boundary_tests")
+
+# gazelle:build_tags codex_child_sandbox
 
 go_library(
     name = "legion_lib",
@@ -24,6 +30,7 @@ go_library(
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/clikit",
+        "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
@@ -51,7 +58,6 @@ go_library(
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/reopenreport",
         "//packages/daemon/internal/repocache",
-        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/sandbox",
@@ -69,6 +75,7 @@ go_library(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/tlstimeout",
@@ -77,6 +84,14 @@ go_library(
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_client_go//kubernetes/scheme",
+        "@io_k8s_client_go//kubernetes/typed/core/v1:core",
+        "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//tools/remotecommand",
+        "@io_k8s_client_go//transport/spdy",
+        "@io_k8s_client_go//util/exec",
+        "@io_k8s_streaming//pkg/httpstream",
         "@org_golang_x_net//http/httpproxy",
         "@org_golang_x_sys//unix",
     ],
@@ -135,17 +150,24 @@ go_binary(
 go_test(
     name = "legion_test",
     size = "medium",
-    srcs = glob(["*_test.go"]),  # keep
+    srcs = glob(
+        ["*_test.go"],
+        exclude = ["legion_dependencies_test.go"],
+    ),  # keep
     args = [
         "-test.parallel=4",
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
-    data = glob(["testdata/**"]) + [
+    data = glob(["testdata/**"]) + glob(
+        ["gh*.go"],
+        exclude = ["*_test.go"],
+    ) + [
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep
         ":legion_cli_fixture",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
+        "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/jj",  # keep
@@ -154,7 +176,7 @@ go_test(
         "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
-    ],
+    ],  # keep
     deadline = 300,  # keep
     embed = [":legion_lib"],
     env = {
@@ -175,6 +197,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "codex",
         "gh",
         "git",
         "go",
@@ -258,19 +281,44 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//tools/remotecommand",
         "@org_golang_x_net//http2",
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
 )
+
+go_tagged_test(
+    name = "codex_child_shell_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    deadline = 55,
+    services = [],
+    tag = "codex_child_sandbox",
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "bun",
+        "codex",
+        "jj",
+    ],
+)
+
+harness_boundary_tests()  # keep
 
 # keep
 exports_files(

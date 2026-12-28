@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -47,12 +48,12 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 	}{
 		{"the full registry view", http.MethodGet, "/v1/registry/" + peer, "", sessionEntryHandler(rig.deps), false},
 		{"the registration view", http.MethodGet, "/v1/registry/" + peer + "?view=registration", "", sessionEntryHandler(rig.deps), true},
-		{"the session list", http.MethodGet, "/v1/sessions", "", sessionsHandler(rig.deps.registry, rig.deps.sessions, rig.deps.repositories, nil), false},
+		{"the session list", http.MethodGet, "/v1/sessions", "", sessionsHandler(rig.deps.clk(), rig.deps.registry, rig.deps.sessions, rig.deps.repositories, nil), false},
 		{"the send route", http.MethodPost, "/v1/messages/send", sendBody, sendHandler(rig.deps, logging.New("test")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ok := httptest.NewRecorder()
-			tc.handler.ServeHTTP(ok, edgeConfirmRequest(context.Background(), outside, []string{"PRIV"}, tc.method, tc.path, tc.body))
+			tc.handler.ServeHTTP(ok, edgeConfirmRequest(testwait.Context(t), outside, []string{"PRIV"}, tc.method, tc.path, tc.body))
 			if ok.Code != http.StatusOK {
 				t.Fatalf("with a working leader read: status %d (%s), want 200", ok.Code, ok.Body.String())
 			}
@@ -65,7 +66,7 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 			if tc.seam {
 				restore := rig.deps.sessions.SetStoredByWriterSeamForTest(peer, session.SessionEntry{}, false, leaderReadUnanswered(peer))
 				defer restore()
-				faultCtx = context.Background()
+				faultCtx = testwait.Context(t)
 			}
 			tc.handler.ServeHTTP(fault, edgeConfirmRequest(faultCtx, outside, []string{"PRIV"}, tc.method, tc.path, tc.body))
 			if fault.Code != http.StatusServiceUnavailable {

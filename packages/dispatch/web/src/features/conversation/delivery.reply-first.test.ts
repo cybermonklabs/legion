@@ -92,7 +92,7 @@ test("a cannot-tell reply ranks above an older plugin's acceptance", () => {
   const undecided = { held_at: "2026-10-12T01:00:06Z", held_reason: "undecided_input" } as const;
   for (const sessionGone of [false, true]) {
     for (const [held, without] of [
-      [{}, "legacy-accepted"],
+      [{}, sessionGone ? "pending" : "legacy-accepted"],
       [undecided, "pending"],
     ] as const) {
       const accepted = row(held);
@@ -137,6 +137,7 @@ test("Dispatch's expiry remains unconfirmed without a withdrawal", () => {
         row({
           error: "The host refused this input.",
           state: "failed",
+          handoff: "pending",
           write_receipt: "unconfirmed",
           write_receipt_expired_at: withdrawnAt,
         })

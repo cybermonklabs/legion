@@ -131,7 +131,7 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
 				setStopped(t, stream, interruptTestSession, world.message.ID)
 			}
 			if outcome == "written" || outcome == "receipt expiry" || outcome == "accepted sender failure" {
-				world.accept(t, "required")
+				world.accept(t, "handoff")
 			}
 			reportAttemptHeld(t, world, 1, "record_unsaved")
 			held := world.read(t)

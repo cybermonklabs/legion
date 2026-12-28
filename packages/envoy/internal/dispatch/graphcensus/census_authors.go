@@ -3,12 +3,10 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -175,9 +173,9 @@ func recordedSessions(authors string) string {
 		select d.session_id, null, d.created_at from message_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select substring(f.destination from ` + strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `), null, f.created_at
+		select ` + model.SessionOfTopicSQL("f.destination") + `, null, f.created_at
 		from comment_fallback_copies f
-		where f.published and f.destination like '` + contracts.AgentTopicPrefix + `%'
+		where f.published
 		union all
 		select a.author->>'id', null, a.created_at from asks a
 		where a.author->>'kind' = 'session' and coalesce(a.author->>'id', '') <> ''

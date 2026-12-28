@@ -10,7 +10,8 @@ Each package's doc comment holds the rules of that package.
 
 Run each command from `packages/envoy`, unless it names another directory.
 
-- A changed Go package: `go test -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
+- A changed Go package: `go test -tags testhooks -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
+  Run it again without `-tags testhooks` when the change touches a `//go:build !testhooks` file, the `testhooks` file it stands in for, or a test whose checks differ by build: the tagged run leaves the production side out and still prints `ok`.
 
 - An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 
@@ -39,7 +40,3 @@ Run each command from `packages/envoy`, unless it names another directory.
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
-
-- Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database.
-  Their `Store.Migrate` implementations are in `internal/dispatch/store/store.go` and `internal/cipher/store/store.go`.
-  A migration that drops, renames or narrows waits a release (`internal/dispatch/store/README.md`, "Rolling releases").

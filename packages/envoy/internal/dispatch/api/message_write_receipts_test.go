@@ -147,7 +147,7 @@ func TestWriteReceiptDeadlineFindsAGoneSessionWithoutAnyHostOrSendSweep(t *testi
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
 	world.server.deps.DeliveryGoneHorizon = 20 * time.Millisecond
-	accepted := world.accept(t, "required")
+	accepted := world.accept(t, "handoff")
 	if deref(accepted.WriteReceipt) != "pending" || accepted.WrittenAt != nil {
 		t.Fatalf("reservation = %+v", accepted)
 	}
@@ -208,7 +208,7 @@ func TestWriteReceiptKeepsALongLiveOrUnresponsiveTurnAndAnUnansweredLookup(t *te
 func TestWriteReceiptLateNativeEvidenceCorrectsExpiryAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
-	world.accept(t, "required")
+	world.accept(t, "handoff")
 	reportAttemptHeld(t, world, 1, "record_unsaved")
 	held := world.read(t)
 	if held.HeldAt == nil {
@@ -291,7 +291,7 @@ func TestWriteReceiptLegacyAcceptNeverBecomesNewlyMissing(t *testing.T) {
 func TestWriteReceiptRacesReplyAndExpiryWithoutReplacingTheStoredReply(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
-	world.accept(t, "required")
+	world.accept(t, "handoff")
 	row := world.due(t)
 	var wg sync.WaitGroup
 	errors := make(chan error, 1)
@@ -674,7 +674,7 @@ func TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend(t *testing
 		agentStream: stream, envoyURL: withdrawalListenerURL(t),
 	})
 	world.message = sendWithdrawalMessage(t, world.handler, "", interruptTestSession)
-	world.accept(t, "required")
+	world.accept(t, "handoff")
 	if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +713,7 @@ func TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend(t *testing
 func TestWriteReceiptExpiryKeepsTheReachedSessionInTheStoreCensus(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
-	if accepted := world.accept(t, "required"); accepted.State != model.DeliveryStateSent {
+	if accepted := world.accept(t, "handoff"); accepted.State != model.DeliveryStateSent {
 		t.Fatalf("the accepted Send = %+v, want the attempt the listener took", accepted)
 	}
 	requireStoreCensusZero(t, world.database, "after the listener took the Send")
@@ -794,7 +794,7 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 				}
 				world.message = decodeBody[model.Message](t, response)
 				world.message.Deliveries[0] = relayUntilSettled(t, world.server, world.database, world.message.ID, 1)
-				world.accept(t, "required")
+				world.accept(t, "handoff")
 				row := dueWriteReceipt{message: world.message.ID, attempt: 1, session: session}
 				if err := world.database.Pool.QueryRow(t.Context(), `update message_deliveries
 					set write_receipt_due_at = now() - interval '1 hour' + $2::int * interval '1 second'
@@ -933,7 +933,7 @@ func TestWriteReceiptRolledDeployOutcomesNeitherSpinNorStarveNewlyDueWork(t *tes
 	}
 	world.message = decodeBody[model.Message](t, created)
 	world.message.Deliveries[0] = relayUntilSettled(t, world.server, world.database, world.message.ID, 1)
-	world.accept(t, "required")
+	world.accept(t, "handoff")
 	world.due(t)
 	world.listener.Store(0)
 	for range 2 {
@@ -1077,7 +1077,7 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 			}()
 			id := testwait.Receive(t, "the pending attempt to reach its host before settle", received)
 			world.message = model.Message{ID: id, Deliveries: []model.MessageDelivery{{SessionID: "s1"}}}
-			world.accept(t, "required")
+			world.accept(t, "handoff")
 			requireNoSessionNode(t, world.database, "s1", "the delivery sender still owns its pending attempt")
 			if outcome == "expired" {
 				if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
@@ -1143,7 +1143,7 @@ func TestWriteReceiptReplyAndHostFailurePreserveExpiryEvidenceUntilNativeConfirm
 	for _, kind := range []string{"body", "error"} {
 		t.Run(kind, func(t *testing.T) {
 			world := newWriteReceiptWorld(t)
-			world.accept(t, "required")
+			world.accept(t, "handoff")
 			if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
 				t.Fatal(err)
 			}
@@ -1183,7 +1183,7 @@ func TestWriteReceiptReplyAndHostFailurePreserveExpiryEvidenceUntilNativeConfirm
 func TestWriteReceiptAHostErrorAfterAnExpiryClearsTheExpiryAndSettlesTheAttempt(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
-	world.accept(t, "required")
+	world.accept(t, "handoff")
 	if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -1263,7 +1263,7 @@ func TestWriteReceiptSettlednessIsTheExpiryFactNotTheErrorText(t *testing.T) {
 	t.Run("an expiry in other words", func(t *testing.T) {
 		t.Parallel()
 		world := newWriteReceiptWorld(t)
-		world.accept(t, "required")
+		world.accept(t, "handoff")
 		if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -1332,9 +1332,10 @@ func TestWriteReceiptNativeConfirmationDistinguishesMissingMessageFromUnavailabl
 		r.Header.Set("Authorization", "Bearer agent-token")
 		r.SetPathValue("id", id)
 		r.SetPathValue("attempt", "1")
-		return withDecodedV2(r.WithContext(context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
-			actor: model.Actor{Kind: "session", ID: "s1"},
-		})), &v2Request{body: writtenInput{}, bodyRead: true})
+		r = admitCaller(r.WithContext(t.Context()), resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
+		return withDecodedV2(r, &v2Request{
+			body: writtenInput{Actor: &model.Actor{Kind: "session", ID: "s1"}}, bodyRead: true,
+		})
 	}
 	missing := httptest.NewRecorder()
 	world.server.writtenDelivery(missing, request("11111111-1111-4111-8111-111111111111"))
@@ -1368,22 +1369,18 @@ func TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead
 			browser.Code, browser.Body.String())
 	}
 	for _, authorization := range []string{"", " \t "} {
-		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(`{"actor":{"kind":"session","id":"s1"}}`))
+		path := fmt.Sprintf("/api/v2/messages/%s/deliveries/1/write-receipts", world.message.ID)
+		r := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"actor":`)).WithContext(t.Context())
 		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Dispatch-User", "alice")
 		if authorization != "" {
 			r.Header.Set("Authorization", authorization)
 		}
-		r.SetPathValue("id", world.message.ID)
-		r.SetPathValue("attempt", "1")
-		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
-			actor: model.Actor{Kind: "session", ID: "s1"},
-		}))
-		cancel()
-		direct := httptest.NewRecorder()
-		world.server.writtenDelivery(direct, r.WithContext(ctx))
-		if direct.Code != http.StatusForbidden || responseCode(t, direct) != "ACCEPT_FORBIDDEN" {
+		response := httptest.NewRecorder()
+		world.handler.ServeHTTP(response, r)
+		if response.Code != http.StatusForbidden || responseCode(t, response) != "ACCEPT_FORBIDDEN" {
 			t.Fatalf("native confirmation with Authorization %q = %d %s, want 403 ACCEPT_FORBIDDEN before any read",
-				authorization, direct.Code, direct.Body.String())
+				authorization, response.Code, response.Body.String())
 		}
 	}
 	if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptPending || got.WrittenAt != nil {
@@ -1424,7 +1421,7 @@ func TestWriteReceiptAcceptedTransportFailureRecoversWithoutOverridingAHostOutco
 				where message_id = $1 and attempt = 1 returning claimed_at`, world.message.ID).Scan(&claimedAt); err != nil {
 				t.Fatal(err)
 			}
-			world.accept(t, "required")
+			world.accept(t, "handoff")
 			stale := world.due(t)
 			const failure = "The input was not accepted."
 			refuse := func() {
@@ -1590,6 +1587,50 @@ func TestWriteReceiptReschedulingRechecksTheLockedDeadlineAndOutcome(t *testing.
 				t.Fatalf("rescheduling appended a receipt: %+v", receipts)
 			}
 		})
+	}
+}
+
+func TestWriteReceiptGoneWithoutAHandoffGateCannotProveNonDelivery(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	before := world.accept(t, "required")
+	if before.Handoff != nil || deref(before.WriteReceipt) != model.WriteReceiptPending {
+		t.Fatalf("ungated reservation = %+v", before)
+	}
+	world.due(t)
+	world.listener.Store(0)
+	if next, err := world.server.writeReceiptPass(t.Context()); err != nil || !next.IsZero() {
+		t.Fatalf("gone pass: next %v, error %v", next, err)
+	}
+	got := world.read(t)
+	if got.State == model.DeliveryStateFailed || got.Error != nil || got.WriteReceiptExpiredAt != nil ||
+		deref(got.WriteReceipt) != model.WriteReceiptPending || world.deadline(t) != nil {
+		t.Fatalf("owner loss without evidence of non-delivery = %+v", got)
+	}
+	if written := world.accept(t, "written"); written.WrittenAt == nil || written.State != model.DeliveryStateSent {
+		t.Fatalf("late native receipt = %+v", written)
+	}
+}
+
+func TestWriteReceiptResumedHandoffEndsThePriorNonDeliveryFinding(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "handoff")
+	row := world.due(t)
+	if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if expired := world.read(t); expired.State != model.DeliveryStateFailed || expired.WriteReceiptExpiredAt == nil {
+		t.Fatalf("a gone session that never crossed the handoff gate = %+v", expired)
+	}
+	world.accept(t, "handoffs")
+	if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	got := world.read(t)
+	if deref(got.Handoff) != model.HandoffRecorded || deref(got.WriteReceipt) != model.WriteReceiptPending ||
+		got.WrittenAt != nil || got.WriteReceiptExpiredAt != nil || got.State == model.DeliveryStateFailed || got.Error != nil {
+		t.Fatalf("resumed handoff without a take = %+v", got)
 	}
 }
 

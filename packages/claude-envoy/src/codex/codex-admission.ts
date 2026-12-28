@@ -327,7 +327,7 @@ export function hookTakeState(
 const ADMISSION_HOOK_SCRIPT = "dist/codex-admission-hook.js"
 
 export function admissionHookCommand(pluginRoot: string): string {
-  return `bun "${pluginRoot}/${ADMISSION_HOOK_SCRIPT}"`
+  return `bun --no-env-file --config=/dev/null "${pluginRoot}/${ADMISSION_HOOK_SCRIPT}"`
 }
 
 function configurationFingerprint(cwd: string, pluginRoot: string, env: NodeJS.ProcessEnv): string {

@@ -34,6 +34,7 @@ export interface SwitchStatus {
   readonly reply?: {
     readonly body: string;
     readonly id: string;
+    readonly questionDocument: string | null | undefined;
     readonly tree: DisplayTree | undefined;
   };
 }
@@ -74,7 +75,12 @@ function storedAnswer(
   );
   if (reply !== undefined) {
     return {
-      reply: { body: reply.body, id: reply.id, tree: reply.body_tree },
+      reply: {
+        body: reply.body,
+        id: reply.id,
+        questionDocument: reply.question_document,
+        tree: reply.body_tree,
+      },
       words: "The session answered: ",
     };
   }
@@ -94,12 +100,14 @@ function storedAnswer(
       return { words: notYetKnownText };
     case "taken":
       return { words: takenText(attempt?.taken) };
-    case "refused":
+    case "refused": {
+      const reason = attempt?.error ?? "the attempt failed";
       return {
         words: attempt?.answeredWithError
-          ? `The session answered: ${attempt.error ?? "delivery failed"}`
-          : `No answer came from the session: ${attempt?.error ?? "delivery failed"}`,
+          ? `The session answered: ${reason}`
+          : `No answer came from the session: ${reason}`,
       };
+    }
     default:
       return undefined;
   }
@@ -125,6 +133,7 @@ export function useSessionSwitch(
       (answer.words === active.status.words &&
         answer.reply?.id === active.status.reply?.id &&
         answer.reply?.body === active.status.reply?.body &&
+        answer.reply?.questionDocument === active.status.reply?.questionDocument &&
         answer.reply?.tree === active.status.reply?.tree)
     )
       return;

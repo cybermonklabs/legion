@@ -19,7 +19,7 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
-  EnvelopeSchema,
+  ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   IssueEventPayloadSchema as IssuePayloadSchema,
@@ -29,6 +29,7 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  perSessionForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -36,6 +37,7 @@ import {
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
   topicForms,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { encode, encodeLines, escapeString } from "@toon-format/toon";
 import { z } from "zod";
 import { deletedMark, editedMark } from "./actor-text";
@@ -48,46 +50,57 @@ import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
+import { isDirectPost } from "./inbound-card";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
-const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
+const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
-const AskAuthorPayloadSchema = z.object({
-  author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
-});
-
-const InboundSenderSchema = z.object({
-  session_id: z.string().optional(),
-  machine: z.string().optional(),
-  cwd: z.string().optional(),
-  title: z.string().optional(),
-  roles: z.array(z.string()).optional(),
-});
-
-export const InboundExpectsReplySchema = z
-  .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
-  .transform((value): ExpectsReply => (value === "none" ? false : value));
-
-const InboundEnvelopeSchema = z
-  .object({
-    event_id: z.string().optional(),
-    source: z.string(),
-    source_event_id: z.string().optional(),
-    source_session: z.string().optional(),
-    topic: z.string().optional(),
-    dedupe_key: z.string().optional(),
-    issued_at: z.number().int().optional(),
-    expires_at: z.number().int().optional(),
-    kept_at: z.number().int().optional(),
-    payload_summary: z.string().optional(),
-    payload: z.string().optional(),
-    sender: InboundSenderSchema.optional(),
-    in_reply_to: z.string().optional(),
-    supersedes: z.string().optional(),
-    urgency: z.string().optional(),
-    expects_reply: InboundExpectsReplySchema.optional(),
+const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
+  z.object({
+    author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
   })
-  .passthrough();
+);
+
+const InboundSenderSchema = /* @__PURE__ */ lazySchema("InboundSenderSchema", () =>
+  z.object({
+    session_id: z.string().optional(),
+    machine: z.string().optional(),
+    cwd: z.string().optional(),
+    title: z.string().optional(),
+    roles: z.array(z.string()).optional(),
+  })
+);
+
+export const InboundExpectsReplySchema = /* @__PURE__ */ lazySchema(
+  "InboundExpectsReplySchema",
+  () =>
+    z
+      .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
+      .transform((value): ExpectsReply => (value === "none" ? false : value))
+);
+
+const InboundEnvelopeSchema = /* @__PURE__ */ lazySchema("InboundEnvelopeSchema", () =>
+  z
+    .object({
+      event_id: z.string().optional(),
+      source: z.string(),
+      source_event_id: z.string().optional(),
+      source_session: z.string().optional(),
+      topic: z.string().optional(),
+      dedupe_key: z.string().optional(),
+      issued_at: z.number().int().optional(),
+      expires_at: z.number().int().optional(),
+      kept_at: z.number().int().optional(),
+      payload_summary: z.string().optional(),
+      payload: z.string().optional(),
+      sender: InboundSenderSchema.optional(),
+      in_reply_to: z.string().optional(),
+      supersedes: z.string().optional(),
+      urgency: z.string().optional(),
+      expects_reply: InboundExpectsReplySchema.optional(),
+    })
+    .passthrough()
+);
 
 function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   return Object.fromEntries(
@@ -95,13 +108,17 @@ function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   );
 }
 
-const TolerantInboundEnvelopeSchema = z
-  .object({
-    ...tolerantShape(InboundEnvelopeSchema.shape),
-    source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
-    sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
-  })
-  .passthrough();
+const TolerantInboundEnvelopeSchema = /* @__PURE__ */ lazySchema(
+  "TolerantInboundEnvelopeSchema",
+  () =>
+    z
+      .object({
+        ...tolerantShape(InboundEnvelopeSchema.shape),
+        source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
+        sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
+      })
+      .passthrough()
+);
 
 export type InboundEnvelope = z.infer<typeof InboundEnvelopeSchema>;
 
@@ -110,22 +127,20 @@ export type DispatchDelivery = {
   readonly id: string;
   readonly attempt: number;
   readonly mode: DeliveryCapability;
-  readonly replyPath: string;
   readonly replyFields: Readonly<Record<string, string>>;
   readonly issueKey: string | null;
   readonly body: string;
   readonly bodyTruncated?: boolean;
   readonly broadcastId?: string;
+  /** A comment that no issue or document owns (`isDirectPost`). It is answered at
+   *  `POST /api/v1/comments/{id}/direct-replies`, with no `target`: such a post was sent to one
+   *  target alone, so its attempt number names one delivery. */
+  readonly direct?: true;
 };
-
-function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): string {
-  const collection = resource === "message" ? "messages" : "comments";
-  return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
-}
 
 export type DeliveryReplyTarget = Pick<
   DispatchDelivery,
-  "resource" | "id" | "attempt" | "replyFields"
+  "resource" | "id" | "attempt" | "replyFields" | "direct"
 >;
 
 export function messageReplyTarget(
@@ -135,13 +150,9 @@ export function messageReplyTarget(
 }
 
 export function messageDelivery(
-  message: Omit<DispatchDelivery, "resource" | "replyPath" | "replyFields">
+  message: Omit<DispatchDelivery, "resource" | "replyFields" | "direct">
 ): DispatchDelivery {
-  return {
-    ...message,
-    ...messageReplyTarget(message),
-    replyPath: dispatchReplyPath("message", message.id),
-  };
+  return { ...message, ...messageReplyTarget(message) };
 }
 
 export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome" | "reason">> & {
@@ -177,10 +188,13 @@ export async function postDeliveryReply(
     {
       actor: { kind: "session", id: sessionId },
       attempt: delivery.attempt,
-      ...delivery.replyFields,
+      ...(delivery.direct === true ? {} : delivery.replyFields),
       ...reply,
     },
-    followUp === undefined ? {} : { followUp }
+    {
+      ...(followUp === undefined ? {} : { followUp }),
+      ...(delivery.direct === true ? { direct: true } : {}),
+    }
   );
 }
 
@@ -432,6 +446,7 @@ function carriedBodyNote(event: DispatchEvent): string | undefined {
 
 export interface WholeBody {
   readonly body: string;
+  readonly editedAt?: string;
   readonly mark?: string;
 }
 
@@ -444,7 +459,12 @@ export async function wholeCarriedBody(
   try {
     let posts: readonly (CommentRead["comment"] | MessageRead["message"])[];
     if (item.resource === "comment") {
-      const answer = await client.getComment(item.id, read);
+      const answer = await client.getComment(
+        item.id,
+        read,
+        undefined,
+        item.issueKey === null ? session : undefined
+      );
       posts = [answer.comment, ...(answer.replies ?? [])];
     } else {
       if (item.issueKey === null && session === undefined) return undefined;
@@ -461,7 +481,8 @@ export async function wholeCarriedBody(
     }
     const body: string | undefined = post.body;
     if (body === undefined) return undefined;
-    return post.edited_at == null ? { body } : { body, mark: editedMark(post.edited_at) };
+    const { edited_at: editedAt } = post;
+    return editedAt == null ? { body } : { body, editedAt, mark: editedMark(editedAt) };
   } catch {
     return undefined;
   }
@@ -501,6 +522,10 @@ export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
       message: "...",
     },
   };
+}
+
+export function directReplyCommand(commentId: string): string {
+  return commandLine("dispatch_comment", { reply_to: commentId, body: "..." });
 }
 
 const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
@@ -684,6 +709,12 @@ function askResolutionText(
   return words === undefined ? closed : `${closed} · ${words}`;
 }
 
+function editTime(payload: unknown): { readonly edited_at?: string } {
+  if (!isObject(payload)) return {};
+  const { edited_at } = payload;
+  return typeof edited_at === "string" ? { edited_at } : {};
+}
+
 function dispatchCompact(
   event: DispatchEvent,
   comment: CommentPayload | undefined,
@@ -700,6 +731,8 @@ function dispatchCompact(
     return {
       askId: comment.ask_id,
       record: {
+        ...(comment.id === undefined ? {} : { comment: comment.id }),
+        ...editTime(comment),
         ...(question === undefined ? {} : { question }),
         reply: comment.body ?? "",
         ...(comment.ask_state === undefined ? {} : { state: comment.ask_state }),
@@ -930,11 +963,19 @@ function dispatchReplyRef(
   return dispatchChildRef(dispatchDocumentRef(document.project, document.slug), kind, inReplyTo);
 }
 
+function followedThreadReason(payload: unknown): string | undefined {
+  if (!isObject(payload)) return undefined;
+  const { reply_to: thread } = payload;
+  if (typeof thread !== "string") return undefined;
+  return `you follow this thread; ${commandLine("dispatch_unfollow", { comment: thread })} leaves it`;
+}
+
 type DispatchFrame =
   | {
       readonly event: DispatchEvent;
       readonly notify: unknown;
       readonly quiet: unknown;
+      readonly followsThread: unknown;
       readonly delivery: Extract<DispatchPayloadReading, { readonly kind: "event" }>["delivery"];
     }
   | {
@@ -946,10 +987,20 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
 }
 
-function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
-  if (body === undefined || !isObject(event.payload)) return event;
+function withoutAttributionInputs(payload: unknown): unknown {
+  if (!isObject(payload) || !("body_inputs" in payload)) return payload;
+  const { body_inputs: _inputs, ...shown } = payload;
+  return shown;
+}
+
+function withWholeBody(event: DispatchEvent, whole: WholeBody | undefined): DispatchEvent {
+  if (whole === undefined || !isObject(event.payload)) return event;
   const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
-  return { ...event, payload: { ...carried, body } };
+  const { body, editedAt } = whole;
+  return {
+    ...event,
+    payload: { ...carried, body, ...(editedAt === undefined ? {} : { edited_at: editedAt }) },
+  };
 }
 
 function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): DispatchFrame {
@@ -962,11 +1013,12 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
   const reading = readDispatchPayload(value);
   switch (reading.kind) {
     case "event": {
-      const { notify, quiet } = reading.wireEvent;
+      const { notify, quiet, follows_thread: followsThread } = reading.wireEvent;
       return {
-        event: withWholeBody(reading.event, wholeBody?.body),
+        event: withWholeBody(reading.event, wholeBody),
         notify,
         quiet,
+        followsThread,
         delivery: reading.delivery,
       };
     }
@@ -981,7 +1033,6 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
           id,
           attempt: delivery.attempt,
           mode: delivery.mode,
-          replyPath: dispatchReplyPath(resource, id),
           replyFields: commentDelivery ? { target: delivery.target } : {},
           issueKey: event.issue_key,
           body: event.payload.body ?? "",
@@ -1010,6 +1061,7 @@ function encodeWithin(value: unknown, maxBytes: number): string | undefined {
 type DispatchCardEvent = {
   readonly owner?: string;
   readonly type: string;
+  readonly attempt?: number;
   readonly actor: DispatchEvent["actor"];
   readonly relation?: string;
   readonly payload?: unknown;
@@ -1031,6 +1083,7 @@ function headerActor(actor: DispatchEvent["actor"]): Readonly<Record<string, unk
 function dispatchCardAsText(
   rendered: Readonly<Record<string, unknown>>,
   event: DispatchCardEvent,
+  targetedPost: Readonly<Record<string, unknown>>,
   reason: string,
   bound: number
 ): string {
@@ -1045,7 +1098,12 @@ function dispatchCardAsText(
   if (asText !== undefined) return asText;
   const notShown = `not shown: ${reason}`;
   const owner = event.owner === undefined ? {} : { owner: event.owner };
-  const header = { type: event.type, actor: headerActor(event.actor), payload: notShown };
+  const header = {
+    type: event.type,
+    ...targetedPost,
+    actor: headerActor(event.actor),
+    payload: notShown,
+  };
   return (
     encodeWithin({ envoy: { ...rendered, dispatch: { ...owner, ...header } } }, bound) ??
     encodeWithin({ envoy: { dispatch: { ...owner, ...header } } }, bound) ??
@@ -1115,6 +1173,7 @@ export function renderInbound(
   let dispatchIssue: string | undefined;
   let dispatchReply: ReplyHint | undefined;
   let delivery: DispatchDelivery | undefined;
+  let targetedPost: Readonly<Record<string, unknown>> = {};
   let rejectedDelivery: DispatchDelivery | undefined;
   let malformedDelivery = false;
   let pictures: string[] = [];
@@ -1136,7 +1195,12 @@ export function renderInbound(
       const frame = parseDispatchFrame(envelope.payload, wholeBody);
       if ("event" in frame) {
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-        if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
+        if (
+          !skipNothing &&
+          quiet &&
+          topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true &&
+          perSessionForm(topic)?.session !== sessionID
+        ) {
           return { skip: true, content: "", envelope };
         }
         if (
@@ -1243,17 +1307,23 @@ export function renderInbound(
           const comment = DispatchTargetedCommentPayloadSchema.safeParse(frame.event.payload);
           const requested = frame.delivery;
           if (comment.success && requested !== undefined && isCommentTargetedDelivery(requested)) {
+            const { broadcast_id: broadcastId } = comment.data;
+            const direct = isDirectPost(comment.data);
             delivery = {
               resource: "comment",
               id: requested.comment_id,
               attempt: requested.attempt,
               mode: requested.mode,
-              replyPath: dispatchReplyPath("comment", requested.comment_id),
               replyFields: { target: requested.target },
               issueKey: frame.event.issue_key,
               body: comment.data.body,
               ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
+              ...(direct ? { direct: true as const } : {}),
+              ...(typeof broadcastId === "string" ? { broadcastId } : {}),
             };
+            if (direct) {
+              dispatchReply = { command: directReplyCommand(requested.comment_id) };
+            }
           }
         }
         const mentioned = delivery !== undefined;
@@ -1290,15 +1360,26 @@ export function renderInbound(
               : rest;
         }
         const owner = dispatchOwner(frame.event, topic);
+        const why =
+          frame.followsThread === true ? followedThreadReason(frame.event.payload) : undefined;
         dispatchEvent = {
           ...(owner === "unknown" ? {} : { owner }),
           type: frame.event.type,
+          ...(delivery === undefined ? {} : { attempt: delivery.attempt }),
           actor,
+          ...(why === undefined ? {} : { why }),
           ...(relation === undefined ? {} : { relation }),
           ...(naming === undefined ? {} : { named: `the answer names you (${naming.party})` }),
           ...(compactRecord ??
             (isObject(payload) && Object.keys(payload).length === 0 ? {} : { payload })),
         };
+        if (delivery !== undefined) {
+          targetedPost = {
+            attempt: delivery.attempt,
+            [delivery.resource]: delivery.id,
+            ...editTime(frame.event.payload),
+          };
+        }
         dispatchActor = frame.event.actor;
         bodyNote = carriedBodyNote(frame.event) ?? wholeBody?.mark;
         if (bodyWasCut(frame.event.payload)) cutItem = carriedItem(frame.event);
@@ -1326,6 +1407,7 @@ export function renderInbound(
     } catch {
       parsedPayload = envelope.payload;
     }
+    if (envelope.source === "github") parsedPayload = withoutAttributionInputs(parsedPayload);
   }
 
   const payloadSummary = envelope.payload_summary ?? "unknown";
@@ -1344,7 +1426,11 @@ export function renderInbound(
         : envelope.payload_summary
     );
   let foreignSession: string | undefined;
-  for (const part of [envelope.payload_summary ?? "", envelope.payload ?? ""]) {
+  const scannedPayload =
+    envelope.source === "github" && envelope.payload !== undefined
+      ? JSON.stringify(withoutAttributionInputs(parsedPayload ?? envelope.payload))
+      : (envelope.payload ?? "");
+  for (const part of [envelope.payload_summary ?? "", scannedPayload]) {
     for (const match of part.matchAll(FOREIGN_SESSION_ID)) {
       if (
         match[0] !== envelope.source_session &&
@@ -1361,7 +1447,7 @@ export function renderInbound(
   const wantsNoReply = envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (dispatchReply ?? replyWith(envelope));
   const sourceIssue =
-    parseIssues.includes("source") || KNOWN_SOURCES[envelope.source] !== undefined
+    parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
       ? undefined
       : `source=${envelope.source}`;
   const unrecognised =
@@ -1436,7 +1522,7 @@ export function renderInbound(
     card =
       dispatchEvent === undefined
         ? encode({ envoy: { ...rendered, message: envelope.payload } })
-        : dispatchCardAsText(rendered, dispatchEvent, payloadShownAsText, cardBound);
+        : dispatchCardAsText(rendered, dispatchEvent, targetedPost, payloadShownAsText, cardBound);
   }
 
   return {

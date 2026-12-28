@@ -3,6 +3,7 @@ import {
   dedupeKeyNamesItsEvent,
   normalizeSubscriptionTopic,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
 import {
@@ -48,10 +49,12 @@ export function releasedOnResume(
   );
 }
 
-export const LedgerSnapshotSchema = z.object({
-  state: LedgerStateSchema.optional(),
-  ledger: z.array(LedgerEntrySchema),
-});
+export const LedgerSnapshotSchema = /* @__PURE__ */ lazySchema("LedgerSnapshotSchema", () =>
+  z.object({
+    state: LedgerStateSchema.optional(),
+    ledger: z.array(LedgerEntrySchema),
+  })
+);
 
 export type LedgerSnapshot = z.infer<typeof LedgerSnapshotSchema>;
 

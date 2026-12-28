@@ -71,6 +71,31 @@ export function writeDurableStateFileSync(file: string, contents: string): void 
   }
 }
 
+/**
+ * Write `contents` beside `file`, then run `use`. The `place` it gets puts them at `file` without
+ * giving up the thread, so it can run inside a database transaction. A copy that `use` does not
+ * place is removed, and a removal that fails is ignored, because it would hide the error of `use`.
+ * After a placed copy nothing more is awaited, so the caller can act before a turn of the event loop.
+ */
+export async function withStagedStateFile(
+  file: string,
+  contents: string,
+  use: (place: () => undefined) => void | Promise<void>,
+): Promise<void> {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = temporaryBeside(file)
+  let placed = false
+  try {
+    await writeFile(temporary, contents, { mode: 0o600 })
+    await use(() => {
+      renameSync(temporary, file)
+      placed = true
+    })
+  } finally {
+    if (!placed) await rm(temporary, { force: true }).catch(() => undefined)
+  }
+}
+
 export async function touchStateFile(file: string): Promise<void> {
   const now = new Date()
   await utimes(file, now, now)

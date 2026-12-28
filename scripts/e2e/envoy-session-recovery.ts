@@ -65,6 +65,7 @@ const selections = [
   "stop-open-accept",
   "codex-admission",
   "codex-recovery",
+  "receipt-never",
   "codex-shared",
   "codex-shared-recovery-slash",
   "codex-shared-control-a",
@@ -76,10 +77,11 @@ if (!(selections as readonly string[]).includes(selection) || extra.length > 0)
 const runsHostScenarios = ["all", "silent-command", "command-completion"].includes(selection);
 const hostWindows =
   (
-    { all: RECOVERY_WINDOWS, "open-accept-recovery": ["slash-never"] } as Record<
-      string,
-      readonly RecoveryWindow[]
-    >
+    {
+      all: RECOVERY_WINDOWS,
+      "open-accept-recovery": ["slash-never"],
+      "receipt-never": ["receipt-never"],
+    } as Record<string, readonly RecoveryWindow[]>
   )[selection] ?? [];
 const runsStop = selection === "all" || selection === "stop-open-accept";
 const runsHosts = runsHostScenarios || hostWindows.length > 0 || runsStop;
@@ -87,9 +89,11 @@ const runsCodexAdmission = selection === "all" || selection === "codex-admission
 const codexRecoveryCases =
   selection === "open-accept-recovery"
     ? (["recovery-slash"] as const)
-    : selection === "all" || selection === "codex-recovery"
-      ? CODEX_RECOVERY_CASES
-      : [];
+    : selection === "receipt-never"
+      ? (["recovery-written", "recovery-record-pending"] as const)
+      : selection === "all" || selection === "codex-recovery"
+        ? CODEX_RECOVERY_CASES
+        : [];
 type SharedCodexCase =
   | "trusted"
   | "untrusted"
@@ -422,7 +426,7 @@ try {
     return row;
   };
   const processFor = (owned: OwnedProcess, host: "pi" | "cc") => sessionProcess(owned, host, stack);
-  let gate: Gate | undefined;
+  const gates = new Map<Gate["kind"], Gate>();
   let answerHold: AnswerHold | undefined;
   const wire: HttpObservation[] = [];
   const observe = (row: HttpObservation) => {
@@ -430,11 +434,12 @@ try {
     writeFileSync(join(evidence, "http.json"), JSON.stringify(wire));
   };
   const deliveryRoute =
-    /^\/api\/(v1|v2)\/messages\/([0-9a-f-]{36})\/(?:deliveries\/(\d+)\/(accept|recover|write-receipts)|(reply))$/;
+    /^\/api\/(v1|v2)\/messages\/([0-9a-f-]{36})\/(?:deliveries\/(\d+)\/(accept|recover|write-receipts|handoffs)|(reply))$/;
   const deliveryKinds: Readonly<Record<string, HttpObservation["kind"] | undefined>> = {
     "v1 accept": "accept",
     "v2 recover": "recover",
     "v2 write-receipts": "written",
+    "v2 handoffs": "handoff",
     "v1 reply": "reply",
   };
   const proxy = Bun.serve({
@@ -476,10 +481,12 @@ try {
           ...route,
           ...(typeof commandOutcome === "string" ? { command_outcome: commandOutcome } : {}),
         });
-      if (route && holdable && gate?.kind === route.kind) {
+      const gate = route === null || route.kind === "recover" ? undefined : gates.get(route.kind);
+      if (route && holdable && gate !== undefined && (gate.only ?? route.id) === route.id) {
         const held = gate;
-        gate = undefined;
-        held.id = route.id;
+        if (held.sticky !== true) gates.delete(held.kind);
+        held.id ??= route.id;
+        if (route.attempt !== undefined) held.attempt ??= route.attempt;
         emit({ kind: "http-held", boundary: kind, id: route.id });
         await held.release.promise;
         if (held.drop) {
@@ -529,11 +536,21 @@ try {
     },
   });
   stopProxy = () => proxy.stop(true);
-  const arm = (kind: Gate["kind"], drop = kind === "reply") => {
-    if (gate) throw new Error("an HTTP gate is already armed");
-    gate = { kind, drop, release: Promise.withResolvers<void>() };
+  const arm = (kind: Gate["kind"], drop = kind === "reply", only?: string, sticky = false) => {
+    if (gates.has(kind)) throw new Error(`an HTTP gate of ${kind} is already armed`);
+    const gate: Gate = {
+      kind,
+      drop,
+      release: Promise.withResolvers<void>(),
+      ...(only === undefined ? {} : { only }),
+      ...(sticky ? { sticky } : {}),
+    };
+    gates.set(kind, gate);
     holds.add(gate);
     return gate;
+  };
+  const disarm = (gate: Gate) => {
+    if (gates.get(gate.kind) === gate) gates.delete(gate.kind);
   };
   const holdAnswer = (kind: AnswerHold["kind"]) => {
     if (answerHold) throw new Error("an answer hold is already armed");
@@ -670,6 +687,7 @@ try {
         session: manifest[host].session,
         listener: configs[host].envoy.url,
         arm,
+        disarm,
         holdAnswer,
         channelStderr,
         stopGroup,
@@ -680,7 +698,8 @@ try {
         if (host === "cc") await claudeRecovery(proof, selection, modelSteps);
         else await piRecovery(proof, selection);
       }
-      if (hostWindows.length > 0) await recoveryWindows(proof, wire, heartbeatMs, hostWindows);
+      if (hostWindows.length > 0)
+        await recoveryWindows(proof, wire, heartbeatMs, goneHorizonMs, hostWindows);
       if (runsStop) await stopOpenAccept(proof, wire, modelSteps, heartbeatMs, boundMs);
     }
   }
@@ -793,6 +812,7 @@ try {
         ...surface,
         listener: configs.pi.envoy.url,
         heartbeatMs,
+        goneHorizonMs,
         arm,
         holdAnswer,
         stopGroup,

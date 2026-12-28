@@ -86,10 +86,6 @@ func takenProblem(taken model.DeliveryTake) string {
 }
 
 func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.AcceptForbidden, "native write confirmation requires an agent bearer token") {
-		return
-	}
 	input := v2Body[writtenInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -322,7 +318,7 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 	if err != nil {
 		return err
 	}
-	if !pending || deref(locked.Handoff) == model.HandoffRecorded {
+	if !pending || deref(locked.Handoff) != model.HandoffPending {
 		if _, err := tx.Exec(ctx, `update message_deliveries set write_receipt_due_at = null
 			where message_id = $1 and attempt = $2`, row.message, row.attempt); err != nil {
 			return err
@@ -354,18 +350,20 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 
 func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 	s.writeDeliveryHandoff(w, r, handoffWrite{
-		bearer:    "a handoff record requires an agent bearer token",
 		forbidden: "only the accepting session may record its handoff",
 		stands: func(attempt model.MessageDelivery) bool {
 			return attempt.HandedOverAt != nil || messageDeliverySettled(attempt)
 		},
-		set: `handoff = 'recorded', handed_over_at = now()`,
+		set: `handoff = 'recorded', handed_over_at = now(),
+			state = case when write_receipt_expired_at is not null then 'sent' else state end,
+			error = case when write_receipt_expired_at is null then error end,
+			write_receipt = case when write_receipt_expired_at is not null then 'pending' else write_receipt end,
+			write_receipt_expired_at = null`,
 	})
 }
 
 func (s *server) clearDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 	s.writeDeliveryHandoff(w, r, handoffWrite{
-		bearer:    "a handoff clear requires an agent bearer token",
 		forbidden: "only the accepting session may clear its handoff",
 		stands: func(attempt model.MessageDelivery) bool {
 			receipt := deref(attempt.WriteReceipt)
@@ -378,15 +376,12 @@ func (s *server) clearDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 type handoffWrite struct {
-	bearer, forbidden string
-	stands            func(model.MessageDelivery) bool
-	set               string
+	forbidden string
+	stands    func(model.MessageDelivery) bool
+	set       string
 }
 
 func (s *server) writeDeliveryHandoff(w http.ResponseWriter, r *http.Request, write handoffWrite) {
-	if !s.requireAuthenticated(w, r) || !requireBearerCaller(w, r, apicode.AcceptForbidden, write.bearer) {
-		return
-	}
 	input := v2Body[actorInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

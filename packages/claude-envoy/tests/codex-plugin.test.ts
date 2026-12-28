@@ -2,10 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import {
-  SESSION_END_HOOK_TIMEOUT_MS,
-  SESSION_START_HOOK_TIMEOUT_MS,
-} from "../hooks/codex-hook-bounds"
+import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
 import { admissionHookCommand } from "../src/codex/codex-admission"
 
@@ -98,6 +95,12 @@ describe("parseMode", () => {
 describe("the built Codex plugin", () => {
   const root = temporaryDirectory("codex-plugin")
   const out = join(root, "codex-envoy")
+  const modeChecked = ["package.json", join("bin", "dispatch")]
+  const sourceState = (name: string) => {
+    const file = join(packageRoot, "codex", name)
+    const { mode, ino, ctimeMs, mtimeMs } = lstatSync(file)
+    return { mode, ino, ctimeMs, mtimeMs, bytes: readFileSync(file) }
+  }
   // biome-ignore lint/suspicious/noExplicitAny: the manifest is read as JSON, as Codex reads it.
   let manifest: any
 
@@ -105,12 +108,17 @@ describe("the built Codex plugin", () => {
     const dist = join(root, "dist-in")
     mkdirSync(dist, { recursive: true })
     writeFileSync(join(dist, "envoy-channel.js"), "// a stand-in bundle\n")
+    const before = modeChecked.map(sourceState)
     const umask = process.umask(0o002)
     try {
       await buildCodexPlugin(out, dist)
     } finally {
       process.umask(umask)
     }
+    expect(modeChecked.map(sourceState)).toEqual(before)
+    expect(modeChecked.map((name) => readFileSync(join(out, name)))).toEqual(
+      before.map(({ bytes }) => bytes),
+    )
     manifest = JSON.parse(readFileSync(join(out, ".codex-plugin", "plugin.json"), "utf8"))
   }, 150_000)
 
@@ -124,8 +132,8 @@ describe("the built Codex plugin", () => {
       return !entry.isSymbolicLink() && (entry.mode & 0o022) !== 0
     })
     expect(writable.map((path) => path.slice(out.length))).toEqual([])
-    expect(lstatSync(join(out, "package.json")).mode & 0o777).toBe(0o644)
-    expect(lstatSync(join(out, "bin", "dispatch")).mode & 0o777).toBe(0o755)
+    const modes = modeChecked.map((name) => lstatSync(join(out, name)).mode & 0o777)
+    expect(modes).toEqual([0o644, 0o755])
   })
 
   // If this test fails because it is brittle, delete it.
@@ -140,6 +148,7 @@ describe("the built Codex plugin", () => {
     expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
     expect(skills).toContain("envoy")
     expect(skills).not.toContain("sdd")
+    expect(JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))).toEqual(codexHooks)
     const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
     expect(Object.keys(hooks.hooks).sort()).toEqual([
       "PostToolUse",
@@ -154,7 +163,7 @@ describe("the built Codex plugin", () => {
     expect(stopHooks).toEqual([
       {
         type: "command",
-        command: `bun "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
+        command: `bun --no-env-file --config=/dev/null "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
         timeout: 20,
       },
     ])
@@ -238,5 +247,9 @@ describe("the built Codex plugin", () => {
     const pkg = JSON.parse(readFileSync(join(out, "package.json"), "utf8"))
     expect(pkg.name).toBe("@sjawhar/codex-envoy")
     expect(pkg.version).toBe(manifest.version)
+  })
+
+  test("hands the Envoy server SLACK_POST_SECRET_NAME, without which slack_post refuses", () => {
+    expect(manifest.mcpServers.envoy.env_vars).toContain("SLACK_POST_SECRET_NAME")
   })
 })

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { handledAttemptKey } from "../../../packages/pi-shared/src/dispatch-user-turn";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
-import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
+import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
 import {
   type AnswerHold,
   type Attempt,
@@ -18,6 +18,7 @@ import {
   requireStoredCommandRefusal,
   sendFromBrowser,
   sendRowSelector,
+  UNDECIDED_GONE_LINE,
 } from "./session-recovery-host";
 
 export type CodexCapability = "missing" | "disabled" | "untrusted";
@@ -242,7 +243,8 @@ export interface CodexRecoveryProcess {
 export interface CodexRecoverySetup extends RecoverySurface {
   listener: string;
   heartbeatMs: number;
-  arm: (kind: Gate["kind"], drop?: boolean) => Gate;
+  goneHorizonMs: number;
+  arm: (kind: Gate["kind"], drop?: boolean, only?: string) => Gate;
   holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
   stopGroup: (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
   start: (directory: string, name: string, argv: string[]) => CodexRecoveryProcess;
@@ -262,7 +264,7 @@ interface Registered {
 }
 
 interface RecoveryCase {
-  scenario: "recovery-slash" | "recovery-untrusted";
+  scenario: (typeof CODEX_RECOVERY_CASES)[number];
   session: string;
   directory: string;
   stateDirectory: string;
@@ -275,7 +277,12 @@ interface Resumed {
   requests: number;
 }
 
-export const CODEX_RECOVERY_CASES = ["recovery-slash", "recovery-untrusted"] as const;
+export const CODEX_RECOVERY_CASES = [
+  "recovery-slash",
+  "recovery-untrusted",
+  "recovery-written",
+  "recovery-record-pending",
+] as const;
 
 export async function codexRecovery(
   setup: CodexRecoverySetup,
@@ -284,6 +291,8 @@ export async function codexRecovery(
 ): Promise<void> {
   if (cases.includes("recovery-slash")) await codexRecoverySlash(setup, wire);
   if (cases.includes("recovery-untrusted")) await codexRecoveryUntrusted(setup, wire);
+  if (cases.includes("recovery-written")) await codexRecoveryWritten(setup, wire);
+  if (cases.includes("recovery-record-pending")) await codexRecoveryRecordPending(setup, wire);
 }
 
 async function codexRecoverySlash(
@@ -447,6 +456,236 @@ async function codexRecoveryUntrusted(
     notice: await notice.textContent(),
     screenshot,
   });
+}
+
+async function codexRecoveryWritten(
+  setup: CodexRecoverySetup,
+  wire: readonly HttpObservation[]
+): Promise<void> {
+  const { page, latest } = setup;
+  const recovery = await registerTake(setup, "recovery-written");
+  const record = setup.arm("handoff");
+  const id = await handOver(setup, recovery, `recovery-${crypto.randomUUID()}. Reply ok.`);
+  const pending = await heldHandoff(setup, recovery.take, record, id);
+  await releaseHandoff(setup, recovery.take, record);
+  await waitForQueueCall(setup, recovery.take, id);
+  const accepted = await killTake(
+    setup,
+    recovery,
+    id,
+    "invalid premise: the Send Codex holds is not an accepted, unwritten and unanswered attempt"
+  );
+  requireRecordedHandoff(accepted, pending);
+  const acceptedAt = Date.parse(accepted.accepted_at ?? "");
+  requireCondition(Number.isFinite(acceptedAt), "the accepted Send has no accept time");
+  await waitFor("the listener to declare the killed Codex session gone", async () => {
+    const answer = await fetch(
+      `${setup.listener}/v1/registry/${recovery.session}?include=unresponsive`
+    );
+    return answer.status === 404 && (await answer.json()).state === "gone";
+  });
+  await span(
+    Math.max(0, acceptedAt + setup.goneHorizonMs - Date.now()) + 15_000,
+    "the gone deadline plus time for Dispatch's reconciliation of a Send with a recorded handoff"
+  );
+  const kept = await latest(id);
+  requireRecordedHandoff(kept, accepted);
+  requireCondition(
+    kept.handed_over_at === accepted.handed_over_at,
+    `Dispatch replaced the original handoff: ${JSON.stringify(kept)}`
+  );
+  await requireNotice(setup, recovery.session, id, UNDECIDED_GONE_LINE);
+  const row = page.locator(sendRowSelector(id));
+  requireCondition(
+    (await row.getByText(/Not delivered:/).count()) === 0 &&
+      (await row.getByRole("button", { name: "Retry" }).count()) === 0,
+    "the live view calls a Send Codex holds not delivered or offers Retry"
+  );
+  const shown = await row.allInnerTexts();
+  const screenshot = join(
+    setup.evidence,
+    "screenshots",
+    `codex-recovery-written-${id}-handed-gone.png`
+  );
+  await page.screenshot({ path: screenshot });
+  const resumed = await resumeQueuedSend(setup, recovery, id, kept);
+  const recorded = await latest(id);
+  requireRecordedHandoff(recorded, kept);
+  requireNoSendOutcome(wire, id);
+  await complete(setup, wire, recovery, id, resumed, recorded, { kept, shown, screenshot });
+}
+
+async function codexRecoveryRecordPending(
+  setup: CodexRecoverySetup,
+  wire: readonly HttpObservation[]
+): Promise<void> {
+  const recovery = await registerTake(setup, "recovery-record-pending");
+  const dying = setup.arm("handoff", true);
+  const id = await handOver(setup, recovery, `recovery-${crypto.randomUUID()}. Reply ok.`);
+  const pending = await heldHandoff(setup, recovery.take, dying, id);
+  const accepted = await killTake(
+    setup,
+    recovery,
+    id,
+    "invalid premise: the Send whose record is held is not an accepted, unwritten and unanswered attempt"
+  );
+  const killedAt = Date.now();
+  requireCondition(
+    accepted.attempt === pending.attempt &&
+      accepted.accepted_at === pending.accepted_at &&
+      accepted.handoff === "pending" &&
+      !accepted.handed_over_at &&
+      !records(recovery.take).some((row) => row.kind === "queue-called"),
+    `invalid premise: the killed process's Send has no pending handoff: ${JSON.stringify(accepted)}`
+  );
+  dying.release.resolve();
+  await waitFor("the proxy to answer the held handoff 503 without forwarding it", () =>
+    wire.some(
+      (row) =>
+        row.kind === "handoff" &&
+        row.id === id &&
+        row.attempt === accepted.attempt &&
+        row.phase === "dropped"
+    )
+  );
+  const expired = await waitFor("the gone deadline to settle the unoffered Send", async () => {
+    const attempt = await setup.latest(id);
+    requireCondition(
+      Date.now() - killedAt <= 2 * setup.goneHorizonMs,
+      `the unoffered Send did not expire within two gone horizons: ${JSON.stringify(attempt)}`
+    );
+    return attempt.write_receipt_expired_at ? attempt : undefined;
+  });
+  requireCondition(
+    expired.attempt === accepted.attempt &&
+      expired.accepted_at === accepted.accepted_at &&
+      expired.handoff === "pending" &&
+      expired.state === "failed" &&
+      expired.write_receipt === "unconfirmed" &&
+      !expired.handed_over_at &&
+      !expired.written_at &&
+      !expired.reply_id,
+    `the unoffered Send did not expire: ${JSON.stringify(expired)}`
+  );
+  await requireNotice(setup, recovery.session, id, /Not delivered:/);
+  const row = setup.page.locator(sendRowSelector(id));
+  requireCondition(
+    (await row.getByRole("button", { name: "Retry" }).count()) === 0,
+    "the accepted Send offered Retry despite possible recovery"
+  );
+  const resumed = await resumeQueuedSend(setup, recovery, id, expired);
+  const recorded = await setup.latest(id);
+  requireRecordedHandoff(recorded, expired);
+  requireCondition(
+    wire.some(
+      (entry) =>
+        entry.kind === "handoff" &&
+        entry.id === id &&
+        entry.attempt === expired.attempt &&
+        entry.phase === "response" &&
+        entry.status === 200
+    ),
+    "the resumed process made no successful handoff request for the expired attempt"
+  );
+  requireNoSendOutcome(wire, id);
+  await complete(setup, wire, recovery, id, resumed, recorded, { expired, recorded });
+}
+
+async function heldHandoff(
+  setup: CodexRecoverySetup,
+  child: CodexRecoveryProcess,
+  gate: Gate,
+  id: string
+): Promise<Attempt> {
+  await waitFor("the proxy to hold the handoff request", () => {
+    requireSound(setup, child, 0);
+    return gate.id !== undefined;
+  });
+  const attempt = await setup.latest(id);
+  requireCondition(
+    gate.id === id &&
+      gate.attempt === attempt.attempt &&
+      attempt.handoff === "pending" &&
+      !attempt.handed_over_at,
+    `the proxy did not hold the pending handoff of ${id}: ${JSON.stringify(attempt)}`
+  );
+  return attempt;
+}
+
+async function releaseHandoff(
+  setup: CodexRecoverySetup,
+  child: CodexRecoveryProcess,
+  gate: Gate
+): Promise<void> {
+  await span(3 * setup.heartbeatMs, "three heartbeat intervals with the handoff request held");
+  requireSound(setup, child, 0);
+  gate.release.resolve();
+}
+
+async function waitForQueueCall(
+  setup: CodexRecoverySetup,
+  child: CodexRecoveryProcess,
+  id: string
+): Promise<void> {
+  await waitFor("the Send's native queue call", () => {
+    requireSound(setup, child, 1);
+    return records(child).some((row) => row.kind === "queue-called" && row.messageId === id);
+  });
+}
+
+async function resumeQueuedSend(
+  setup: CodexRecoverySetup,
+  recovery: RecoveryCase,
+  id: string,
+  before: Attempt
+): Promise<Resumed> {
+  const gate = before.handoff === "pending" ? setup.arm("handoff", false, id) : undefined;
+  const resume = setup.start(recovery.directory, "resume", [
+    "resume",
+    recovery.session,
+    recovery.stateDirectory,
+    "ready",
+    String(setup.heartbeatMs),
+  ]);
+  if (gate !== undefined) {
+    const held = await heldHandoff(setup, resume, gate, id);
+    requireCondition(
+      held.attempt === before.attempt &&
+        held.accepted_at === before.accepted_at &&
+        held.write_receipt_expired_at === before.write_receipt_expired_at,
+      `the resumed handoff changed the attempt before Dispatch received it: ${JSON.stringify(held)}`
+    );
+    await releaseHandoff(setup, resume, gate);
+  }
+  await waitForQueueCall(setup, resume, id);
+  await waitFor("the first recovery pass and three later heartbeats", () => {
+    requireSound(setup, resume, 1);
+    return recoveryPasses(resume) >= 4;
+  });
+  return { resume, requests: 0 };
+}
+
+function requireRecordedHandoff(attempt: Attempt, before: Attempt): void {
+  requireCondition(
+    attempt.attempt === before.attempt &&
+      attempt.accepted_at === before.accepted_at &&
+      attempt.accepted_as === "user_turn" &&
+      attempt.handoff === "recorded" &&
+      !!attempt.handed_over_at &&
+      attempt.write_receipt === "pending" &&
+      attempt.state !== "failed" &&
+      !attempt.write_receipt_expired_at &&
+      !attempt.written_at &&
+      !attempt.reply_id,
+    `Dispatch did not keep the Send's recorded, unwritten handoff on the same attempt: ${JSON.stringify(attempt)}`
+  );
+}
+
+function requireNoSendOutcome(wire: readonly HttpObservation[], id: string): void {
+  requireCondition(
+    requests(wire, id, "written") === 0 && requests(wire, id, "reply") === 0,
+    `the queue fixture posted a write receipt or reply for ${id}`
+  );
 }
 
 async function registerTake(

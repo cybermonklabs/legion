@@ -1,10 +1,11 @@
-import type { MessageRead } from "@legion/contracts";
+import { type MessageRead, NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts/agent-stream";
 import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-limits";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
   type DeliveryReplyTarget,
@@ -16,16 +17,40 @@ import {
 import {
   type AcceptedDeliveryAnswer,
   type DispatchClient,
+  DispatchGatewayError,
+  DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
   writeOutcomeUnknown,
 } from "@legion/envoy-client/dispatch-http";
 import { markClass, messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dispatch-user-turn";
 
+export {
+  type HandoffAttempt,
+  type HandoffRecordStep,
+  type HandoffRecords,
+  handoffRecords,
+  type SendHandoffRecord,
+} from "./handoff-records";
+
+const ACCEPT_TIMEOUT_MS = 10_000;
+
+/** How long a take waits on Dispatch before its frame arrives as a card. A comment's take alone can
+ *  reach a process of a build without its route, so it alone has time for the waits between sends. */
+export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<DispatchDelivery["resource"], number>> = {
+  message: ACCEPT_TIMEOUT_MS,
+  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
+};
+
+/** Dispatch's refusal of a take of an attempt that a Stop of this session withdrew first. */
+export const ACCEPT_WITHDRAWN = "ACCEPT_WITHDRAWN";
+
 export type UserTurnRefusal =
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
+  | { readonly reason: "withdrawn"; readonly delivery: DispatchDelivery }
   | { readonly reason: "no-body"; readonly delivery: DispatchDelivery }
   | {
       readonly reason: "landed";
@@ -107,10 +132,36 @@ export function savedSendOutcome(facts: SavedSendFacts): SavedSendOutcome | unde
 
 export type UserTurnAcceptFrame = Pick<
   ConsumerFrame,
-  "storedAt" | "storedAtMs" | "delivered" | "receivedAtMonotonicMs" | "claimFirstHandling"
->;
+  "storedAt" | "receivedAtMonotonicMs" | "claimFirstHandling"
+> &
+  Partial<Pick<ConsumerFrame, "storedAtMs" | "delivered">>;
 
 export type LateAcceptReason = "before_receipts" | "behind_bridge_hold";
+
+export interface RetainedUserTurnRequest {
+  readonly key: string;
+  readonly proof?: string | undefined;
+  readonly timing?:
+    | {
+        readonly envoy_stored_at: string;
+        readonly plugin_receipt_to_accept_ms: number;
+      }
+    | undefined;
+  readonly send?: RetainedSendOptions | undefined;
+}
+
+interface RetainedSendOptions {
+  readonly handoff?: "required" | undefined;
+  readonly handled?: LateAcceptReason | undefined;
+}
+
+export interface UserTurnAcceptance {
+  readonly request: (
+    delivery: DispatchDelivery,
+    create?: () => RetainedUserTurnRequest
+  ) => Promise<RetainedUserTurnRequest | undefined>;
+  readonly forget: (delivery: DispatchDelivery) => Promise<void>;
+}
 
 export interface UserTurnAcceptOptions {
   readonly rendered: RenderInboundResult;
@@ -122,7 +173,7 @@ export interface UserTurnAcceptOptions {
     late?: LateAcceptReason
   ) => void | Promise<void>;
   readonly lateAccept?: (key: string) => LateAcceptReason | undefined;
-  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly dispatch: (timeoutMs: number) => Promise<DispatchClient | undefined>;
   readonly actorId: string;
   readonly checkRecipient: () => void;
   readonly warn: (refusal: UserTurnRefusal) => void;
@@ -137,7 +188,9 @@ export interface UserTurnAcceptOptions {
   readonly withdrawals?: UserTurnWithdrawals | undefined;
   readonly handledSends?: HandledSendRecovery | undefined;
   readonly recordsHandoff?: () => boolean;
+  readonly acceptedPending?: (() => void) | undefined;
   readonly bridgeHeld?: ((from: number, to: number) => boolean) | undefined;
+  readonly retained?: UserTurnAcceptance | undefined;
 }
 
 export type HandledSendWords = "absent" | "row" | "delivered" | "unread" | "unmatchable";
@@ -152,9 +205,12 @@ export function isUserTurnCandidate(
   rendered: RenderInboundResult
 ): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
   const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
   return (
     rendered.envelope?.source === "dispatch" &&
-    delivery?.resource === "message" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
     delivery.issueKey === null &&
     delivery.broadcastId === undefined &&
     rendered.dispatchActor?.kind === "user" &&
@@ -162,14 +218,197 @@ export function isUserTurnCandidate(
   );
 }
 
-const AcceptedDeliverySchema = z.object({
-  message_id: z.string(),
-  body: z.string(),
-  delivery: z.enum(["aside", "steer"]),
-});
+const AcceptedPostSchema = /* @__PURE__ */ lazySchema("AcceptedPostSchema", () =>
+  z.object({
+    id: z.string(),
+    body: z.string(),
+    delivery: z.enum(["aside", "steer"]),
+  })
+);
+
+const RetainedAccept = /* @__PURE__ */ lazySchema("RetainedAccept", () =>
+  AcceptedPostSchema.extend({
+    session_id: z.string(),
+    attempt: z.number().int(),
+    accepted_at: z.string().min(1),
+    accepted_as: z.literal("user_turn"),
+  })
+);
+
+const refusalGivesNoTurn: Readonly<Record<string, true>> = {
+  ACCEPT_ALREADY_ACCEPTED: true,
+  ACCEPT_FAILED: true,
+  ACCEPT_NOT_ASIDE_OR_STEER: true,
+  ACCEPT_NOT_DIRECT: true,
+  ACCEPT_NOT_REQUESTED_BY_AUTHOR: true,
+  ACCEPT_NOT_REQUESTED_BY_PERSON: true,
+  ACCEPT_NOT_WRITTEN_BY_PERSON: true,
+  ACCEPT_STALE: true,
+  ACCEPT_SUPERSEDED: true,
+  ACCEPT_WRITTEN_BY_AGENT: true,
+  COMMENT_HAS_NO_OWNER: true,
+};
+
+function givesNoTurn(error: unknown, requestIsNew: boolean): boolean {
+  return (
+    (requestIsNew && error instanceof DispatchNoRouteError) ||
+    (error instanceof DispatchServiceError &&
+      error.fromDispatch &&
+      Object.hasOwn(refusalGivesNoTurn, error.code))
+  );
+}
+
+function acceptanceTiming(frame: UserTurnAcceptFrame | undefined): RetainedUserTurnRequest["timing"] {
+  if (frame === undefined) return undefined;
+  const elapsedMs = performance.now() - frame.receivedAtMonotonicMs;
+  return Number.isFinite(elapsedMs) && elapsedMs >= 0
+    ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
+    : undefined;
+}
+
+function withdrawnRefusal(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    error.status === 409 &&
+    error.code === ACCEPT_WITHDRAWN
+  );
+}
+
+async function retainRequest(
+  options: Pick<UserTurnAcceptOptions, "retained" | "frame" | "checkRecipient">,
+  delivery: DispatchDelivery,
+  createRequest: boolean,
+  send?: RetainedSendOptions
+) {
+  let requestIsNew = false;
+  const { retained, frame, checkRecipient } = options;
+  if (retained === undefined) return { request: undefined, requestIsNew };
+  checkRecipient();
+  const request = await retained.request(
+    delivery,
+    createRequest
+      ? () => {
+          requestIsNew = true;
+          const timing = acceptanceTiming(frame);
+          const proof = frame?.claimFirstHandling?.();
+          return {
+            key: proof?.key ?? crypto.randomUUID(),
+            proof: proof?.token,
+            timing,
+            ...(send === undefined ? {} : { send }),
+          };
+        }
+      : undefined
+  );
+  return { request, requestIsNew };
+}
+
+function requestDetails(
+  request: RetainedUserTurnRequest | undefined,
+  frame?: UserTurnAcceptFrame
+) {
+  if (request === undefined) {
+    const timing = acceptanceTiming(frame);
+    return { firstHandling: frame?.claimFirstHandling?.(), timing };
+  }
+  return {
+    firstHandling: request.proof === undefined ? undefined : { token: request.proof, key: request.key },
+    timing: request.timing,
+  };
+}
+
+function receiptOptions(send: RetainedSendOptions | undefined) {
+  return send === undefined
+    ? {}
+    : {
+        writeReceipt: "required" as const,
+        ...(send.handoff === undefined ? {} : { handoff: send.handoff }),
+        ...(send.handled === undefined ? {} : { handled: send.handled }),
+      };
+}
+
+function checkRetainedOwner(answer: unknown, id: string, attempt: number, actorId: string): void {
+  const owner = RetainedAccept.safeParse(answer);
+  if (
+    !owner.success ||
+    owner.data.session_id !== actorId ||
+    owner.data.id !== id ||
+    owner.data.attempt !== attempt
+  ) {
+    throw new Error("The retained Dispatch acceptance does not prove this session's attempt");
+  }
+}
+
+async function acceptCommentTurn(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
+  key: string
+): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> {
+  if (isWithdrawn(options.withdrawals, key)) return "withdrawn";
+  const handled = options.handled(key);
+  const { request, requestIsNew } = await retainRequest(options, delivery, !handled);
+  if (handled && request === undefined) {
+    options.warn({ delivery, reason: "handled" });
+    return undefined;
+  }
+  if (!handled) await options.handle(key, delivery);
+  try {
+    options.checkRecipient();
+    const client = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.comment);
+    if (client === undefined) {
+      if (request !== undefined) {
+        throw new Error("The retained Dispatch acceptance has no session credential");
+      }
+      return undefined;
+    }
+    options.checkRecipient();
+    const { firstHandling, timing } = requestDetails(request, options.frame);
+    const { comment_id: id, ...rest } = await client.acceptCommentDelivery(
+      delivery.id,
+      delivery.attempt,
+      {
+        actor: { id: options.actorId, kind: "session" },
+        ...(firstHandling === undefined ? {} : { firstHandling }),
+      },
+      options.checkRecipient,
+      timing,
+      request?.key
+    );
+    const answer = { id, ...rest };
+    if (request !== undefined) checkRetainedOwner(answer, delivery.id, delivery.attempt, options.actorId);
+    const parsed = AcceptedPostSchema.safeParse(answer);
+    if (!parsed.success || parsed.data.id !== delivery.id) {
+      options.warn({ delivery, reason: "no-body" });
+      return undefined;
+    }
+    if (isWithdrawn(options.withdrawals, key)) return "withdrawn";
+    return {
+      delivery,
+      turn: { body: parsed.data.body, messageId: parsed.data.id, mode: parsed.data.delivery },
+      receipt: "legacy",
+    };
+  } catch (error) {
+    if (withdrawnRefusal(error)) {
+      if (request !== undefined) await options.retained?.forget(delivery);
+      options.warn({ delivery, reason: "withdrawn" });
+      return "withdrawn";
+    }
+    if (request !== undefined) {
+      if (!givesNoTurn(error, requestIsNew)) throw error;
+      await options.retained?.forget(delivery);
+    }
+    warnUnaccepted(options, delivery, error);
+    return undefined;
+  }
+}
+
+const AcceptedMessageSchema = /* @__PURE__ */ lazySchema("AcceptedMessageSchema", () =>
+  z.object({ message_id: z.string(), body: z.string(), delivery: z.enum(["aside", "steer"]) })
+);
 
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
-  const parsed = AcceptedDeliverySchema.safeParse(accepted);
+  const parsed = AcceptedMessageSchema.safeParse(accepted);
   if (!parsed.success) return undefined;
   return { body: parsed.data.body, messageId: parsed.data.message_id, mode: parsed.data.delivery };
 }
@@ -177,7 +416,8 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
 function classifyUserTurnReceipt(
   answer: AcceptedDeliveryAnswer
 ): AcceptedUserTurnDelivery["receipt"] {
-  if (answer.answered === true || answer.reply_id != null) return "settled";
+  if (answer.answered === true || answer.reply_id != null || answer.write_receipt === "taken")
+    return "settled";
   if (answer.write_receipt == null) return "legacy";
   return answer.write_receipt === "written" ? "written" : "unwritten";
 }
@@ -315,7 +555,7 @@ export function frameOwnsHandoff(key: string): boolean {
 
 const unacceptedPathsTaken = new Set<string>();
 
-const queuedRecoveries = new Set<string>();
+const queuedRecoveries = new Map<string, Promise<void>>();
 
 export function resetUserTurnAcceptsForTests(): void {
   attemptQueues.clear();
@@ -368,6 +608,8 @@ type AttemptRecovery =
   | { readonly outcome: "recovered"; readonly answer: AcceptedDeliveryAnswer }
   | { readonly outcome: "unaccepted"; readonly answer: AcceptedDeliveryAnswer }
   | { readonly outcome: "retired"; readonly error: unknown; readonly retireFailure?: unknown }
+  | { readonly outcome: "withdrawn" }
+  | { readonly outcome: "await-frame" }
   | { readonly outcome: "stale-withdrawal" };
 
 async function recoverAttempt(
@@ -381,34 +623,77 @@ async function recoverAttempt(
     readonly beforeFirstSend?: () => void;
     readonly withdrawn: () => boolean;
     readonly recordsHandoff?: (() => boolean) | undefined;
+    readonly acceptedPending?: (() => void) | undefined;
+    readonly deferAccept?: boolean | undefined;
+    readonly retained?: {
+      readonly store: UserTurnAcceptance;
+      readonly delivery: DispatchDelivery;
+      readonly request: RetainedUserTurnRequest | undefined;
+    } | undefined;
   }
 ): Promise<AttemptRecovery> {
-  const { client, key, messageId, attempt, beforeFirstSend } = request;
+  const { client, key, messageId, attempt, beforeFirstSend, retained } = request;
   const actor = { actor: { id: request.actorId, kind: "session" as const } };
   if (!unacceptedPathsTaken.has(key)) {
     try {
       const answer = await client.recoverMessageDelivery(messageId, attempt, actor, {
         beforeFirstSend,
       });
+      if (retained?.request !== undefined) {
+        checkRetainedOwner({ ...answer, id: answer.message_id }, messageId, attempt, request.actorId);
+      }
       return { outcome: "recovered", answer };
     } catch (error) {
-      if (!isNoAcceptance(error)) {
+      const refusal = error instanceof DispatchWriteUnsettledError ? error.last : error;
+      const canReplayRetained =
+        (retained?.request !== undefined || request.deferAccept === true) &&
+        (refusal instanceof DispatchNoRouteError ||
+          (refusal instanceof DispatchGatewayError && refusal.status === 404) ||
+          (refusal instanceof DispatchServiceError && refusal.fromDispatch &&
+            refusal.status === 404 && refusal.code === "NO_ROUTE"));
+      if (!isNoAcceptance(error) && !canReplayRetained) {
         if (!isFinalUserTurnRefusal(error, "recover")) throw error;
         return retiredAfter(reservations, key, error);
       }
     }
   }
+  if (request.deferAccept === true) return { outcome: "await-frame" };
+  if (retained !== undefined && retained.request === undefined)
+    throw new Error("The managed Send has no retained Dispatch request to replay");
   const late = reservations.lateAccept?.(key);
+  const kept = retained?.request;
+  const { firstHandling, timing } = requestDetails(kept);
+  const send: RetainedSendOptions | undefined = kept !== undefined
+    ? kept.send
+    : {
+        ...(request.recordsHandoff?.() === true ? { handoff: "required" as const } : {}),
+        ...(late === undefined ? {} : { handled: late }),
+      };
   try {
-    const answer = await client.acceptMessageDelivery(messageId, attempt, actor, {
-      beforeFirstSend,
-      writeReceipt: "required",
-      ...(request.recordsHandoff?.() === true ? { handoff: "required" as const } : {}),
-      ...(late === undefined ? {} : { handled: late }),
-    });
+    const answer = await client.acceptMessageDelivery(
+      messageId,
+      attempt,
+      { ...actor, ...(firstHandling === undefined ? {} : { firstHandling }) },
+      {
+        ...(retained === undefined ? { beforeFirstSend } : { beforeSend: beforeFirstSend }),
+        retainedKey: retained?.request?.key,
+        timing,
+        ...receiptOptions(send),
+      }
+    );
+    if (retained !== undefined) {
+      checkRetainedOwner({ ...answer, id: answer.message_id }, messageId, attempt, request.actorId);
+    }
+    if (answer.handoff === "pending") request.acceptedPending?.();
     return { outcome: "unaccepted", answer };
   } catch (error) {
+    if (withdrawnRefusal(error)) {
+      await retained?.store.forget(retained.delivery);
+      await reservations.retireReservation(key);
+      return { outcome: "withdrawn" };
+    }
     if (writeOutcomeUnknown(error) || !isFinalUserTurnRefusal(error, "accept")) throw error;
+    await retained?.store.forget(retained.delivery);
     unacceptedPathsTaken.add(key);
     if (isStaleRefusal(error) && request.withdrawn()) return { outcome: "stale-withdrawal" };
     return retiredAfter(reservations, key, error);
@@ -436,9 +721,14 @@ export interface QueuedRecovery {
 export async function recoverOnAttempt(
   key: string,
   step: () => Promise<void>,
-  queued: ((step: QueuedRecovery) => void) | undefined
+  queued: ((step: QueuedRecovery) => void) | undefined,
+  ordered = false
 ): Promise<void> {
-  if (queuedRecoveries.has(key)) return;
+  const pending = queuedRecoveries.get(key);
+  if (pending !== undefined) {
+    if (ordered) await pending;
+    return;
+  }
   const action = queueOnAttempt(key, () => {
     queuedRecoveries.delete(key);
     return step();
@@ -447,8 +737,9 @@ export async function recoverOnAttempt(
     await action.done;
     return;
   }
-  queuedRecoveries.add(key);
+  queuedRecoveries.set(key, action.done);
   queued?.({ key, ended: action.done });
+  if (ordered) await action.done;
 }
 
 export async function recoverReservations(options: {
@@ -459,12 +750,15 @@ export async function recoverReservations(options: {
     | { readonly kind: "native-only" }
     | {
         readonly kind: "handoff";
+        readonly ordered?: boolean;
         readonly handoff: (
           accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>
         ) => Promise<void>;
       };
   readonly withdrawals?: UserTurnWithdrawals;
   readonly recordsHandoff?: () => boolean;
+  readonly acceptedPending?: (() => void) | undefined;
+  readonly retained?: UserTurnAcceptance | undefined;
   readonly commandRunning: (key: string) => boolean;
   readonly hostHolds?: (key: string) => boolean;
   readonly recordBeforeReceipts?: HandledSendRecovery["recordBeforeReceipts"];
@@ -478,7 +772,8 @@ export async function recoverReservations(options: {
     await recoverOnAttempt(
       key,
       () => recoveryStep(options, key, messageId, attempt),
-      options.queued
+      options.queued,
+      options.recovery.kind === "handoff" && options.recovery.ordered
     );
   }
 }
@@ -541,7 +836,14 @@ async function recoveryStep(
       actorId,
       withdrawn,
       recordsHandoff: options.recordsHandoff,
+      acceptedPending: options.acceptedPending,
+      deferAccept: options.retained !== undefined,
     });
+    if (recovery.outcome === "await-frame") return;
+    if (recovery.outcome === "withdrawn") {
+      await withdrawals?.answered(key);
+      return;
+    }
     if (recovery.outcome === "retired") {
       if (recovery.retireFailure !== undefined) options.warn(messageId, recovery.retireFailure);
       return;
@@ -618,7 +920,7 @@ export function acceptUserTurn(
     readonly withdrawals?: undefined;
     readonly handledSends?: undefined;
   }
-): Promise<AcceptedUserTurnDelivery | undefined>;
+): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined>;
 export function acceptUserTurn(
   options: UserTurnAcceptOptions & {
     readonly receiptConfirmed?: undefined;
@@ -637,7 +939,7 @@ export function acceptUserTurn(
     readonly withdrawals?: undefined;
     readonly handledSends?: undefined;
   }
-): Promise<AcceptedUserTurnDelivery | "taken" | undefined>;
+): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | undefined>;
 export function acceptUserTurn(
   options: UserTurnAcceptOptions & { readonly handledSends: HandledSendRecovery }
 ): Promise<
@@ -652,6 +954,8 @@ export function acceptUserTurn(
   if (!isUserTurnCandidate(rendered)) return Promise.resolve(undefined);
   const { delivery } = rendered;
   const key = handledAttemptKey(delivery.id, delivery.attempt);
+  if (delivery.resource === "comment")
+    return actOnAttempt(key, () => acceptCommentTurn(options, delivery, key));
   return actOnAttempt(key, async () => {
     const accepted = await frameAccept(options, delivery, key);
     if (typeof accepted === "object" && !isWithdrawn(options.withdrawals, key))
@@ -671,27 +975,38 @@ async function frameAccept(
   const withdrawn = (): boolean => isWithdrawn(withdrawals, key);
   if (options.receiptConfirmed?.(key)) return "taken";
   const alreadyHandled = options.handled(key);
+  const recovering = options.canRecover(key);
+  if (!recovering && withdrawn()) return "withdrawn";
+  const behind = waitedBehindBridge(options, Date.now()) ? "behind_bridge_hold" : undefined;
+  const kept = options.retained === undefined ? undefined : await retainRequest(
+    options,
+    delivery,
+    !alreadyHandled && !recovering,
+    {
+      ...(options.recordsHandoff?.() === true ? { handoff: "required" as const } : {}),
+      ...(behind === undefined ? {} : { handled: behind }),
+    }
+  );
   const asked = withdrawals?.now();
   let accepted: AcceptedUserTurnDelivery | undefined;
-  if (options.canRecover(key)) {
+  if (recovering) {
     if (frameHandoffs.has(key) && !withdrawn()) {
       throw new UserTurnAcceptanceUnresolvedError(
         delivery,
         new Error("another frame of this attempt holds its handoff")
       );
     }
-    const recovered = await recoveredUserTurn(options, delivery, key, alreadyHandled, asked);
-    if (recovered === "cannot-tell") return recovered;
+    const recovered = await recoveredUserTurn(options, delivery, key, alreadyHandled, asked, kept?.request);
+    if (recovered === "cannot-tell" || recovered === "withdrawn") return recovered;
     accepted = recovered;
-  } else if (withdrawn()) {
-    return "withdrawn";
-  } else if (alreadyHandled) {
+  } else if (alreadyHandled && kept?.request === undefined) {
     const { handledSends } = options;
     const handled =
       handledSends?.handledBeforeReceipts(key) === true
         ? await handledTurn(options, handledSends, delivery, key)
         : undefined;
     if (handled === "cannot-tell" || handled === "settled" || handled === "taken") return handled;
+    if (handled === "withdrawn") return handled;
     if (handled === "card") return undefined;
     if (handled === undefined) {
       options.warn({ delivery, reason: "handled" });
@@ -699,7 +1014,8 @@ async function frameAccept(
     }
     accepted = handled;
   } else {
-    const fresh = await freshUserTurn(options, delivery, key);
+    const fresh = await freshUserTurn(options, delivery, key, undefined, kept?.request, kept?.requestIsNew);
+    if (fresh === "withdrawn") return fresh;
     if (fresh === "cannot-tell") return fresh;
     accepted = fresh;
   }
@@ -727,7 +1043,7 @@ async function frameAccept(
 
 function waitedBehindBridge(options: UserTurnAcceptOptions, now: number): boolean {
   const { frame, bridgeHeld } = options;
-  if (frame === undefined || bridgeHeld === undefined) return false;
+  if (frame?.storedAtMs === undefined || bridgeHeld === undefined) return false;
   const received = now - (performance.now() - frame.receivedAtMonotonicMs);
   if (frame.delivered === 1 && bridgeHeld(frame.storedAtMs, received)) return true;
   return received - frame.storedAtMs <= DELIVERY_ACCEPT_WINDOW_MS && bridgeHeld(received, now);
@@ -736,46 +1052,61 @@ function waitedBehindBridge(options: UserTurnAcceptOptions, now: number): boolea
 async function freshUserTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
-  key: string
-): Promise<AcceptedUserTurnDelivery | "cannot-tell" | undefined>;
+  key: string,
+  handledBefore?: undefined,
+  request?: RetainedUserTurnRequest,
+  requestIsNew?: boolean
+): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "withdrawn" | undefined>;
 async function freshUserTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string,
   handledBefore: DispatchClient
-): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | undefined>;
+): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | "withdrawn" | undefined>;
 async function freshUserTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string,
-  handledBefore?: DispatchClient
-): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | undefined> {
+  handledBefore?: DispatchClient,
+  request?: RetainedUserTurnRequest,
+  requestIsNew = false
+): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | "withdrawn" | undefined> {
   const handled: LateAcceptReason | undefined =
     handledBefore !== undefined
       ? "before_receipts"
       : waitedBehindBridge(options, Date.now())
         ? "behind_bridge_hold"
         : undefined;
-  await options.handle(key, delivery, handled);
+  if (handledBefore !== undefined || !options.handled(key)) await options.handle(key, delivery, handled);
   let client = handledBefore;
   try {
     options.checkRecipient();
-    client ??= await options.dispatch();
+    client ??= await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.message);
     if (client !== undefined) options.checkRecipient();
+    if (client === undefined && request !== undefined)
+      throw new Error("The retained Dispatch acceptance has no session credential");
   } catch (error) {
+    if (request !== undefined) return unresolved(options, delivery, error);
     return keptCard(options, delivery, key, error);
   }
   if (client === undefined) return keptCard(options, delivery, key);
   let recipientMoved = false;
   let answer: AcceptedDeliveryAnswer;
-  const { frame } = options;
-  const elapsedMs =
-    frame === undefined ? undefined : performance.now() - frame.receivedAtMonotonicMs;
-  const timing =
-    frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
-      ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
-      : undefined;
-  const firstHandling = frame?.claimFirstHandling?.();
+  const { firstHandling, timing } = requestDetails(request, options.frame);
+  const send: RetainedSendOptions | undefined = request !== undefined
+    ? request.send
+    : {
+        ...(options.recordsHandoff?.() === true ? { handoff: "required" as const } : {}),
+        ...(handled === undefined ? {} : { handled }),
+      };
+  const checkRecipient = () => {
+    try {
+      options.checkRecipient();
+    } catch (error) {
+      recipientMoved = true;
+      throw error;
+    }
+  };
   try {
     answer = await client.acceptMessageDelivery(
       delivery.id,
@@ -785,30 +1116,34 @@ async function freshUserTurn(
         ...(firstHandling === undefined ? {} : { firstHandling }),
       },
       {
-        beforeFirstSend: () => {
-          try {
-            options.checkRecipient();
-          } catch (error) {
-            recipientMoved = true;
-            throw error;
-          }
-        },
-        writeReceipt: "required",
-        ...(options.recordsHandoff?.() === true ? { handoff: "required" as const } : {}),
-        ...(handled === undefined ? {} : { handled }),
+        ...(request === undefined ? { beforeFirstSend: checkRecipient } : { beforeSend: checkRecipient }),
+        ...receiptOptions(send),
+        retainedKey: request?.key,
         timing,
       }
     );
+    if (request !== undefined)
+      checkRetainedOwner({ ...answer, id: answer.message_id }, delivery.id, delivery.attempt, options.actorId);
   } catch (error) {
+    if (withdrawnRefusal(error)) {
+      if (request !== undefined) await options.retained?.forget(delivery);
+      await options.retireReservation(key);
+      options.warn({ delivery, reason: "withdrawn" });
+      return "withdrawn";
+    }
     if (
       !writeOutcomeUnknown(error) &&
-      (recipientMoved || isFinalUserTurnRefusal(error, "fresh-accept"))
+      (request === undefined
+        ? recipientMoved || isFinalUserTurnRefusal(error, "fresh-accept")
+        : givesNoTurn(error, requestIsNew))
     ) {
+      if (request !== undefined) await options.retained?.forget(delivery);
       const kept = await keptCard(options, delivery, key, error);
       return handledBefore !== undefined && refusalSettles(error, "accept") ? "settled" : kept;
     }
     return unresolved(options, delivery, error);
   }
+  if (answer.handoff === "pending") options.acceptedPending?.();
   return answeredTurn(options, client, delivery, key, answer);
 }
 
@@ -817,12 +1152,12 @@ async function handledTurn(
   recovery: HandledSendRecovery,
   delivery: DispatchDelivery,
   key: string
-): Promise<AcceptedUserTurnDelivery | "taken" | "cannot-tell" | "settled" | "card" | undefined> {
+): Promise<AcceptedUserTurnDelivery | "taken" | "cannot-tell" | "settled" | "withdrawn" | "card" | undefined> {
   let client: DispatchClient | undefined;
   let answer: AcceptedDeliveryAnswer;
   try {
     options.checkRecipient();
-    client = await options.dispatch();
+    client = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.message);
     if (client === undefined) return undefined;
     options.checkRecipient();
     answer = await client.recoverMessageDelivery(
@@ -881,7 +1216,7 @@ async function unacceptedHandledTurn(
   client: DispatchClient,
   delivery: DispatchDelivery,
   key: string
-): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | "card" | undefined> {
+): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | "withdrawn" | "card" | undefined> {
   let words: HandledSendWords;
   try {
     const thread = await client.getMessageThread(delivery.id, options.actorId);
@@ -1016,14 +1351,15 @@ async function recoveredUserTurn(
   delivery: DispatchDelivery,
   key: string,
   alreadyHandled: boolean,
-  asked: number | undefined
-): Promise<AcceptedUserTurnDelivery | "cannot-tell" | undefined> {
+  asked: number | undefined,
+  request: RetainedUserTurnRequest | undefined
+): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "withdrawn" | undefined> {
   if (!alreadyHandled) await options.handle(key, delivery);
   let client: DispatchClient | undefined;
   let recovery: AttemptRecovery;
   try {
     options.checkRecipient();
-    client = await options.dispatch();
+    client = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.message);
     if (client === undefined) throw new Error("Dispatch is not configured for acceptance recovery");
     options.checkRecipient();
     recovery = await recoverAttempt(options, {
@@ -1035,11 +1371,18 @@ async function recoveredUserTurn(
       beforeFirstSend: options.checkRecipient,
       withdrawn: () => isWithdrawn(options.withdrawals, key),
       recordsHandoff: options.recordsHandoff,
+      acceptedPending: options.acceptedPending,
+      retained: options.retained === undefined ? undefined : { store: options.retained, delivery, request },
     });
   } catch (error) {
     return unresolved(options, delivery, error);
   }
   switch (recovery.outcome) {
+    case "await-frame":
+      return unresolved(options, delivery, new Error("Dispatch acceptance is waiting for its frame"));
+    case "withdrawn":
+      options.warn({ delivery, reason: "withdrawn" });
+      return "withdrawn";
     case "retired":
       warnUnaccepted(options, delivery, recovery.retireFailure ?? recovery.error);
       return undefined;
@@ -1074,7 +1417,12 @@ async function answeredTurn(
   key: string,
   answer: AcceptedDeliveryAnswer
 ): Promise<AcceptedUserTurnDelivery | "cannot-tell" | undefined> {
-  const accepted = acceptedDelivery(answer, delivery, options.dispatch, options.actorId);
+  const accepted = acceptedDelivery(
+    answer,
+    delivery,
+    () => options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.message),
+    options.actorId
+  );
   if (accepted === undefined) {
     options.warn({ delivery, reason: "no-body" });
     throw new UserTurnAcceptanceUnresolvedError(

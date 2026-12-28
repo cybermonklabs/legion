@@ -1,6 +1,6 @@
 import { readlinkSync, realpathSync } from "node:fs";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { untilTrue } from "./row-waits";
+import { untilTrue } from "./until-true";
 
 let perl = "";
 

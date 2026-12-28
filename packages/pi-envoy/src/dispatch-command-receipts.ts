@@ -18,6 +18,7 @@ const address = z.object({
   session_id: z.string().min(1),
   message_id: z.string().min(1),
   attempt: z.number().int().positive(),
+  resource: z.literal("comment").optional(),
 });
 const markedReceipt = address.extend({
   command_outcome: z.enum(["not_sent", "refused"]).optional(),
@@ -48,6 +49,7 @@ const receipt = z.union([
     body: z.string(),
     mode: z.enum(["aside", "steer"]),
     confirmed_at_ms: z.number().int().nonnegative(),
+    handoff_pending: z.literal(true).optional(),
   }),
   succeededReceipt,
   replyPendingReceipt,

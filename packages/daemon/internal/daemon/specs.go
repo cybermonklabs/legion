@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +47,6 @@ type specs struct {
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
 	designSteps             []record.DesignStep
 	productionCheck         claim.Role
-	slackChannels           []string
 	commitIssueTrailerRepos []ghrepo.Repository
 	same                    func(a, b string) bool
 	identity                func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
@@ -60,6 +58,7 @@ type specs struct {
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
+	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
@@ -71,10 +70,6 @@ type specs struct {
 	mergedHeads             func(ctx context.Context, issue string) ([]string, error)
 }
 
-func rolePromptPath(stateDir string, token claim.Token) string {
-	return filepath.Join(stateDir, "prompts", string(token)+".md")
-}
-
 func (s specs) ownersOf(app appauth.AppRole) []string {
 	if s.appOwners == nil {
 		return nil
@@ -83,9 +78,18 @@ func (s specs) ownersOf(app appauth.AppRole) []string {
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	kept, err := s.codexIssues.checkClaim(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	if kept {
+		cfg := s.codexIssues.cfg
+		s.backendFor = func(role claim.Role) runtime.Backend {
+			return cfg.BackendForIssue(c.Issue, role)
+		}
+	}
 	s.copies.refresh(ctx)
 	var spec runtime.SpawnSpec
-	var err error
 	if c.Role == claim.RoleController {
 		spec, err = s.controllerSpawnSpec(ctx, c)
 	} else {
@@ -94,6 +98,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if err != nil {
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
+	spec.KeepIssueVolume = kept
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {
@@ -253,6 +258,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	maps.Copy(spec.Env, reviewerEnv)
+	if resolved.source == stepplan.SourcePlan && resolved.def.Type != "" {
+		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
+	}
 	return spec, nil
 }
 
@@ -529,7 +537,7 @@ var stallLimitVariables = []string{
 }
 
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
-	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
+	if runtime.Of(backend) != runtime.BackendOmp || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
 	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
@@ -556,9 +564,6 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 		return runtime.SpawnSpec{}, err
 	}
 	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
-	if len(s.slackChannels) > 0 {
-		addressing += " " + SlackChannelsFragment(s.slackChannels)
-	}
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
@@ -574,45 +579,31 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 
 func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	if mode == prompts.Replace {
-		return composer.ControllerWorkingWithLegion(headless)
+		return composer.ControllerReplacedPromptPaths(headless)
 	}
 	return composer.ControllerPromptPaths(headless)
 }
 
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
-	switch resolved.source {
-	case stepplan.SourceLegion:
-		return s.overridden(c, func() ([]string, error) {
-			compose := s.prompts.Compose
-			if mode == prompts.Replace {
-				compose = s.prompts.WorkingWithLegion
-			}
-			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
-			return parts.RolePromptPaths, err
-		})
-	case stepplan.SourcePlan:
-		return s.overridden(c, func() ([]string, error) {
-			file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
-			if err != nil {
-				return nil, err
-			}
-			return s.prompts.ComposeStep(file).RolePromptPaths, nil
-		})
-	}
-	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
-}
-
-func (s specs) overridden(c supervise.Claim, compose func() ([]string, error)) ([]string, error) {
-	override := rolePromptPath(s.stateDir, c.Token)
-	if _, err := os.Stat(override); err == nil {
-		return []string{override}, nil
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("the role prompt of %s: %w", c.Token, err)
-	}
 	if s.prompts == nil {
 		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	return compose()
+	switch resolved.source {
+	case stepplan.SourceLegion:
+		if mode == prompts.Replace {
+			parts, err := s.prompts.ComposeReplaced(c.Role)
+			return parts.RolePromptPaths, err
+		}
+		parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+		return parts.RolePromptPaths, err
+	case stepplan.SourcePlan:
+		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
+		if err != nil {
+			return nil, err
+		}
+		return s.prompts.ComposeStep(file).RolePromptPaths, nil
+	}
+	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
 }
 
 func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repository, defaultBranch string, owners []string) (string, error) {
@@ -681,7 +672,7 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		return fragment
 	}
 	fragment += " " + fmt.Sprintf("The daemon changed your issue's repository from %s at %s. "+
-		"Your issue's branch and your issue's pull request are on %s. "+
+		"Your task's branch and your issue's pull request are on %s. "+
 		"Your work on this issue is on %s now.",
 		corrected.Before, corrected.At.UTC().Format(time.RFC3339), corrected.Before, repo.String())
 	switch len(corrected.PullRequests) {
@@ -789,14 +780,4 @@ func ModelsFragment(models []string) string {
 		return "This deployment lists no model, so a role of your plan names none and starts on the default model."
 	}
 	return "The models of this deployment, which a role of your plan can name: " + strings.Join(models, ", ") + "."
-}
-
-func SlackChannelsFragment(channels []string) string {
-	named := make([]string, 0, len(channels))
-	for _, channel := range channels {
-		named = append(named, "`"+channel+"`")
-	}
-	return "Slack channels: " + strings.Join(named, ", ") +
-		": your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
-		"and nothing from any other channel."
 }

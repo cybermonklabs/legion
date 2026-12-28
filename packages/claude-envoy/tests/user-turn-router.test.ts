@@ -30,6 +30,7 @@ import {
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
   stopAnswerOwed,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
 import {
@@ -37,8 +38,9 @@ import {
   MOVED_COMMAND_REFUSAL,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
   HOST_STOPPED,
   MOD_ROUTE_REQUESTS,
@@ -52,6 +54,7 @@ import {
   type ModEvent,
   type ModRequestsBody,
   RECOVERY_MARKER_PREFIX,
+  WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
 import type { CannotTellCause } from "../src/attempt-record"
 import type { StopQueueMark } from "../src/claude-stop"
@@ -110,6 +113,7 @@ import {
   recoveryEndedLine,
   recoveryQueuedLine,
   STOP_WITHDREW_SEND,
+  takeWithdrawn,
   thinkingPicked,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -126,6 +130,7 @@ import {
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
 import { withHandoffRoutes } from "./dispatch-handoffs"
 import { type PendingAnswer, pendingAnswer } from "./fake-mod"
+import { personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
 
@@ -156,14 +161,16 @@ function personSends(
     readonly attempt?: number
     readonly eventId?: string | null
     readonly messageId?: string
+    readonly id?: string
   } = {},
 ): string {
+  const id = overrides.id ?? overrides.messageId ?? MESSAGE
   return JSON.stringify({
     ...(overrides.eventId === null ? {} : { event_id: overrides.eventId ?? "evt-send" }),
     source: "dispatch",
     source_event_id: "src-send",
     topic: DIRECT,
-    dedupe_key: `agent.${SESSION}.${overrides.messageId ?? MESSAGE}:${overrides.mode ?? "steer"}`,
+    dedupe_key: `agent.${SESSION}.${id}:${overrides.mode ?? "steer"}`,
     issued_at: 1_760_000_000_000,
     payload_summary: body,
     payload: JSON.stringify({
@@ -175,7 +182,7 @@ function personSends(
           body,
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
-          id: overrides.messageId ?? MESSAGE,
+          id,
           in_reply_to: null,
           issue_key: null,
           target: `session:${SESSION}`,
@@ -231,8 +238,8 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 interface Harness {
   readonly recover: () => Promise<void>
   readonly nativeRouter: UserTurnRouter
-  readonly router: Pick<UserTurnRouter, "idle"> & {
-    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
+  readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
+    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused" | "waits">
   }
   readonly close: () => Promise<void>
   readonly session: ModSession
@@ -244,6 +251,8 @@ interface Harness {
   readonly order: string[]
   readonly accepts: { readonly id: string; readonly attempt: number }[]
   readonly handoffs: string[]
+  readonly takes: { readonly id: string; readonly attempt: number }[]
+  readonly dispatchBounds: number[]
   readonly observe: (event: ModEvent) => void
   readonly warnings: string[]
   readonly logs: string[]
@@ -294,6 +303,8 @@ async function harness(input: {
   const order: string[] = []
   const accepts: { id: string; attempt: number }[] = []
   const handoffs: string[] = []
+  const takes: { id: string; attempt: number }[] = []
+  const dispatchBounds: number[] = []
   const warnings: string[] = []
   const logs: string[] = []
   const session = modSession({
@@ -310,36 +321,35 @@ async function harness(input: {
         if (!input.recordTakes) return
         await recordTakenMessage(directory, take).catch((error) => warnings.push(String(error)))
       }),
-    dispatch: () => {
-      const client = (
-        input.dispatch ??
-        (async () =>
-          ({
-            acceptMessageDelivery: async (id: string, attempt: number) => {
-              accepts.push({ id, attempt })
-              if (input.accept === undefined) {
-                return { message_id: id, body: "", delivery: "steer" }
-              }
-              return input.accept(id, attempt)
-            },
-            ...(input.servesPicture === true
-              ? {
-                  getAgentArtifact: async () => ({
-                    id: "pic-1",
-                    name: "blue.png",
-                    kind: "image",
-                    versions: [{ number: 1, mime: "image/png", size: PNG.length }],
-                  }),
-                  fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
-                }
-              : {}),
-          }) as unknown as DispatchClient)
-      )()
-      void client.then(
-        (resolved) => withHandoffRoutes(resolved, handoffs),
-        () => undefined,
-      )
-      return client
+    dispatch: async (ms) => {
+      dispatchBounds.push(ms)
+      const fallback = {
+        acceptMessageDelivery: async (id: string, attempt: number) => {
+          accepts.push({ id, attempt })
+          if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
+          return input.accept(id, attempt)
+        },
+        acceptCommentDelivery: async (id: string, attempt: number) => {
+          takes.push({ id, attempt })
+          const answer =
+            input.accept === undefined ? { body: "", delivery: "steer" } : input.accept(id, attempt)
+          return typeof answer === "object" && answer !== null
+            ? { ...answer, message_id: undefined, comment_id: id }
+            : answer
+        },
+        ...(input.servesPicture === true
+          ? {
+              getAgentArtifact: async () => ({
+                id: "pic-1",
+                name: "blue.png",
+                kind: "image",
+                versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+              }),
+              fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
+            }
+          : {}),
+      } as unknown as DispatchClient
+      return withHandoffRoutes(input.dispatch === undefined ? fallback : await input.dispatch(), handoffs)
     },
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
@@ -380,6 +390,8 @@ async function harness(input: {
     nativeRouter: router,
     accepts,
     handoffs,
+    takes,
+    dispatchBounds,
     close: () => router.idle(),
     directory,
     observe: (event) => {
@@ -399,7 +411,7 @@ async function harness(input: {
         )
         if (write === undefined) return false
         const outcome = await write.handoff()
-        if (typeof outcome === "object") return "withdrawn"
+        if (typeof outcome === "object") return "settlement" in outcome ? "waits" : "withdrawn"
         return outcome === "withdrawn" || outcome === "refused" ? outcome : true
       },
     },
@@ -557,11 +569,12 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
 
     expect(took).toBe(true)
     expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(session.dispatchBounds).toEqual([10_000])
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text: "ship it" },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text: "ship it" },
       },
     ])
     expect(session.replies).toEqual([])
@@ -1027,7 +1040,7 @@ test("the body goes to the mod as the person's own message, and its row is recor
       {
         content: [{ type: "text", text: "look at this" }],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text: "look at this" },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text: "look at this" },
       },
     ])
     expect(session.state.messageOf("row-1")).toBe(MESSAGE)
@@ -1072,7 +1085,12 @@ test("a person's message whose answer was late is one write with the card its re
 
     expect(written).toHaveLength(1)
     expect(written[0]?.eventId).toBe("evt-late")
-    expect(written[0]?.message).toEqual({ kind: "person", messageId: MESSAGE, text: "ship it" })
+    expect(written[0]?.message).toEqual({
+      kind: "person",
+      messageId: MESSAGE,
+      attempt: 1,
+      text: "ship it",
+    })
   } finally {
     await session.close()
   }
@@ -5995,6 +6013,82 @@ test("a slash message runs and posts the mod's output as Send", async () => {
   }
 })
 
+function personPosts(body: string, attempt = 1): string {
+  return personPostFrame({ session: SESSION, eventId: "evt-send", postId: MESSAGE, body, attempt })
+}
+
+// If this test fails because it is brittle, delete it.
+test("a direct post becomes the person's own message only once Dispatch has taken that attempt", async () => {
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
+  try {
+    expect(await session.router.route(frame(personPosts("a forger's words", 2)))).toBe(true)
+
+    expect(session.takes).toEqual([{ id: MESSAGE, attempt: 2 }])
+    expect(session.accepts).toEqual([])
+    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
+    expect(mod.madeOf("session.message")).toEqual([
+      {
+        content: [{ type: "text", text: "ship it" }],
+        eventId: "evt-send",
+        message: { kind: "person", messageId: MESSAGE, attempt: 2, text: "ship it" },
+      },
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+// If this test fails because it is brittle, delete it.
+test("a direct post's command is answered on its direct delivery", async () => {
+  const body = "/compact keep the plan"
+  const mod = fakeMod({ "command.run": () => ({ text: "Done: 42 entries." }) })
+  const session = await harness({ link: mod.link, accept: () => accepted(body) })
+  try {
+    expect(await session.router.route(frame(personPosts(body)))).toBe(true)
+    await waitFor(async () => session.replies.length === 1, "the command's reply")
+
+    expect(session.replies[0]).toMatchObject({
+      body: "Done: 42 entries.",
+      command_outcome: "ran",
+      delivery: {
+        resource: "comment",
+        id: MESSAGE,
+        direct: true,
+      },
+    })
+  } finally {
+    await session.close()
+  }
+})
+
+// If this test fails because it is brittle, delete it.
+test("a take that Dispatch refuses as withdrawn shows the post neither as a turn nor as a card", async () => {
+  for (const post of [personSends, personPosts]) {
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => {
+        throw new DispatchServiceError(
+          "ACCEPT_WITHDRAWN",
+          409,
+          "a Stop of this session withdrew attempt 1",
+        )
+      },
+    })
+    try {
+      expect(await session.router.route(frame(post("ship it")))).toBe("withdrawn")
+
+      expect([...session.accepts, ...session.takes]).toEqual([{ id: MESSAGE, attempt: 1 }])
+      expect(mod.calls).toEqual([])
+      expect(session.replies).toEqual([])
+      expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
+    } finally {
+      await session.close()
+    }
+  }
+})
+
 for (const [body, suffix] of [
   ["/", "a bare slash"],
   ["/ reply with one word", "words after the slash"],
@@ -7819,35 +7913,43 @@ test("a reply still running on Dispatch is named on its line with its key", asyn
   }
 })
 
-test("a reply or a BTW answer Dispatch refused is said not posted, with Dispatch's code", async () => {
-  const refusal = new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled")
-  const mod = fakeMod({
-    "config.set": (args) => ({ value: args.value }),
-    "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
-  })
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("/model anthropic/claude-opus-4-1"),
-    repliesFail: refusal,
-  })
-  try {
-    await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
-    await waitFor(async () => session.warnings.length === 1, "the reply's line")
-    expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
-    expect(session.warnings[0]).toContain("ATTEMPT_SETTLED")
+for (const [what, code, refusal] of [
+  ["Dispatch refused", "ATTEMPT_SETTLED", new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled")],
+  [
+    "a broker outage stopped",
+    "BROKER_UNAVAILABLE",
+    new DispatchServiceError("BROKER_UNAVAILABLE", 503, "no token was checked"),
+  ],
+] as const) {
+  test(`a reply or a BTW answer ${what} is said not posted, with Dispatch's code`, async () => {
+    const mod = fakeMod({
+      "config.set": (args) => ({ value: args.value }),
+      "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/model anthropic/claude-opus-4-1"),
+      repliesFail: refusal,
+    })
+    try {
+      await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
+      await waitFor(async () => session.warnings.length === 1, "the reply's line")
+      expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
+      expect(session.warnings[0]).toContain(code)
 
-    await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
-    await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
-    expect(session.order.slice(-2)).toEqual([
-      "reply:It is the migration guard.",
-      `reply:${messageFor(refusal)}`,
-    ])
-    expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
-    expect(session.warnings[1]).toContain("ATTEMPT_SETTLED")
-  } finally {
-    await session.close()
-  }
-})
+      await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
+      await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
+      expect(session.order.slice(-2)).toEqual([
+        "reply:It is the migration guard.",
+        `reply:${messageFor(refusal)}`,
+      ])
+      expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
+      expect(session.warnings[1]).toContain(code)
+    } finally {
+      await session.close()
+    }
+  })
+}
 
 for (const [name, failure] of [
   [
@@ -10415,6 +10517,129 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
   }
 })
 
+test("a later post with the words of one that a Stop withdrew, or that became a row, is recorded as itself", async () => {
+  const LATER = "77777777-7777-4777-8777-777777777777"
+  for (const end of ["withdrawn", "row"] as const) {
+    let waits = true
+    const mod = fakeMod({
+      "session.message": () => (waits ? { as: "prompt", waits: true } : { as: "prompt" }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: (id) => ({ ...accepted("continue"), message_id: id }),
+    })
+    const row = (uuid: string, id: string): ModEvent => ({
+      kind: "append",
+      uuid,
+      door: "prompt",
+      origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+      message: { type: "user", role: "user", content: [{ type: "text", text: "continue" }] },
+      wrote: "message",
+      dispatchMessageId: id,
+    })
+    try {
+      expect(await session.router.route(frame(personSends("continue")))).toBe("waits")
+      session.observe(
+        end === "row"
+          ? row("first-row", MESSAGE)
+          : {
+              kind: "turn-complete",
+              turnId: "turn",
+              stopReason: "aborted",
+              stop: { token: "stop", withdrawn: [MESSAGE] },
+            },
+      )
+      waits = false
+      expect(await session.router.route(frame(personSends("continue", { id: LATER })))).toBe(true)
+      const { dispatchMessageId: _, ...unstamped } = row("later-row", LATER) as Extract<
+        ModEvent,
+        { kind: "append" }
+      >
+      session.observe(unstamped)
+      await session.close()
+      expect(session.state.messageOf("later-row")).toBe(LATER)
+      expect(session.state.messageOf("first-row")).toBe(end === "row" ? MESSAGE : undefined)
+    } finally {
+      await session.close()
+    }
+  }
+})
+
+test("the kept text of a waiting post goes when a Stop withdraws it before its repeat is written, or the repeat is refused", async () => {
+  const directory = turnDirectory()
+  const kept = async () => (await readUserTurnState(userTurnStateFile(directory, SESSION))).waiting
+  for (const end of ["withdrawn", "refused"] as const) {
+    let answer: ModCallResults["session.message"] = { as: "prompt", waits: true }
+    const mod = fakeMod({ "session.message": () => answer })
+    const input = {
+      link: mod.link,
+      accept: () => accepted("continue"),
+      directory,
+    }
+    const attempt = end === "withdrawn" ? 1 : 2
+    const post = () => frame(personSends("continue", { attempt }))
+    const first = await harness(input)
+    expect(await first.router.route(post())).toBe("waits")
+    await first.close()
+    const key = `${MESSAGE}#${attempt}`
+    expect(await kept()).toEqual([{ attempt: key, message_id: MESSAGE, body: "continue", mode: "steer" }])
+
+    const resumed = await harness(input)
+    expect(resumed.state.waiting(key)).toEqual({ messageId: MESSAGE, body: "continue", mode: "steer" })
+    expect(resumed.state.waiting(`${MESSAGE}#${attempt + 1}`)).toBeUndefined()
+    if (end === "withdrawn") {
+      resumed.observe({
+        kind: "turn-complete",
+        turnId: "turn",
+        stopReason: "aborted",
+        stop: { token: "stop", withdrawn: [MESSAGE] },
+      })
+    } else {
+      answer = { as: "prompt", deny: "This session already holds 100 queued messages." }
+      await resumed.router.route(frame(personSends("a changed relay preview", { attempt })))
+    }
+    await resumed.close()
+    expect(await kept()).toBeUndefined()
+    expect(resumed.accepts).toEqual([])
+    expect(mod.madeOf("session.message")).toHaveLength(end === "withdrawn" ? 1 : 2)
+    expect(mod.madeOf("session.message").at(-1)?.content).toEqual([{ type: "text", text: "continue" }])
+  }
+})
+
+test("one post more than the session can hold ends none of those that wait", async () => {
+  let held = 0
+  const mod = fakeMod({
+    "session.message": () =>
+      held++ < WITHDRAWABLE_MESSAGE_LIMIT
+        ? { as: "prompt", waits: true }
+        : { as: "prompt", deny: "This session already holds 100 queued messages." },
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: (id) => ({ ...accepted("continue"), message_id: id }),
+  })
+  const idOf = (index: number) => `88888888-8888-4888-8888-${String(index).padStart(12, "0")}`
+  const ends: unknown[] = []
+  try {
+    for (let index = 0; index <= WITHDRAWABLE_MESSAGE_LIMIT; index += 1) {
+      const write = await session.router.prepare(
+        frame(personSends("continue", { id: idOf(index) })),
+        () => undefined,
+        () => undefined,
+      )
+      const outcome = await write?.handoff()
+      if (typeof outcome === "object" && "settlement" in outcome) {
+        void outcome.settlement.then((end) => ends.push([index, end]))
+      }
+    }
+    await session.close()
+    expect(held).toBe(WITHDRAWABLE_MESSAGE_LIMIT + 1)
+    expect(ends).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 test("after a tmux stop, a message with a picture enters as its text alone and its row carries the Dispatch message id", async () => {
   const mod = fakeMod({
     "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }),
@@ -10455,7 +10680,7 @@ test("after a tmux stop, a message with a picture enters as its text alone and i
           },
         ],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text },
       },
     ])
     const recovery = mod.madeOf("composer.prepare")[0]?.recovery
@@ -10810,6 +11035,7 @@ test.each(["turn", "deadline"] as const)(
     const resume = Promise.withResolvers<void>()
     let writes = 0
     if (change === "deadline") jest.useFakeTimers()
+    const awaitFact: typeof waitSettled = change === "deadline" ? settledInRealTime : waitSettled
     try {
       const mod = fakeMod({
         "command.run": () => ({ stopped: true }),
@@ -10838,7 +11064,7 @@ test.each(["turn", "deadline"] as const)(
       })
       const printed = session.runCommand("cost", "", "/cost")
       const rejected = printed.catch((error: unknown) => error)
-      await checking.promise
+      await awaitFact("the recovery key passing readiness", checking.promise)
       session.observe(commandEcho("config", ""))
       session.observe(commandOutput("terminal dialog"))
       expect(session.runsCommandRow("row-echo-config")).toBe(false)
@@ -10908,7 +11134,10 @@ test.each([
             return ""
           },
         })
-        await resultRead.promise
+        await settledInRealTime(
+          "the product's read of the held native result's text",
+          resultRead.promise,
+        )
       }
       session.observe({ kind: "command-complete", token })
       session.observe(commandEcho("usage", ""))
@@ -10975,11 +11204,11 @@ test("an unanswered admission delivers the normal command failure at three secon
   jest.useFakeTimers()
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    await requested.promise
+    await settledInRealTime("the composer admission at ModLink.request", requested.promise)
     jest.advanceTimersByTime(2_999)
     expect(session.replies).toEqual([])
     jest.advanceTimersByTime(1)
-    await replied.promise
+    await settledInRealTime("the admission failure's reply", replied.promise)
     expect(session.replies).toHaveLength(1)
     expect(session.replies[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
     expect(session.replies[0]?.followUp).not.toBe(true)
@@ -11036,14 +11265,14 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
   jest.useFakeTimers()
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    const token = await requested.promise
+    const token = await settledInRealTime("the completion RPC's request", requested.promise)
     jest.advanceTimersByTime(3_001)
     session.observe(commandEcho("config", ""))
     session.observe(commandOutput("terminal dialog"))
     expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
     expect(session.replies).toEqual([])
     jest.advanceTimersByTime(6_999)
-    await waitingReply.promise
+    await settledInRealTime("the ten-second waiting reply", waitingReply.promise)
     expect(session.replies.map(({ body }) => body)).toEqual([commandStillRunning("/cost")])
     jest.advanceTimersByTime(24 * 60 * 60 * 1_000 - 10_000 - 1)
     expect(session.replies).toHaveLength(1)
@@ -11066,7 +11295,7 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
       body: JSON.stringify({ results: [{ id: request.id, ok: true, value: {} }] }),
     })
     expect(result.ok).toBe(true)
-    await finalReply.promise
+    await settledInRealTime("the final native-output reply", finalReply.promise)
     expect(session.replies.map(({ body }) => body)).toEqual([
       commandStillRunning("/cost"),
       "completed native stdout",

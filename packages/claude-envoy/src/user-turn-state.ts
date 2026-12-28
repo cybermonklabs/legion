@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { LateAcceptReason, StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
-import { handledAttemptKey, parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import type { ModRecordState } from "../hooks/mod-protocol"
 import {
@@ -86,6 +86,13 @@ type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
 const ReceiptLifecycleSchema = z.enum(["reserved", "written", "confirmed"])
 type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
 
+const WaitingPostSchema = z.object({
+  attempt: z.string(),
+  message_id: z.string(),
+  body: z.string(),
+  mode: z.enum(["aside", "steer"]),
+})
+
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   handled_before_receipts: z.array(z.string()).optional(),
@@ -132,6 +139,7 @@ export const UserTurnStateSchema = z.object({
     .optional(),
   held_links: z.array(z.tuple([z.string(), z.string()])).optional(),
   attempts: z.array(AttemptRecordSchema).optional(),
+  waiting: z.array(WaitingPostSchema).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -262,6 +270,10 @@ export type PostedAnswer =
 
 export interface RecordTurnState extends TurnState {
   readonly kind: "record"
+  waiting(key: string): AcceptedUserTurn | undefined
+  wait(key: string, turn: AcceptedUserTurn): Promise<void>
+  endWait(key: string): Promise<void>
+  waitingAttempt(messageId: string): string | undefined
   record(key: string): AttemptRecord | undefined
   attemptFacts(key: string): AttemptFacts
   rowSyncing(key: string): boolean
@@ -1044,6 +1056,12 @@ function recordTurnState(
   )
   const handoffsOwed = new Set(restored.handoff_pending ?? [])
   const handoffClears = new Set(restored.handoff_clears ?? [])
+  const waiting = new Map(
+    (restored.waiting ?? []).map(({ attempt, message_id: messageId, body, mode }) => [
+      attempt,
+      { messageId, body, mode },
+    ]),
+  )
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
   const removeWithdrawal = (key: string): void => {
@@ -1220,6 +1238,14 @@ function recordTurnState(
         ...(exact ? { exact } : {}),
         ...(attempt === undefined ? {} : { attempt }),
       })),
+      ...(waiting.size > 0 && {
+        waiting: [...waiting].map(([attempt, { messageId, body, mode }]) => ({
+          attempt,
+          message_id: messageId,
+          body,
+          mode,
+        })),
+      }),
     }
     return `${JSON.stringify(state)}\n`
   }
@@ -1229,6 +1255,15 @@ function recordTurnState(
     lastWrite = run
     settled = run.catch(() => undefined)
     return run
+  }
+  const waitingAttempt = (messageId: string): string | undefined => {
+    let match: string | undefined
+    for (const [key, turn] of waiting) {
+      if (turn.messageId !== messageId) continue
+      if (match !== undefined) return undefined
+      match = key
+    }
+    return match
   }
   const write = (): Promise<void> => afterWrites(() => writeDurableStateFile(file, snapshot()))
   const saveStopRecords = stopRecordsSave(
@@ -1509,6 +1544,13 @@ function recordTurnState(
       )
   return {
     kind: "record",
+    waiting: (key) => waiting.get(key),
+    wait(key, turn) {
+      rememberBoundedEntry(waiting, key, turn, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    endWait: (key) => (waiting.delete(key) ? write() : settled),
+    waitingAttempt,
     handled: (key) => handled.has(key),
     handledBeforeReceipts: (key) => beforeReceipts.has(key),
     recordBeforeReceipts(key) {
@@ -1568,6 +1610,7 @@ function recordTurnState(
     stopAnswerDue: stopAnswerDueOf,
     now,
     withdraw(key, reason) {
+      waiting.delete(key)
       if (withdrawalOf(key) === undefined) {
         const receipt = lifecycleOf(key)
         putWithdrawal(key, {
@@ -1795,7 +1838,9 @@ function recordTurnState(
       const owner = rowAttempt(row, messageId)
       const target = key ?? owner?.key
       const taken = target !== undefined && takeRow(target, row, link)
+      const endedWait = target !== undefined && waiting.delete(target)
       if (
+        !endedWait &&
         !unlinked &&
         !taken &&
         recorded?.messageId === messageId &&

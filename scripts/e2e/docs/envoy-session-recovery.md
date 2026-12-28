@@ -9,9 +9,11 @@ This proof builds only the current checkout: it has no mode that builds another 
 
 The held-model-step Claude reproduction sends a person's Send, stops the host after its native user row exists, publishes another Send while it is stopped, and resumes it.
 Both Sends must appear once as native user rows, with no card, written receipts and drained consumer acknowledgements.
+The proxy holds every written receipt the first process posts, starting before the Send and ending when the process exits.
+It drops those requests without forwarding them, and the check requires Dispatch to store the held Send's receipt on its original attempt after the resume begins.
 Every scenario that requires one native user row, these two Sends included, also requires the live view to show that Send as delivered: its row carries no Waiting, Not delivered or Failed notice.
 The view draws a Send its session's stream carries as that conversation row with no notice, and one the stream does not carry as the stored message with the notice "Delivered to the session's conversation."
-For both Claude and Pi, five more windows hold actual HTTP requests at a loopback reverse proxy:
+For both Claude and Pi, six more windows hold actual HTTP requests at a loopback reverse proxy:
 
 - `accept-never`: SIGTERM while accept is in flight, commit that accept only after process death, never resume that session, and require Dispatch's unconfirmed outcome and the live-view not-delivered/late-resume notice.
   Then send the same synthetic text as a new stored message to a genuinely new session, and require one native row.
@@ -31,6 +33,13 @@ For both Claude and Pi, five more windows hold actual HTTP requests at a loopbac
 - `before-bound`: resume after the held accept commits and before expiry, require one native row, no card and a written receipt, and reject any not-delivered DOM transition.
 
 - `after-bound`: wait for the persisted unconfirmed outcome and its visible warning, resume, and require one native row and a written receipt that removes the warning.
+
+- `receipt-never` holds the handoff request for three heartbeat intervals and requires no native user row or card during the hold.
+  The proxy forwards the handoff, requires Dispatch's 200, then holds the written receipt after one native user row exists.
+  The driver kills the process and the proxy answers the held receipts with 503 without forwarding them.
+  After the listener reports the session gone and the receipt deadline passes, Dispatch must keep the same attempt with its handoff recorded and its write receipt pending.
+  After a reload, the live view must show “Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.” without a Not delivered notice or Retry.
+  The driver resumes the session and requires one native user row and a written receipt on the same attempt.
 
 Pi's separate unknown-slash prompt must finish with one native user row, no card and a written receipt.
 After its assistant turn finishes, a real heartbeat must advance the listener's `last_seen`, with no false interruption reply stored.
@@ -56,7 +65,8 @@ Only model replies and the HTTP hold boundaries are fixtures; no SQL row mutatio
 The same browser and stack then drive Codex's recovery after its process ends, `codexRecovery` in `lib/session-recovery-codex.ts`, which the selection `codex-recovery` runs alone.
 Its session process, `packages/claude-envoy/tests/codex-served-recovery.ts`, is the Codex plugin's session side without a native host:
 the real `createCodexUserTurnRouter`, persistent user-turn state and channel delivery path (`createChannelDelivery`), and the plugin's own Dispatch client and `postDispatchReply`, against the served Dispatch through the driver's proxy.
-Its native queue call never answers, and its admission readiness answers what the driver names.
+Its native queue call stays open in the first process and acknowledges the queue in the resumed process.
+The fixture writes no native transcript, and its admission readiness answers what the driver names.
 Each case registers a new session id with the stack's listener through envoy-client's registration, under the Codex package and its delivery modes, so the listener stores a person's Send for that id and the live view lists it with Send.
 The browser sends from that session's live view.
 The driver reads the frame the listener stored on the session's agent subject, hands it to a `take` process and ends that process, then starts a `resume` process.
@@ -73,7 +83,19 @@ Both run the router's recovery at start and at each heartbeat, as the plugin's s
   The resumed process's admission hook is not trusted: it must post the plugin's admission refusal once through the production reply path, Dispatch must store it as the attempt's failure, and three later heartbeats post nothing.
   The live view must show the Send's notice as `Failed:` and that refusal, naming `/hooks`, with no Waiting or Not delivered notice.
 
-A warning, a card or a native queue call from a resumed process fails its case.
+- `recovery-written` holds the first process's actual handoff request for three heartbeat intervals and requires zero native queue calls while it is held.
+  The driver releases the request, waits for the queue call, then kills the process before the queue answers.
+  After the listener reports the session gone and the receipt deadline passes, Dispatch must keep the same accepted attempt with its handoff recorded and its write receipt pending.
+  The live view must show “Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.” with no Not delivered notice or Retry.
+  The resumed process must queue the Send once, with no duplicate during three later heartbeats.
+
+- `recovery-record-pending` kills the first process while the proxy holds its handoff request, then answers 503 without forwarding it.
+  After the deadline, Dispatch must show an unconfirmed write receipt on the same attempt, the live view must show Not delivered with no Retry, and the first process must have made no native queue call.
+  The proxy holds the resumed process's handoff request for three heartbeat intervals and requires zero queue calls during the hold.
+  The resumed process must record the handoff, which clears the expiry without changing the attempt, then queue the Send once, with no duplicate during three later heartbeats.
+
+A warning or a card fails any Codex recovery case.
+`recovery-slash` and `recovery-untrusted` also fail on any native queue call by the resumed process.
 
 The same browser and stack then drive Codex's shared app server on the published Codex 0.173.0, `codexSharedDelivered` and `codexSharedRefused` in `lib/session-recovery-codex-shared.ts`, which the selection `codex-shared` runs alone.
 Each case runs a served fixture of its own, `packages/claude-envoy/tests/codex-shared-admission.ts`.
@@ -173,7 +195,10 @@ The negative control of the stop-open-accept step runs `stop-open-accept` agains
 Both controls run by hand, and neither is part of `all`.
 
 Run from the authoritative checkout.
-`TMPDIR` and the loopback `LEGION_TEST_PG_DSN` must be available as for `--serve`.
+Set `TMPDIR` to a writable directory and `LEGION_TEST_PG_DSN` to a loopback PostgreSQL DSN for a server with pgvector and a role that can create and drop the run's database.
+Run `bun install --frozen-lockfile` from the repository root to install the JavaScript dependencies, including Playwright.
+The Linux host needs `bash`, `bun`, `go`, `jq`, `curl`, `socat` with `ACCEPT-FD` support, `setsid`, `psql`, `git`, `tar`, `mkfifo`, `python3`, Chromium and Oh My Pi at `.omp-pin`.
+Bun runs the Claude Code release pinned in `packages/daemon/docker/claude-code/package.json` unless `SESSION_DELIVERY_CLAUDE_CODE` selects a release.
 The run needs no model gateway and reads no key: it hands the stack a placeholder key file, whose key only the driver's stand-in model receives.
 `LEGION_TEST_CODEX` is required for `all` and `codex-admission` and must name the real absolute published 0.154.0 executable, not a shim.
 `LEGION_TEST_CODEX_SHARED_BINARY` is required for `all`, `open-accept-recovery`, `codex-shared`, `codex-shared-recovery-slash` and both controls and must name the real absolute published 0.173.0 executable, as `packages/claude-envoy/scripts/check-codex-shared.sh` installs it with its integrity pins; the fixture requires `codex --version` to print `codex-cli 0.173.0`.
@@ -189,6 +214,7 @@ cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absol
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts stop-open-accept
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts codex-admission
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts codex-recovery
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts receipt-never
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared-recovery-slash
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared-control-a
@@ -201,7 +227,10 @@ Omitting the selection selects `all`.
 `open-accept-recovery` runs only the cases of the open-accept-recovery step: `slash-never` on Claude Code and Oh My Pi, Codex's `recovery-slash`, `shared-slash-never` and `shared-recovery-slash`.
 `stop-open-accept` runs only the stop-open-accept step, its success and failure runs on Claude Code and on Oh My Pi.
 `codex-admission` runs only the three live served Codex cases.
-`codex-recovery` runs only the two Codex recovery cases.
+`codex-recovery` runs only the four Codex recovery cases.
+The same cases run in `all`.
+`receipt-never` runs the Claude and Pi `receipt-never` windows and Codex's `recovery-written` and `recovery-record-pending` cases.
+It uses the Codex router fixture and needs neither published Codex executable.
 `codex-shared` runs only the seven shared-app-server cases, and `codex-shared-control-a` and `codex-shared-control-b` each run only their negative control.
 `codex-shared-recovery-slash` runs only `shared-recovery-slash`, the case of the open-accept-recovery step's negative control.
 All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.
@@ -242,7 +271,7 @@ Expiry assertions wait for the persisted outcome.
 The final `all-scenarios-passed` record appears only after every browser/process scenario, live Codex admission case, Codex recovery case and shared-app-server case passes.
 `selected-scenario-passed` identifies a focused selection.
 `proof.jsonl` contains times, IDs, PIDs/start identities, counts, receipt outcomes and evidence paths.
-`http.json` records each accept, recover, written and reply request on arrival (`phase: request`), including any held request, each forwarded response (`phase: response`) with its status and a refusal's code, and each held request the proxy answered 503 without forwarding it (`phase: dropped`).
+`http.json` records each accept, recover, handoff, written and reply request on arrival (`phase: request`), including any held request, each forwarded response (`phase: response`) with its status and a refusal's code, and each held request the proxy answered 503 without forwarding it (`phase: dropped`).
 Neither file contains request bodies, credentials or process environments.
 A browser Send whose click or wait for the POST's response fails records `browser-send-failed` in `proof.jsonl` and throws an error naming it.
 The record holds the click's outcome and the wait's (`succeeded`, or the error), how many times the POST was requested, its failures and response statuses, the console messages and page errors of the step, the Send button's visible and enabled state, whether the composer still held the Send's text, and its length, and a screenshot, or the error that stopped one.
@@ -256,8 +285,11 @@ The five cases that end the app server add each process the fixture ended and Di
 `shared-before-bound` adds the resumed app server, plugin server and client, the times from the end to the resume and to the written receipt, the user rows, the accept and `/recover` counts, the reply POSTs (none), the final receipt and a screenshot; `shared-recovery-slash` adds to the expiry fields the resumed processes, the reply POSTs, the `/recover` count, the receipt, the stored reply and a screenshot; `shared-recovery-untrusted` adds the resumed processes, the hooks Codex resolved, the hook-review presses, the time from the end to the refusal, the reply POSTs, the `/recover` count, the receipt, the notice and a screenshot.
 Codex recovery `scenario-complete` records include the session, the message, both processes' identities, the message's reply POSTs (requests, dropped, forwarded statuses and the resumed process's count), the recovery passes and Dispatch's stored attempt;
 `recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, and `recovery-untrusted` adds the notice text and screenshot.
+`recovery-written` adds the attempt and screenshot past the deadline and the live-view row text, and `recovery-record-pending` adds the expired and recorded states of the attempt.
 Each case's `codex-<case>/` directory keeps its processes' records (`take.jsonl`, `resume.jsonl`), stderr and user-turn state.
 The held-model-step reproduction's `scenario-complete` record (host `cc`, scenario `held-model-step`) names the held Send and the Send sent while the host was stopped.
+It records the held Send's attempt before resume, whether the first process posted any receipt, when resume began and the attempt with the stored receipt.
+The Claude and Pi `receipt-never` records hold Dispatch's attempt past the gone deadline and the live-view row text.
 The `accept-dropped` `scenario-complete` record includes the session, the resumed process's `/recover` count, the stopped process's, the message's accept rows and the milliseconds from the Send to the first forwarded accept.
 The evidence directory also keeps stack/build/process logs, model-step markers and screenshots.
 `stack-ready` reports Dispatch, listener, config path, initial sessions and the loopback Chromium CDP address.

@@ -5,7 +5,7 @@ import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
 import { planWrites } from "./owner-cases";
 import { DispatchWritesLine, type OwnerCase } from "./owner-cases-contracts";
 import { type PartEnd, type RegisteredPlan, registeredPlans } from "./run-files";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 
 function writtenLines(file: string): string {
   const text = readFileSync(file, "utf8");

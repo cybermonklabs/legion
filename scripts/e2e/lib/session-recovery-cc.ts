@@ -12,6 +12,7 @@ export async function claudeRecovery(
   if (selection === "all") {
     const token = `recovery-${crypto.randomUUID()}`;
     const marker = `${token}-hold`;
+    const receipt = proof.arm("written", true, undefined, true);
     const first = await proof.send(`hold-evidence-${marker}. Reply ok.`);
     await waitFor("the Send's actual model step", () => model.held(marker));
     await waitFor(
@@ -19,11 +20,26 @@ export async function claudeRecovery(
       () => proof.counts(marker).users === 1
     );
     await proof.stop("SIGTERM");
+    proof.disarm(receipt);
+    receipt.release.resolve();
+    const beforeResume = await latest(first);
+    requireCondition(
+      beforeResume.write_receipt !== "written" && !beforeResume.written_at,
+      "the held Send's written receipt was stored before its session stopped, so this run " +
+        `cannot show that the resume stores it: ${JSON.stringify(beforeResume)}`
+    );
     const stoppedToken = `recovery-${crypto.randomUUID()}`;
     const stopped = await proof.send(`${stoppedToken}. Reply ok.`);
+    const resumedAt = Date.now();
     await proof.start(true);
     model.release(marker);
     await proof.once(first, marker);
+    const written = await latest(first);
+    requireCondition(
+      written.attempt === beforeResume.attempt && Date.parse(written.written_at ?? "") >= resumedAt,
+      `the held Send's receipt must be stored on attempt ${beforeResume.attempt} after resume ` +
+        `began at ${new Date(resumedAt).toISOString()}: ${JSON.stringify(written)}`
+    );
     await proof.once(stopped, stoppedToken);
     emit({
       kind: "scenario-complete",
@@ -31,6 +47,10 @@ export async function claudeRecovery(
       scenario: "held-model-step",
       id: first,
       whileStopped: stopped,
+      beforeResume,
+      firstProcessReceipt: receipt.id === undefined ? "none posted" : "held and dropped",
+      resumedAt,
+      written,
     });
   }
   const token = `recovery-rename-${crypto.randomUUID()}`;
