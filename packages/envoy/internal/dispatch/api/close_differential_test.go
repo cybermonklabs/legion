@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	closeDifferentialSeed   = 0x5eed8661
-	closeDifferentialGraphs = 128
-	closePatchWindows       = 3
-	closeStatusWindows      = 4
+	closeDifferentialSeed     = 0x5eed8661
+	closeDifferentialGraphs   = 128
+	closeColdPreRunStatements = 1
+	closePatchWindows         = 3
+	closeStatusWindows        = 4
 )
 
 func closeDifferentialRun(t *testing.T) (seed uint64, count int) {
@@ -47,20 +48,25 @@ func closeDifferentialRun(t *testing.T) (seed uint64, count int) {
 	return seed, count
 }
 
-func closeDifferentialDecisions(ctx context.Context, s *server, key string) (map[string]string, storedDecision, error) {
+type diffStored struct {
+	when     string
+	decision storedDecision
+}
+
+func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold bool) (map[string]string, []diffStored, error) {
 	pool := s.deps.Store.Pool
 	ctx = store.WithoutBeforeCommit(ctx)
 	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, false, nil, nil, resultsView{closeChecks: true})
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, pool, reader.wholeReads()); flushErr != nil {
-			return nil, storedDecision{}, flushErr
+			return nil, nil, flushErr
 		}
 	}
 	if err != nil {
-		return nil, storedDecision{}, err
+		return nil, nil, err
 	}
 	if reader == nil {
-		return nil, storedDecision{}, errors.New("the live read decided no check")
+		return nil, nil, errors.New("the live read decided no check")
 	}
 	live := make(map[string]string, len(results.Checks))
 	for _, check := range results.Checks {
@@ -68,17 +74,30 @@ func closeDifferentialDecisions(ctx context.Context, s *server, key string) (map
 	}
 	read := &closeCheckRead{copies: closeCopiesOf(reader)}
 	if read.run, err = s.closeRunOf(ctx, reader); err != nil {
-		return nil, storedDecision{}, err
+		return nil, nil, err
+	}
+	decide := func(when string) (diffStored, error) {
+		snapshot, err := delivery.ReadCloseFacts(ctx, pool, key, read.run.queries(nil, read.copies), read.run.stores)
+		if err != nil {
+			return diffStored{}, err
+		}
+		decision, err := s.decideFromStorage(ctx, key, read, snapshot.Stored, read.run.keys)
+		return diffStored{when: when, decision: decision}, err
+	}
+	var decisions []diffStored
+	if cold {
+		read.run.keys = closeKeySet{}
+		first, err := decide("before the pre-run")
+		if err != nil {
+			return nil, nil, err
+		}
+		decisions = append(decisions, first)
 	}
 	if err := s.prepareCloseRun(ctx, pool, key, read); err != nil {
-		return nil, storedDecision{}, err
+		return nil, nil, err
 	}
-	snapshot, err := delivery.ReadCloseFacts(ctx, pool, key, read.run.queries(nil, read.copies), read.run.stores)
-	if err != nil {
-		return nil, storedDecision{}, err
-	}
-	stored, err := s.decideFromStorage(ctx, key, read, snapshot.Stored, read.run.keys)
-	return live, stored, err
+	final, err := decide("after the pre-run")
+	return live, append(decisions, final), err
 }
 
 type diffTally struct {
@@ -112,18 +131,41 @@ func (tally diffTally) gives(answer string) bool {
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
 	t.Parallel()
+	compareEachGraph(t, false)
+}
+
+// TestTheStoredDecisionFromAColdStartAgreesWithTheLiveDecision is
+// TestTheStoredDecisionAgreesWithTheLiveDecision with a stored run that starts from the issue's own
+// facts and no key the live read traced, and a pre-run of one statement. It compares two stored
+// decisions with the live read's: the one over the snapshot of the issue's own facts, before the
+// pre-run asks any key, and the one after the pre-run, which reaches its landings, merges, branches
+// and holds through the snapshot's own walk. Both hold misses in most graphs, and a fact the
+// snapshot lacks, a landing set say, gives an unknown where the answers differ, never a yes or a
+// no the live read did not give.
+//
+// If this test fails because it is brittle, delete it.
+func TestTheStoredDecisionFromAColdStartAgreesWithTheLiveDecision(t *testing.T) {
+	t.Parallel()
+	compareEachGraph(t, true)
+}
+
+func compareEachGraph(t *testing.T, cold bool) {
+	t.Helper()
 	seed, count := closeDifferentialRun(t)
 	graphs := make([]diffGraph, count)
 	for index := range graphs {
 		graphs[index] = newDiffGraph(seed, index, 0)
 	}
 	rig := newDiffRig(t, graphs)
+	if cold {
+		rig.served.closePreRunBound = closeColdPreRunStatements
+	}
 	tallies := make([]diffTally, count)
 	t.Run("graphs", func(t *testing.T) {
 		for index := range graphs {
 			t.Run(fmt.Sprintf("%04d", index), func(t *testing.T) {
 				t.Parallel()
-				tallies[index] = rig.compare(t, graphs[index], count)
+				tallies[index] = rig.compare(t, graphs[index], count, cold)
 			})
 		}
 	})
@@ -162,30 +204,35 @@ func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
 	}
 }
 
-func (rig diffRig) compare(t *testing.T, g diffGraph, count int) diffTally {
+func (rig diffRig) compare(t *testing.T, g diffGraph, count int, cold bool) diffTally {
 	t.Helper()
 	built := rig.build(t, g)
-	live, stored, err := closeDifferentialDecisions(t.Context(), rig.served, built.issue)
+	live, decisions, err := closeDifferentialDecisions(t.Context(), rig.served, built.issue, cold)
 	if err != nil {
 		t.Fatalf("seed %d, graph %d of %d: the close's decisions failed: %v\n%s", g.seed, g.index, count, err, g)
 	}
-	tally := diffTally{compared: true, misses: stored.misses.any(), live: live, stored: stored.answers}
-	var problems []string
-	for _, check := range g.checks {
-		liveAnswer, storedAnswer := live[check.id], stored.answers[check.id]
-		switch {
-		case liveAnswer == storedAnswer:
-		case !tally.misses:
-			problems = append(problems, fmt.Sprintf("check %s answers %q live and %q stored, with no miss", check.id, liveAnswer, storedAnswer))
-		case storedAnswer != model.PassStandsUnknown:
-			problems = append(problems, fmt.Sprintf("check %s answers %q stored where the live read answers %q: a miss gave an answer that is not unknown",
-				check.id, storedAnswer, liveAnswer))
+	final := decisions[len(decisions)-1].decision
+	tally := diffTally{compared: true, misses: final.misses.any(), live: live, stored: final.answers}
+	var problems, decided []string
+	for _, stored := range decisions {
+		misses := stored.decision.misses.any()
+		for _, check := range g.checks {
+			liveAnswer, storedAnswer := live[check.id], stored.decision.answers[check.id]
+			switch {
+			case liveAnswer == storedAnswer:
+			case !misses:
+				problems = append(problems, fmt.Sprintf("%s, check %s answers %q live and %q stored, with no miss", stored.when, check.id, liveAnswer, storedAnswer))
+			case storedAnswer != model.PassStandsUnknown:
+				problems = append(problems, fmt.Sprintf("%s, check %s answers %q stored where the live read answers %q: a miss gave an answer that is not unknown",
+					stored.when, check.id, storedAnswer, liveAnswer))
+			}
 		}
+		decided = append(decided, fmt.Sprintf("stored %s %v, misses %+v", stored.when, stored.decision.answers, stored.decision.misses))
 	}
 	if len(problems) > 0 {
 		tally.disagrees = true
-		t.Errorf("seed %d, graph %d of %d (CLOSE_DIFFERENTIAL_SEED=%d CLOSE_DIFFERENTIAL_GRAPHS=%d): %s\nlive %v, stored %v, misses %+v\n%s",
-			g.seed, g.index, count, g.seed, count, strings.Join(problems, "; "), live, stored.answers, stored.misses, g)
+		t.Errorf("seed %d, graph %d of %d (CLOSE_DIFFERENTIAL_SEED=%d CLOSE_DIFFERENTIAL_GRAPHS=%d): %s\nlive %v\n%s\n%s",
+			g.seed, g.index, count, g.seed, count, strings.Join(problems, "; "), live, strings.Join(decided, "\n"), g)
 	}
 	return tally
 }
