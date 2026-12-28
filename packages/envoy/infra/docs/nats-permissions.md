@@ -36,7 +36,7 @@ A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, w
 
 `Host` also takes `kept.fence.>` and `notice.>`, which the other five publish.
 No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
-Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
+Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>`, `kept.expired.>` and the sweep's record `kept.sweep`, stays allowed.
 
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
