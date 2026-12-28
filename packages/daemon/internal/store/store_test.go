@@ -549,7 +549,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		}
 	})
 	for i := range maxConns {
-		conn, _, err := store.pool.PG().Acquire(acquiring)
+		conn, _, err := store.pool.PG().AcquireUngated(acquiring)
 		if err != nil {
 			t.Fatalf("acquire pooled connection %d of %d: %v", i+1, maxConns, err)
 		}
