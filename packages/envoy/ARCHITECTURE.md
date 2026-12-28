@@ -349,6 +349,8 @@ The three share one module, which pins their dependency versions, and one image;
   The order of Dispatch's subjects is held by depguard: `checks/subject-order/depguard.yml` names, for each subject, the subjects whose packages it may not import, and every subject for each package of no subject that imports none today.
   Each subject's rule comes with the pull request that makes its imports hold, so the file holds only rules that pass.
   The same file holds the wire families' rule, under which a family imports only the standard library and `dispatchwire` and never `net/http`, and lib's rules: lib imports no pgx and no `net/http`, and from the Envoy module only its own packages and what lib's note depends on outside Dispatch.
+  Lib's rule also denies each Dispatch directory's own import-path prefix and allows lib's packages by longer exact lines, so it holds lib to its own packages without relying on the Envoy module's path.
+  The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.

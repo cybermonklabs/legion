@@ -14,6 +14,8 @@ run:
 linters:
   default: none
   enable: [depguard]
+  exclusions:
+    generated: disable
   settings:
     depguard:
       rules:
@@ -731,6 +733,49 @@ linters:
             - {pkg: "github.com/jackc/pgx/", desc: "lib imports no pgx"}
             - {pkg: "net/http$", desc: "lib imports no net/http"}
             - {pkg: "net/http/", desc: "lib imports no net/http"}
+            - {pkg: "github.com/sjawhar/envoy/dispatchbody$", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/dispatchbody/", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/dispatchwire/", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/going$", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/going/", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/internal/tests3$", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/internal/tests3/", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/loadtest/", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/mergegroupcancel$", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/mergegroupcancel/", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/poolguard$", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/poolguard/", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/steprecord$", desc: "lib imports of Dispatch's packages only its own"}
+            - {pkg: "github.com/sjawhar/envoy/steprecord/", desc: "lib imports of Dispatch's packages only its own"}
+          allow:
+            - "github.com/sjawhar/envoy/dispatchbody/lineending$"
+            - "github.com/sjawhar/envoy/dispatchwire/report$"
+            - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
+            - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
+            - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
+            - "github.com/sjawhar/envoy/internal/dispatch/githubauthority$"
+            - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
+            - "github.com/sjawhar/envoy/internal/dispatch/memorybudget$"
+            - "github.com/sjawhar/envoy/internal/dispatch/modelpace$"
+            - "github.com/sjawhar/envoy/internal/dispatch/modelrun$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg/cmd$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$"
+            - "github.com/sjawhar/envoy/internal/dispatch/prompttags$"
+            - "github.com/sjawhar/envoy/internal/dispatch/rank$"
+            - "github.com/sjawhar/envoy/internal/dispatch/retry$"
+            - "github.com/sjawhar/envoy/internal/dispatch/roles$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text/fencecases$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text/mentions$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text/nuljson$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text/units16cases$"
+            - "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$"
         lib-envoy:
           list-mode: lax
           files:

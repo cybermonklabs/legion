@@ -5,8 +5,9 @@ body: |-
   imports none today keeps importing none. It holds the rules of access, issues, asks,
   conversations, documents, checks and delivery, which pass today; each other subject's rule
   comes with its pull request. The same file holds the wire families' rule (only the standard
-  library and dispatchwire, never net/http) and lib's rules (no pgx, no net/http, and from the
-  Envoy module only lib's own packages and what lib's note depends on outside Dispatch).
+  library and dispatchwire, never net/http) and lib's rules (no pgx, no net/http, no Dispatch
+  package but lib's own, and from the Envoy module only lib's own packages and what lib's note
+  depends on outside Dispatch). golangci-lint reads generated files too.
   //packages/envoy/checks/subject-order:subject_order_test runs golangci-lint with only depguard
   over every tree of Dispatch's code, in place of check_tree. cmd/dispatch-modules, its baseline,
   internal/dispatch/tables and the lint markers are deleted.
