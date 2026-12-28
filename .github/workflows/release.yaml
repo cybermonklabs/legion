@@ -1,7 +1,8 @@
 name: Release Packages
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' &&
-      format('Test images · {0}{1}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '') || '' }}
+      (inputs.command_worker_canary && format('Command worker preview · {0}', inputs.source_commit) ||
+      format('Test images · {0}{1}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '')) || '' }}
 on:
   push:
     branches: [main]
@@ -14,6 +15,10 @@ on:
       request_id:
         description: Optional identifier to find this run.
         type: string
+      command_worker_canary:
+        description: Stage the reviewed command-worker OCI archive for digest-only publication.
+        type: boolean
+        default: false
 
 permissions: {}
 cache-mode: read
@@ -34,7 +39,7 @@ jobs:
     needs: plan_and_reserve
     if: >-
       always() && !cancelled() &&
-      (github.event_name == 'workflow_dispatch' ||
+      ((github.event_name == 'workflow_dispatch' && !inputs.command_worker_canary) ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       needs.plan_and_reserve.outputs.planned == 'true'))
     runs-on: ubuntu-24.04
@@ -63,6 +68,59 @@ jobs:
           fi
           printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
           printf "Workflow revision: \`%s\`\n\nImage source: \`%s\`\n" "$GITHUB_WORKFLOW_SHA" "$SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
+
+  command_worker_canary:
+    name: Stage command worker canary
+    if: github.event_name == 'workflow_dispatch' && inputs.command_worker_canary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    cache-mode: none
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CANDIDATE: ${{ inputs.source_commit }}
+      CANARY_APPROVAL: ${{ vars.COMMAND_WORKER_CANARY_APPROVAL }}
+      APPROVED_CANARY_DESTINATION: ${{ vars.COMMAND_WORKER_CANARY_DESTINATION }}
+    steps:
+      - name: Require a main dispatch before loading the handoff verifier
+        shell: bash
+        run: |
+          if [[ $GITHUB_WORKFLOW_REF != "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main" ]]; then
+            echo "::error::Dispatch Release Packages from main for the command-worker preview." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/release_canary.py
+            /.github/scripts/release-push.sh
+      - name: Check the reviewed seed receipt and source artifact
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_canary.py source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ steps.source.outputs.run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/command-worker-handoff
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Bind the archive to this release attempt and reviewed inputs
+        id: stage
+        run: python3 .github/scripts/release_canary.py stage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.stage.outputs.path }}
+          archive: false
+          if-no-files-found: error
+      - name: Check this job holds no credential
+        run: .github/scripts/release-push.sh no-credential
 
   legion_build:
     needs: plan_and_reserve

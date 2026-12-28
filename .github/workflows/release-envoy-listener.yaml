@@ -228,24 +228,83 @@ jobs:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "legion-envoy-v$VERSION"'
 
-  # GitHub loads workflow_run receivers from the default branch.
-  publish_test_images:
+  check_command_worker_canary:
     if: >-
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.path == '.github/workflows/release.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.event == 'workflow_dispatch'
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      startsWith(github.event.workflow_run.display_title, 'Command worker preview · ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact: ${{ steps.admit.outputs.artifact }}
+      name: ${{ steps.admit.outputs.name }}
+      oci_sha256: ${{ steps.admit.outputs.oci_sha256 }}
+      digest: ${{ steps.admit.outputs.digest }}
+      platform: ${{ steps.admit.outputs.platform }}
+      receipt: ${{ steps.admit.outputs.receipt }}
+      build: ${{ steps.admit.outputs.build }}
+      result: ${{ steps.admit.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/release_canary.py
+            /.github/scripts/release-push.sh
+      - name: Match the current release attempt and exact reviewed artifact
+        id: admit
+        shell: bash
+        env:
+          BUILD_TITLE: ${{ github.event.workflow_run.display_title }}
+          CANARY_APPROVAL: ${{ vars.COMMAND_WORKER_CANARY_APPROVAL }}
+          APPROVED_CANARY_DESTINATION: ${{ vars.COMMAND_WORKER_CANARY_DESTINATION }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! $BUILD_TITLE =~ ^'Command worker preview · '([0-9a-f]{40})$ ]]; then
+            echo "::error::The preview dispatch must name one full candidate commit." >&2
+            exit 1
+          fi
+          CANDIDATE="${BASH_REMATCH[1]}" python3 .github/scripts/release_canary.py admit
+      - name: Check this job holds no credential
+        run: .github/scripts/release-push.sh no-credential
+
+  # GitHub loads workflow_run receivers from the default branch.
+  publish_test_images:
+    needs: check_command_worker_canary
+    if: >-
+      always() && !cancelled() &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/release.yaml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      ((startsWith(github.event.workflow_run.display_title, 'Command worker preview · ') &&
+        needs.check_command_worker_canary.result == 'success') ||
+       (!startsWith(github.event.workflow_run.display_title, 'Command worker preview · ') &&
+        needs.check_command_worker_canary.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     cache-mode: none
     permissions:
       actions: read
       packages: write
+    outputs:
+      canary_image: ${{ steps.canary_publish.outputs.image }}
     steps:
       - name: Read the source commit selected by the main workflow
         id: source
+        if: needs.check_command_worker_canary.result == 'skipped'
         shell: bash
         env:
           BUILD_BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -261,6 +320,7 @@ jobs:
           printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
       - name: Determine which optional images the selected commit defines
         id: recipes
+        if: needs.check_command_worker_canary.result == 'skipped'
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
@@ -300,17 +360,29 @@ jobs:
           printf 'postgres=%s\nloadtest=%s\n' "$postgres" "$loadtest" >> "$GITHUB_OUTPUT"
       # Consume only archives from the identified build run; do not check out its source.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.check_command_worker_canary.result == 'skipped'
         with:
           pattern: '*-oci*'
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/oci
+      - name: Download the reviewed preview artifact by ID
+        if: needs.check_command_worker_canary.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.check_command_worker_canary.outputs.artifact }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/dispatch-command-worker-canary
+          skip-decompress: true
+          digest-mismatch: error
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Publish only commit-tagged test images
+        if: needs.check_command_worker_canary.result == 'skipped'
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
@@ -408,3 +480,87 @@ jobs:
             skopeo copy --all --preserve-digests "$postgres_source" "docker://$registry/postgres-fixture:$tag"
             record "$registry/postgres-fixture" "$tag" "$postgres_digest"
           fi
+      - name: Copy the checked command-worker image by digest
+        id: canary_publish
+        if: needs.check_command_worker_canary.result == 'success'
+        shell: bash
+        env:
+          CANARY_ARTIFACT_NAME: ${{ needs.check_command_worker_canary.outputs.name }}
+          CANARY_ARCHIVE_SHA: ${{ needs.check_command_worker_canary.outputs.oci_sha256 }}
+          CANARY_DIGEST: ${{ needs.check_command_worker_canary.outputs.digest }}
+          CANARY_PLATFORM: ${{ needs.check_command_worker_canary.outputs.platform }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          refuse() { printf '::error::Command-worker preview refused: %s\n' "$1" >&2; exit 1; }
+          [[ $CANARY_ARTIFACT_NAME =~ ^[a-zA-Z0-9_.-]+\.tar$ &&
+             $CANARY_ARCHIVE_SHA =~ ^[a-f0-9]{64}$ && $CANARY_DIGEST =~ ^sha256:[a-f0-9]{64}$ &&
+             $CANARY_PLATFORM == linux/amd64 && $BUILD_RUN =~ ^[1-9][0-9]*$ &&
+             $BUILD_ATTEMPT =~ ^[1-9][0-9]*$ ]] || refuse "missing verified preview inputs"
+          archive="$RUNNER_TEMP/dispatch-command-worker-canary/$CANARY_ARTIFACT_NAME"
+          [[ -f $archive && ! -L $archive ]] || refuse "missing raw OCI archive"
+          sum=$(sha256sum < "$archive")
+          [[ ${sum%% *} == "$CANARY_ARCHIVE_SHA" ]] || refuse "downloaded OCI archive SHA-256 differs"
+          source="oci-archive:$archive"
+          manifest=$(mktemp "$RUNNER_TEMP/canary-manifest.XXXXXXXX")
+          skopeo inspect --raw "$source" > "$manifest"
+          sum=$(sha256sum < "$manifest")
+          [[ sha256:${sum%% *} == "$CANARY_DIGEST" ]] || refuse "local OCI manifest digest differs"
+          jq -e '
+            def local_blob: type == "object" and (has("urls") or has("data") | not);
+            .schemaVersion == 2 and .mediaType == "application/vnd.oci.image.manifest.v1+json"
+            and (.config | local_blob) and ((.layers | length) > 0 and all(.layers[]; local_blob))
+          ' "$manifest" > /dev/null || refuse "expected one OCI image manifest with local blobs"
+          skopeo inspect --config "$source" |
+            jq -e --arg platform "$CANARY_PLATFORM" '(.os + "/" + .architecture) == $platform' > /dev/null ||
+            refuse "local OCI config platform differs"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" |
+            jq -e --argjson attempt "$BUILD_ATTEMPT" '
+              .run_attempt == $attempt and .status == "completed" and .conclusion == "success"
+            ' > /dev/null || refuse "release attempt is stale or no longer successful"
+          image="ghcr.io/$GITHUB_REPOSITORY/envoy@$CANARY_DIGEST"
+          skopeo copy --all --preserve-digests "$source" "docker://$image"
+          skopeo inspect --raw "docker://$image" > "$manifest"
+          sum=$(sha256sum < "$manifest")
+          digest="sha256:${sum%% *}"
+          [[ $digest == "$CANARY_DIGEST" ]] || refuse "registry readback digest differs"
+          printf 'image=ghcr.io/%s/envoy@%s\n' "$GITHUB_REPOSITORY" "$digest" >> "$GITHUB_OUTPUT"
+
+  record_command_worker_canary:
+    needs: [check_command_worker_canary, publish_test_images]
+    if: >-
+      always() && !cancelled() &&
+      needs.check_command_worker_canary.result == 'success' &&
+      needs.publish_test_images.result == 'success' &&
+      needs.publish_test_images.outputs.canary_image != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    permissions: {}
+    steps:
+      - name: Add the registry digest to a copy of the checked receipt
+        shell: bash
+        env:
+          CANARY_IMAGE: ${{ needs.publish_test_images.outputs.canary_image }}
+          CANARY_DIGEST: ${{ needs.check_command_worker_canary.outputs.digest }}
+          CANARY_RECEIPT: ${{ needs.check_command_worker_canary.outputs.receipt }}
+          CANARY_BUILD: ${{ needs.check_command_worker_canary.outputs.build }}
+          CANARY_RESULT: ${{ needs.check_command_worker_canary.outputs.result }}
+        run: |
+          [[ $CANARY_DIGEST =~ ^sha256:[a-f0-9]{64}$ &&
+             $CANARY_IMAGE == "ghcr.io/$GITHUB_REPOSITORY/envoy@$CANARY_DIGEST" ]]
+          jq -e --argjson build "$CANARY_BUILD" --arg image "$CANARY_IMAGE" '
+            select(type == "object" and (has("command_worker_canary") | not))
+            | .command_worker_canary = ($build | {
+                base_image, archive_sha256, platform, probe_path, probe_sha256, client_path, client_sha256, $image
+              })
+          ' <<< "$CANARY_RECEIPT" > "$RUNNER_TEMP/published-receipt.json"
+          jq -e . <<< "$CANARY_RESULT" > "$RUNNER_TEMP/build-result.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dispatch-command-worker-canary-receipt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/published-receipt.json
+            ${{ runner.temp }}/build-result.json
+          if-no-files-found: error
