@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -44,7 +45,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			break
 		}
 		item.event, item.asksUnfollow = asPublished(item.event)
-		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
+		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
+		if owned && !events.ReachesNobody(item.event.Type, payload) {
 			item.owner = "owned"
 			item.item, err = envelope(item.event, item.slug, nil)
 			if err != nil {
@@ -81,7 +83,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	var failures []error
 	for _, item := range items {
 		answer := model.WriteEventDestinations{Event: item.event}
-		if item.owner == "" || item.event.Type == "message.withdrawn" || reportsUnsubscribe(item.event) {
+		if item.owner == "" {
 			result = append(result, answer)
 			continue
 		}
@@ -121,10 +123,6 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		result = append(result, answer)
 	}
 	return result, errors.Join(failures...)
-}
-
-func reportsUnsubscribe(event model.Event) bool {
-	return event.Type == "subscription.removed" && payloadBool(event.Payload, "reported")
 }
 
 func routedTo(answer *model.WriteEventDestinations, subject string) {
