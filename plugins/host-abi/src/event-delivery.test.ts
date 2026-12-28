@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
@@ -1139,5 +1140,149 @@ describe("event delivery over host-abi", () => {
       expect(err).toBeInstanceOf(HostAbiDeliveryError);
       expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
     }
+  });
+
+  test("client decodes split multi-byte UTF-8 from server correctly", async () => {
+    const socketPath = join(mkdtempSync(join(tmpdir(), "host-abi-utf8c-")), "sock");
+    const { promise: serverSockReady, resolve: resolveServerSock } =
+      Promise.withResolvers<Socket>();
+    const mockServer = createServer((sock) => {
+      resolveServerSock(sock);
+    });
+    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
+    mockServer.listen(socketPath, () => onListening());
+    await listening;
+
+    const { promise: connReady, resolve: onConnect } = Promise.withResolvers<Socket>();
+    const raw = createConnection(socketPath, () => onConnect(raw));
+    const clientSock = await connReady;
+    const serverSock = await serverSockReady;
+    const conn = new HostAbiConnection(clientSock);
+
+    const bindReq = conn.bind("utf8-sess", 1);
+    const frame = JSON.stringify({ id: 1, ok: true, result: { text: "世界" } });
+    const buf = Buffer.from(`${frame}\n`, "utf8");
+    const splitAt = buf.indexOf(0xe4);
+    expect(splitAt).toBeGreaterThan(0);
+    serverSock.write(buf.subarray(0, splitAt + 1));
+    await once(clientSock, "data");
+    serverSock.write(buf.subarray(splitAt + 1));
+    await bindReq;
+
+    const callReq = conn.call("echo", "test");
+    const callFrame = JSON.stringify({
+      id: 2,
+      ok: true,
+      result: "世界",
+    });
+    const callBuf = Buffer.from(`${callFrame}\n`, "utf8");
+    const callSplit = callBuf.indexOf(0xe4);
+    serverSock.write(callBuf.subarray(0, callSplit + 1));
+    await once(clientSock, "data");
+    serverSock.write(callBuf.subarray(callSplit + 1));
+    const callResult = await callReq;
+    expect(callResult).toBe("世界");
+
+    const wholeBuf = Buffer.from(
+      `${JSON.stringify({ id: 3, ok: true, result: "世界" })}\n`,
+      "utf8"
+    );
+    const wholeReq = conn.call("echo", "control");
+    serverSock.write(wholeBuf);
+    const wholeResult = await wholeReq;
+    expect(wholeResult).toBe("世界");
+
+    conn.close();
+    mockServer.close();
+  });
+
+  test("server decodes split multi-byte UTF-8 from client correctly", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+
+    const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const sock = await connPromise;
+
+    function readResponse(): Promise<unknown> {
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      let respBuf = "";
+      const onChunk = (chunk: Buffer) => {
+        respBuf += chunk.toString("utf8");
+        const nl = respBuf.indexOf("\n");
+        if (nl >= 0) {
+          sock.removeListener("data", onChunk);
+          resolve(JSON.parse(respBuf.slice(0, nl)));
+        }
+      };
+      sock.on("data", onChunk);
+      return promise;
+    }
+
+    const bindResp = readResponse();
+    sock.write(`${JSON.stringify({ id: 1, bind: { session, major: HOST_ABI_MAJOR } })}\n`);
+    const bind = await bindResp;
+    expect(bind).toEqual(expect.objectContaining({ id: 1, ok: true }));
+
+    const frame = JSON.stringify({
+      id: 2,
+      call: { method: "echo", params: "世界" },
+    });
+    const buf = Buffer.from(`${frame}\n`, "utf8");
+    const splitAt = buf.indexOf(0xe4);
+    expect(splitAt).toBeGreaterThan(0);
+
+    const splitResp = readResponse();
+    sock.write(buf.subarray(0, splitAt + 1));
+    sock.write(buf.subarray(splitAt + 1));
+    const resp = await splitResp;
+    expect(resp).toEqual(expect.objectContaining({ id: 2, ok: true, result: "世界" }));
+
+    const wholeResp = readResponse();
+    sock.write(`${JSON.stringify({ id: 3, call: { method: "echo", params: "世界" } })}\n`);
+    const whole = await wholeResp;
+    expect(whole).toEqual(expect.objectContaining({ id: 3, ok: true, result: "世界" }));
+
+    sock.end();
+  });
+
+  test("null JSON response rejects pending instead of TypeError", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+
+    const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const sock = await connPromise;
+    const conn = new HostAbiConnection(sock);
+
+    await conn.bind(session, HOST_ABI_MAJOR);
+
+    const callPromise = conn.call("echo", "test");
+    callPromise.catch(() => {});
+
+    sock.write("null\n");
+
+    try {
+      await callPromise;
+      expect.unreachable("null response should reject pending");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("INVALID_REQUEST");
+    }
+
+    conn.close();
+  });
+
+  test("coalesced frames in one chunk are all processed", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    const results = await Promise.all([
+      conn.call("echo", "first"),
+      conn.call("echo", "second"),
+      conn.call("echo", "third"),
+    ]);
+
+    expect(results).toEqual(["first", "second", "third"]);
+    conn.close();
   });
 });

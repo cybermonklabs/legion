@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import type { HostAbiDisposition, HostAbiEvent, HostAbiEventHandler } from "./types";
 import { HOST_ABI_MAJOR, type HostAbiResponse } from "./types";
 
@@ -25,8 +26,9 @@ export class HostAbiConnection {
 
   constructor(socket: Socket) {
     this.socket = socket;
+    const decoder = new StringDecoder("utf8");
     socket.on("data", (chunk) => {
-      this.buffer += chunk.toString("utf8");
+      this.buffer += decoder.write(chunk);
       let newline = this.buffer.indexOf("\n");
       while (newline >= 0) {
         const line = this.buffer.slice(0, newline);
@@ -50,6 +52,13 @@ export class HostAbiConnection {
           continue;
         }
 
+        if (typeof parsed !== "object" || parsed === null || !("id" in parsed)) {
+          this.rejectAllPending(
+            new HostAbiError("server response missing numeric id", "INVALID_REQUEST")
+          );
+          newline = this.buffer.indexOf("\n");
+          continue;
+        }
         const resp = parsed as HostAbiResponse & { id?: number };
         if (typeof resp.id !== "number") {
           this.rejectAllPending(
@@ -108,9 +117,7 @@ export class HostAbiConnection {
         this.socket.write(
           `${JSON.stringify({ dispose: { id: event.id, attempt: event.attempt, accepted: disposition.accepted, result: disposition.result } })}\n`
         );
-      } catch {
-        // socket destroyed between check and write; dispose is fire-and-forget
-      }
+      } catch {}
     }
   }
 

@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { isDescendantOf } from "./peer-check";
 import type { PeerCredentials } from "./peercred";
 import { getPeerCredentials } from "./peercred";
@@ -224,9 +225,10 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       peerCreds.set(socket, creds ?? null);
     }
 
+    const decoder = new StringDecoder("utf8");
     let buffer = "";
     socket.on("data", (chunk) => {
-      buffer += chunk.toString("utf8");
+      buffer += decoder.write(chunk);
       let newline = buffer.indexOf("\n");
       while (newline >= 0) {
         const line = buffer.slice(0, newline);
