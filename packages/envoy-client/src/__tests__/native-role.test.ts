@@ -524,10 +524,11 @@ describe("answers that end a hold", () => {
     expect(rig.wait(MINUTE).since()).toEqual(["read"]);
   });
 
-  test("A8: while the rights deny the role, the lease of an earlier process leads to no claim", () => {
+  test("A9: while the rights deny the role, a crashed process that holds it leads to reads alone", () => {
+    const crashed = { result: "lease", holder: holder("s1", "p0"), holder_epoch: 3n } as const;
     const rig = new Rig().start().answer("claim", { result: "refused", reason: "not_allowed" });
-    rig.answer("read", { result: "lease", holder: holder("s1", "p0"), holder_epoch: 3n });
-    expect(rig.wait(MINUTE).since()).toEqual(["claim soft", "told not-allowed", "read"]);
+    rig.answer("read", crashed).wait(MINUTE).on({ kind: "beat" }).answer("read", crashed);
+    expect(rig.wait(MINUTE).since()).toEqual(["claim soft", "told not-allowed", "read", "read"]);
   });
 
   test("A6: an answer for older rights changes nothing", () => {
