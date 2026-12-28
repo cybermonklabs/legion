@@ -580,3 +580,43 @@ func TestSweeperRetiresIssuerKeysApartFromSpentOAuthState(t *testing.T) {
 		t.Fatalf("second key state after recovery tick = %q, want retired", state)
 	}
 }
+
+func TestASweepThatCannotKeepATokensFactsDeletesNothingAndIsReported(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, _, _, _ := newFixture(t)
+	capture := &logtest.Recorder{}
+	sweeper := &Sweeper{
+		Enrollments:   enrollments(t, m.Store),
+		Machine:       m,
+		MachineLogins: machineLogins(t, m),
+		OAuth:         oauthstore.New(m.Store.Pool),
+		Interval:      time.Hour,
+		Log:           slog.New(capture),
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+		values ('expired', 'r', '{"session":{"extra":{"session":"one-session"}}}', now() - interval '1 second');
+		alter table oauth_token_facts add constraint planted check (false) not valid`); err != nil {
+		t.Fatalf("seed an expired token whose facts cannot be kept: %v", err)
+	}
+	for _, step := range []struct {
+		name, line    string
+		tokens, facts int
+	}{
+		{"while no facts can be kept", "WARN " + sweeps[sweepSpentOAuthState].failed + " sweep=" + sweeps[sweepSpentOAuthState].name, 1, 0},
+		{"once facts can be kept", "INFO " + SweepRecoveredMessage + " sweep=" + sweeps[sweepSpentOAuthState].name, 0, 1},
+	} {
+		before := len(capture.Records())
+		sweeper.Tick(ctx)
+		if lines := sweepLines(capture.Records()[before:]); !slices.Equal(lines, []string{step.line}) {
+			t.Errorf("%s, the tick logged %q, want %q", step.name, lines, step.line)
+		}
+		var tokens, facts int
+		if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from oauth_access_tokens), (select count(*) from oauth_token_facts)`).Scan(&tokens, &facts); err != nil || tokens != step.tokens || facts != step.facts {
+			t.Errorf("%s, the tick left %d tokens and %d facts (%v), want %d and %d", step.name, tokens, facts, err, step.tokens, step.facts)
+		}
+		if _, err := m.Store.Pool.Exec(ctx, `alter table oauth_token_facts drop constraint if exists planted`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
