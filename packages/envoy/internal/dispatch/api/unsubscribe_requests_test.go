@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -206,6 +207,8 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 
 	feed, stopFeed := rig.deps.Events.Subscribe()
 	defer stopFeed()
+	registry := metrics.New()
+	rig.deps.Events.Count(registry)
 
 	first := rig.serve(caller.presenting(t, http.MethodPut, reportPath, token, nil))
 	if first.Code != http.StatusNoContent {
@@ -310,6 +313,9 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	}
 	if n := countReports(req2.ID); n != 1 {
 		t.Fatalf("report count after two concurrent PUTs = %d, want 1", n)
+	}
+	if counts := committedCounts(t, registry); counts["subscription.removed"] != 2 {
+		t.Fatalf("counted %v, want subscription.removed 2, one for each request reported", counts)
 	}
 }
 
