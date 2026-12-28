@@ -253,7 +253,6 @@ func TestAnAddConsumerCopiesItsContextWithTheOptionsItWasOpenedWith(t *testing.T
 	t.Parallel()
 	const durable = "reused-options"
 	conn, _, config := heldConsumerContext(t, durable)
-	url := testnats.URL(t)
 
 	t.Run("no options", func(t *testing.T) {
 		js, err := JetStreamReadingRefusals(conn)
@@ -279,20 +278,24 @@ func TestAnAddConsumerCopiesItsContextWithTheOptionsItWasOpenedWith(t *testing.T
 
 	t.Run("a wait shorter than the client's own", func(t *testing.T) {
 		const clientWait = 5 * time.Second
-		relay := testnats.StartUnansweredRelayOn(t, url, jsAPI("CONSUMER.INFO", Stream, durable))
-		js, err := JetStreamReadingRefusals(testnats.Connect(t, relay.URL()), nats.MaxWait(time.Second))
+		relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), jsAPI("CONSUMER.INFO", Stream, durable))
+		opened, err := JetStreamOn(testnats.Connect(t, relay.URL()), nats.MaxWait(100*time.Millisecond))
 		if err != nil {
 			t.Fatalf("open the context: %v", err)
 		}
-		relay.PassThenDrop(1, 1)
+		traced, err := tracedJetStream(opened, nats.ClientTrace{})
+		if err != nil {
+			t.Fatalf("copy the context: %v", err)
+		}
+		relay.Arm(1)
 		began := time.Now()
-		_, err = js.AddConsumer(Stream, &config)
+		_, err = traced.ConsumerInfo(Stream, durable)
 		took := time.Since(began)
-		if sent := relay.Sent(); err == nil || sent != 2 {
-			t.Fatalf("AddConsumer of the held %s with its second read unanswered = %v after %d reads, want an error after 2", durable, err, sent)
+		if sent := relay.Sent(); err == nil || sent != 1 {
+			t.Fatalf("a read of the held %s that got no answer = %v after %d requests, want an error after 1", durable, err, sent)
 		}
 		if took >= clientWait {
-			t.Errorf("AddConsumer of the held %s waited %s for its second read, want the 1s its context was opened with", durable, took)
+			t.Errorf("a read of the held %s on the copy waited %s, want the 100ms its context was opened with", durable, took)
 		}
 	})
 }
