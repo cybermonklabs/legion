@@ -141,6 +141,9 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			}
 
 			other := head{"Example-Org", h.repo, h.number, h.sha}
+			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), nil); err != nil {
+				t.Fatalf("recordOtherSpellings of %s beside the marker of %s: %v", other.key(), h.key(), err)
+			}
 			if err := record(store, other.check("lint", 903, "completed", "success", "2026-12-01T09:01:00Z")); err != nil {
 				t.Fatalf("record %s: %v", other.key(), err)
 			}
@@ -191,13 +194,12 @@ func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfEachCaller(t *testing.T) {
 	})
 	t.Run("a listed key's read cut", func(t *testing.T) {
 		r := newCILossRig(t)
-		if err := record(r.store, h.check("build", 907, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
-			t.Fatalf("record %s: %v", h.key(), err)
+		for _, spelling := range []head{h, {"Example-Org", h.repo, h.number, h.sha}} {
+			if err := record(r.store, spelling.check("build", 907, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+				t.Fatalf("record %s: %v", spelling.key(), err)
+			}
 		}
 		for _, caller := range headKeysCallers(t, r.conn, h) {
-			if caller.name == "Writer.recordOtherSpellings" {
-				continue
-			}
 			requireLost(t, caller.name+" over a listed key whose read the drop cut", r.lose(t, ciLeaderRead, caller.call))
 		}
 	})

@@ -8,10 +8,10 @@ import (
 )
 
 // EarlyWatches is a watch handle whose watches can deliver their end marker before a key the bucket
-// holds, as a watch does that is made while a write replaces a message.
+// holds, as a watch does that is made while a write replaces a message. Before, where set, runs as each
+// watch is made, with how many were made since End.
 type EarlyWatches struct {
 	jetstream.KeyValue
-	// Before runs as each watch is made, with how many were made since End.
 	Before func(watch int)
 
 	delivered []int
