@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -523,26 +524,39 @@ func TestEveryColumnOfTheReadLoginIsJudged(t *testing.T) {
 	}
 }
 
-// TestTheOperatorsReadsWithTheNamesClosed: a read is refused only where it asks for every column of a table that has a
-// closed one, or for a table of the server's own work.
+// TestTheOperatorsReadsWithTheNamesClosed: each read of the operators still finds a row of a public project. A read that
+// answers nothing gives no error, so it counts as one that the operators lost, and push_subscriptions is the one: its
+// rule lets no row through.
 func TestTheOperatorsReadsWithTheNamesClosed(t *testing.T) {
 	t.Parallel()
-	tx := readerTx(t, openTestStore(t))
+	database := openTestStore(t)
+	seedReaderRows(t, database)
+	tx := readerTx(t, database)
 	login := readerLogin(t, tx)
+	for _, query := range refusedReads {
+		if err := readAs(t, tx, login, query); err != nil {
+			t.Errorf("control: without the login's rules %s: %v", query, err)
+		}
+	}
+	columns := readerColumns(t, tx)
+	readerExec(t, tx, `set local session_replication_role = replica`)
+	publishReaderRows(t, tx, plantedAgent{}, columns)
 	readerExec(t, tx, readerRules(t)+readerNames(t))
-	refused := []string{
-		"select * from public.issues limit 1",
-		"select * from public.answer_agreements limit 1",
-		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
+	for _, query := range refusedReads {
+		if err := readAs(t, tx, login, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("%s = %v, want permission denied", query, err)
+		}
 	}
 	for _, query := range operatorsReads {
-		err := readAs(t, tx, login, query)
-		if slices.Contains(refused, query) {
-			if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-				t.Errorf("%s = %v, want permission denied", query, err)
-			}
-		} else if err != nil {
+		if err := readAs(t, tx, login, query); err != nil {
 			t.Errorf("%s: %v", query, err)
+			continue
+		}
+		readerExec(t, tx, `savepoint answer; set local role `+login)
+		found := readerStrings(t, tx, `select (count(*) > 0)::text from (`+query+`) answer`)[0]
+		readerExec(t, tx, `rollback to savepoint answer`)
+		if want := strconv.FormatBool(!strings.Contains(query, "public.push_subscriptions")); found != want {
+			t.Errorf("%s finds a row: %s, want %s", query, found, want)
 		}
 	}
 }
