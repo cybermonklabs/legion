@@ -63,7 +63,11 @@ func (c *rigCase) describe() {
 	if c.owner != nil {
 		c.t.Logf("the owner failed with:\n%s", c.owner.process)
 		for _, session := range c.owner.book.sessions() {
-			c.t.Logf("%s: %+v", session, c.owner.book.see(session))
+			entry := c.owner.book.see(session)
+			standing, mark := c.standing(c.owner.name, session)
+			c.t.Logf("%s: %s under %s, wants %t, froze on %s and %s; its mark %v %+v, fan-out answered %s, the role service %s",
+				session, entry.state, entry.id, entry.wants, entry.mail.Data, entry.roles.Data, standing, mark,
+				c.answerIn(fanoutStore, native.MailKey, session), c.answerIn(rolesStore, native.RolesKey, session))
 		}
 	}
 }
@@ -187,6 +191,17 @@ func (c *rigCase) mail(owner, session string) *native.Answer {
 	answer, err := native.DecodeAnswer(stored.Data)
 	require.NoError(c.t, err)
 	return &answer
+}
+
+// answerIn is what store holds under the key of the owner's mark on session.
+func (c *rigCase) answerIn(store string, keyOf func(owner, session string) (string, error), session string) string {
+	ctx, cancel := c.context()
+	defer cancel()
+	name, err := keyOf(c.owner.name, session)
+	require.NoError(c.t, err)
+	stored, err := bus.LastValue(ctx, c.api, store, key{store, name}.subject(), "markcheck")
+	require.NoError(c.t, err)
+	return string(stored.Data)
 }
 
 func (c *rigCase) softClaim(role, session string) error {
