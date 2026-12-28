@@ -46,7 +46,7 @@ runs:
         key: >-
           worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-${{
           hashFiles(format('{0}/bazel/images/worker_notice_sources.bzl', inputs.source-directory),
-          format('{0}/.omp-pin', inputs.source-directory), format('{0}/packages/daemon/docker/worker.Dockerfile', inputs.source-directory),
+          format('{0}/.omp-pin', inputs.source-directory),
           format('{0}/packages/daemon/docker/codegraph/package.json', inputs.source-directory),
           format('{0}/packages/daemon/docker/codegraph/bun.lock', inputs.source-directory)) }}
         restore-keys: worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-

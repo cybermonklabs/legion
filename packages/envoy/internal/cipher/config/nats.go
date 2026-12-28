@@ -1,19 +1,24 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
 )
@@ -85,13 +90,47 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
-				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)
+				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)
 			}
 		}
 		return NATSCallout{Services: services}, nil
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+	}
+	list := func(raw string) []string {
+		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	}
+	projects := getenv("BROKER_NATS_LEGION_PROJECTS")
+	machines := getenv("BROKER_NATS_LISTENER_MACHINE_IDS")
+	var machineIDs []string
+	if rawJSON, ok := strings.CutPrefix(strings.TrimSpace(machines), "json="); ok {
+		if err := json.Unmarshal([]byte(rawJSON), &machineIDs); err != nil {
+			return NATSCallout{}, errors.New("BROKER_NATS_LISTENER_MACHINE_IDS starts with json= and is no JSON array of strings; the value it holds is not printed")
+		}
+	} else {
+		machineIDs = list(machines)
+		if index := slices.IndexFunc(machineIDs, func(id string) bool { return !natsgrant.ServiceMachineID(id) }); index >= 0 {
+			return NATSCallout{}, fmt.Errorf("BROKER_NATS_LISTENER_MACHINE_IDS entry %d is no machine id a BROKER_NATS_SERVICES entry can name; write a static listener's id in json=[...]", index+1)
+		}
+	}
+	settings.Protected, err = natsgrant.NewProtectedConsumers(list(projects), machineIDs)
+	if err != nil {
+		return NATSCallout{}, fmt.Errorf("BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS: %w", err)
+	}
+	listedMachines := settings.Protected.ListenerMachineIDs()
+	listedProjects := settings.Protected.Projects()
+	for index, entry := range services {
+		if entry.MachineID != "" && !slices.Contains(listedMachines, entry.MachineID) {
+			return NATSCallout{}, fmt.Errorf("BROKER_NATS_LISTENER_MACHINE_IDS omits machine id %q of BROKER_NATS_SERVICES entry %d", entry.MachineID, index+1)
+		}
+		if entry.Kind == NATSProofFrontier {
+			for _, project := range entry.Projects {
+				if !slices.Contains(listedProjects, project) {
+					return NATSCallout{}, fmt.Errorf("BROKER_NATS_LEGION_PROJECTS omits project %q of BROKER_NATS_SERVICES entry %d", project, index+1)
+				}
+			}
+		}
 	}
 	for _, file := range []struct {
 		setting, path string
@@ -122,6 +161,34 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	}
 	settings.HoldSigningKeys = keys
 	return nil
+}
+
+func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Account, error) {
+	const setting = "BROKER_NATS_HOLD_READERS"
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var readers []identity.Account
+	seen := make(map[identity.Account]bool)
+	for _, text := range strings.Split(raw, ",") {
+		text = strings.TrimSpace(text)
+		account, err := boot.ParseAccount(setting, text, text)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
+		}
+		if !boot.IsHoldReaderKind(account.Kind) {
+			return nil, fmt.Errorf("%s entry %q must name a Google service account", setting, text)
+		}
+		if seen[account] {
+			return nil, fmt.Errorf("%s names the same account twice, got %q", setting, text)
+		}
+		if err := identities.Serves(account.Kind, identity.UseAPI, identity.Site{Setting: setting, Entry: text}); err != nil {
+			return nil, err
+		}
+		seen[account] = true
+		readers = append(readers, account)
+	}
+	return readers, nil
 }
 
 func (n NATSCallout) edgeEntries() []NATSService {

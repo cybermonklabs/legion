@@ -2742,7 +2742,7 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
 });
 
 for (const timing of ["before", "after"] as const) {
-  test("Send hands the focus on once its write lands", async () => {
+  test(`Send, its thread resolved ${timing} the answer, hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();
     const restoreViewport = stubViewport(1280);
     const restoreFocus = emulateChromiumFocusFixup();
@@ -2798,7 +2798,7 @@ for (const timing of ["before", "after"] as const) {
 for (const press of ["Send", "Retry"] as const) {
   test(
     press === "Send"
-      ? "Send hands the focus on once its write lands"
+      ? "Send on a decided suggestion hands the focus on once its write lands"
       : "Retry hands the focus on at its press",
     async () => {
       const user = userEvent.setup();
@@ -3090,7 +3090,7 @@ test("the margin of a refused issue draws none of its questions or comments, and
 });
 
 for (const name of ["Send", "Ask"] as const) {
-  test(`${name} hands the focus on once its write lands`, async () => {
+  test(`${name} in the composer hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();
     const restoreWidth = stubViewport(1280);
     const stopFocusFixup = emulateChromiumFocusFixup();
