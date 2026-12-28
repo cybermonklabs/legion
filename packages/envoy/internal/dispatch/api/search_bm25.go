@@ -656,8 +656,10 @@ issue_leads as (
                             from legs where kind = 'issue' group by id, list) per_list) placed
            group by id) scored, query_words
    where cardinality(words) > 0
-     and %[6]g * cardinality(words) <= (select count(*) from unnest(words) as word
-           where word = any(tsvector_to_array(to_tsvector('english', regexp_replace(title, '[^[:alnum:]]+', ' ', 'g')))))
+     and %[6]g * cardinality(words) <= (select count(*) from (
+           select unnest(words)
+           intersect
+           select unnest(tsvector_to_array(to_tsvector('english', regexp_replace(title, '[^[:alnum:]]+', ' ', 'g'))))) held)
    order by score desc, updated_at desc, id
    limit %[5]d
 ),
