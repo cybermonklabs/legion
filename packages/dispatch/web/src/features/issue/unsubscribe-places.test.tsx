@@ -561,7 +561,10 @@ test.each(LISTS)(
     const page = await place.open();
     const drawnPlace = within(page.container);
     try {
-      expect(drawnPlace.getByRole("button", { name: "Unsubscribe" })).toBeEnabled();
+      expect(drawnPlace.getByRole("button", { name: "Unsubscribe" })).not.toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       listed = [{ ...PLANNER, unsubscribe_requested: true }];
       feed(page, subscriptionEvent("subscription.remove_requested", {}, place.owner));
       expect(await drawnPlace.findByText("Unsubscribe requested")).toBeVisible();

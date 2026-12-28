@@ -4696,3 +4696,55 @@ test.each(["reader stays", "reader act", "unrelated focus loss", "unmarked main 
     }
   }
 );
+
+test.each(
+  (["is requested", "leaves with its agent"] as const).flatMap((ending) => [
+    { ending, lands: "subscriber:reviewer", listed: "tester, wide, reviewer" },
+    { ending, lands: "subscriber:reviewer", listed: "reviewer, tester, wide" },
+    { ending, lands: "Subscribers", listed: "tester, wide" },
+  ])
+)(
+  "among $listed, tester's Unsubscribe that $ending hands the focus past wide's, which cannot be pressed, to $lands",
+  async ({ ending, lands, listed }) => {
+    const rows = listed.split(", ");
+    let subscribed: readonly Subscriber[] = rows.map((session_id) => ({
+      ...SUBSCRIBER,
+      session_id,
+      title: session_id,
+      ...(session_id === "wide" ? { removable: false, via: "notifications.dispatch.>" } : {}),
+    }));
+    const list = spyOn(api, "getIssueSubscribers").mockImplementation(async () => [...subscribed]);
+    const write = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+      async (_key, session) => {
+        subscribed =
+          ending === "is requested"
+            ? subscribed.map((one) =>
+                one.session_id === session ? { ...one, unsubscribe_requested: true } : one
+              )
+            : subscribed.filter((one) => one.session_id !== session);
+      }
+    );
+    const view = renderPeople();
+    try {
+      const opener = await screen.findByRole("button", { name: SUBSCRIBERS });
+      await waitFor(() => expect(opener.textContent).toContain(String(rows.length)));
+      await userEvent.click(opener);
+      const pressed = (await screen.findAllByRole("button", { name: "Unsubscribe" })).find(
+        (button) => button.closest("li")?.dataset.detailsProperty === "subscriber:tester"
+      );
+      if (pressed === undefined) throw new Error("no Unsubscribe is drawn");
+      await userEvent.click(pressed);
+      await userEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+      );
+      await waitFor(() => expect(pressed).not.toBeInTheDocument());
+      const landed = document.activeElement;
+      const row = landed?.closest("li")?.dataset.detailsProperty;
+      expect(landed === opener ? "Subscribers" : row).toBe(lands);
+    } finally {
+      view.unmount();
+      list.mockRestore();
+      write.mockRestore();
+    }
+  }
+);

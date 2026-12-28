@@ -138,12 +138,12 @@ const PeopleRows = memo(function PeopleRows({
     if (focusInRow.held() !== gone) return;
     focusInRow.take();
     if (!focusIsLoose(subscribersRow.current)) return;
-    const next =
-      now.slice(at).find(({ control }) => !control.disabled) ??
-      now
-        .slice(0, at)
-        .reverse()
-        .find(({ control }) => !control.disabled);
+    const removable = new Set(
+      subscribers.rows.flatMap((row) => (row.removable ? [subscriberProperty(row.session_id)] : []))
+    );
+    const canPress = ({ subscriber }: DrawnUnsubscribe) =>
+      subscriber !== undefined && removable.has(subscriber);
+    const next = now.slice(at).find(canPress) ?? now.slice(0, at).reverse().find(canPress);
     (next?.control ?? subscribersControl.current)?.focus();
   });
   return (
