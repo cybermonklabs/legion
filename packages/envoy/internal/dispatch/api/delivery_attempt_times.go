@@ -70,7 +70,7 @@ func loadMessageAttemptTimes(ctx context.Context, q queryer, failed []failedAtte
 // also ends "not sent:", but each failed try counts in attempt_count.
 const firstTryThatSentSQL = `case when last_error like 'not sent:%' and attempt_count = 0 then null else first_tried_at end`
 
-type attemptTimes struct{ firstTriedAt, stoppedAt *time.Time }
+type failedAttemptTimes struct{ firstTriedAt, stoppedAt *time.Time }
 
 func loadFailedAttemptTimes(ctx context.Context, q queryer, failed []failedAttempt, targetSQL string, postKinds ...string) error {
 	if len(failed) == 0 {
@@ -99,7 +99,7 @@ func queueCommentAttemptTimes(ctx context.Context, b *pgx.Batch, comments []mode
 		ids[index] = comments[index].ID
 	}
 	statement, arguments := failedAttemptTimesQuery(ctx, ids, `target`, model.IntentPostComment)
-	var ended map[failedAttemptKey]attemptTimes
+	var ended map[failedAttemptKey]failedAttemptTimes
 	b.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
 		var err error
 		ended, err = scanFailedAttemptTimes(rows)
@@ -130,10 +130,10 @@ func failedAttemptTimesQuery(ctx context.Context, posts []string, targetSQL stri
 		[]any{postKinds, posts, []string{model.IntentFailed, model.IntentRefused}, mentionCut(ctx)}
 }
 
-func scanFailedAttemptTimes(rows pgx.Rows) (map[failedAttemptKey]attemptTimes, error) {
-	ended := map[failedAttemptKey]attemptTimes{}
+func scanFailedAttemptTimes(rows pgx.Rows) (map[failedAttemptKey]failedAttemptTimes, error) {
+	ended := map[failedAttemptKey]failedAttemptTimes{}
 	var key failedAttemptKey
-	var read attemptTimes
+	var read failedAttemptTimes
 	if _, err := pgx.ForEachRow(rows, []any{&key.postID, &key.target, &key.attempt, &read.firstTriedAt, &read.stoppedAt}, func() error {
 		ended[key] = read
 		return nil
@@ -143,7 +143,7 @@ func scanFailedAttemptTimes(rows pgx.Rows) (map[failedAttemptKey]attemptTimes, e
 	return ended, nil
 }
 
-func applyFailedAttemptTimes(failed []failedAttempt, ended map[failedAttemptKey]attemptTimes) {
+func applyFailedAttemptTimes(failed []failedAttempt, ended map[failedAttemptKey]failedAttemptTimes) {
 	for _, attempt := range failed {
 		found := ended[attempt.failedAttemptKey]
 		*attempt.firstTriedAt, *attempt.stoppedAt = found.firstTriedAt, found.stoppedAt
