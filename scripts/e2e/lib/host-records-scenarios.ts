@@ -1,3 +1,4 @@
+import { testerClaude } from "./host-records-tester";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -694,6 +695,7 @@ export class Scenarios {
     );
   }
   async run(schedule: Schedule, dir: string): Promise<void> {
+    if (schedule.case === "tester") return testerClaude(this, schedule, dir);
     if (schedule.case === "expiry") requireKeyedGaps(this.rig);
     if (schedule.base && !this.rig.basePlugin) {
       throw new Refusal(
