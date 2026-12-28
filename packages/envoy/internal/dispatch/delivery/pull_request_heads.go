@@ -692,7 +692,7 @@ var AttributionEventActor = model.Actor{Kind: "system", ID: "delivery-attributio
 // deciding input as non-empty reason text. RepositoryID is GitHub's id of the pull request's
 // repository as the write that caused the move named it, else as its head row holds it
 // (pull_request_heads.repository_id); it is left out where neither names one: a row no head write
-// naming an id has reached since migration 20261224210000, and a move of a pull request Dispatch
+// naming an id has reached since migration 20261228114538, and a move of a pull request Dispatch
 // holds no head row of.
 type IssuePullRequestAttributionEventPayload struct {
 	Repo         string  `json:"repo"`

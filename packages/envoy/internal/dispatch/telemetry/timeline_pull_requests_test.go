@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const repositoryIDsMigration = "20261224210000_pull_request_repository_ids.up.sql"
+const repositoryIDsMigration = "20261228114538_pull_request_repository_ids.up.sql"
 
 const repositoryCollisions = "SELECT repository, number, arraySort(groupUniqArray(repository_id)) AS repository_ids\n" +
 	"FROM events.pull_request_deliveries\n" +
