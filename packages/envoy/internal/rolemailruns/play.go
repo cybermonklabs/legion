@@ -2,6 +2,7 @@ package rolemailruns
 
 import (
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -10,12 +11,21 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Outcome is what one run showed: the statements that did not hold, all that happened, and what the host
-// answered for each role.
+// Outcome is what one run showed: the statements that did not hold, all that happened, what the host
+// answered for each role, and each call that went out, such as "claim a 2", in order. Missed says that the
+// run did not reach its call or its fault, which a library with random pauses can do by chance.
 type Outcome struct {
 	Broken []string
 	Log    []string
 	Host   map[string]string
+	Calls  []Went
+	Missed bool
+}
+
+// Went is one call that went out, with the names of the faults that find something to do there.
+type Went struct {
+	Call string
+	Can  map[string]bool
 }
 
 // Play plays run on a client that start starts, on a clock that the run moves. For what is open when a
@@ -25,7 +35,7 @@ func Play(t *testing.T, runs Runs, run Run, bound time.Duration, start Start) (o
 	synctest.Test(t, func(*testing.T) {
 		w := &world{
 			data: runs, bound: bound, run: run, begin: time.Now(), make: start, rights: "full",
-			of: map[string]*role{}, beat: map[string]time.Time{}, count: map[string]int{}, hits: map[string]bool{},
+			of: map[string]*role{}, beat: map[string]time.Time{}, count: map[string]int{}, acted: map[string]int{},
 			record: map[string]Answer{}, asked: map[string]int{},
 		}
 		for l := range runs.World.Roles {
@@ -57,7 +67,10 @@ func Play(t *testing.T, runs Runs, run Run, bound time.Duration, start Start) (o
 		over.Store(true)
 		w.mu.Lock()
 		w.judgeQuiet()
-		out = Outcome{Broken: w.broken, Log: w.log, Host: w.hostAnswers()}
+		out = Outcome{Broken: w.broken, Log: w.log, Host: w.hostAnswers(), Missed: w.missed}
+		for _, a := range w.went {
+			out.Calls = append(out.Calls, Went{a.call, a.can})
+		}
 		w.halt()
 		w.mu.Unlock()
 		time.Sleep(time.Second)
@@ -102,6 +115,7 @@ func (w *world) step(s Step) {
 	l, client, now := s.Role, w.client, time.Now()
 	running := w.out != nil && client != nil
 	w.say("== %s %s %s", s.Do, l, s.Rights)
+	w.comes(strings.TrimSpace(s.Do + " " + l))
 	after := func() {}
 	switch s.Do {
 	case "store":
@@ -163,12 +177,13 @@ func (w *world) step(s Step) {
 		}
 	case "host_claim":
 		w.moves(l)
-		w.of[l].asked = native.RoleClaimModeSoft
+		w.asks(l, native.RoleClaimModeSoft)
 		w.of[l].asks++
 		w.of[l].barred = false
 		w.of[l].wanted = true
 		if s.ByForce {
-			w.of[l].forced, w.of[l].asked = now, native.RoleClaimModeHard
+			w.asks(l, native.RoleClaimModeHard)
+			w.of[l].forced = now
 		}
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
 	case "host_release":
@@ -180,7 +195,10 @@ func (w *world) step(s Step) {
 		w.givesUp(l, true)
 		after = func() { client.HandBack(w.Named(l)) }
 	case "stop":
-		w.stopping = true
+		w.stopping, w.stoppedOn = true, -1
+		if w.up && w.beaten {
+			w.stoppedOn = w.conn
+		}
 		after = func() { client.Stop(s.Within.d()) }
 		if s.Within > 0 && running {
 			w.goneAfter(s.Within.d())
@@ -190,10 +208,11 @@ func (w *world) step(s Step) {
 		after = w.crash
 	case "rights":
 		w.rights, w.rightsAt = s.Rights, now
-		w.up, w.beaten = running, false
+		w.up, w.beaten, w.upAt = running, false, now
+		w.wantsBeat()
 		w.movesAll()
 		for _, r := range w.of {
-			r.barred = false
+			r.barred, r.mayBar, r.mayHearAgain, r.toldToClaim = false, false, true, false
 		}
 		w.giveUpOpen()
 		after = func() { client.Rights(s.Rights) }
