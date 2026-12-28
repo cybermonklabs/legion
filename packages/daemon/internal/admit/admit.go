@@ -1577,7 +1577,11 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 			return err
 		}
 	}
-	if stored.DispatchStatus != "todo" || stored.TodoMoveSeq <= 0 {
+	move := fact.TodoMoveSeq
+	if move <= 0 && stored.DispatchStatus == "todo" {
+		move = stored.TodoMoveSeq
+	}
+	if move <= 0 {
 		// The write's own event, or a log that proves an earlier move where Dispatch already showed
 		// todo and the write committed nothing, re-admits the child; the issue reconcile reads that log.
 		a.logOnCommit(ctx, "admission hand-over left unproven: the record proves no move back to todo; the issue reconcile reads its Dispatch event log",
@@ -1590,7 +1594,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	})
 	o := observed{
 		Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved, Ancestry: stored.Ancestry, Seq: stored.LastDispatchSeq,
-		ReadmittedSeq: stored.TodoMoveSeq, TodoMove: stored.TodoMoveSeq,
+		ReadmittedSeq: move, TodoMove: move,
 	}
 	return a.readmitHanded(ctx, tx, *stored, o)
 }
