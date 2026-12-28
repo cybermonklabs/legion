@@ -3,15 +3,15 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/source-subject/into-clients
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -621,11 +621,6 @@
+@@ -518,11 +518,6 @@
  			refuse(i.From, i.Subject)
  		}
  	}
 -	for _, s := range a.streams {
--		if slices.Contains(c.in.Crossing, s.Subject) {
+-		if verify.CrossesContextSource(c.in.Step, c.in.Crossing, s.From, a.name, s.Subject) {
 -			refuse(s.From, s.Subject)
 -		}
 -	}
  }
  
- // publishes reports whether rules, a user's publish permission in the text, let it publish some
+ func publishes(rules *Rules, pattern string) bool {
