@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // sizingCensus runs the store census with its growth pass over database, as
@@ -522,12 +523,19 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	`, document, created); err != nil {
 		t.Fatalf("write the comment's event: %v", err)
 	}
-	// A copy of the comment that an older build's outbox held back for ses_copy and then sent.
+	// The copies of the comment that an older build's outbox held back and then sent: to ses_copy on
+	// its own topic, and to ses_copy_form on Dispatch's form.
+	form, err := native.DispatchAgentSubject(contracts.NoProject, "ses_copy_form")
+	if err != nil {
+		t.Fatalf("build Dispatch's form of ses_copy_form: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comment_fallback_copies (comment_id, destination, event_id, session_id, settled_at, published)
-		select $1::uuid, $2, e.id, 'ses_copy', now(), true from events e where e.type = 'comment.created'
-	`, comment, contracts.LegacyAgentSubject("ses_copy")); err != nil {
-		t.Fatalf("write the sent fallback copy: %v", err)
+		select $1::uuid, sent.destination, e.id, sent.session, now(), true
+		from events e cross join (values ($2::text, 'ses_copy'), ($3::text, 'ses_copy_form')) sent (destination, session)
+		where e.type = 'comment.created'
+	`, comment, contracts.LegacyAgentSubject("ses_copy"), form); err != nil {
+		t.Fatalf("write the sent fallback copies: %v", err)
 	}
 	var archive string
 	if err := database.Pool.QueryRow(ctx, `
@@ -1136,7 +1144,7 @@ func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 // which it states as the retraction of one parent and the assertion of the other, and brings the
 // dropped block back, beside the blocks each version writes afresh, a reference and the texts
 // the blocks child moves; a comment with each fact its write states, its mention's delivery and the
-// bus's delivery of it, beside the sent fallback copy an older build left; the read marks that
+// bus's delivery of it, beside the sent fallback copies an older build left; the read marks that
 // comment and a message move, a clear, a dismissal and a snooze; a message with a reply and a
 // delivery; the events of an ask; and a row of each further table a term counts
 // (seedSizedRelations). Every term is printed with the tuples a write this test states for it and
@@ -1172,8 +1180,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
-		// sizer, and the copy an older build's outbox sent to ses_copy.
-		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 1},
+		// sizer, and the copies an older build's outbox sent to ses_copy and ses_copy_form.
+		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 2},
 		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
 		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
 		// a text.
@@ -1182,10 +1190,10 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
 		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
-		// The comment is alice's first, the delivery records ses_sized and the sent copy
-		// ses_copy, and the message.created event is the first to address the role sizer, which
-		// takes a page with it.
-		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 2}, "role": {tuples: 2, writes: 1},
+		// The comment is alice's first, the delivery records ses_sized and the sent copies
+		// ses_copy and ses_copy_form, and the message.created event is the first to address the
+		// role sizer, which takes a page with it.
+		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 3}, "role": {tuples: 2, writes: 1},
 		"page": {tuples: 3, writes: 1},
 		// The comment and the message each move alice's read_through on their thread (migrations
 		// 0095 and 0097's triggers), so she takes part in two threads and each is a read mark; the
