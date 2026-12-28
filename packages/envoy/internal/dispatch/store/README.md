@@ -1163,10 +1163,11 @@ PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of
 A search of one project at a past time reads every project its caller may read until the fill of `embeddings.project_key` is recorded done (`meaningVectorReachAtACut`), since an ask can be of the searched project at the cut while its windows lie in another: its block is in a document of the searched project, and its issue, which did not exist yet, is of the other one.
 Each arm tests the project inside its read, before its limit, so the wider reach changes which windows are read and never which are kept.
 The reach read takes, for each of those projects and each kind the search ranks, the slice's copies and the state of its graph, in the search's own snapshot (`store.ReadMeaningReach`): the copies are the partition's statistics' estimate, which reads no row, or, for a partition never analyzed and for copies in the default partition, a count of them capped at the kind's bound and one more.
-Each slice is one item, or none:
+Each slice is read by one item, or by none, and the small slices of a kind share theirs:
 
-- An exact read, of a slice within its kind's exact-read bound: below the kind's crossover, below which an exact read is the faster, 5,100 issue, 6,590 ask-part or 11,669 message-block copies, or at most 10,000 document- or comment-block copies (`store.MeaningGraphKind.ExactBound`).
-  It orders the slice's copies by their full `halfvec(1536)` distance and keeps the arm's candidates of them that pass the arm's tests.
+- An exact read, of the slices within their kind's exact-read bound: below the kind's crossover, below which an exact read is the faster, 5,100 issue, 6,590 ask-part or 11,669 message-block copies, or at most 10,000 document- or comment-block copies (`store.MeaningGraphKind.ExactBound`).
+  One item reads as many of them as hold no more copies together than that bound (`meaningExactItems`), since a statement costs its planning and a round trip however few copies it reads, and a deployment has many small projects.
+  It orders its slices' copies by their full `halfvec(1536)` distance and keeps the arm's candidates of them that pass the arm's tests.
 
 - A walk, of a larger slice whose graph is recorded warm ("The prewarm", below), which hands up the slice's nearest L rows by its graph's distance: 150 issues, 150 ask parts, 200 message blocks, 1,000 document blocks or 3,000 comment blocks, or in a search of one project 400, 400, 1,000, 1,700 or 3,000 (`store.MeaningGraphKind`'s `L` and `OneProjectDepth`).
   Its batch sets `hnsw.ef_search` to that depth, at most pgvector's 1,000, past which the iterative scan carries the walk on, and turns sorts off, so the walk is the plan whatever the planner's costs say, and sets both back after the walk.
