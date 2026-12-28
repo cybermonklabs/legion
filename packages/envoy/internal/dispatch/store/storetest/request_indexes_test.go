@@ -431,7 +431,7 @@ const (
 		create function public.arch_beside_one_row(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
 			return query select i.key from public.issues i where to_tsvector('english', i.title) @@ plainto_tsquery('english', q)
-				and (select count(*) from public.embeddings_project_key_backfill) >= 0; end $$;
+				and (select count(*) from public.route_roster) >= 0; end $$;
 		grant execute on function public.arch_good(text), public.arch_sql(text), public.arch_bad(text), public.arch_dynamic(text),
 			public.arch_raises(text), public."Arch_Mixed"(text), public.arch_nested(text), public.arch_beside_one_row(text) to dispatch_app`
 
@@ -505,7 +505,7 @@ func TestTheIndexCheckExecutesTheFunctionsThatRunAsTheirOwner(t *testing.T) {
 	if len(faults) != 6 {
 		t.Errorf("the check answered %d faults, want 6: %v", len(faults), faults)
 	}
-	if read := report.oneRow["embeddings_project_key_backfill"]; len(report.oneRow) != 1 || len(read.sent) != 1 {
+	if read := report.oneRow["route_roster"]; len(report.oneRow) != 1 || len(read.sent) != 1 {
 		t.Errorf("the check names the reads of one row %q, want the one of arch_beside_one_row", report.oneRow.lines())
 	}
 	if shown := fmt.Sprintf("%v %#v", faults, faults); strings.Contains(shown, searchedWord) {
