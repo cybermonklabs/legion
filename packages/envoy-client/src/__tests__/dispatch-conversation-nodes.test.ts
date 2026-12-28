@@ -184,6 +184,13 @@ test("each refusal of the route prints Dispatch's words and the next step on its
       `deleting ${first} leaves ${check} serving no requirement`,
       "delete the checks it names first",
     ],
+    [
+      ["check", "--issue", "DSP-1", "--node", check, "--delete"],
+      403,
+      "DELETE_NOT_PERMITTED",
+      `this credential may not move the check ${check} from settled to gone`,
+      "ask a person to reject this one in the issue's Tree tab",
+    ],
     [create, 409, "ISSUE_CLOSED", "DSP-1 is done", "write them on an open issue"],
   ] as const) {
     const run = await cli(argv, { status, body: { code, error } });

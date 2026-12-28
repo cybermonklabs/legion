@@ -3802,7 +3802,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       delete: z
         .boolean()
         .describe(
-          "With --node: delete the requirement. A session deletes only its own proposal. Dispatch refuses with REQUIREMENT_HAS_CHECKS while a check serves this requirement alone."
+          "With --node: delete the requirement. A session deletes only a proposal it wrote that a person never accepted; for any other requirement Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Tree tab. Dispatch refuses with REQUIREMENT_HAS_CHECKS while a check serves this requirement alone."
         )
         .optional(),
     }),
@@ -3911,7 +3911,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       revision: conversationNodeRevision(z),
       delete: z
         .boolean()
-        .describe("With --node: delete the check. A session deletes only its own proposal.")
+        .describe(
+          "With --node: delete the check. A session deletes only a proposal it wrote that a person never accepted; for any other check Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Tree tab."
+        )
         .optional(),
     }),
     strict: true,
