@@ -57,55 +57,35 @@ var (
 		" from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)"
 )
 
-const (
-	everyHeadOfPullRequest = "array(select p.head_sha union all select former.head_sha from public.pull_request_former_heads former" +
-		" where lower(former.repo) = lower(p.repo) and former.number = p.number)"
+const runsOfPullRequest = "t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number))"
 
-	runsOfPullRequest = "t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number))"
-)
-
-func headsOf(edge RowSecurityParent) string {
-	if edge.Table == "pull_request_heads" {
-		return everyHeadOfPullRequest
+// headTargetOf is the pull requests that commit, SQL over row t, is or was a head of. when is a condition on t that has to
+// hold too, or empty.
+func headTargetOf(commit, when string) RowSecurityParent {
+	edge := itemHeadsOf
+	edge.On, edge.Value = strings.ReplaceAll(edge.On, "t.head_sha", commit), commit
+	if when != "" {
+		edge.On, edge.Value = when+" and "+edge.On, "(case when "+when+" then "+commit+" end)"
 	}
-	return "array[p.head_sha]"
+	return edge
 }
 
-// headTargetsOf are the pull requests whose present, former or retained head is commit, SQL over row t. when is a
-// condition on t that has to hold too, or empty.
-func headTargetsOf(commit, when string) from {
-	targets := pullRequestTargetsOf(headPullRequestsOf)
-	for index := range targets {
-		edge := &targets[index]
-		edge.Lookup = commit + " = any(" + headsOf(*edge) + ")"
-		edge.On = strings.ReplaceAll(edge.On, "t.head_sha", commit)
-		if when != "" {
-			edge.On = when + " and " + edge.On
-		}
-	}
-	return targets
+// runHeadTarget is the pull requests that the commit of the row's run is or was a head of.
+func runHeadTarget() RowSecurityParent {
+	const ofCommit = "run_row where run_row.head_sha = p.head_sha"
+	edge := headTargetOf(runCommit, "")
+	edge.Lookup = "t.run = any(array(select run_row.run_id from public.delivery_runs " + ofCommit +
+		" union all select run_row.run_id from public.ci_workflow_runs " + ofCommit + "))"
+	return edge
 }
 
-// runHeadTargets are the pull requests whose present, former or retained head is the commit of the row's run.
-func runHeadTargets() from {
-	targets := headTargetsOf(runCommit, "")
-	for index := range targets {
-		ofCommit := "run_row where run_row.head_sha = any(" + headsOf(targets[index]) + ")"
-		targets[index].Lookup = "t.run = any(array(select run_row.run_id from public.delivery_runs " + ofCommit +
-			" union all select run_row.run_id from public.ci_workflow_runs " + ofCommit + "))"
-	}
-	return targets
-}
-
-// listedTargetsOf are the pull requests of the row's repository whose number is in numbers, SQL of a jsonb array over
-// row t. lookup finds the rows that list pull request p. The numbers are an array, as in headPullRequestsOf.
-func listedTargetsOf(numbers, lookup string) from {
-	targets := pullRequestTargetsOf(secondProjectOf(rowOf("pull_request_heads", "lower(p.repo) = lower(t.repo) and p.number = any(array(select "+
-		listedPullRequestNumber+" from jsonb_array_elements("+numbers+") listed(number)))")))
-	for index := range targets {
-		targets[index].Lookup = lookup
-	}
-	return targets
+// listedTargetOf is the pull requests of the row's repository whose number is in numbers, SQL of a jsonb array over
+// row t. lookup finds the rows that list pull request p. The numbers are one array, which the primary key of the items serves.
+func listedTargetOf(numbers, lookup string) RowSecurityParent {
+	edge := secondProjectOf(lateRowOf("pull_request_items", "p.repo = lower(t.repo) and p.number = any(array(select "+
+		listedPullRequestNumber+" from jsonb_array_elements("+numbers+") listed(number)))"))
+	edge.Lookup = lookup
+	return edge
 }
 
 func arrayLists(numbers string) string { return "(" + numbers + ") @> jsonb_build_array(p.number)" }
@@ -125,10 +105,9 @@ func configureRepositoryRows(classes RowSecurityList) {
 			table.Class, table.EachTarget, table.TargetOnly = RowSecurityLink, true, true
 		}
 		table.SourceRule, table.Activated = true, true
+		table.Targets = slices.Clone(table.Targets)
 		for index, edge := range table.Targets {
-			if edge.On == headPullRequestsOf.On || edge.On == readThroughHeadsOf.On {
-				table.Targets[index].Lookup = "t.head_sha = any(" + everyHeadOfPullRequest + ")"
-			}
+			table.Targets[index] = itemOf(edge)
 		}
 		classes[name] = table
 	}
@@ -138,33 +117,32 @@ func configureRepositoryRows(classes RowSecurityList) {
 		classes[name] = table
 	}
 	inStaging := stagingOf("p.id = t.staging")
-	runTargets := append(listedTargetsOf(runPullRequests, runsOfPullRequest), runHeadTargets()...)
+	runTargets := from{inStaging, listedTargetOf(runPullRequests, runsOfPullRequest), runHeadTarget()}
 	for name, targets := range map[string]from{
-		"branch_commits":     headTargetsOf("t.sha", ""),
-		"ci_check_map_heads": headTargetsOf("t.commit_sha", ""),
-		"ci_check_maps":      headTargetsOf("t.commit_sha", ""),
-		"commit_holds":       slices.Concat(headTargetsOf("t.commit_sha", ""), headTargetsOf("t.merge_sha", "")),
-		"commit_pull_reads":  headTargetsOf("t.sha", ""),
-		"deploys":            headTargetsOf("t.commit_sha", ""),
-		"merge_bot_merges":   append(from{inStaging}, listedTargetsOf(mergePullRequests, arrayLists(mergePullRequests))...),
-		"merge_bot_run_causes": slices.Concat(from{stagingOf("p.sha = t.group_sha")},
-			listedTargetsOf(causePullRequests, "(t.named @> array[p.number] or "+runsOfPullRequest+" or t.group_sha = any(array(select group_row.head_sha"+
+		"branch_commits":     {headTargetOf("t.sha", "")},
+		"ci_check_map_heads": {headTargetOf("t.commit_sha", "")},
+		"ci_check_maps":      {headTargetOf("t.commit_sha", "")},
+		"commit_holds":       {headTargetOf("t.commit_sha", ""), headTargetOf("t.merge_sha", "")},
+		"commit_pull_reads":  {headTargetOf("t.sha", "")},
+		"deploys":            {headTargetOf("t.commit_sha", "")},
+		"merge_bot_merges":   {inStaging, listedTargetOf(mergePullRequests, arrayLists(mergePullRequests))},
+		"merge_bot_run_causes": {stagingOf("p.sha = t.group_sha"),
+			listedTargetOf(causePullRequests, "(t.named @> array[p.number] or "+runsOfPullRequest+" or t.group_sha = any(array(select group_row.head_sha"+
 				" from public.merge_window_merge_groups group_row where "+queueBranchPullRequest("group_row.head_ref")+" = p.number::text)))"),
-			headTargetsOf("t.group_sha", ""), runHeadTargets()),
-		"merge_bot_staging_cancels": append(from{inStaging}, runTargets...),
-		"merge_bot_staging_pushes":  append(from{inStaging}, runTargets...),
-		"merge_bot_stagings":        slices.Concat(listedTargetsOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetsOf("t.sha", "")),
-		"merge_window_merge_groups": append(listedTargetsOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"),
-			headTargetsOf("t.head_sha", "")...),
+			headTargetOf("t.group_sha", ""), runHeadTarget()},
+		"merge_bot_staging_cancels": runTargets,
+		"merge_bot_staging_pushes":  runTargets,
+		"merge_bot_stagings":        {listedTargetOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetOf("t.sha", "")},
+		"merge_window_merge_groups": {listedTargetOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"), headTargetOf("t.head_sha", "")},
 	} {
 		table := classes[name]
 		table.Targets = targets
 		classes[name] = table
 	}
 	for name, more := range map[string]from{
-		"delivery_runs":                  headTargetsOf("t.head_sha", "t.pr_number is null"),
-		"merge_window_stack_lending":     slices.Concat(pullRequestTargetsOf(pullRequestOf("lower_pr")), pullRequestTargetsOf(pullRequestOf("lender_pr"))),
-		"pull_request_attribution_moves": pullRequestTargetsOf(pullRequestOf("number")),
+		"delivery_runs":                  {headTargetOf("t.head_sha", "t.pr_number is null")},
+		"merge_window_stack_lending":     {itemOf(pullRequestOf("lower_pr")), itemOf(pullRequestOf("lender_pr"))},
+		"pull_request_attribution_moves": {itemOf(pullRequestOf("number"))},
 	} {
 		table := classes[name]
 		table.Targets = slices.Concat(table.Targets, more)
@@ -173,7 +151,7 @@ func configureRepositoryRows(classes RowSecurityList) {
 	for name, table := range classes {
 		var columns []string
 		for _, edge := range table.Targets {
-			if named := namedPullRequest.FindStringSubmatch(edge.On); named != nil && edge.Table == "pull_request_heads" {
+			if named := namedPullRequest.FindStringSubmatch(edge.On); named != nil && edge.Table == "pull_request_items" {
 				columns = append(columns, named[1])
 			}
 		}

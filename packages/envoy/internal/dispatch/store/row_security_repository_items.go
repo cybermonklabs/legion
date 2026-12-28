@@ -15,13 +15,8 @@ var pullRequestClaimRoots = []string{"pull_request_heads", "delivery_pull_reques
 
 var claimingIssues = rowOf("issues", `p.key = any(coalesce(t.item_claim_issue_keys, '{}'::text[]))`)
 
-// The first array reads nothing of row p, so an index finds its numbers. The second keeps those of p's own repository.
-var readThroughHeadsOf = secondProjectOf(rowOf("pull_request_heads", `p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha
-	or p.number = any(array(select former.number from public.pull_request_former_heads former where former.head_sha = t.head_sha))
-		and p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.head_sha = t.head_sha)))`))
-
-var retainedHeadsOf = secondProjectOf(lateRowOf("pull_request_item_heads",
-	`p.head_sha = t.head_sha and (p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))`))
+var itemHeadsOf = RowSecurityParent{Table: "pull_request_item_heads", Second: true, Late: true, Value: "t.head_sha",
+	On: `p.head_sha = t.head_sha and (p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))`}
 
 func init() {
 	repositoryItemBaseRegistry = cloneRowSecurityClasses(RowSecurityClasses)
@@ -43,11 +38,10 @@ func configureRepositoryItems(classes RowSecurityList) {
 		if !table.TargetOnly {
 			continue
 		}
-		var targets from
-		for _, edge := range table.Targets {
-			targets = append(targets, pullRequestTargetsOf(edge)...)
+		table.Targets = slices.Clone(table.Targets)
+		for index, edge := range table.Targets {
+			table.Targets[index] = itemOf(edge)
 		}
-		table.Targets = targets
 		classes[name] = table
 	}
 	for name, targets := range map[string]from{
@@ -56,7 +50,7 @@ func configureRepositoryItems(classes RowSecurityList) {
 	} {
 		table := classes[name]
 		table.Source, table.TargetOnly, table.Unkeyed, table.EachTarget = true, true, true, true
-		table.Activated = true
+		table.Activated, table.LeavesUnfilled = true, true
 		table.Surface, table.Targets = "relationships", targets
 		classes[name] = table
 	}
@@ -68,19 +62,18 @@ func configureRepositoryItems(classes RowSecurityList) {
 	}
 }
 
-func pullRequestTargetsOf(edge RowSecurityParent) from {
+// itemOf turns an edge to a head or a delivery row into the edge to the item of the same pull request. The item holds the
+// settled claims of both, so a row that reads it alone is stamped once by a write that changes all three.
+func itemOf(edge RowSecurityParent) RowSecurityParent {
 	if edge == headPullRequestsOf {
-		return from{edge, readThroughHeadsOf, retainedHeadsOf}
+		return itemHeadsOf
 	}
 	if !slices.Contains(pullRequestClaimRoots, edge.Table) {
-		return from{edge}
+		return edge
 	}
-	head, delivered, retained := edge, edge, edge
-	head.Table, delivered.Table, retained.Table = "pull_request_heads", "delivery_pull_requests", "pull_request_items"
-	// An item holds its repository in lower case, so that its primary key serves the read. The settlement of claims can
-	// leave a new item as its insert wrote it, and it always changes the keys of a new head or delivery row.
-	retained.On, retained.Late = strings.Replace(edge.On, "lower(p.repo)", "p.repo", 1), true
-	return from{head, delivered, retained}
+	// An item holds its repository in lower case, so that its primary key serves the read.
+	edge.Table, edge.On, edge.Late = "pull_request_items", strings.Replace(edge.On, "lower(p.repo)", "p.repo", 1), true
+	return edge
 }
 
 // RowSecurityStatement is one generated change of a row-security stage. Down restores what Up replaced.
@@ -128,9 +121,10 @@ func RowSecurityRepositoryItemStatements() ([]RowSecurityStatement, error) {
 	}
 	_, installed := rowSecurityObjects(before.Stamps)
 	objects, rendered := rowSecurityObjects(after.Stamps)
-	for _, object := range slices.Sorted(maps.Keys(installed)) {
+	// A trigger sorts after its function, so in this order it goes first.
+	for _, object := range slices.Backward(slices.Sorted(maps.Keys(installed))) {
 		if _, kept := rendered[object]; !kept {
-			return nil, fmt.Errorf("row security: the item stage no longer renders the %s", object)
+			statements = append(statements, RowSecurityStatement{Object: object, Up: "drop " + object + ";\n", Down: installed[object]})
 		}
 	}
 	for _, object := range objects {

@@ -1,0 +1,1536 @@
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+index 4e5f8d0..be49e0f 100644
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -89,6 +89,8 @@ The three share one module, which pins their dependency versions, and one image;
+   The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).
+   Every edge to a parent without a foreign key either says so or is judged in `row_security_late_parents_test.go`.
+   A stamp locks each source before a separate read, so a wait for a protection change cannot retain the snapshot from before that change.
++  A row that finds its source by a value alone, such as a commit, can be stored while another transaction stores the source.
++  Both take an advisory lock on the value first (`RowSecurityParent.Value`), so the later of the two sees the other's row.
+   The server's background fill runs under a pause and a pace that a direct `store.FillKeys` does not have.
+   An operator owns the pause, one row of `key_fill_control`, which starts set on a database that already held rows; a paused fill never reads as done.
+ 
+@@ -259,12 +261,15 @@ The three share one module, which pins their dependency versions, and one image;
+   Unread own words require current coverage of every project, represented by a reserved target marker rather than an expanded project list.
+   Only authoritative grant resolution can give a viewer that coverage; ordinary project lists and temporary write holds cannot.
+   Protection-only item and head records retain those restrictions after the live head is deleted, without changing former-head lifecycle readers.
++  A row about a pull request takes its keys from those records alone, by number or by commit, so a write that changes the head, the delivery row and the item stamps it once.
+   An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
+   Until there is an item, the triggers record a commit that a write replaces or deletes.
+   The first settled write of a stored pull request makes its item, because the key fill passes over a pull request whose claims are settled.
+   A repository that the head is read through holds every recorded commit too.
+   Removed unread words keep the item unread until a complete authenticated read of its present words.
++  The title of a merged pull request without a stored head hides it from who may not see the issue that it names, and shows it to nobody while its words are unread.
+   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
++  `first_unread_at` is the time of the write that left an item with something to read, also where its mark is settled later, and it is empty once all is read.
+   A new link, and an issue that the head row itself names, claim it at once.
+   A read that GitHub refuses and a commit list that GitHub cuts off make the words unread again; an outage does not.
+   The passes read commits only where attribution does (`Reconcile.readsEveryWord`), because the Apps share one hourly budget, so a linked pull request that was never read whole stays unread.
+diff --git a/packages/envoy/internal/dispatch/delivery/attribution_relationships_test.go b/packages/envoy/internal/dispatch/delivery/attribution_relationships_test.go
+index e00e4bb..a2abfd6 100644
+--- a/packages/envoy/internal/dispatch/delivery/attribution_relationships_test.go
++++ b/packages/envoy/internal/dispatch/delivery/attribution_relationships_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"slices"
++	"strings"
+ 	"testing"
+ 	"time"
+ 
+@@ -31,6 +32,43 @@ func requireTargets(t *testing.T, ctx context.Context, q store.Queryer, what, ro
+ 	}
+ }
+ 
++func TestAHeadKeysTheCIRowsStoredBeforeIt(t *testing.T) {
++	t.Parallel()
++	pool, ctx := deliveryTestPool(t)
++	const checkRun = `ci_check_runs where repo = $1 and check_run_id = $2`
++	storeCheckRun := func(id int, head string) {
++		t.Helper()
++		if _, err := pool.Exec(ctx, `
++			insert into ci_check_runs (stub, check_run_id, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
++			values (true, $1, 'acme/widgets', $2, now(), now(), $1, 1, 'check-run-' || $1::bigint)`, id, head); err != nil {
++			t.Fatalf("store the check run of %s: %v", head, err)
++		}
++	}
++	issue := seedHeadIssue(t, ctx, pool, 8105)
++	head := attributedHeadRow(8105, &issue, sourceTitleBody)
++	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
++		Repo: head.Repo, Number: head.Number, Title: head.Title, URL: head.URL, Author: "alice", IssueKey: &issue,
++		Attribution: ownHead(head.Repo, AttributionInputs{TitleOnlyKeys: []string{issue}, TitleKeys: []string{issue}}),
++	}); err != nil {
++		t.Fatal(err)
++	}
++	storeCheckRun(1, head.HeadSHA)
++	requireTargets(t, ctx, pool, "the check run before its head", checkRun, head.Repo, 1, `[]`)
++	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
++		t.Fatal(err)
++	}
++	requireTargets(t, ctx, pool, "the check run after its head", checkRun, head.Repo, 1, targetsDeliveryProject)
++
++	replaced, pushed := strings.Repeat("8b", 20), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
++	storeCheckRun(2, replaced)
++	requireTargets(t, ctx, pool, "the check run before the push that names its commit", checkRun, head.Repo, 2, `[]`)
++	head.HeadSHA, head.EventAt, head.FromEvent, head.Before = strings.Repeat("9c", 20), &pushed, true, replaced
++	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
++		t.Fatal(err)
++	}
++	requireTargets(t, ctx, pool, "the check run after the push that names its commit", checkRun, head.Repo, 2, targetsDeliveryProject)
++}
++
+ func TestPullRequestHeadCopiesLiveKeysBeforeCommit(t *testing.T) {
+ 	t.Parallel()
+ 	pool, ctx := deliveryTestPool(t)
+diff --git a/packages/envoy/internal/dispatch/delivery/commit_value_lock_test.go b/packages/envoy/internal/dispatch/delivery/commit_value_lock_test.go
+new file mode 100644
+index 0000000..72812ab
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/delivery/commit_value_lock_test.go
+@@ -0,0 +1,149 @@
++package delivery
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"maps"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/jackc/pgx/v5"
++
++	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/contracts"
++	"github.com/sjawhar/envoy/internal/dispatch/cievents"
++	"github.com/sjawhar/envoy/internal/dispatch/events"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++)
++
++// foundByCommitAlone are the tables whose rows find their pull requests by a commit and name none by its number.
++var foundByCommitAlone = []string{
++	"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites", "ci_commit_statuses",
++	"ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads", "deploys",
++}
++
++// storingRows stores a row in each table about the commit that pushingCommit brings, in one transaction. It leaves out the
++// former head, which would itself tell the item of the commit.
++var storingRows = crossingWriter{"the rows of the commit", func(ctx context.Context, pool *store.Pool) error {
++	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
++		for statement := range strings.SplitAfterSeq(rowsAbout(keyedPullRequest, pushedCommit), ";\n") {
++			if strings.Contains(statement, "into pull_request_former_heads ") {
++				continue
++			}
++			if _, err := tx.Exec(ctx, statement); err != nil {
++				return fmt.Errorf("%s: %w", statement, err)
++			}
++		}
++		return nil
++	})
++}}
++
++func TestRowsOfACommitAndThePushThatBringsItAgree(t *testing.T) {
++	t.Parallel()
++	for _, order := range []struct {
++		name          string
++		first, second crossingWriter
++	}{
++		{"the rows first", storingRows, pushingCommit},
++		{"the push first", pushingCommit, storingRows},
++	} {
++		for _, locked := range []bool{true, false} {
++			t.Run(fmt.Sprintf("%s, with the lock %t", order.name, locked), func(t *testing.T) {
++				t.Parallel()
++				m, database, _ := newKeyedPullRequest(t, false, "GDGT-647")
++				sources := []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads", "delivery_pull_requests"}
++				rows := slices.DeleteFunc(sourceRuledTables(), func(name string) bool { return slices.Contains(sources, name) })
++				executing(`truncate ` + strings.Join(rows, ", ") + ` cascade`)(m)
++				if !locked {
++					executing(`drop trigger pull_request_item_heads_value_lock on pull_request_item_heads`)(m)
++				}
++				runCrossing(t, m.pool, order.first, committing, order.second)
++				if err := database.SettleItemClaimMarks(m.ctx, ""); err != nil {
++					t.Fatal(err)
++				}
++				var want []string
++				if !locked {
++					want = foundByCommitAlone
++				}
++				if stale := slices.Sorted(maps.Keys(staleKeys(t, m.ctx, m.pool))); !slices.Equal(stale, want) {
++					t.Errorf("tables with stale keys after both: %v, want %v", stale, want)
++				}
++			})
++		}
++	}
++}
++
++// A batch and a push that take the locks of two commits in opposite orders end in a deadlock. PostgreSQL stops one of
++// them, and the intake applies it again.
++func TestABatchAndAPushOfTheSameTwoCommitsBothEnd(t *testing.T) {
++	t.Parallel()
++	const (
++		repo   = "octo-org/octo-repo"
++		number = 5
++		epoch  = 1
++	)
++	for _, batchGivesWay := range []bool{true, false} {
++		t.Run(fmt.Sprintf("the batch gives way %t", batchGivesWay), func(t *testing.T) {
++			t.Parallel()
++			pool, ctx := deliveryTestPool(t)
++			issue := seedHeadIssue(t, ctx, pool, 41)
++			if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(repo, number, issue, formerH0, formerHeadsAt(0))); err != nil {
++				t.Fatalf("seed the head: %v", err)
++			}
++			// The push replaces a commit that no write has stored yet.
++			replaced, pushed := formerCommit, pushedCommit
++			head := crossingHead(repo, number, issue, pushed, formerHeadsAt(20))
++			head.Before, head.FromEvent = replaced, true
++
++			stopped := map[string]int{}
++			untilItEnds := func(name string, apply func(context.Context, *store.Pool) error) crossingWriter {
++				return crossingWriter{name, func(ctx context.Context, pool *store.Pool) error {
++					err := apply(ctx, pool)
++					for ; isDeadlock(err); err = apply(ctx, pool) {
++						stopped[name]++
++					}
++					return err
++				}}
++			}
++			push := untilItEnds("the push", func(ctx context.Context, pool *store.Pool) error {
++				return UpsertPullRequestHead(ctx, pool, events.NewBroker(), head)
++			})
++			batch := untilItEnds("the batch", func(ctx context.Context, pool *store.Pool) error {
++				var raws []cievents.Raw
++				for at, commit := range []string{replaced, pushed} {
++					item := ciEnvelope(contracts.GithubCheckRun, "check-of-"+commit, crossingRunBody(int64(7001+at), commit, "completed", "success"))
++					data, err := json.Marshal(item)
++					if err != nil {
++						return err
++					}
++					raws = append(raws, cievents.Raw{Stream: bus.Stream, Subject: item.Topic, Data: data,
++						StreamEpoch: epoch, StreamSeq: uint64(at + 1), PublishedAt: parkedPublished(uint64(at + 1))})
++				}
++				_, err := crossingCIIntake(pool).commit(ctx, epoch, raws, false, 2, parkedPublished(2))
++				return err
++			})
++			// Each is held after it took one commit and before it takes the other. Only the held one ends a deadlock.
++			givesWay := "the push"
++			if batchGivesWay {
++				givesWay = "the batch"
++				runCrossing(t, pool, batch, func(sql string, args []any) bool {
++					return strings.Contains(sql, "insert into ci_check_runs (") && slices.Contains(args, any(pushed))
++				}, push)
++			} else {
++				runCrossing(t, pool, push, statementWith("insert into pull_request_former_heads"), batch)
++			}
++			if !maps.Equal(stopped, map[string]int{givesWay: 1}) {
++				t.Errorf("stopped by a deadlock: %v, want %s once", stopped, givesWay)
++			}
++			for _, commit := range []string{replaced, pushed} {
++				var targets []string
++				if err := pool.QueryRow(ctx, `select target_project_keys from ci_check_runs where head_sha = $1`, commit).Scan(&targets); err != nil ||
++					!slices.Equal(targets, []string{deliveryProject}) {
++					t.Errorf("the check of %.4s is for the projects %v, %v; want %s", commit, targets, err, deliveryProject)
++				}
++			}
++		})
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/delivery/item_claim_marks_test.go b/packages/envoy/internal/dispatch/delivery/item_claim_marks_test.go
+index 3b1466a..b7d146c 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_claim_marks_test.go
++++ b/packages/envoy/internal/dispatch/delivery/item_claim_marks_test.go
+@@ -70,6 +70,49 @@ func TestItemClaimMarksRetainContendedRawInsertDeleteProvenance(t *testing.T) {
+ 	}
+ }
+ 
++func TestAnItemIsUnreadFromTheWriteAndNotFromItsSettlement(t *testing.T) {
++	t.Parallel()
++	database := storetest.Open(t)
++	ctx := t.Context()
++	// marked runs a raw write while another transaction holds the pull request, and is when the mark that it leaves was made.
++	marked := func(write string) time.Time {
++		t.Helper()
++		holder, err := database.Pool.Begin(ctx)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer func() { _ = holder.Rollback(context.Background()) }()
++		claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/marks", 1)
++		claimMarkExec(t, database.Pool, write)
++		var made *time.Time
++		if err := database.Pool.QueryRow(ctx, `select min(created_at) from pull_request_item_claim_marks`).Scan(&made); err != nil || made == nil {
++			t.Fatalf("the write left the mark %v, %v, want one that is not settled", made, err)
++		}
++		return *made
++	}
++	requireFirst := func(when string, want *time.Time) {
++		t.Helper()
++		if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
++			t.Fatal(err)
++		}
++		var held *time.Time
++		if err := database.Pool.QueryRow(ctx, `select first_unread_at from pull_request_items where repo = 'acme/marks' and number = 1`).Scan(&held); err != nil {
++			t.Fatalf("%s: %v", when, err)
++		}
++		if held == nil != (want == nil) || held != nil && !held.Equal(*want) {
++			t.Errorf("%s, the item is first unread at %v, want %v", when, held, want)
++		}
++	}
++	first := marked(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) values ('acme/marks', 1, 'first', 'work', 'main', 'open')`)
++	requireFirst("settled after its first write", &first)
++	marked(`update pull_request_heads set head_sha = 'second' where repo = 'acme/marks' and number = 1`)
++	requireFirst("settled after a second write", &first)
++	claimMarkExec(t, database.Pool, `update pull_request_items set item_claims_unread = false, item_words_unread = false, own_words_owed_head = null`)
++	requireFirst("read whole", nil)
++	third := marked(`update pull_request_heads set head_sha = 'third' where repo = 'acme/marks' and number = 1`)
++	requireFirst("settled after a write that followed the read", &third)
++}
++
+ func TestItemClaimMarksSkipLockedRowsWithoutPartialMutation(t *testing.T) {
+ 	t.Parallel()
+ 	database := storetest.Open(t)
+diff --git a/packages/envoy/internal/dispatch/delivery/item_claim_marks_triggers.go b/packages/envoy/internal/dispatch/delivery/item_claim_marks_triggers.go
+index 79963f4..3d711ea 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_claim_marks_triggers.go
++++ b/packages/envoy/internal/dispatch/delivery/item_claim_marks_triggers.go
+@@ -5,12 +5,13 @@ import (
+ 	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
+ )
+ 
+ const (
+ 	itemClaimHeadInputs = `repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title,
+                 commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version, read_inputs_digest`
+-	itemClaimDeliveryInputs = `repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
++	itemClaimDeliveryInputs = `repo, number, title, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
+                 attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
+                 attribution_head_repo, attribution_inputs_stale`
+ 	itemClaimHeadWrite = `jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)`
+@@ -115,6 +116,19 @@ begin
+     return null;
+ end $$;
+ 
++create or replace function public.pull_request_items_first_unread_at() returns trigger
++language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
++begin
++    if not (new.item_claims_unread or new.item_words_unread or new.own_words_owed_head is not null) then
++        new.first_unread_at := null;
++    elsif new.first_unread_at is null then
++        -- A mark can be settled long after the write that left it, and is deleted only after this.
++        new.first_unread_at := coalesce((select min(m.created_at) from public.pull_request_item_claim_marks m
++            where m.repo = new.repo and m.number = new.number), now());
++    end if;
++    return new;
++end $$;
++
+ -- An item holds every commit that was stored before it, whoever makes it, and each write adds its own. So where there is an
+ -- item, no commit of the pull request is known only to a row that a push replaces or a close deletes.
+ create or replace function public.pull_request_items_item_heads() returns trigger
+@@ -346,6 +360,10 @@ func itemClaimMarksTriggerDDL() string {
+ 			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
+ 		}
+ 	}
++	b.WriteString(store.ValueLockTriggerSQL("pull_request_item_heads", "head_sha", "repo", "number", "head_sha", "head_ref", "read_via"))
++	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
++		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
++		"    for each row execute function public.pull_request_items_first_unread_at();\n")
+ 	b.WriteString("create trigger pull_request_items_item_heads after insert on public.pull_request_items\n" +
+ 		"    for each row execute function public.pull_request_items_item_heads();\n")
+ 	return b.String()
+@@ -353,7 +371,9 @@ func itemClaimMarksTriggerDDL() string {
+ 
+ func itemClaimMarksTriggerDownSQL() string {
+ 	var b strings.Builder
+-	b.WriteString("drop trigger if exists pull_request_items_item_heads on public.pull_request_items;\n")
++	b.WriteString("drop trigger if exists pull_request_items_item_heads on public.pull_request_items;\n" +
++		"drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;\n" +
++		"drop function if exists public.pull_request_item_heads_value_lock() cascade;\n")
+ 	for _, trigger := range slices.Backward(itemClaimTriggers) {
+ 		for _, operation := range trigger.operations {
+ 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")
+diff --git a/packages/envoy/internal/dispatch/delivery/item_claim_query.go b/packages/envoy/internal/dispatch/delivery/item_claim_query.go
+index 0d2f247..54a747f 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_claim_query.go
++++ b/packages/envoy/internal/dispatch/delivery/item_claim_query.go
+@@ -48,7 +48,7 @@ var (
+ // all read once. After that a changed head keeps what the read words claim until its own words are read, and only what
+ // its row names itself comes and goes at once. A read that GitHub refuses makes the words unread again.
+ func pullRequestItemClaimsQuery(source itemClaimSources) string {
+-	words, claimWords, wordSource := "", "", "words"
++	words, incomplete := "", ""
+ 	if source.words != "" {
+ 		words = `
+     union all
+@@ -56,15 +56,12 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
+         w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
+     from ` + source.words + ` w cross join norm n
+     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and w.complete`
+-		claimWords = `, claim_words as materialized (
+-    select * from words
++		incomplete = `
+     union all
+     select false, w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
+         w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
+     from ` + source.words + ` w cross join norm n
+-    where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete
+-)`
+-		wordSource = "claim_words"
++    where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete`
+ 	}
+ 	return `with norm as (
+     select regexp_replace(lower(` + source.repo + `), '\.git$', '') as repo
+@@ -73,7 +70,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
+     from ` + source.heads + ` h cross join norm n
+     where regexp_replace(lower(h.repo), '\.git$', '') = n.repo and h.number = ` + source.number + `
+ ), deliveries as materialized (
+-    select d.issue_key, d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
++    select n.repo, d.title, d.issue_key, d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
+         d.attribution_commit_keys, d.attribution_body_trailer_keys, d.attribution_commit_trailer_keys,
+         d.attribution_title_only_keys, d.attribution_head_repo,
+         ` + itemClaimDeliveryUnread + ` as unread
+@@ -148,9 +145,20 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
+             or (not exists (select from heads) and exists (select from deliveries where issue_key is not null))
+             or exists (select from linked)
+         ) as is_linked
+-)` + claimWords + `, raw_own (issue_key) as (
++), claim_words as materialized (
++    select * from words
++    union all
++    -- A merged pull request without a head row has its title here alone. It adds a claim, and leaves the words unread.
++    select false, d.url, coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys, '{}'::text[]),
++        d.attribution_cited_issues, d.attribution_branch_keys, d.attribution_commit_keys, d.attribution_body_trailer_keys,
++        d.attribution_commit_trailer_keys, d.attribution_title_only_keys, d.attribution_head_repo
++    from deliveries d
++    cross join decision dec
++    cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
++    where d.unread and not dec.has_heads` + incomplete + `
++), raw_own (issue_key) as (
+     select k.key
+-    from ` + wordSource + ` w
++    from claim_words w
+     cross join lateral unnest(
+         coalesce(w.title_keys, '{}'::text[]) || coalesce(w.branch_keys, '{}'::text[])
+         || coalesce(w.commit_keys, '{}'::text[]) || coalesce(w.body_trailer_keys, '{}'::text[])
+@@ -184,7 +192,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
+     select lk.issue_key from linked lk
+     union
+     select k.issue_key
+-    from ` + wordSource + ` w
++    from claim_words w
+     cross join norm n
+     cross join decision dec
+     cross join lateral unnest(public.pull_request_item_cited_keys(n.repo, w.cited_issues)) k(issue_key)
+diff --git a/packages/envoy/internal/dispatch/delivery/item_claims_sql.go b/packages/envoy/internal/dispatch/delivery/item_claims_sql.go
+index 8f7e0cc..3d3f90b 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_claims_sql.go
++++ b/packages/envoy/internal/dispatch/delivery/item_claims_sql.go
+@@ -53,6 +53,8 @@ create table public.pull_request_items (
+     -- The last whole read of the words, and the commit of a later head whose words are still to be read.
+     own_inputs jsonb,
+     own_words_owed_head text,
++    -- The time of the write that left claims or words to be read, and null once all are read.
++    first_unread_at timestamptz,
+     -- Since when GitHub refuses that read. A read that only failed sets the time of its retry alone.
+     item_claims_gone_since timestamptz,
+     item_claims_retry_after timestamptz,
+@@ -185,6 +187,7 @@ revoke all on function
+     public.fill_pull_request_item_claims(text, integer),
+     public.pull_request_heads_item_claims(),
+     public.pull_request_items_item_heads(),
++    public.pull_request_items_first_unread_at(),
+     public.pull_request_former_heads_item_heads(),
+     public.delivery_pull_requests_item_claims(),
+     public.issue_external_links_item_claims(),
+@@ -210,6 +213,7 @@ drop function if exists public.issue_external_links_item_claims();
+ drop function if exists public.delivery_pull_requests_item_claims();
+ drop function if exists public.pull_request_former_heads_item_heads();
+ drop function if exists public.pull_request_items_item_heads();
++drop function if exists public.pull_request_items_first_unread_at();
+ drop function if exists public.pull_request_heads_item_claims();
+ drop function if exists public.fill_pull_request_item_claims(text, integer);
+ drop function if exists public.pull_request_item_admission(text, integer);
+diff --git a/packages/envoy/internal/dispatch/delivery/item_protection_answers.go b/packages/envoy/internal/dispatch/delivery/item_protection_answers.go
+index 3777037..baf2d6d 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_protection_answers.go
++++ b/packages/envoy/internal/dispatch/delivery/item_protection_answers.go
+@@ -268,7 +268,7 @@ func itemAnswerRelations() string {
+     select h.* from item_final_answers a
+     cross join lateral jsonb_populate_record(null::public.pull_request_heads, a.held) h
+ ), item_effective_deliveries as materialized (
+-    select d.repo, d.number,
++    select d.repo, d.number, d.title,
+         case when jsonb_array_length(a.followed) > 0 then a.followed ->> -1 else d.issue_key end as issue_key,
+         d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
+         d.attribution_commit_keys, d.attribution_body_trailer_keys, d.attribution_commit_trailer_keys,
+diff --git a/packages/envoy/internal/dispatch/delivery/item_protection_test.go b/packages/envoy/internal/dispatch/delivery/item_protection_test.go
+index f2a149a..71b6d6d 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_protection_test.go
++++ b/packages/envoy/internal/dispatch/delivery/item_protection_test.go
+@@ -5,6 +5,8 @@ import (
+ 	"fmt"
+ 	"net/http"
+ 	"slices"
++	"strconv"
++	"strings"
+ 	"testing"
+ 	"time"
+ 
+@@ -767,3 +769,98 @@ func TestUnreadWordsWithholdAPullRequestOnlyWhereAProjectIsHiddenFromTheReader(t
+ 		}
+ 	}
+ }
++
++// Its title is all that Dispatch holds of a merged pull request whose head it never stored and whose commits GitHub refuses.
++// So the title hides the pull request from who may not see the issue that it names, and shows it to nobody.
++func TestTheTitleOfAMergedPullRequestWithoutAHeadHidesItAndNeverShowsIt(t *testing.T) {
++	t.Parallel()
++	database := storetest.Open(t)
++	ctx, requests := t.Context(), storetest.Request(t, database).Pool
++	exec := func(statement string) {
++		t.Helper()
++		if _, err := database.Pool.Exec(ctx, statement); err != nil {
++			t.Fatalf("%s: %v", statement, err)
++		}
++	}
++	// PUB names every repository here, and HIDE names acme/both alone.
++	for _, statement := range []string{
++		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
++			('PUB', 'Public', 'alice', 'alice', 'public', 'acme/first'), ('HIDE', 'Hidden', 'alice', 'alice', 'private', 'acme/both')`,
++		`insert into issues (key, project_key, number, title, status, created_by, rank, repo) values
++			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '1', 'acme/second'),
++			('PUB-2', 'PUB', 2, 'Public work', 'todo', '{"kind":"system","id":"test"}', '2', 'acme/both'),
++			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '1', null)`,
++		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_title_keys, attribution_cited_issues,
++			attribution_branch_keys, attribution_body_trailer_keys, attribution_title_only_keys)
++		select 'acme/' || repo, number, title, 'https://github.com/acme/' || repo || '/pull/' || number, 'octocat', now(), '{}', '{}', '{}', '{}', '{}'
++		from (values ('first', 1, 'HIDE-1: work'), ('second', 2, 'Work'), ('second', 3, 'PUB-1: work'), ('both', 4, 'PUB-1: work')) stored(repo, number, title)`,
++	} {
++		exec(statement)
++	}
++	fake := newFakeGitHub(t)
++	fake.handle("GET /repos/acme/{name}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
++		number, err := strconv.Atoi(r.PathValue("number"))
++		if err != nil {
++			t.Error(err)
++		}
++		mustEncode(t, w, firstSourcePullJSON(number, firstSourcePull{title: "Work", branch: "work", merged: true}))
++	})
++	fake.handle("GET /repos/acme/{name}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
++		w.WriteHeader(http.StatusForbidden)
++		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
++	})
++	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
++		t.Fatal(err)
++	}
++	reconcile := NewReconcile(database.Pool, fake.newTestClient(), nil, NewAttributor())
++	reconcile.readsEveryWord = true
++	if err := reconcile.reconcileObservedItemClaims(ctx, time.Now()); err != nil {
++		t.Fatal(err)
++	}
++	var refused int
++	if err := database.Pool.QueryRow(ctx, `select count(*) from pull_request_items where item_claims_gone_since is not null and item_words_unread`).Scan(&refused); err != nil || refused != 4 {
++		t.Fatalf("GitHub refused the words of %d pull requests, %v, want 4", refused, err)
++	}
++
++	requireRead := func(when string, open bool, want ...int) {
++		t.Helper()
++		reader := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Person: "reader@example.com", Sees: []string{"PUB"}, Open: open}), "a stored delivery read", nil)
++		rows, err := requests.Query(reader, `select number from delivery_pull_requests order by number`)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if read, err := pgx.CollectRows(rows, pgx.RowTo[int]); err != nil || !slices.Equal(read, want) {
++			t.Errorf("%s, a member of PUB who reads open work: %t reads %v, %v, want %v", when, open, read, err, want)
++		}
++	}
++	requireRead("GitHub refused", true, 2, 3)
++	requireRead("GitHub refused", false)
++
++	var claims string
++	if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.pull_request_item_claims(text, integer)'::regprocedure)`).Scan(&claims); err != nil {
++		t.Fatal(err)
++	}
++	for _, control := range []struct {
++		name, part, instead string
++		outsider, limited   []int
++	}{
++		{"without the title", "coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys", "coalesce(d.attribution_title_keys", []int{1, 2, 3}, nil},
++		{"with the title taken for all the words", "from deliveries d where not d.unread\n    union all", "from deliveries d\n    union all", []int{2, 3, 4}, []int{3, 4}},
++	} {
++		if strings.Count(claims, control.part) != 1 {
++			t.Fatalf("the claims hold %q %d times, want once", control.part, strings.Count(claims, control.part))
++		}
++		exec(strings.Replace(claims, control.part, control.instead, 1))
++		exec(`select refresh_pull_request_item_claims(repo, number) from delivery_pull_requests`)
++		requireRead(control.name, true, control.outsider...)
++		requireRead(control.name, false, control.limited...)
++	}
++	exec(claims)
++	exec(`select refresh_pull_request_item_claims(repo, number) from delivery_pull_requests`)
++
++	exec(`update delivery_pull_requests set title = 'HIDE-1: work' where number = 2`)
++	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
++		t.Fatal(err)
++	}
++	requireRead("the second one renamed for HIDE", true, 3)
++}
+diff --git a/packages/envoy/internal/dispatch/delivery/item_words_owed_test.go b/packages/envoy/internal/dispatch/delivery/item_words_owed_test.go
+index 50c4c9d..3b2f832 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_words_owed_test.go
++++ b/packages/envoy/internal/dispatch/delivery/item_words_owed_test.go
+@@ -188,6 +188,66 @@ func TestALinkedPullRequestKeepsItsLastDecisionUntilItsPushedWordsAreRead(t *tes
+ 	p.requireHidden(t, "after the pushed words were read", true)
+ }
+ 
++func TestAnItemHoldsWhenItWasFirstUnread(t *testing.T) {
++	t.Parallel()
++	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
++	since := func(when string) *time.Time {
++		t.Helper()
++		var held *time.Time
++		if err := p.pool.QueryRow(p.ctx, `select first_unread_at from pull_request_items where repo = $1 and number = $2`, p.key.Repo, p.key.Number).Scan(&held); err != nil {
++			t.Fatalf("%s, read since when the item is unread: %v", when, err)
++		}
++		return held
++	}
++	began := func(when string) time.Time {
++		t.Helper()
++		held := since(when)
++		if held == nil {
++			t.Fatalf("%s, the item is not unread", when)
++		}
++		return *held
++	}
++	keeps := func(when string, want time.Time) {
++		t.Helper()
++		if held := began(when); !held.Equal(want) {
++			t.Errorf("%s, the item is unread since %s, want %s", when, held, want)
++		}
++	}
++	pushes := 0
++	push := func() {
++		t.Helper()
++		pushes++
++		p.sha, p.updated = fmt.Sprintf("%040x", 0x9a5000+pushes), firstSourceMerged.Add(time.Duration(pushes)*time.Hour).Format(time.RFC3339)
++		p.event(t, "synchronize")
++	}
++
++	p.link(t, p.own, firstSourceURL(unreadRemovalNumber))
++	p.event(t, "opened")
++	first := began("never read whole")
++	push()
++	keeps("after a push to words that were never read", first)
++	p.pass(t, true)
++	if held := since("read whole"); held != nil {
++		t.Errorf("read whole, the item is unread since %s", held)
++	}
++
++	push()
++	second := began("after a push to words that were read")
++	if !second.After(first) {
++		t.Errorf("a push after a whole read is unread since %s, want a time after %s", second, first)
++	}
++	push()
++	keeps("after a second push", second)
++	p.refusal = http.StatusForbidden
++	p.pass(t, true)
++	keeps("after a refused read", second)
++	p.refusal = 0
++	p.passAt(t, true, time.Now().Add(time.Hour))
++	if held := since("read whole again"); held != nil {
++		t.Errorf("read whole again, the item is unread since %s", held)
++	}
++}
++
+ func TestAnEventThatReadsTheCommitsReadsThePullRequestWhole(t *testing.T) {
+ 	t.Parallel()
+ 	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
+diff --git a/packages/envoy/internal/dispatch/delivery/stored_keys_move_test.go b/packages/envoy/internal/dispatch/delivery/stored_keys_move_test.go
+index 80f779e..d5b6093 100644
+--- a/packages/envoy/internal/dispatch/delivery/stored_keys_move_test.go
++++ b/packages/envoy/internal/dispatch/delivery/stored_keys_move_test.go
+@@ -96,11 +96,14 @@ from (values
+ ) copied(place, type, on_issue, payload);
+ `
+ 
++func rowsAbout(number int, commit string) string {
++	return strings.NewReplacer("<number>", strconv.Itoa(number), "<commit>", commit,
++		"<group>", "00000000-0000-4000-8000-0000000000aa", "<staging>", "00000000-0000-4000-8000-0000000000bb").Replace(rowsAboutPullRequest)
++}
++
+ func (m *everyMove) storeRowsAbout(number int) {
+ 	m.t.Helper()
+-	rows := strings.NewReplacer("<number>", strconv.Itoa(number), "<commit>", firstSourceHead(number),
+-		"<group>", "00000000-0000-4000-8000-0000000000aa", "<staging>", "00000000-0000-4000-8000-0000000000bb").Replace(rowsAboutPullRequest)
+-	if _, err := m.pool.Exec(m.ctx, rows); err != nil {
++	if _, err := m.pool.Exec(m.ctx, rowsAbout(number, firstSourceHead(number))); err != nil {
+ 		m.t.Fatalf("store the rows about #%d: %v", number, err)
+ 	}
+ }
+@@ -418,6 +421,10 @@ func TestAWriteThatMovesNoClaimReadsNoRowBelowThePullRequest(t *testing.T) {
+ 		if _, err := tx.Exec(m.ctx, change, args...); err != nil {
+ 			t.Fatal(err)
+ 		}
++		// PostgreSQL counts here too what the connection's last transaction did, until it has flushed that.
++		if _, err := tx.Exec(m.ctx, `select pg_stat_force_next_flush()`); err != nil {
++			t.Fatal(err)
++		}
+ 		if err := tx.QueryRow(m.ctx, `select coalesce(sum(seq_scan + coalesce(idx_scan, 0)), 0), coalesce(sum(n_tup_upd), 0)
+ 			from pg_stat_xact_user_tables where relname = any($1)`, below).Scan(&reads, &writes); err != nil {
+ 			t.Fatal(err)
+@@ -437,6 +444,56 @@ func TestAWriteThatMovesNoClaimReadsNoRowBelowThePullRequest(t *testing.T) {
+ 	}
+ }
+ 
++// A row about a pull request reads its item or its commit alone. So a statement stamps it once, whatever else of the pull
++// request changes with it. Only a row that follows the pull request in several ways is stamped once for each.
++func TestAWriteStampsEachRowAboutThePullRequestOnce(t *testing.T) {
++	t.Parallel()
++	m, _, _ := newKeyedPullRequest(t, true, "")
++	sources := []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads", "delivery_pull_requests"}
++	for _, write := range []struct {
++		name, change string
++		value        any
++		repeated     map[string]int
++	}{
++		{"a move to another project", `update pull_request_heads set issue_key = $1 where repo = 'acme/gadgets' and number = $2`, movedToProject, map[string]int{}},
++		{"a push that moves nothing", `update pull_request_heads set head_sha = $1 where repo = 'acme/gadgets' and number = $2`, pushedCommit, map[string]int{}},
++	} {
++		tx, err := m.pool.Begin(m.ctx)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := LockPullRequestHead(m.ctx, tx, gadgetsRepo, keyedPullRequest); err != nil {
++			t.Fatal(err)
++		}
++		if _, err := tx.Exec(m.ctx, write.change, write.value, keyedPullRequest); err != nil {
++			t.Fatal(err)
++		}
++		repeated, stamped := map[string]int{}, 0
++		for _, name := range sourceRuledTables() {
++			if slices.Contains(sources, name) {
++				continue
++			}
++			var rows, stamps int
++			if err := tx.QueryRow(m.ctx, `select (select count(*) from `+name+`), n_tup_upd from pg_stat_xact_user_tables where relname = $1`, name).Scan(&rows, &stamps); err != nil {
++				t.Fatalf("count the stamps of %s: %v", name, err)
++			}
++			stamped += stamps
++			if stamps > rows {
++				repeated[name] = stamps / rows
++			}
++		}
++		if err := tx.Rollback(m.ctx); err != nil {
++			t.Fatal(err)
++		}
++		if !maps.Equal(repeated, write.repeated) {
++			t.Errorf("%s stamps a row this often: %v, want %v and every other row once", write.name, repeated, write.repeated)
++		}
++		if stamped == 0 {
++			t.Errorf("%s stamps no row, so the count sees nothing", write.name)
++		}
++	}
++}
++
+ const formerCommit, pushedCommit = "0987654321098765432109876543210987654321", "1234567890123456789012345678901234567890"
+ 
+ func executing(sql string, args ...any) func(m *everyMove) {
+@@ -473,6 +530,19 @@ var (
+ 
+ const forkOfGadgets = "acme/gadgets-fork"
+ 
++func committing(sql string, _ []any) bool { return sql == "commit" }
++
++var pushingCommit = crossingWriter{"the push", func(ctx context.Context, pool *store.Pool) error {
++	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
++		if err := LockPullRequestHead(ctx, tx, gadgetsRepo, keyedPullRequest); err != nil {
++			return err
++		}
++		_, err := tx.Exec(ctx, `update pull_request_heads set head_sha = $3, event_at = now() where repo = $1 and number = $2`,
++			gadgetsRepo, keyedPullRequest, pushedCommit)
++		return err
++	})
++}}
++
+ // crossing pushes to the pull request and queues it for a read of its words in two transactions at once. The one that
+ // comes second waits until the other has written and only has to commit.
+ func crossing(queuedFirst bool) func(m *everyMove) {
+@@ -481,21 +551,10 @@ func crossing(queuedFirst bool) func(m *everyMove) {
+ 		queue := crossingWriter{"the queued read", func(ctx context.Context, pool *store.Pool) error {
+ 			return QueueObservedPullRequest(ctx, pool, gadgetsRepo, keyedPullRequest)
+ 		}}
+-		push := crossingWriter{"the push", func(ctx context.Context, pool *store.Pool) error {
+-			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+-				if err := LockPullRequestHead(ctx, tx, gadgetsRepo, keyedPullRequest); err != nil {
+-					return err
+-				}
+-				_, err := tx.Exec(ctx, `update pull_request_heads set head_sha = $3, event_at = now() where repo = $1 and number = $2`,
+-					gadgetsRepo, keyedPullRequest, pushedCommit)
+-				return err
+-			})
+-		}}
+-		committing := func(sql string, _ []any) bool { return sql == "commit" }
+ 		if queuedFirst {
+-			runCrossing(m.t, m.pool, queue, committing, push)
++			runCrossing(m.t, m.pool, queue, committing, pushingCommit)
+ 		} else {
+-			runCrossing(m.t, m.pool, push, committing, queue)
++			runCrossing(m.t, m.pool, pushingCommit, committing, queue)
+ 		}
+ 	}
+ }
+@@ -513,10 +572,10 @@ var firstWrites = []struct {
+ }{
+ 	{
+ 		"its delivery row", executing(`update delivery_pull_requests set url = url || '/files' where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest),
+-		[]recordingPart{storedCommits}, []string{formerCommit},
++		[]recordingPart{storedCommits}, []string{headItHad, formerCommit},
+ 	},
+-	{"its link", func(m *everyMove) { m.linkMoves(m.issues.bystander) }, []recordingPart{storedCommits}, []string{formerCommit}},
+-	{"a queued read of its words", queueing, []recordingPart{storedCommits}, []string{formerCommit}},
++	{"its link", func(m *everyMove) { m.linkMoves(m.issues.bystander) }, []recordingPart{storedCommits}, []string{headItHad, formerCommit}},
++	{"a queued read of its words", queueing, []recordingPart{storedCommits}, []string{headItHad, formerCommit}},
+ 	{"a push while the queued read commits", crossing(true), []recordingPart{storedCommits}, []string{headItHad, formerCommit}},
+ 	{"a queued read while a push commits", crossing(false), []recordingPart{storedCommits}, []string{formerCommit}},
+ 	{"a fork that its head is read through later", func(m *everyMove) {
+diff --git a/packages/envoy/internal/dispatch/store/row_security_classes.go b/packages/envoy/internal/dispatch/store/row_security_classes.go
+index d24805d..c7ff3f5 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_classes.go
++++ b/packages/envoy/internal/dispatch/store/row_security_classes.go
+@@ -50,6 +50,10 @@ type RowSecurityParent struct {
+ 	// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and CopyKeys add
+ 	// it, and no stamp does.
+ 	Lookup string
++	// Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
++	// transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
++	// parent takes the lock alone (ValueLockTriggerSQL), so the later of the two sees the row of the other.
++	Value string
+ 	// Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
+ 	// of its pull requests count as not read, so the edge is Late too.
+ 	Awaited string
+@@ -149,6 +153,10 @@ type RowSecurityTable struct {
+ 	// its keys on at its insert alone, along the edges that are Late, and a stamp takes no lock that only orders it with
+ 	// a change of those keys.
+ 	FixedKeys string
++	// LeavesUnfilled keeps an insert from stamping a row without keys whose table's fill has not started. That fill reaches
++	// the row, since it waits for every transaction that wrote before it started. It cannot see one that has only read, so a
++	// repeatable read writer could miss the start, and none may insert into a table with this field.
++	LeavesUnfilled bool
+ 	// GenericPlanStamp sets plan_cache_mode = force_generic_plan on the stamp only where a measurement requires it.
+ 	GenericPlanStamp bool
+ 	// GenericPlanPropagation sets plan_cache_mode = force_generic_plan on the propagation only where a measurement requires it.
+diff --git a/packages/envoy/internal/dispatch/store/row_security_joined.go b/packages/envoy/internal/dispatch/store/row_security_joined.go
+index 3a018fc..e4883c0 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_joined.go
++++ b/packages/envoy/internal/dispatch/store/row_security_joined.go
+@@ -22,6 +22,7 @@ var (
+ 	createdObject = regexp.MustCompile(`(?m)^create (?:or replace )?(?:function public\.(\w+)\(|trigger (zz_row_security_\w+) [^;]*? on public\.(\w+)\b)`)
+ 	functionBody  = regexp.MustCompile(`\bas (\$\w*\$)`)
+ 	madeParallel  = regexp.MustCompile(`(?m)^alter (function public\.[^;]+) parallel safe;\n`)
++	droppedObject = regexp.MustCompile(`(?m)^drop (function public\.\w+_row_security_propagate\(\)|trigger zz_row_security_propagate on public\.\w+);\n`)
+ )
+ 
+ // createdObjects splits sql into the functions and row-security triggers that it creates, each with its privileges and
+@@ -90,6 +91,9 @@ func installedObjects(files fs.FS, version string) (map[string]installedObject,
+ 		for _, name := range names {
+ 			installed[name] = installedObject{text: texts[name]}
+ 		}
++		for _, dropped := range droppedObject.FindAllStringSubmatch(string(content), -1) {
++			delete(installed, dropped[1])
++		}
+ 		for _, altered := range madeParallel.FindAllStringSubmatch(string(content), -1) {
+ 			if held, found := installed[altered[1]]; found {
+ 				held.altered = altered[0]
+diff --git a/packages/envoy/internal/dispatch/store/row_security_late_repository_parents_test.go b/packages/envoy/internal/dispatch/store/row_security_late_repository_parents_test.go
+index 6fcd77d..2c48ee1 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_late_repository_parents_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_late_repository_parents_test.go
+@@ -2,21 +2,6 @@ package store
+ 
+ // judgedRepositoryEdges judges the edges of the rows about a GitHub repository as judgedEdges does those of the content.
+ var judgedRepositoryEdges = []judgedEdge{
+-	{
+-		children: []string{
+-			"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites", "ci_commit_statuses",
+-			"ci_merged_head_runs", "ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads", "delivery_changes",
+-			"delivery_runs", "deploys", "events", "merge_bot_merges", "merge_bot_outcomes",
+-			"merge_bot_pull_request_claims", "merge_bot_run_causes", "merge_bot_staging_cancels",
+-			"merge_bot_staging_left", "merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_tells", "merge_bot_tree_checks",
+-			"merge_window_events", "merge_window_label_writes", "merge_window_merge_groups", "merge_window_stack_lending",
+-			"pull_request_attribution_moves", "pull_request_event_window_checks", "pull_request_former_heads", "pull_request_link_reads",
+-			"pull_request_reads_owed", "pull_request_reviews", "pull_request_window_checks", "pull_request_window_facts",
+-			"pull_request_window_files",
+-		},
+-		parents: []string{"delivery_pull_requests", "pull_request_heads"},
+-		why:     "the insert of a head or a delivery row owes a settlement of its claims, and that update gives it its first whole keys and passes them on",
+-	},
+ 	{
+ 		children: []string{"pull_request_item_heads"},
+ 		parents:  []string{"pull_request_items"},
+diff --git a/packages/envoy/internal/dispatch/store/row_security_propagation.go b/packages/envoy/internal/dispatch/store/row_security_propagation.go
+index 086053b..d6df0cd 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_propagation.go
++++ b/packages/envoy/internal/dispatch/store/row_security_propagation.go
+@@ -371,8 +371,12 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
+ 			}
+ 		}
+ 	}
++	const readStarted = "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n"
+ 	changed := changedColumns(passed)
+ 	var inserted, updated strings.Builder
++	if l[parent].LeavesUnfilled {
++		inserted.WriteString("  " + readStarted)
++	}
+ 	for _, upper := range l.propagationUppers(parent, steps) {
+ 		if upper.step.inserted != "" {
+ 			taken, err := l.lockUpper("tg_op = 'INSERT'", upper.step.table, "new", upper.step.inserted, upper.table, upper.on)
+@@ -393,6 +397,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
+ 		if step.inserted != "" {
+ 			onInsert := step
+ 			onInsert.on = step.inserted
++			if l[parent].LeavesUnfilled && !step.above {
++				onInsert.on = "(" + step.inserted + ") and ('" + step.table + "' = any(started) or not (" + l.unfilledRow(step.table, "t") + "))"
++			}
+ 			write, err := l.propagationWrite(onInsert, "tg_op = 'INSERT'", "new", installed)
+ 			if err != nil {
+ 				return "", err
+@@ -412,7 +419,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
+ 	}
+ 	marks := ""
+ 	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
+-		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
++		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
+ 	}
+ 	declarations := ""
+ 	if sessionTuples {
+diff --git a/packages/envoy/internal/dispatch/store/row_security_repository_events.go b/packages/envoy/internal/dispatch/store/row_security_repository_events.go
+index e43311a..9d86a80 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_repository_events.go
++++ b/packages/envoy/internal/dispatch/store/row_security_repository_events.go
+@@ -62,17 +62,15 @@ func configureRepositoryEvents(classes RowSecurityList) {
+ 
+ 	// The types are one edge, since PostgreSQL takes a condition that the branches of an OR share out of it, and under a
+ 	// join it then searches no index of one branch for that condition.
+-	pullRequest := secondProjectOf(rowOf("pull_request_heads", eventOfType(pullRequestEventTypes...)+
+-		" and "+numberNamed("number", "t.payload ->> 'number'")+" and lower(p.repo) = lower("+eventRepository+")"))
++	pullRequest := secondProjectOf(lateRowOf("pull_request_items", eventOfType(pullRequestEventTypes...)+
++		" and "+numberNamed("number", "t.payload ->> 'number'")+" and p.repo = lower("+eventRepository+")"))
+ 	pullRequest.Lookup = eventNamedRow + " = p.number::text"
+ 
+-	lent := listedTargetsOf(lendingPullRequests, arrayLists(lendingPullRequests))
+-	for index := range lent {
+-		lent[index].On = lendingChanged + " and " + strings.ReplaceAll(lent[index].On, "t.repo", eventRepository)
+-	}
++	lent := listedTargetOf(lendingPullRequests, arrayLists(lendingPullRequests))
++	lent.On = lendingChanged + " and " + strings.ReplaceAll(lent.On, "t.repo", eventRepository)
+ 
+ 	events := classes["events"]
+-	events.Targets = slices.Concat(events.Targets, from{written, recorded}, pullRequestTargetsOf(pullRequest), lent)
++	events.Targets = append(slices.Clone(events.Targets), written, recorded, pullRequest, lent)
+ 	events.SourceRule, events.Repository = true, eventRepository
+ 	events.SourceRuleFor = eventOfType(append([]string{"merge_window.stack_lending_changed"}, repositoryCopyKinds...)...)
+ 	events.EveryProjectWhen = groupRecorded
+diff --git a/packages/envoy/internal/dispatch/store/row_security_repository_events_test.go b/packages/envoy/internal/dispatch/store/row_security_repository_events_test.go
+index 507faf2..a0609a7 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_repository_events_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_repository_events_test.go
+@@ -171,7 +171,7 @@ func TestAnEventFollowsTheRowThatItCopies(t *testing.T) {
+ 	claim("HIDE-1")
+ 	requireRepositoryRows(t, database, openOutsider, "once the pull request names HIDE-1 again", "", copiedEvents)
+ 
+-	sources := []string{"deploys", "pull_request_heads", "delivery_pull_requests", "pull_request_items"}
++	sources := []string{"deploys", "pull_request_items"}
+ 	for _, source := range sources {
+ 		changeRow(t, database, "alter table "+source+" disable trigger zz_row_security_propagate")
+ 	}
+@@ -431,7 +431,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
+ 	}
+ 	changeRow(t, database, `analyze events`)
+ 	planner := newPropagationPlanner(t, database)
+-	sources := []string{"delivery_pull_requests", "deploys", "pull_request_heads", "pull_request_items"}
++	sources := []string{"deploys", "pull_request_items"}
+ 	unsearched := func() (failing []string, plans string, searches map[string]int) {
+ 		t.Helper()
+ 		planned, searches := map[string]bool{}, map[string]int{}
+@@ -479,7 +479,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
+ 		table string
+ 		row   map[string]any
+ 	}{
+-		{"pull_request_heads", map[string]any{"repo": "acme/free", "number": 1500}},
++		{"pull_request_items", map[string]any{"repo": "acme/free", "number": 1500}},
+ 		{"deploys", map[string]any{"id": 1500, "repo": "acme/free", "program": "web", "commit_sha": fmt.Sprintf("%040x", 1500)}},
+ 	} {
+ 		searched := false
+@@ -504,7 +504,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
+ 		}
+ 	}
+ 
+-	pullRequests := []string{"delivery_pull_requests", "pull_request_heads", "pull_request_items"}
++	pullRequests := []string{"pull_request_items"}
+ 	for name, failing := range map[string][]string{
+ 		"events_repository_copy": sources,
+ 		"events_stack_lending":   pullRequests,
+diff --git a/packages/envoy/internal/dispatch/store/row_security_repository_items.go b/packages/envoy/internal/dispatch/store/row_security_repository_items.go
+index 8c49647..08ba3e2 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_repository_items.go
++++ b/packages/envoy/internal/dispatch/store/row_security_repository_items.go
+@@ -15,13 +15,8 @@ var pullRequestClaimRoots = []string{"pull_request_heads", "delivery_pull_reques
+ 
+ var claimingIssues = rowOf("issues", `p.key = any(coalesce(t.item_claim_issue_keys, '{}'::text[]))`)
+ 
+-// The first array reads nothing of row p, so an index finds its numbers. The second keeps those of p's own repository.
+-var readThroughHeadsOf = secondProjectOf(rowOf("pull_request_heads", `p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha
+-	or p.number = any(array(select former.number from public.pull_request_former_heads former where former.head_sha = t.head_sha))
+-		and p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.head_sha = t.head_sha)))`))
+-
+-var retainedHeadsOf = secondProjectOf(lateRowOf("pull_request_item_heads",
+-	`p.head_sha = t.head_sha and (p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))`))
++var itemHeadsOf = RowSecurityParent{Table: "pull_request_item_heads", Second: true, Late: true, Value: "t.head_sha",
++	On: `p.head_sha = t.head_sha and (p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))`}
+ 
+ func init() {
+ 	repositoryItemBaseRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+@@ -43,11 +38,10 @@ func configureRepositoryItems(classes RowSecurityList) {
+ 		if !table.TargetOnly {
+ 			continue
+ 		}
+-		var targets from
+-		for _, edge := range table.Targets {
+-			targets = append(targets, pullRequestTargetsOf(edge)...)
++		table.Targets = slices.Clone(table.Targets)
++		for index, edge := range table.Targets {
++			table.Targets[index] = itemOf(edge)
+ 		}
+-		table.Targets = targets
+ 		classes[name] = table
+ 	}
+ 	for name, targets := range map[string]from{
+@@ -56,7 +50,7 @@ func configureRepositoryItems(classes RowSecurityList) {
+ 	} {
+ 		table := classes[name]
+ 		table.Source, table.TargetOnly, table.Unkeyed, table.EachTarget = true, true, true, true
+-		table.Activated = true
++		table.Activated, table.LeavesUnfilled = true, true
+ 		table.Surface, table.Targets = "relationships", targets
+ 		classes[name] = table
+ 	}
+@@ -68,19 +62,18 @@ func configureRepositoryItems(classes RowSecurityList) {
+ 	}
+ }
+ 
+-func pullRequestTargetsOf(edge RowSecurityParent) from {
++// itemOf turns an edge to a head or a delivery row into the edge to the item of the same pull request. The item holds the
++// settled claims of both, so a row that reads it alone is stamped once by a write that changes all three.
++func itemOf(edge RowSecurityParent) RowSecurityParent {
+ 	if edge == headPullRequestsOf {
+-		return from{edge, readThroughHeadsOf, retainedHeadsOf}
++		return itemHeadsOf
+ 	}
+ 	if !slices.Contains(pullRequestClaimRoots, edge.Table) {
+-		return from{edge}
+-	}
+-	head, delivered, retained := edge, edge, edge
+-	head.Table, delivered.Table, retained.Table = "pull_request_heads", "delivery_pull_requests", "pull_request_items"
+-	// An item holds its repository in lower case, so that its primary key serves the read. The settlement of claims can
+-	// leave a new item as its insert wrote it, and it always changes the keys of a new head or delivery row.
+-	retained.On, retained.Late = strings.Replace(edge.On, "lower(p.repo)", "p.repo", 1), true
+-	return from{head, delivered, retained}
++		return edge
++	}
++	// An item holds its repository in lower case, so that its primary key serves the read.
++	edge.Table, edge.On, edge.Late = "pull_request_items", strings.Replace(edge.On, "lower(p.repo)", "p.repo", 1), true
++	return edge
+ }
+ 
+ // RowSecurityStatement is one generated change of a row-security stage. Down restores what Up replaced.
+@@ -128,9 +121,10 @@ func RowSecurityRepositoryItemStatements() ([]RowSecurityStatement, error) {
+ 	}
+ 	_, installed := rowSecurityObjects(before.Stamps)
+ 	objects, rendered := rowSecurityObjects(after.Stamps)
+-	for _, object := range slices.Sorted(maps.Keys(installed)) {
++	// A trigger sorts after its function, so in this order it goes first.
++	for _, object := range slices.Backward(slices.Sorted(maps.Keys(installed))) {
+ 		if _, kept := rendered[object]; !kept {
+-			return nil, fmt.Errorf("row security: the item stage no longer renders the %s", object)
++			statements = append(statements, RowSecurityStatement{Object: object, Up: "drop " + object + ";\n", Down: installed[object]})
+ 		}
+ 	}
+ 	for _, object := range objects {
+diff --git a/packages/envoy/internal/dispatch/store/row_security_repository_items_test.go b/packages/envoy/internal/dispatch/store/row_security_repository_items_test.go
+index 8a37b38..71d9359 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_repository_items_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_repository_items_test.go
+@@ -297,7 +297,7 @@ func TestACommitReadThroughAForkTakesItsPullRequestsClaims(t *testing.T) {
+ 	require("after the pull request moves to another issue", "BETA")
+ }
+ 
+-func TestAnUnfilledHeadLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *testing.T) {
++func TestAnUnfilledItemLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *testing.T) {
+ 	t.Parallel()
+ 	database := openTestStore(t)
+ 	seedContentProjects(t, database)
+@@ -307,11 +307,28 @@ func TestAnUnfilledHeadLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *test
+ 	seedItemRows(t, database, "acme/widgets", 6, "read")
+ 	seedItemRows(t, database, "acme/widgets", 7, "waiting")
+ 	settleItems(t, database)
+-	changeRow(t, database, `alter table pull_request_heads disable trigger user; update pull_request_heads set target_project_keys = null;
+-		alter table pull_request_heads enable trigger user`)
+-	changeRow(t, database, `update pull_request_reviews set number = number; update ci_workflow_runs set head_sha = head_sha; update delivery_runs set pr_number = pr_number`)
+-	requireItemTargets(t, database.Pool, "beside an unfilled head", 6)
++	empty := func(table, rows string) {
++		t.Helper()
++		changeRow(t, database, fmt.Sprintf(`alter table %[1]s disable trigger user; update %[1]s set target_project_keys = null where %[2]s;
++			alter table %[1]s enable trigger user`, table, rows))
++	}
++	stampAgain := func() {
++		t.Helper()
++		changeRow(t, database, `update pull_request_reviews set number = number; update ci_workflow_runs set head_sha = head_sha; update delivery_runs set pr_number = pr_number`)
++	}
++	empty("pull_request_heads", "true")
++	stampAgain()
++	requireItemTargets(t, database.Pool, "beside an unfilled head", 6, "SEEDA")
+ 	requireItemTargets(t, database.Pool, "unread beside an unfilled head", 7, "*", "SEEDA")
++
++	empty("pull_request_items", "number = 6")
++	empty("pull_request_item_heads", "number = 6")
++	stampAgain()
++	requireItemTargets(t, database.Pool, "of an unfilled item", 6)
++	changeRow(t, database, `insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at) values
++		('acme/widgets', 6, 'NONE-1', 7, 'NONE-2', 1, 'main', now()), ('acme/widgets', 6, 'NONE-1', 8, 'NONE-2', 2, 'main', now())`)
++	contentWant(t, database, `select string_agg(concat_ws(' ', lender_pr, coalesce(target_project_keys::text, 'unknown')), ', ' order by lender_pr) from merge_window_stack_lending`,
++		"7 {*,SEEDA}, 8 unknown")
+ }
+ 
+ func TestTreeCheckMembersOfAnyShapeKeepTheirPullRequests(t *testing.T) {
+diff --git a/packages/envoy/internal/dispatch/store/row_security_repository_rows.go b/packages/envoy/internal/dispatch/store/row_security_repository_rows.go
+index 1468060..18c2d5b 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_repository_rows.go
++++ b/packages/envoy/internal/dispatch/store/row_security_repository_rows.go
+@@ -57,55 +57,35 @@ var (
+ 		" from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)"
+ )
+ 
+-const (
+-	everyHeadOfPullRequest = "array(select p.head_sha union all select former.head_sha from public.pull_request_former_heads former" +
+-		" where lower(former.repo) = lower(p.repo) and former.number = p.number)"
+-
+-	runsOfPullRequest = "t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number))"
+-)
+-
+-func headsOf(edge RowSecurityParent) string {
+-	if edge.Table == "pull_request_heads" {
+-		return everyHeadOfPullRequest
++const runsOfPullRequest = "t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number))"
++
++// headTargetOf is the pull requests that commit, SQL over row t, is or was a head of. when is a condition on t that has to
++// hold too, or empty.
++func headTargetOf(commit, when string) RowSecurityParent {
++	edge := itemHeadsOf
++	edge.On, edge.Value = strings.ReplaceAll(edge.On, "t.head_sha", commit), commit
++	if when != "" {
++		edge.On, edge.Value = when+" and "+edge.On, "(case when "+when+" then "+commit+" end)"
+ 	}
+-	return "array[p.head_sha]"
++	return edge
+ }
+ 
+-// headTargetsOf are the pull requests whose present, former or retained head is commit, SQL over row t. when is a
+-// condition on t that has to hold too, or empty.
+-func headTargetsOf(commit, when string) from {
+-	targets := pullRequestTargetsOf(headPullRequestsOf)
+-	for index := range targets {
+-		edge := &targets[index]
+-		edge.Lookup = commit + " = any(" + headsOf(*edge) + ")"
+-		edge.On = strings.ReplaceAll(edge.On, "t.head_sha", commit)
+-		if when != "" {
+-			edge.On = when + " and " + edge.On
+-		}
+-	}
+-	return targets
++// runHeadTarget is the pull requests that the commit of the row's run is or was a head of.
++func runHeadTarget() RowSecurityParent {
++	const ofCommit = "run_row where run_row.head_sha = p.head_sha"
++	edge := headTargetOf(runCommit, "")
++	edge.Lookup = "t.run = any(array(select run_row.run_id from public.delivery_runs " + ofCommit +
++		" union all select run_row.run_id from public.ci_workflow_runs " + ofCommit + "))"
++	return edge
+ }
+ 
+-// runHeadTargets are the pull requests whose present, former or retained head is the commit of the row's run.
+-func runHeadTargets() from {
+-	targets := headTargetsOf(runCommit, "")
+-	for index := range targets {
+-		ofCommit := "run_row where run_row.head_sha = any(" + headsOf(targets[index]) + ")"
+-		targets[index].Lookup = "t.run = any(array(select run_row.run_id from public.delivery_runs " + ofCommit +
+-			" union all select run_row.run_id from public.ci_workflow_runs " + ofCommit + "))"
+-	}
+-	return targets
+-}
+-
+-// listedTargetsOf are the pull requests of the row's repository whose number is in numbers, SQL of a jsonb array over
+-// row t. lookup finds the rows that list pull request p. The numbers are an array, as in headPullRequestsOf.
+-func listedTargetsOf(numbers, lookup string) from {
+-	targets := pullRequestTargetsOf(secondProjectOf(rowOf("pull_request_heads", "lower(p.repo) = lower(t.repo) and p.number = any(array(select "+
+-		listedPullRequestNumber+" from jsonb_array_elements("+numbers+") listed(number)))")))
+-	for index := range targets {
+-		targets[index].Lookup = lookup
+-	}
+-	return targets
++// listedTargetOf is the pull requests of the row's repository whose number is in numbers, SQL of a jsonb array over
++// row t. lookup finds the rows that list pull request p. The numbers are one array, which the primary key of the items serves.
++func listedTargetOf(numbers, lookup string) RowSecurityParent {
++	edge := secondProjectOf(lateRowOf("pull_request_items", "p.repo = lower(t.repo) and p.number = any(array(select "+
++		listedPullRequestNumber+" from jsonb_array_elements("+numbers+") listed(number)))"))
++	edge.Lookup = lookup
++	return edge
+ }
+ 
+ func arrayLists(numbers string) string { return "(" + numbers + ") @> jsonb_build_array(p.number)" }
+@@ -125,10 +105,9 @@ func configureRepositoryRows(classes RowSecurityList) {
+ 			table.Class, table.EachTarget, table.TargetOnly = RowSecurityLink, true, true
+ 		}
+ 		table.SourceRule, table.Activated = true, true
++		table.Targets = slices.Clone(table.Targets)
+ 		for index, edge := range table.Targets {
+-			if edge.On == headPullRequestsOf.On || edge.On == readThroughHeadsOf.On {
+-				table.Targets[index].Lookup = "t.head_sha = any(" + everyHeadOfPullRequest + ")"
+-			}
++			table.Targets[index] = itemOf(edge)
+ 		}
+ 		classes[name] = table
+ 	}
+@@ -138,33 +117,32 @@ func configureRepositoryRows(classes RowSecurityList) {
+ 		classes[name] = table
+ 	}
+ 	inStaging := stagingOf("p.id = t.staging")
+-	runTargets := append(listedTargetsOf(runPullRequests, runsOfPullRequest), runHeadTargets()...)
++	runTargets := from{inStaging, listedTargetOf(runPullRequests, runsOfPullRequest), runHeadTarget()}
+ 	for name, targets := range map[string]from{
+-		"branch_commits":     headTargetsOf("t.sha", ""),
+-		"ci_check_map_heads": headTargetsOf("t.commit_sha", ""),
+-		"ci_check_maps":      headTargetsOf("t.commit_sha", ""),
+-		"commit_holds":       slices.Concat(headTargetsOf("t.commit_sha", ""), headTargetsOf("t.merge_sha", "")),
+-		"commit_pull_reads":  headTargetsOf("t.sha", ""),
+-		"deploys":            headTargetsOf("t.commit_sha", ""),
+-		"merge_bot_merges":   append(from{inStaging}, listedTargetsOf(mergePullRequests, arrayLists(mergePullRequests))...),
+-		"merge_bot_run_causes": slices.Concat(from{stagingOf("p.sha = t.group_sha")},
+-			listedTargetsOf(causePullRequests, "(t.named @> array[p.number] or "+runsOfPullRequest+" or t.group_sha = any(array(select group_row.head_sha"+
++		"branch_commits":     {headTargetOf("t.sha", "")},
++		"ci_check_map_heads": {headTargetOf("t.commit_sha", "")},
++		"ci_check_maps":      {headTargetOf("t.commit_sha", "")},
++		"commit_holds":       {headTargetOf("t.commit_sha", ""), headTargetOf("t.merge_sha", "")},
++		"commit_pull_reads":  {headTargetOf("t.sha", "")},
++		"deploys":            {headTargetOf("t.commit_sha", "")},
++		"merge_bot_merges":   {inStaging, listedTargetOf(mergePullRequests, arrayLists(mergePullRequests))},
++		"merge_bot_run_causes": {stagingOf("p.sha = t.group_sha"),
++			listedTargetOf(causePullRequests, "(t.named @> array[p.number] or "+runsOfPullRequest+" or t.group_sha = any(array(select group_row.head_sha"+
+ 				" from public.merge_window_merge_groups group_row where "+queueBranchPullRequest("group_row.head_ref")+" = p.number::text)))"),
+-			headTargetsOf("t.group_sha", ""), runHeadTargets()),
+-		"merge_bot_staging_cancels": append(from{inStaging}, runTargets...),
+-		"merge_bot_staging_pushes":  append(from{inStaging}, runTargets...),
+-		"merge_bot_stagings":        slices.Concat(listedTargetsOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetsOf("t.sha", "")),
+-		"merge_window_merge_groups": append(listedTargetsOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"),
+-			headTargetsOf("t.head_sha", "")...),
++			headTargetOf("t.group_sha", ""), runHeadTarget()},
++		"merge_bot_staging_cancels": runTargets,
++		"merge_bot_staging_pushes":  runTargets,
++		"merge_bot_stagings":        {listedTargetOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetOf("t.sha", "")},
++		"merge_window_merge_groups": {listedTargetOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"), headTargetOf("t.head_sha", "")},
+ 	} {
+ 		table := classes[name]
+ 		table.Targets = targets
+ 		classes[name] = table
+ 	}
+ 	for name, more := range map[string]from{
+-		"delivery_runs":                  headTargetsOf("t.head_sha", "t.pr_number is null"),
+-		"merge_window_stack_lending":     slices.Concat(pullRequestTargetsOf(pullRequestOf("lower_pr")), pullRequestTargetsOf(pullRequestOf("lender_pr"))),
+-		"pull_request_attribution_moves": pullRequestTargetsOf(pullRequestOf("number")),
++		"delivery_runs":                  {headTargetOf("t.head_sha", "t.pr_number is null")},
++		"merge_window_stack_lending":     {itemOf(pullRequestOf("lower_pr")), itemOf(pullRequestOf("lender_pr"))},
++		"pull_request_attribution_moves": {itemOf(pullRequestOf("number"))},
+ 	} {
+ 		table := classes[name]
+ 		table.Targets = slices.Concat(table.Targets, more)
+@@ -173,7 +151,7 @@ func configureRepositoryRows(classes RowSecurityList) {
+ 	for name, table := range classes {
+ 		var columns []string
+ 		for _, edge := range table.Targets {
+-			if named := namedPullRequest.FindStringSubmatch(edge.On); named != nil && edge.Table == "pull_request_heads" {
++			if named := namedPullRequest.FindStringSubmatch(edge.On); named != nil && edge.Table == "pull_request_items" {
+ 				columns = append(columns, named[1])
+ 			}
+ 		}
+diff --git a/packages/envoy/internal/dispatch/store/row_security_repository_rows_test.go b/packages/envoy/internal/dispatch/store/row_security_repository_rows_test.go
+index 1615fcf..ef16386 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_repository_rows_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_repository_rows_test.go
+@@ -369,6 +369,7 @@ func TestACommitRowFollowsOnlyThePullRequestsOfItsCommit(t *testing.T) {
+ 	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
+ 	head, former, other := fmt.Sprintf("%040x", 11), strings.Repeat("f", 40), strings.Repeat("e", 40)
+ 	changeRow(t, database, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/free', 11, $1)`, former)
++	settleItems(t, database)
+ 	for name, commit := range map[string]string{"head": head, "former": former, "other": other} {
+ 		changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ('acme/free', $1, $2, now(), 'route', '{}')`, name, commit)
+ 		changeRow(t, database, `insert into branch_commits (repo, branch, sha, on_branch) values ('acme/free', $1, $2, true)`, name, commit)
+@@ -855,7 +856,7 @@ func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
+ 		t.Helper()
+ 		found, planned := map[string][]string{}, map[string]bool{}
+ 		for _, lookup := range installedPropagationLookups(t, database) {
+-			if lookup.source != "pull_request_heads" && lookup.source != "pull_request_item_heads" || !indexed[lookup.child] {
++			if lookup.source != "pull_request_items" && lookup.source != "pull_request_item_heads" || !indexed[lookup.child] {
+ 				continue
+ 			}
+ 			planned[lookup.child] = true
+diff --git a/packages/envoy/internal/dispatch/store/row_security_repository_stamp_lookup_test.go b/packages/envoy/internal/dispatch/store/row_security_repository_stamp_lookup_test.go
+index 0a175c1..583af19 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_repository_stamp_lookup_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_repository_stamp_lookup_test.go
+@@ -30,7 +30,9 @@ const longPullRequestHistory = `
+ 	insert into delivery_pull_requests (repo, number, title, url, author, created_at)
+ 		select 'acme/free', n, 'work', 'pull', 'octocat', now() from generate_series(1000, 2999) n union all values ('Acme/Free', 1000, 'work', 'pull', 'octocat', now());
+ 	insert into pull_request_items (repo, number) select 'acme/free', n from generate_series(1000, 2999) n;
+-	insert into pull_request_item_heads (repo, number, head_sha) select 'acme/free', n, to_hex(n) from generate_series(1000, 2999) n;
++	insert into pull_request_item_heads (repo, number, head_sha, read_via)
++		select lower(h.repo), h.number, h.head_sha, coalesce(h.read_via, '') from pull_request_heads h
++		union select lower(f.repo), f.number, f.head_sha, coalesce(h.read_via, '') from pull_request_former_heads f join pull_request_heads h on h.repo = f.repo and h.number = f.number;
+ 	insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, url)
+ 		select 'acme/free', n, 'pr_checks', to_hex(n), now(), now(), 'run' from generate_series(1000, 2999) n union all values ('Acme/Free', 1000, 'pr_checks', 'spelled', now(), now(), 'run');
+ 	insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha, ended_at)
+@@ -77,7 +79,8 @@ func stampLookups(t *testing.T) []stampLookup {
+ 	t.Helper()
+ 	const (
+ 		ofRepository = "lower(p.repo) = lower(t.repo) and "
+-		wasHeadOf    = "exists (select from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number and former.head_sha = t.head_sha)"
++		// An expression over the commit is what no index holds.
++		ofCommit = "p.head_sha || '' = t.head_sha"
+ 	)
+ 	refs := func(kind string) []string {
+ 		var rows []string
+@@ -95,7 +98,7 @@ func stampLookups(t *testing.T) []stampLookup {
+ 	}
+ 	return []stampLookup{
+ 		{
+-			name: "a logged pull request", child: "delivery_changes", edge: targetOf(t, "delivery_changes", "pull_request_heads", ""),
++			name: "a logged pull request", child: "delivery_changes", edge: targetOf(t, "delivery_changes", "pull_request_items", ""),
+ 			plain: "t.kind = 'pull_request' and " + ofRepository + "p.number::text = t.ref", rows: refs("pull_request"),
+ 		},
+ 		{
+@@ -103,15 +106,11 @@ func stampLookups(t *testing.T) []stampLookup {
+ 			plain: "t.kind in ('run', 'run_job') and " + ofRepository + "p.run_id::text = t.ref", rows: refs("run"),
+ 		},
+ 		{
+-			name: "a head", child: "ci_check_runs", edge: headPullRequestsOf,
+-			plain: ofRepository + "(p.head_sha = t.head_sha or " + wasHeadOf + ")", rows: commits,
++			name: "a commit", child: "ci_check_runs", edge: itemHeadsOf,
++			plain: "(lower(p.repo) = lower(t.repo) or lower(p.read_via) = lower(t.repo)) and " + ofCommit, rows: commits,
+ 		},
+ 		{
+-			name: "a head read through another repository", child: "ci_check_runs", edge: readThroughHeadsOf,
+-			plain: "p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha or " + wasHeadOf + ")", rows: commits[4:],
+-		},
+-		{
+-			name: "the members of a tree check", child: "merge_bot_tree_checks", edge: treeCheckMembersOf,
++			name: "the members of a tree check", child: "merge_bot_tree_checks", edge: itemOf(treeCheckMembersOf),
+ 			plain: ofRepository + `exists (select from jsonb_array_elements(case when jsonb_typeof(t.members) = 'array' then t.members else '[]'::jsonb end) member
+ 				where case when (member ->> 'number') ~ '^[0-9]{1,18}$' then (member ->> 'number')::bigint = p.number else false end)`,
+ 			rows: []string{
+@@ -121,7 +120,7 @@ func stampLookups(t *testing.T) []stampLookup {
+ 			},
+ 		},
+ 		{
+-			name: "the pull requests of a list", child: "merge_bot_stagings", edge: targetOf(t, "merge_bot_stagings", "pull_request_heads", "jsonb_array_elements"),
++			name: "the pull requests of a list", child: "merge_bot_stagings", edge: targetOf(t, "merge_bot_stagings", "pull_request_items", "jsonb_array_elements"),
+ 			plain: ofRepository + "p.number in (select " + listedPullRequestNumber + " from jsonb_array_elements(" + stagingPullRequests + ") listed(number))",
+ 			rows: []string{
+ 				`{"repo": "ACME/free", "members": [{"number": 1000, "lower": 1002}, {"number": "1003"}, {"number": {"number": 1007}}, {"number": null}, "1008", {"none": 1009}, null]}`,
+diff --git a/packages/envoy/internal/dispatch/store/row_security_stamp.go b/packages/envoy/internal/dispatch/store/row_security_stamp.go
+index 24aa793..a62cbb3 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_stamp.go
++++ b/packages/envoy/internal/dispatch/store/row_security_stamp.go
+@@ -53,8 +53,12 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	if sessions != "" {
+-		body.WriteString("t := new;\n" + sessions)
++	values, err := l.stampValueSteps(name)
++	if err != nil {
++		return "", err
++	}
++	if locks := sessions + values; locks != "" {
++		body.WriteString("t := new;\n" + locks)
+ 	}
+ 	owner := ""
+ 	if table.Writer && !table.TargetOnly && table.Owner != "" {
+diff --git a/packages/envoy/internal/dispatch/store/row_security_stamp_columns_test.go b/packages/envoy/internal/dispatch/store/row_security_stamp_columns_test.go
+index 4c27499..000c5f6 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_stamp_columns_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_stamp_columns_test.go
+@@ -143,7 +143,8 @@ func seedTargetSources(t *testing.T, database *Store) {
+ 		values map[string]any
+ 	}{
+ 		{"pull_request_heads", map[string]any{"repo": repo, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-1"}},
+-		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": other, "state": "open", "issue_key": "KEYCASE-2"}},
++		// An item holds its commits in lower case, so the second one is a value of stampValues in lower case.
++		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": "moved-key", "state": "open", "issue_key": "KEYCASE-2"}},
+ 		{"pull_request_heads", map[string]any{"repo": repo, "number": 900000001, "head_sha": "far", "state": "open", "issue_key": "KEYCASE-2"}},
+ 		{"pull_request_heads", map[string]any{"repo": other, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-2"}},
+ 		{"delivery_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
+diff --git a/packages/envoy/internal/dispatch/store/row_security_value_locks.go b/packages/envoy/internal/dispatch/store/row_security_value_locks.go
+new file mode 100644
+index 0000000..fe6d034
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/row_security_value_locks.go
+@@ -0,0 +1,58 @@
++package store
++
++import (
++	"fmt"
++	"slices"
++	"strings"
++)
++
++// ValueLockNamespace is the first key of the advisory locks on the values by which rows find a parent.
++const ValueLockNamespace = 1397052244
++
++func valueLockKey(parent, value string) string {
++	return "hashtext('" + parent + " ' || nullif(" + value + ", ''))"
++}
++
++// stampValueSteps takes a shared lock on each value by which row t finds a parent (RowSecurityParent.Value). It is a
++// statement of its own, so under read committed the reads after it see what the parent's insert left.
++func (l RowSecurityList) stampValueSteps(name string) (string, error) {
++	var keys, columns []string
++	for _, edge := range l[name].edges() {
++		if edge.Value == "" {
++			continue
++		}
++		read, err := columnsRead(edge.Value, "t")
++		if err != nil {
++			return "", err
++		}
++		keys = append(keys, valueLockKey(edge.Table, edge.Value))
++		columns = append(columns, read...)
++	}
++	if len(keys) == 0 {
++		return "", nil
++	}
++	slices.Sort(columns)
++	return fmt.Sprintf("if tg_op = 'INSERT' or %s then\n  perform pg_advisory_xact_lock_shared(%d, named.key) from (select distinct key from unnest(array[%s]) key where key is not null order by key) named;\nend if;\n",
++		changedColumns(slices.Compact(columns)), ValueLockNamespace, strings.Join(keys, ", ")), nil
++}
++
++// ValueLockTriggerSQL renders the trigger by which a new row of parent takes the lock on its value column alone, so that it
++// waits for each row that looked for it, and passes its keys on to them. A row that parent holds under key takes no lock.
++func ValueLockTriggerSQL(parent, column string, key ...string) string {
++	same := make([]string, len(key))
++	for index, name := range key {
++		same[index] = "held." + name + " = new." + name
++	}
++	function := parent + "_value_lock"
++	return fmt.Sprintf(`create or replace function public.%[1]s() returns trigger
++language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
++begin
++    if not exists (select from public.%[2]s held where %[3]s) then
++        perform pg_advisory_xact_lock(%[4]d, %[5]s);
++    end if;
++    return new;
++end $$;
++revoke all on function public.%[1]s() from public, dispatch_app, dispatch_row_limited;
++create trigger %[1]s before insert on public.%[2]s for each row execute function public.%[1]s();
++`, function, parent, strings.Join(same, " and "), ValueLockNamespace, valueLockKey(parent, "new."+column))
++}
+diff --git a/packages/envoy/internal/dispatch/store/stored_repository_rows_test.go b/packages/envoy/internal/dispatch/store/stored_repository_rows_test.go
+index 62c2aa1..4614ccb 100644
+--- a/packages/envoy/internal/dispatch/store/stored_repository_rows_test.go
++++ b/packages/envoy/internal/dispatch/store/stored_repository_rows_test.go
+@@ -575,8 +575,7 @@ func testOpenRepositoryControls(t *testing.T, copies *storedRowCopies, world *st
+ 	for _, subject := range world.Subjects {
+ 		eachReadable[subject.Kind] = storedrowstest.NoPullRequest
+ 	}
+-	currentHeads := pullRequestTargetsOf(headPullRequestsOf)[:1]
+-	currentHeads[0].On = "lower(p.repo) = lower(t.repo) and p.head_sha = t.head_sha"
++	currentHeads := from{secondProjectOf(rowOf("pull_request_heads", "lower(p.repo) = lower(t.repo) and p.head_sha = t.head_sha"))}
+ 
+ 	controls := []storedRowControl{
+ 		{
+@@ -670,7 +669,7 @@ func testOpenRepositoryControls(t *testing.T, copies *storedRowCopies, world *st
+ 	copies.run(t, "where a copied event keeps its first targets", func(t *testing.T, database *Store) {
+ 		claim, args, claimed := world.Claim("HUSH-2")
+ 		inRolledBack(t, database, func(tx pgx.Tx) {
+-			for _, source := range []string{"deploys", "pull_request_heads", "delivery_pull_requests", "pull_request_items"} {
++			for _, source := range []string{"deploys", "pull_request_items"} {
+ 				ownerExec(t, tx, "alter table "+source+" disable trigger zz_row_security_propagate")
+ 			}
+ 			ownerExec(t, tx, claim, args...)
+diff --git a/packages/envoy/internal/dispatch/store/storetest/expected_keys.go b/packages/envoy/internal/dispatch/store/storetest/expected_keys.go
+index d2e0f59..6807c20 100644
+--- a/packages/envoy/internal/dispatch/store/storetest/expected_keys.go
++++ b/packages/envoy/internal/dispatch/store/storetest/expected_keys.go
+@@ -8,13 +8,18 @@ import (
+ 
+ // RequireExpectedKeys fails t for each table of store.RowSecurityClasses in which a row of database holds other
+ // protection keys than its sources give it, or no complete key. The failure shows the row and the keys that it should hold.
++// It fails t too where the item of a pull request, which the rows about it take their keys from, lacks what a source stores.
+ func RequireExpectedKeys(t testing.TB, database *store.Store) {
+ 	t.Helper()
+ 	found, err := database.MisKeyedRowsForTest(t.Context(), store.KeyedTablesForTest()...)
+ 	if err != nil {
+ 		t.Fatalf("check the protection keys of every table: %v", err)
+ 	}
+-	for _, rows := range found {
++	apart, err := database.ItemsApartFromTheirSourcesForTest(t.Context())
++	if err != nil {
++		t.Fatalf("compare the pull requests' items with their sources: %v", err)
++	}
++	for _, rows := range append(found, apart...) {
+ 		t.Error(rows)
+ 	}
+ }
+diff --git a/packages/envoy/internal/dispatch/store/testhooks.go b/packages/envoy/internal/dispatch/store/testhooks.go
+index d86250e..ea1e1c1 100644
+--- a/packages/envoy/internal/dispatch/store/testhooks.go
++++ b/packages/envoy/internal/dispatch/store/testhooks.go
+@@ -89,6 +89,37 @@ func (s *Store) MisKeyedRowsForTest(ctx context.Context, tables ...string) ([]st
+ 	return found, nil
+ }
+ 
++// apartFromItemSQL finds each commit and claim that a source of a pull request stores now and its item does not hold. A mark
++// says that a settlement still owes it. A row about the pull request takes its keys from the item alone, so beside such a gap
++// it holds just what a fresh stamp gives it, and holds it wrongly.
++const apartFromItemSQL = `
++	with named (source, repo, number, head_sha, head_ref, read_via) as (
++		select 'pull_request_heads', regexp_replace(lower(h.repo), '\.git$', ''), h.number, lower(h.head_sha), coalesce(h.head_ref, ''), regexp_replace(lower(coalesce(h.read_via, '')), '\.git$', '')
++		from pull_request_heads h where h.head_sha <> ''
++		union all
++		select 'pull_request_former_heads', regexp_replace(lower(f.repo), '\.git$', ''), f.number, lower(f.head_sha), null, null from pull_request_former_heads f where f.head_sha <> ''
++	), apart as (
++		select format('the item of %s#%s holds no commit %s, which %s names', n.repo, n.number, n.head_sha, n.source) as said, n.repo, n.number from named n
++		where n.repo <> '' and n.number > 0 and not exists (select from pull_request_item_heads i where i.repo = n.repo and i.number = n.number and i.head_sha = n.head_sha
++			and i.head_ref = coalesce(n.head_ref, i.head_ref) and i.read_via = coalesce(n.read_via, i.read_via))
++		union all
++		select format('the item of %s#%s holds the claims %s, and its sources give %s', i.repo, i.number, held.claims, given.claims), i.repo, i.number from pull_request_items i
++		cross join lateral pull_request_item_claims(i.repo, i.number) c
++		cross join lateral (select concat_ws(' ', i.item_claim_issue_keys, i.item_claims_unread, i.item_own_claimed, i.item_words_unread) as claims) held
++		cross join lateral (select concat_ws(' ', c.issue_keys, c.unread, c.own_claimed, c.words_unread) as claims) given
++		where held.claims <> given.claims
++	)
++	select said from apart where not exists (select from pull_request_item_claim_marks m where m.repo = apart.repo and m.number = apart.number) order by said limit 5`
++
++// ItemsApartFromTheirSourcesForTest describes at most five commits and claims that no item holds and that no mark owes it.
++func (s *Store) ItemsApartFromTheirSourcesForTest(ctx context.Context) ([]string, error) {
++	rows, err := s.Pool.Query(ctx, apartFromItemSQL)
++	if err != nil {
++		return nil, err
++	}
++	return pgx.CollectRows(rows, pgx.RowTo[string])
++}
++
+ func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
+ 	stored := make([]string, len(metadata.Columns))
+ 	expected := make([]string, len(metadata.Columns))

@@ -70,6 +70,49 @@ func TestItemClaimMarksRetainContendedRawInsertDeleteProvenance(t *testing.T) {
 	}
 }
 
+func TestAnItemIsUnreadFromTheWriteAndNotFromItsSettlement(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	// marked runs a raw write while another transaction holds the pull request, and is when the mark that it leaves was made.
+	marked := func(write string) time.Time {
+		t.Helper()
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(context.Background()) }()
+		claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/marks", 1)
+		claimMarkExec(t, database.Pool, write)
+		var made *time.Time
+		if err := database.Pool.QueryRow(ctx, `select min(created_at) from pull_request_item_claim_marks`).Scan(&made); err != nil || made == nil {
+			t.Fatalf("the write left the mark %v, %v, want one that is not settled", made, err)
+		}
+		return *made
+	}
+	requireFirst := func(when string, want *time.Time) {
+		t.Helper()
+		if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		var held *time.Time
+		if err := database.Pool.QueryRow(ctx, `select first_unread_at from pull_request_items where repo = 'acme/marks' and number = 1`).Scan(&held); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if held == nil != (want == nil) || held != nil && !held.Equal(*want) {
+			t.Errorf("%s, the item is first unread at %v, want %v", when, held, want)
+		}
+	}
+	first := marked(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) values ('acme/marks', 1, 'first', 'work', 'main', 'open')`)
+	requireFirst("settled after its first write", &first)
+	marked(`update pull_request_heads set head_sha = 'second' where repo = 'acme/marks' and number = 1`)
+	requireFirst("settled after a second write", &first)
+	claimMarkExec(t, database.Pool, `update pull_request_items set item_claims_unread = false, item_words_unread = false, own_words_owed_head = null`)
+	requireFirst("read whole", nil)
+	third := marked(`update pull_request_heads set head_sha = 'third' where repo = 'acme/marks' and number = 1`)
+	requireFirst("settled after a write that followed the read", &third)
+}
+
 func TestItemClaimMarksSkipLockedRowsWithoutPartialMutation(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

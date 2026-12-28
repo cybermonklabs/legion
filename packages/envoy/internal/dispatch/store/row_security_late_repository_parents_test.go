@@ -3,21 +3,6 @@ package store
 // judgedRepositoryEdges judges the edges of the rows about a GitHub repository as judgedEdges does those of the content.
 var judgedRepositoryEdges = []judgedEdge{
 	{
-		children: []string{
-			"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites", "ci_commit_statuses",
-			"ci_merged_head_runs", "ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads", "delivery_changes",
-			"delivery_runs", "deploys", "events", "merge_bot_merges", "merge_bot_outcomes",
-			"merge_bot_pull_request_claims", "merge_bot_run_causes", "merge_bot_staging_cancels",
-			"merge_bot_staging_left", "merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_tells", "merge_bot_tree_checks",
-			"merge_window_events", "merge_window_label_writes", "merge_window_merge_groups", "merge_window_stack_lending",
-			"pull_request_attribution_moves", "pull_request_event_window_checks", "pull_request_former_heads", "pull_request_link_reads",
-			"pull_request_reads_owed", "pull_request_reviews", "pull_request_window_checks", "pull_request_window_facts",
-			"pull_request_window_files",
-		},
-		parents: []string{"delivery_pull_requests", "pull_request_heads"},
-		why:     "the insert of a head or a delivery row owes a settlement of its claims, and that update gives it its first whole keys and passes them on",
-	},
-	{
 		children: []string{"pull_request_item_heads"},
 		parents:  []string{"pull_request_items"},
 		why:      "the function that keeps the items stores an item before its heads",
@@ -42,6 +27,16 @@ var judgedRepositoryEdges = []judgedEdge{
 		children: []string{"delivery_run_warnings"},
 		parents:  []string{"delivery_runs"},
 		why:      "the reconciliation warns of a run that it has read",
+	},
+	{
+		children: []string{"issues_never_appended"},
+		parents:  []string{"issues"},
+		why:      "a trigger on issues writes the row in the transaction that writes the issue",
+	},
+	{
+		children: []string{"workflow_run_reports"},
+		parents:  []string{"issues"},
+		why:      "the launch that the report belongs to names the same issue by a foreign key",
 	},
 	{
 		children: []string{"outbox_role_undelivered_notes", "priority_members"},

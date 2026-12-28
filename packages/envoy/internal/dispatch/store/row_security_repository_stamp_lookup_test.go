@@ -30,7 +30,9 @@ const longPullRequestHistory = `
 	insert into delivery_pull_requests (repo, number, title, url, author, created_at)
 		select 'acme/free', n, 'work', 'pull', 'octocat', now() from generate_series(1000, 2999) n union all values ('Acme/Free', 1000, 'work', 'pull', 'octocat', now());
 	insert into pull_request_items (repo, number) select 'acme/free', n from generate_series(1000, 2999) n;
-	insert into pull_request_item_heads (repo, number, head_sha) select 'acme/free', n, to_hex(n) from generate_series(1000, 2999) n;
+	insert into pull_request_item_heads (repo, number, head_sha, read_via)
+		select lower(h.repo), h.number, h.head_sha, coalesce(h.read_via, '') from pull_request_heads h
+		union select lower(f.repo), f.number, f.head_sha, coalesce(h.read_via, '') from pull_request_former_heads f join pull_request_heads h on h.repo = f.repo and h.number = f.number;
 	insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, url)
 		select 'acme/free', n, 'pr_checks', to_hex(n), now(), now(), 'run' from generate_series(1000, 2999) n union all values ('Acme/Free', 1000, 'pr_checks', 'spelled', now(), now(), 'run');
 	insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha, ended_at)
@@ -77,7 +79,8 @@ func stampLookups(t *testing.T) []stampLookup {
 	t.Helper()
 	const (
 		ofRepository = "lower(p.repo) = lower(t.repo) and "
-		wasHeadOf    = "exists (select from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number and former.head_sha = t.head_sha)"
+		// An expression over the commit is what no index holds.
+		ofCommit = "p.head_sha || '' = t.head_sha"
 	)
 	refs := func(kind string) []string {
 		var rows []string
@@ -95,7 +98,7 @@ func stampLookups(t *testing.T) []stampLookup {
 	}
 	return []stampLookup{
 		{
-			name: "a logged pull request", child: "delivery_changes", edge: targetOf(t, "delivery_changes", "pull_request_heads", ""),
+			name: "a logged pull request", child: "delivery_changes", edge: targetOf(t, "delivery_changes", "pull_request_items", ""),
 			plain: "t.kind = 'pull_request' and " + ofRepository + "p.number::text = t.ref", rows: refs("pull_request"),
 		},
 		{
@@ -103,15 +106,11 @@ func stampLookups(t *testing.T) []stampLookup {
 			plain: "t.kind in ('run', 'run_job') and " + ofRepository + "p.run_id::text = t.ref", rows: refs("run"),
 		},
 		{
-			name: "a head", child: "ci_check_runs", edge: headPullRequestsOf,
-			plain: ofRepository + "(p.head_sha = t.head_sha or " + wasHeadOf + ")", rows: commits,
+			name: "a commit", child: "ci_check_runs", edge: itemHeadsOf,
+			plain: "(lower(p.repo) = lower(t.repo) or lower(p.read_via) = lower(t.repo)) and " + ofCommit, rows: commits,
 		},
 		{
-			name: "a head read through another repository", child: "ci_check_runs", edge: readThroughHeadsOf,
-			plain: "p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha or " + wasHeadOf + ")", rows: commits[4:],
-		},
-		{
-			name: "the members of a tree check", child: "merge_bot_tree_checks", edge: treeCheckMembersOf,
+			name: "the members of a tree check", child: "merge_bot_tree_checks", edge: itemOf(treeCheckMembersOf),
 			plain: ofRepository + `exists (select from jsonb_array_elements(case when jsonb_typeof(t.members) = 'array' then t.members else '[]'::jsonb end) member
 				where case when (member ->> 'number') ~ '^[0-9]{1,18}$' then (member ->> 'number')::bigint = p.number else false end)`,
 			rows: []string{
@@ -121,7 +120,7 @@ func stampLookups(t *testing.T) []stampLookup {
 			},
 		},
 		{
-			name: "the pull requests of a list", child: "merge_bot_stagings", edge: targetOf(t, "merge_bot_stagings", "pull_request_heads", "jsonb_array_elements"),
+			name: "the pull requests of a list", child: "merge_bot_stagings", edge: targetOf(t, "merge_bot_stagings", "pull_request_items", "jsonb_array_elements"),
 			plain: ofRepository + "p.number in (select " + listedPullRequestNumber + " from jsonb_array_elements(" + stagingPullRequests + ") listed(number))",
 			rows: []string{
 				`{"repo": "ACME/free", "members": [{"number": 1000, "lower": 1002}, {"number": "1003"}, {"number": {"number": 1007}}, {"number": null}, "1008", {"none": 1009}, null]}`,

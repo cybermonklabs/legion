@@ -1,0 +1,564 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	plainStampStart = "<<plain>>\n"
+	plainStampEnd   = "\nend plain;\n"
+	// plainStampMark is the owner that a marked stamp gives each row that its full way judges.
+	plainStampMark = "the full way"
+	plainSecond    = " and p.target_project_keys = '{}'"
+)
+
+// plainStampForms are the function of a stamp with its full way alone, as it is, with a mark on each row that takes the
+// full way, and without the question on second projects in its short way.
+func plainStampForms(t *testing.T, name string) map[string]string {
+	t.Helper()
+	stamp, err := RowSecurityClasses.stampSQL(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp = stamp[:strings.Index(stamp, "\n$$;\n")+len("\n$$;\n")]
+	start, end := strings.Index(stamp, plainStampStart), strings.Index(stamp, plainStampEnd)+len(plainStampEnd)
+	if start < 0 || end < start {
+		t.Fatalf("the stamp of %s has no short way", name)
+	}
+	short := stamp[start:end]
+	unasked := strings.ReplaceAll(short, plainSecond, "")
+	if unasked == short {
+		t.Fatalf("the short way of the stamp of %s does not ask for second projects", name)
+	}
+	return map[string]string{
+		"full":      stamp[:start] + stamp[end:],
+		"as_built":  stamp,
+		"marked":    stamp[:end] + "new.owner := '" + plainStampMark + "';\nreturn new;\n" + stamp[end:],
+		"unguarded": stamp[:start] + unasked + stamp[end:],
+	}
+}
+
+// plainEnd is one row that a link can name, with the keys of the rows behind it.
+type plainEnd struct {
+	name, kind, id string
+	// project is what each of its sources holds where the short way may use it, and empty where it may not.
+	project string
+	// item is the same of the rows behind the node alone: a new node takes no key from a node that stands.
+	item string
+}
+
+// plainKeys are the stored keys of an item and of its node. A nil one is not filled.
+type plainKeys struct {
+	project, owner, parties, seconds, ownerRequired any
+	state, visibility                               string
+	withoutNode, withoutItem                        bool
+}
+
+// seedPlainEnds stores the ends of every kind of link, each with one reason for the full way or with none.
+func seedPlainEnds(t *testing.T, database *Store) []plainEnd {
+	t.Helper()
+	for _, project := range []string{"PLAIN", "OTHER"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project, "number": 1})
+	}
+	none := []string{}
+	plain := func(project string) plainKeys {
+		return plainKeys{project: project, seconds: none, ownerRequired: false}
+	}
+	node := func(kind, id string, keys plainKeys) {
+		state, visibility := "live", "project"
+		if keys.state != "" {
+			state = keys.state
+		}
+		if keys.visibility != "" {
+			visibility = keys.visibility
+		}
+		for _, table := range []string{"graph_nodes", "workflow_nodes"} {
+			row := map[string]any{"kind": kind, "id": id, "state": state, "visibility": visibility, "owner": keys.owner}
+			if table == "graph_nodes" {
+				row["subject_project"], row["subject_parties"] = keys.project, keys.parties
+				row["target_project_keys"], row["target_owner_required"], row["target_parties"] = keys.seconds, keys.ownerRequired, none
+			} else {
+				row["project_key"], row["parties"] = keys.project, keys.parties
+			}
+			plant(t, database, table, row)
+		}
+	}
+	var ends []plainEnd
+	add := func(name, kind, id, project string) { ends = append(ends, plainEnd{name, kind, id, project, project}) }
+	message := func(name, id string, keys plainKeys, project string) {
+		if !keys.withoutItem {
+			plant(t, database, "messages", map[string]any{"id": id, "issue_key": "PLAIN-1", "project_key": keys.project, "owner": keys.owner,
+				"parties": keys.parties, "target_project_keys": keys.seconds, "target_owner_required": keys.ownerRequired, "target_parties": none})
+		}
+		if !keys.withoutNode {
+			node("message", id, keys)
+		}
+		item := project
+		if keys.withoutNode || keys.state != "" || keys.visibility != "" {
+			item = "PLAIN"
+		}
+		ends = append(ends, plainEnd{name, "message", id, project, item})
+	}
+	document := func(name, id, slug string, keys plainKeys, project string) {
+		plant(t, database, "artifacts", map[string]any{"id": id, "kind": "doc", "issue_key": "PLAIN-1", "project_key": "PLAIN", "slug": slug, "ref_key": "PLAIN-1/" + slug,
+			"subject_project": keys.project, "owner": keys.owner, "parties": keys.parties})
+		node("artifact", "PLAIN-1/"+slug, keys)
+		node("block", "PLAIN-1/"+slug+"#b1", keys)
+		add(name, "artifact", "PLAIN-1/"+slug, project)
+		add("a block of "+name, "block", "PLAIN-1/"+slug+"#b1", project)
+	}
+	id := func(number int) string { return fmt.Sprintf("98000000-0000-4000-8000-%012d", number) }
+
+	node("issue", "PLAIN-1", plain("PLAIN"))
+	add("an issue", "issue", "PLAIN-1", "PLAIN")
+	node("issue", "OTHER-1", plain("OTHER"))
+	add("an issue of another project", "issue", "OTHER-1", "OTHER")
+	document("a document", id(1), "plain", plain("PLAIN"), "PLAIN")
+	document("a document of another project", id(2), "other", plain("OTHER"), "OTHER")
+	message("a message", id(11), plain("PLAIN"), "PLAIN")
+
+	message("1. a message with a second project", id(12), plainKeys{project: "PLAIN", seconds: []string{"OTHER"}, ownerRequired: false}, "")
+	message("1. a message whose second project is its own", id(13), plainKeys{project: "PLAIN", seconds: []string{"PLAIN"}, ownerRequired: false}, "")
+	document("2. a conversation's document", id(3), "owned", plainKeys{owner: "person:writer", parties: []string{"person:reader", "person:writer"}, seconds: none, ownerRequired: false}, "")
+	message("2. a message that needs an owner of its target", id(14), plainKeys{project: "PLAIN", seconds: none, ownerRequired: true}, "")
+	message("2. a message for its author alone", id(15), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, visibility: "author"}, "")
+	message("3. a message without keys", id(16), plainKeys{}, "")
+	message("3. a message whose second projects are unknown", id(17), plainKeys{project: "PLAIN"}, "")
+	message("3. a message without its node", id(18), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, withoutNode: true}, "")
+	message("3. a node without its message", id(19), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, withoutItem: true}, "")
+	message("3. a message that is gone", id(20), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, state: "gone"}, "")
+	add("3. an issue that does not exist", "issue", "NONE-1", "")
+	node("person", "writer", plainKeys{owner: "person:writer", parties: []string{"person:writer"}, seconds: none, ownerRequired: false})
+	ends = append(ends, plainEnd{"4. a person", "person", "writer", "", "PLAIN"})
+	node("lens", id(31), plainKeys{owner: "person:writer", parties: []string{"person:writer"}, seconds: none, ownerRequired: false})
+	ends = append(ends, plainEnd{"4. a lens", "lens", id(31), "", "PLAIN"})
+	plant(t, database, "agent_sessions", map[string]any{"id": "plain-session", "project_key": "PLAIN", "target_project_keys": none})
+	add("4. a session without a node", "session", "plain-session", "")
+	plant(t, database, "agent_sessions", map[string]any{"id": "plain-node-session", "project_key": "PLAIN", "target_project_keys": none})
+	node("session", "plain-node-session", plain("PLAIN"))
+	add("4. a session with a node", "session", "plain-node-session", "")
+	return ends
+}
+
+// plainStampTable is how the comparison writes the rows of a table, one for each of plainLinks, and finds each again.
+type plainStampTable struct {
+	insert string
+	// link is what plainLink.row gives for a row of the table.
+	link string
+	// sources are the ends that can stand on the source side.
+	sources func(plainEnd) bool
+	// alone is a table whose row has no target end.
+	alone bool
+}
+
+const (
+	plainWho   = `'{"kind":"user","id":"writer"}'::jsonb`
+	plainLinks = `unnest($1::text[], $2::text[], $3::text[], $4::text[]) as link(from_kind, from_id, to_kind, to_id)`
+	plainTuple = `insert into %s (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select from_kind, from_id, 'mentions', to_kind, to_id, '2026-01-01'::timestamptz, ` + plainWho + `, 0 from ` + plainLinks
+	plainEnds = `from_kind || ' ' || from_id || ' to ' || to_kind || ' ' || to_id`
+)
+
+func anyEnd(plainEnd) bool { return true }
+
+var plainStampTables = map[string]plainStampTable{
+	"graph_tuples":    {insert: plainTuple, link: plainEnds, sources: anyEnd},
+	"workflow_tuples": {insert: plainTuple, link: plainEnds, sources: anyEnd},
+	"refs": {
+		insert:  `insert into %s (from_kind, from_id, to_kind, to_id, kind) select from_kind, from_id, to_kind, to_id, 'mentions' from ` + plainLinks,
+		link:    plainEnds,
+		sources: anyEnd,
+	},
+	"block_refs": {
+		insert: `insert into %s (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			select a.id, 'b1', a.ref_key || '#b1', to_kind, to_id, 'mentions', 1 from ` + plainLinks + ` join public.artifacts a on a.ref_key = from_id`,
+		link:    `'artifact ' || split_part(from_node, '#', 1) || ' to ' || to_kind || ' ' || to_id`,
+		sources: func(end plainEnd) bool { return end.kind == "artifact" },
+	},
+	"message_block_refs": {
+		insert: `insert into %s (message_id, block_id, from_node, to_kind, to_id, kind)
+			select from_id::uuid, 'b1', 'message/' || from_id || '#b1', to_kind, to_id, 'mentions' from ` + plainLinks,
+		link:    `'message ' || message_id || ' to ' || to_kind || ' ' || to_id`,
+		sources: func(end plainEnd) bool { return end.kind == "message" },
+	},
+	"graph_nodes": {
+		insert: `insert into %s (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select from_kind, from_id, 'x', 'project', 'live', '2026-01-01'::timestamptz, ` + plainWho + `, 0, 'PLAIN' from ` + plainLinks,
+		link:    `kind || ' ' || id || ' to  '`,
+		sources: anyEnd,
+		alone:   true,
+	},
+}
+
+// plainStampCovered are the tables whose stamp the comparison leaves to another table of the same form.
+var plainStampCovered = map[string]string{
+	"ask_block_refs":     "message_block_refs",
+	"comment_block_refs": "message_block_refs",
+}
+
+func TestEveryStampWithAShortWayIsCompared(t *testing.T) {
+	t.Parallel()
+	var short []string
+	for name := range RowSecurityClasses {
+		if RowSecurityClasses.hasPlainStamp(name) {
+			short = append(short, name)
+		}
+	}
+	for name := range plainStampTables {
+		if !slices.Contains(short, name) {
+			t.Errorf("the comparison covers %s, whose stamp has no short way", name)
+		}
+	}
+	for _, name := range short {
+		if _, compared := plainStampTables[name]; compared {
+			continue
+		}
+		if _, compared := plainStampTables[plainStampCovered[name]]; !compared {
+			t.Errorf("no comparison covers the short way of the stamp of %s", name)
+		}
+	}
+}
+
+// TestTheShortWayOfAStampGivesTheKeysOfItsFullWay writes every link between two ends (seedPlainEnds) under each form of
+// the stamp. The short way decides who may read a row, so a row takes it exactly where nothing speaks against it.
+func TestTheShortWayOfAStampGivesTheKeysOfItsFullWay(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ends := seedPlainEnds(t, database)
+	for _, name := range slices.Sorted(maps.Keys(plainStampTables)) {
+		t.Run(name, func(t *testing.T) { requireShortWay(t, database, name, ends) })
+	}
+}
+
+// plainLink is one row between two ends.
+type plainLink struct{ from, to plainEnd }
+
+func (l plainLink) row() string {
+	return l.from.kind + " " + l.from.id + " to " + l.to.kind + " " + l.to.id
+}
+
+// short is whether the short way may give the keys of the link in a table.
+func (l plainLink) short(table string) bool {
+	if table == "graph_nodes" {
+		return l.from.item == "PLAIN"
+	}
+	if l.from.project == "" {
+		return false
+	}
+	return l.to.kind == "value" || l.to.project == l.from.project
+}
+
+func requireShortWay(t *testing.T, database *Store, name string, ends []plainEnd) {
+	t.Helper()
+	table := plainStampTables[name]
+	columns := append(slices.Clone(RowSecurityClasses.KeyColumns(name)), "copied_project_keys", "copied_owner_required", "copied_parties")
+	forms := plainStampForms(t, name)
+	copies := map[string]string{}
+	for form, function := range forms {
+		held := "plain_" + form + "_" + name
+		copies[form] = "public." + held
+		changeRow(t, database, "create table public."+held+" (like public."+name+" including defaults)")
+		changeRow(t, database, strings.Replace(function, "function public."+name+"_row_security_stamp()", "function public."+held+"_stamp()", 1))
+		changeRow(t, database, "create trigger stamp before insert or update on public."+held+" for each row execute function public."+held+"_stamp()")
+	}
+	keys := func(form string) map[string]string {
+		t.Helper()
+		found, err := database.Pool.Query(t.Context(), "select "+table.link+", jsonb_build_array("+strings.Join(columns, ", ")+")::text from "+copies[form])
+		if err != nil {
+			t.Fatalf("read the keys of the %s form: %v", form, err)
+		}
+		held := map[string]string{}
+		var row, value string
+		if _, err := pgx.ForEachRow(found, []any{&row, &value}, func() error {
+			held[row] = value
+			return nil
+		}); err != nil {
+			t.Fatalf("read the keys of the %s form: %v", form, err)
+		}
+		return held
+	}
+	write := func(statement string, links ...plainLink) {
+		t.Helper()
+		sides := make([][]string, 4)
+		for _, link := range links {
+			for at, end := range []string{link.from.kind, link.from.id, link.to.kind, link.to.id} {
+				sides[at] = append(sides[at], end)
+			}
+		}
+		for form := range forms {
+			changeRow(t, database, "truncate "+copies[form])
+			changeRow(t, database, fmt.Sprintf(statement, copies[form]), sides[0], sides[1], sides[2], sides[3])
+		}
+	}
+	short, wrong := 0, 0
+	judge := func(step string, wantShort func(plainLink) bool, links ...plainLink) {
+		t.Helper()
+		held := map[string]map[string]string{}
+		for form := range forms {
+			held[form] = keys(form)
+			if len(held[form]) != len(links) {
+				t.Fatalf("%sthe %s form holds %d rows, want %d", step, form, len(held[form]), len(links))
+			}
+		}
+		for _, link := range links {
+			what, row := step+link.from.name+" to "+link.to.name, link.row()
+			full, found := held["full"][row]
+			if !found {
+				t.Fatalf("%s: no row", what)
+			}
+			if built := held["as_built"][row]; full != built {
+				t.Errorf("%s: the stamp gives %s, and its full way alone %s", what, built, full)
+			}
+			tookShort := !strings.Contains(held["marked"][row], plainStampMark)
+			if want := wantShort(link); tookShort != want {
+				t.Errorf("%s: takes the short way: %t, want %t", what, tookShort, want)
+			}
+			if tookShort {
+				short++
+			}
+			if held["unguarded"][row] != full {
+				wrong++
+			}
+		}
+	}
+	targets := slices.Clone(ends)
+	if name == "graph_tuples" {
+		targets = append(targets, plainEnd{name: "a value", kind: "value", id: "live"})
+	}
+	if table.alone {
+		targets = []plainEnd{{name: "nothing"}}
+	}
+	var links []plainLink
+	for _, from := range ends {
+		if !table.sources(from) {
+			continue
+		}
+		for _, to := range targets {
+			links = append(links, plainLink{from, to})
+		}
+	}
+	write(table.insert, links...)
+	judge("", func(link plainLink) bool { return link.short(name) }, links...)
+	if short == 0 {
+		t.Error("no row takes the short way")
+	}
+	if wrong == 0 {
+		t.Error("control: without the question on second projects, the short way gives the same keys, so the comparison does not show it")
+	}
+	if table.alone {
+		return
+	}
+
+	never := func(plainLink) bool { return false }
+	from := ends[slices.IndexFunc(ends, func(end plainEnd) bool { return table.sources(end) && end.project == "PLAIN" })]
+	issue, other := plainLink{from, ends[0]}, plainLink{from, ends[1]}
+	write(table.insert, issue)
+	for _, step := range []struct {
+		what, set string
+		link      plainLink
+	}{
+		{"6. an update to an issue of another project: ", "to_id = 'OTHER-1'", other},
+		{"6. an update back: ", "to_id = 'PLAIN-1'", issue},
+		{"6. an update that changes no end: ", "to_id = to_id", issue},
+		{"6. an update of a row without keys: ", "project_key = null, owner = null", issue},
+	} {
+		for form := range forms {
+			changeRow(t, database, "update "+copies[form]+" set "+step.set)
+		}
+		judge(step.what, never, step.link)
+	}
+	write(strings.Replace(strings.Replace(table.insert, ", kind", ", copied_project_keys, kind", 1), "'mentions'", "'{OTHER}'::text[], 'mentions'", 1), issue)
+	judge("5. a row that brings the second projects of its copy: ", never, issue)
+}
+
+// TestASourceThatChangesBetweenItsLockAndItsReadGivesItsNewProject holds the change of a node's project open while a
+// tuple of it is written. The tuple waits for the node's lock, and reads the node after it.
+func TestASourceThatChangesBetweenItsLockAndItsReadGivesItsNewProject(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name, lock string
+		waits      bool
+		want       string
+	}{
+		{"as built", "for key share", true, "BETA"},
+		{"control: no lock", "", false, "ALPHA"},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			seedRacedChildren(t, database)
+			node := map[string]any{"kind": "artifact", "id": "agent/writer/file", "state": "live", "visibility": "project", "subject_project": "ALPHA",
+				"target_project_keys": []string{}, "target_owner_required": false, "target_parties": []string{}}
+			plant(t, database, "graph_nodes", node)
+			stamp, err := RowSecurityClasses.stampSQL("graph_tuples")
+			if err != nil {
+				t.Fatal(err)
+			}
+			changeRow(t, database, strings.ReplaceAll(stamp, "for key share", form.lock))
+			// The change keeps its own row for update until it ends, as the propagation of a changed node does.
+			mover, moverPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			for _, statement := range []string{
+				`set local session_replication_role = replica`,
+				`update graph_nodes set subject_project = 'BETA' where kind = 'artifact' and id = 'agent/writer/file'`,
+				`select from graph_nodes where kind = 'artifact' and id = 'agent/writer/file' for update`,
+			} {
+				if _, err := mover.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			writer, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			answered := startRowSecurityStatement(t, ctx, writer, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ('artifact', 'agent/writer/file', 'state', 'value', 'live', now(), `+plainWho+`, 0)`)
+			err, early := awaitBlockedBy(t, database, moverPID, writerPID, answered)
+			if early == form.waits {
+				t.Fatalf("the tuple waited for the change of its node: %t, want %t (%v)", !early, form.waits, err)
+			}
+			if committed := mover.Commit(ctx); committed != nil {
+				t.Fatal(committed)
+			}
+			if !early {
+				err = testwait.Receive(t, "the tuple after the node's change commits", answered)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from graph_tuples t where from_id = 'agent/writer/file'`),
+				`{"project_key":"`+form.want+`","target_project_keys":[],"copied_project_keys":[]}`)
+		})
+	}
+}
+
+// TestTheLockFunctionTakesItsRowsInOneOrder reads the order in which the function takes its rows: it holds each row in
+// turn, and sees which others the call has locked when it stops there. The unguarded form names each pair as often as
+// the input does, and the guarded one once.
+func TestTheLockFunctionTakesItsRowsInOneOrder(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	seedPlainEnds(t, database)
+	type lockedRow struct{ table, key string }
+	var rows []lockedRow
+	list := func(table, key, where string) {
+		t.Helper()
+		found, err := database.Pool.Query(ctx, `select `+key+` from public.`+table+` p where `+where)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := pgx.CollectRows(found, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range keys {
+			rows = append(rows, lockedRow{table, value})
+		}
+	}
+	list("artifacts", "id::text", "ref_key like 'PLAIN-1/%'")
+	// The call takes its ends from graph_nodes, so it never names a message without its node.
+	list("messages", "id::text", "exists (select from public.graph_nodes n where n.kind = 'message' and n.id = p.id::text)")
+	list("graph_nodes", "kind || ' ' || id", "kind in ('artifact', 'block', 'message', 'issue')")
+	if len(rows) < 15 {
+		t.Fatalf("the seed gives %d rows to lock, too few to show an order", len(rows))
+	}
+	key := func(table string) string {
+		if table == "graph_nodes" {
+			return "kind || ' ' || id"
+		}
+		return "id::text"
+	}
+	inputs := []RowSecurityLockInput{{Table: "graph_tuples", Rows: `select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
+from unnest(from_kinds, from_ids, kinds, to_kinds, to_ids) as input(from_kind, from_id, kind, to_kind, to_id)`}}
+	orders := map[string][]lockedRow{}
+	for _, form := range []struct {
+		name    string
+		guarded bool
+	}{{"unguarded", false}, {"guarded", true}} {
+		body, err := rowSecurityLockBody(RowSecurityClasses, slices.Clone(inputs), form.guarded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changeRow(t, database, `create or replace function public.plain_lock_`+form.name+`(from_kinds text[], from_ids text[], kinds text[], to_kinds text[], to_ids text[])
+			returns void language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $lock$ `+body+` $lock$`)
+		before := map[lockedRow]int{}
+		for _, stop := range rows {
+			locked := rowsLockedBefore(t, ctx, database, stop.table, key(stop.table), stop.key, form.name, func(tx pgx.Tx) []string {
+				var free []string
+				for _, table := range []string{"artifacts", "messages", "graph_nodes"} {
+					found, err := tx.Query(ctx, `select `+key(table)+` from public.`+table+` for update skip locked`)
+					if err != nil {
+						t.Fatal(err)
+					}
+					keys, err := pgx.CollectRows(found, pgx.RowTo[string])
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, value := range keys {
+						free = append(free, table+" "+value)
+					}
+				}
+				return free
+			})
+			before[stop] = 0
+			for _, row := range rows {
+				if row != stop && !slices.Contains(locked, row.table+" "+row.key) {
+					before[stop]++
+				}
+			}
+		}
+		order := slices.Clone(rows)
+		slices.SortStableFunc(order, func(a, b lockedRow) int { return before[a] - before[b] })
+		for place, row := range order {
+			if before[row] != place {
+				t.Errorf("%s: the call holds %d rows when it stops at %s %s, want %d", form.name, before[row], row.table, row.key, place)
+			}
+		}
+		orders[form.name] = order
+	}
+	if !slices.Equal(orders["guarded"], orders["unguarded"]) {
+		t.Errorf("the guarded form takes its rows in the order %v, and the unguarded one %v", orders["guarded"], orders["unguarded"])
+	}
+}
+
+// rowsLockedBefore calls the lock function while another transaction holds one row, and answers the rows that a third
+// one can still take when the call waits there.
+func rowsLockedBefore(t *testing.T, ctx context.Context, database *Store, table, key, stop, form string, free func(pgx.Tx) []string) []string {
+	t.Helper()
+	holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+	if _, err := holder.Exec(ctx, `select from public.`+table+` where `+key+` = $1 for update`, stop); err != nil {
+		t.Fatal(err)
+	}
+	caller, callerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+	answered := startRowSecurityStatement(t, ctx, caller, `select public.plain_lock_`+form+`(array_agg('artifact'::text), array_agg(a.id), array_agg('mentions'::text), array_agg(b.kind), array_agg(b.id))
+		from graph_nodes a cross join graph_nodes b cross join generate_series(1, 2) again
+		where a.kind = 'artifact' and b.kind in ('artifact', 'block', 'message', 'issue')`)
+	if err, early := awaitBlockedBy(t, database, holderPID, callerPID, answered); early {
+		t.Fatalf("the call does not wait for %s %s: %v", table, stop, err)
+	}
+	reader, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+	taken := free(reader)
+	for _, tx := range []pgx.Tx{reader, holder} {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := testwait.Receive(t, "the lock function after its row is free", answered); err != nil {
+		t.Fatal(err)
+	}
+	if err := caller.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return taken
+}
