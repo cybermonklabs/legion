@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func epochLeaderClaim(t *testing.T, registry *store.Registry, role string) store.RoleClaim {
@@ -43,6 +45,39 @@ func mustGrantEpochRole(t *testing.T, registry *store.Registry, sessionID, insta
 		t.Fatalf("grant %s to %s's process %q: %v", role, sessionID, instance, err)
 	}
 	return epochLeaderClaim(t, registry, role)
+}
+
+func mustGrantLaterEpochProcess(t *testing.T, registry *store.Registry, earlier store.RoleClaim, role string) store.RoleClaim {
+	t.Helper()
+	later := mustGrantEpochRole(t, registry, earlier.HolderSessionID, secondProcess, role)
+	if later.HolderSessionID != earlier.HolderSessionID || later.ClientInstanceID != secondProcess || later.HolderEpoch() <= earlier.HolderEpoch() {
+		t.Fatalf("UNKNOWN: the later process's grant of %s left %+v, not a claim of %s's process %s above epoch %d, so the row tests nothing", role, later, earlier.HolderSessionID, secondProcess, earlier.HolderEpoch())
+	}
+	return later
+}
+
+func mustStoreUnlanedEpochClaim(t *testing.T, registry *store.Registry, standIn, sessionID, instance, role string) store.RoleClaim {
+	t.Helper()
+	granted := mustGrantEpochRole(t, registry, standIn, instance, role)
+	granted.HolderSessionID = sessionID
+	record, err := json.Marshal(granted)
+	if err != nil {
+		t.Fatalf("encode %s's claim: %v", role, err)
+	}
+	if _, err := registryRoleKV(t, registry).Put(role, record); err != nil {
+		t.Fatalf("store %s's claim for %s: %v", role, sessionID, err)
+	}
+	testwait.Eventually(t, "the role claim copy to name "+sessionID+"'s claim of "+role, func() bool {
+		held, err := registry.RolesHeldBy(sessionID)
+		return err == nil && slices.Contains(held, role)
+	})
+	stored, topics := epochLeaderClaim(t, registry, role), epochRecordTopics(t, registry, sessionID)
+	if stored.HolderSessionID != sessionID || stored.ClientInstanceID != instance || stored.HolderEpoch() != granted.HolderEpoch() || stored.HolderEpoch() <= 1 ||
+		slices.Contains(topics, epochLane(role)) {
+		t.Fatalf("UNKNOWN: the leader holds %+v for %s and %s's record names %v, not a claim of %s's process %q at epoch %d that no row names, so the row tests nothing",
+			stored, role, sessionID, topics, sessionID, instance, granted.HolderEpoch())
+	}
+	return stored
 }
 
 func openEpochListenerStore(t *testing.T, client *bus.Client, options ...store.OpenOption) *store.Registry {
