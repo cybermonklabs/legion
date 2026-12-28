@@ -91,10 +91,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   It and `go` both set the proxy's variable, so a target names one of them.
 
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
-  The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
+  The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also the packages its target names and its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
   Each action zeroes the time field of every Go index entry, which only go's test-result expiry reads, so its output does not depend on when it ran.
   `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to the packages under `tools/moves` and `go_stdlib_cgo`'s to those under `tools/models`, and `bazel/go/internal/seedcache/BUILD.bazel` makes `seedcache` visible to both; a test elsewhere first widens both.
-  `go_stdlib`'s action runs `go build std` and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  `go_stdlib`'s action runs `go build` on the packages that `//bazel/tools:go_stdlib_cache` names and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  A test compiles each other standard package that its temporary module imports: when a new fixture imports an expensive one, add its import path to that target.
   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`; `GOCACHEPROG` is split by go's `cmd/internal/quoted.Split` rules, so a path holding both quote characters is refused.
   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
@@ -145,9 +146,15 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `playwright_firefox` and `playwright_webkit` declare Playwright's Firefox and WebKit for the Playwright of `bun.lock`, as `playwright install firefox` and `playwright install webkit` lay them out, each with the ffmpeg that records a page's video, at the revisions that Playwright names.
   The `firefox` and `webkit` module extensions in `bazel/chromium.bzl` pin each archive by SHA-256, with the Debian libraries and fonts of `bazel/firefox-runtime.lock.json` and `bazel/webkit-runtime.lock.json`, as for `playwright_chromium`.
+  Firefox's fonts lie inside its own directory, because its content sandbox refuses a page the repository's `runtime/usr/share/fonts`.
   Each lock holds the packages whose files the browser loaded or read in a traced launch that rendered text and a canvas, typed keys and recorded video.
   For a headless page Playwright's `pw_run.sh` runs WebKit's WPE MiniBrowser, whose own launcher script sets its library path; the repository makes that script keep the declared directories after its own.
   Each has an x86_64 build alone, so a test that names one carries the `x86_64` tag.
+
+- `loopback_libpq` sets `LOOPBACK_LIBPQ` to the absolute runfile path of the locked PostgreSQL client library from `@postgresql`.
+  It declares the library and its system-library digests, but not the command-line clients.
+  A test that runs the PostgreSQL loopback guard names this tool, including when it does not run `psql`.
+  This tool does not change `PATH`, `PGBIN` or `LD_LIBRARY_PATH`.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
