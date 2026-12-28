@@ -297,7 +297,14 @@ import { encode } from "@toon-format/toon";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { SessionWork, SUBAGENT_LIFECYCLE, SUBAGENT_PROGRESS } from "../src/agent-stream-work";
+import {
+  endsEval,
+  PLAN_REREAD_MS,
+  runsTodoCommand,
+  SessionWork,
+  SUBAGENT_LIFECYCLE,
+  SUBAGENT_PROGRESS,
+} from "../src/agent-stream-work";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
   CardWake,
@@ -1026,6 +1033,7 @@ interface EnvoyExtensionLater {
   publishAgentStreamTurn: (session: string, turnId?: string) => void;
   settleAgentStreamTurn: () => void;
   agentStreamWork: SessionWork;
+  rereadPlanSoon: (context: SessionContext) => void;
   hostSessionID: () => string;
   sessionOpen: (id: string) => boolean;
   roleTopicFollows: RoleTopicFollows;
@@ -1963,6 +1971,7 @@ function installDispatchReply(
   pi.on("input", async (event, context) => {
     later.cardWake.noteIfIdle(context);
     later.unwritten.handNotices();
+    if (runsTodoCommand(event.text)) later.rereadPlanSoon(context);
     if (event.source !== "extension") return undefined;
     const images = typedPictures.handOver(event.text);
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
@@ -5817,6 +5826,14 @@ function installAgentStream(
     sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
   });
   later.agentStreamWork = agentStreamWork;
+  const rereadPlanSoon = (context: SessionContext): void => {
+    const session = context.sessionManager.getSessionId();
+    context.setTimeout(() => {
+      if (!sessionOpen(session)) return;
+      agentStreamWork.refresh(context.sessionManager.getBranch?.() ?? []);
+    }, PLAN_REREAD_MS);
+  };
+  later.rereadPlanSoon = rereadPlanSoon;
   const subagentEvents = [
     pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
     pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
@@ -6433,6 +6450,7 @@ function installAgentStream(
     if (!vars.shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
     if (!vars.shuttingDown && host === vars.sessionID) agentStreamWork.messageEnded(message);
+    if (endsEval(message)) rereadPlanSoon(context);
     noteSubagentWrite({ vars, subagentWrites: later.subagentWrites, host, message });
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const mayMatchDispatch =

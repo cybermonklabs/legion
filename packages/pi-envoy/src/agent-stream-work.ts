@@ -13,6 +13,17 @@ export const SUBAGENT_PROGRESS = "task:subagent:progress";
 
 const PROGRESS_INTERVAL_MS = 1_000;
 
+export const PLAN_REREAD_MS = 100;
+
+export function endsEval(message: unknown): boolean {
+  const result = fields(message);
+  return result?.role === "toolResult" && result.toolName === "eval";
+}
+
+export function runsTodoCommand(input: string): boolean {
+  return /^\/todo[\s:]/.test(input);
+}
+
 const ENDS = new Map<unknown, AgentStreamSubagentState>([
   ["completed", "completed"],
   ["failed", "failed"],

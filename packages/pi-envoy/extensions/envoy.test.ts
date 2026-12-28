@@ -22086,6 +22086,121 @@ describe("envoy OMP extension", () => {
       });
     });
 
+    const edit = (content: string) => ({
+      type: "custom",
+      customType: "user_todo_edit",
+      data: { phases: [{ name: "Ship", tasks: [{ content, status: "pending" }] }] },
+    });
+    const evalResult = {
+      role: "toolResult",
+      toolCallId: "call-eval",
+      toolName: "eval",
+      content: [{ type: "text", text: "(no output)" }],
+      details: { language: "js" },
+      timestamp: 31,
+    };
+
+    const holdingTimers = <Context extends object>(context: Context) => {
+      const timers: { readonly run: () => void | Promise<void>; readonly delayMs: number }[] = [];
+      return {
+        timers,
+        context: {
+          ...context,
+          setTimeout: (run: () => void | Promise<void>, delayMs: number) =>
+            void timers.push({ run, delayMs }),
+        },
+        elapse: async () => {
+          for (const { run, delayMs } of timers.splice(0)) {
+            expect(delayMs).toBeWithin(50, 251);
+            await run();
+          }
+        },
+      };
+    };
+
+    test("a list changed inside an eval cell reaches the viewer when the cell's result ends", async () => {
+      const branch: unknown[] = [];
+      const booted = await bootDirectSession("work-eval-edit", { branch });
+      const { context, elapse } = holdingTimers(booted.context);
+      const ends = async (message: unknown) => {
+        await booted.fixture.handlers.get("message_end")?.({ message }, context);
+        await elapse();
+      };
+      await watched();
+      branch.push(edit("From a cell"));
+      await ends({ ...evalResult, toolName: "bash" });
+      expect(lastOf("plan")?.entries).toEqual([]);
+      await ends(evalResult);
+      expect(lastOf("plan")?.entries).toEqual([
+        { content: "From a cell", phase: "Ship", status: "pending" },
+      ]);
+
+      const sent = work(natsState.published, "ses_delivery").length;
+      await ends(evalResult);
+      expect(work(natsState.published, "ses_delivery")).toHaveLength(sent);
+    });
+
+    test("an eval result that ends beside a todo result does not bring the older list back", async () => {
+      const branch: unknown[] = [edit("Older")];
+      const booted = await bootDirectSession("work-eval-beside-todo", { branch });
+      const { context, elapse } = holdingTimers(booted.context);
+      await watched();
+      const sent = work(natsState.published, "ses_delivery").length;
+      await Promise.all(
+        [todo("in_progress"), evalResult].map((message) =>
+          booted.fixture.handlers.get("message_end")?.({ message }, context)
+        )
+      );
+      branch.push({ type: "message", id: "todo-1", message: todo("in_progress") });
+      await elapse();
+      expect(work(natsState.published, "ses_delivery").slice(sent)).toMatchObject([
+        { entries: [{ content: "Write the publisher", status: "in_progress" }], kind: "plan" },
+      ]);
+    });
+
+    test("a list edited with a typed /todo reaches the viewer without a watch", async () => {
+      const branch: unknown[] = [];
+      const booted = await bootDirectSession("work-typed-todo", { branch });
+      const { context, elapse, timers } = holdingTimers(booted.context);
+      const typed = async (text: string, source = "interactive") =>
+        booted.fixture.handlers.get("input")?.({ source, text }, context);
+      await watched();
+      await typed("/todo");
+      await typed("/todos is another command");
+      await typed("Read the /todo list");
+      expect(timers).toEqual([]);
+
+      for (const [source, text] of [
+        ["interactive", "/todo append In the terminal"],
+        ["rpc", "/todo:append Over RPC"],
+        ["extension", "/todo append From Dispatch"],
+      ] as const) {
+        await typed(text, source);
+        branch.push(edit(text));
+        await elapse();
+        expect(lastOf("plan")?.entries).toEqual([
+          { content: text, phase: "Ship", status: "pending" },
+        ]);
+      }
+    });
+
+    test("a list read again after the session moved is not shown as the new session's", async () => {
+      const branch: unknown[] = [];
+      let host = "ses_delivery";
+      const booted = await bootDirectSession("work-reread-moved", {
+        branch,
+        hostSessionID: () => host,
+      });
+      const { context, elapse } = holdingTimers(booted.context);
+      await watched();
+      const sent = work(natsState.published, "ses_delivery").length;
+      await booted.fixture.handlers.get("message_end")?.({ message: evalResult }, context);
+      branch.push(edit("Another session's"));
+      host = "ses_moved";
+      await elapse();
+      expect(work(natsState.published, "ses_delivery")).toHaveLength(sent);
+    });
+
     test("a fork keeps the subagents that still run, and their later end", async () => {
       const { context, fixture } = await bootDirectSession("work-fork");
       await watched();
