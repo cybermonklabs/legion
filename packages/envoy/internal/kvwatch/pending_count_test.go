@@ -179,10 +179,24 @@ func newPausedWatch(t *testing.T, streams jetstream.JetStream) *pausedWatch {
 }
 
 func (p *pausedWatch) step() watchStep {
+	return p.stepOnceSent(jetstream.AllKeys, 0, func() {})
+}
+
+func (p *pausedWatch) stepOnceSent(keys string, sequence uint64, made func()) watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+		before, err := p.consumers(ctx)
+		var watcher jetstream.KeyWatcher
 		if err == nil {
-			err = p.pause(ctx)
+			watcher, err = kv.Watch(ctx, keys)
+		}
+		if err == nil {
+			made()
+			if sequence != 0 {
+				err = p.awaitSent(ctx, before, sequence)
+			}
+		}
+		if err == nil {
+			err = p.pause(ctx, before)
 		}
 		close(p.held.created)
 		<-p.held.release
@@ -190,28 +204,40 @@ func (p *pausedWatch) step() watchStep {
 	}
 }
 
-func (p *pausedWatch) pause(ctx context.Context) error {
+func (p *pausedWatch) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
 	if end, bounded := p.ctx.Deadline(); bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, end)
-		defer cancel()
+		return context.WithDeadline(ctx, end)
 	}
+	return ctx, func() {}
+}
+
+func (p *pausedWatch) consumers(ctx context.Context) ([]string, error) {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
 	stream, err := p.streams.Stream(ctx, "KV_"+testBucketName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var names []string
 	lister := stream.ConsumerNames(ctx)
 	for name := range lister.Name() {
 		names = append(names, name)
 	}
-	if err := lister.Err(); err != nil {
+	return names, lister.Err()
+}
+
+func (p *pausedWatch) pause(ctx context.Context, before []string) error {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
+	names, err := p.consumers(ctx)
+	if err != nil {
 		return err
 	}
+	names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(before, name) })
 	if len(names) != 1 {
 		return &unexpectedConsumers{names: names}
 	}
-	if _, err := stream.PauseConsumer(ctx, names[0], time.Now().Add(time.Hour)); err != nil {
+	if _, err := p.streams.PauseConsumer(ctx, "KV_"+testBucketName, names[0], time.Now().Add(time.Hour)); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -231,8 +257,31 @@ func (p *pausedWatch) resume(t *testing.T) {
 	}
 }
 
+func (p *pausedWatch) awaitSent(ctx context.Context, before []string, sequence uint64) error {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
+	return awaitSent(ctx, p.streams, before, sequence)
+}
+
+func awaitSent(ctx context.Context, streams jetstream.JetStream, before []string, sequence uint64) error {
+	stream, err := streams.Stream(ctx, "KV_"+testBucketName)
+	if err != nil {
+		return err
+	}
+	for sent := false; !sent; testwait.Pause(5 * time.Millisecond) {
+		lister := stream.ListConsumers(ctx)
+		for info := range lister.Info() {
+			sent = sent || !slices.Contains(before, info.Name) && info.Delivered.Stream >= sequence
+		}
+		if err := lister.Err(); err != nil {
+			return fmt.Errorf("wait for the watch's consumer to send record %d: %w", sequence, err)
+		}
+	}
+	return nil
+}
+
 type unexpectedConsumers struct{ names []string }
 
 func (e *unexpectedConsumers) Error() string {
-	return "the bucket's stream has consumers " + strings.Join(e.names, ", ") + ", want only the read's"
+	return "the watch added the consumers " + strings.Join(e.names, ", ") + " to the bucket's stream, want only the read's"
 }

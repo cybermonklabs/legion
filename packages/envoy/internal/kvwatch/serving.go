@@ -50,8 +50,12 @@ func (w *Watcher) ReadErr() error {
 		return nil
 	}
 	if w.incompleteRuns == 0 {
-		return fmt.Errorf("%s (KV bucket %s): %w for %s, past the %s stale bound: the read is still waiting for the newest record of its keys",
-			w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.bound)
+		awaited := "the newest record of its keys"
+		if w.waitOwed {
+			awaited = "keys that its bucket holds and its consumer has not delivered"
+		}
+		return fmt.Errorf("%s (KV bucket %s): %w for %s, past the %s stale bound: the read is still waiting for %s",
+			w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.bound, awaited)
 	}
 	return fmt.Errorf("%s (KV bucket %s): %w for %s over %d reads, past the %s stale bound: %w",
 		w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.incompleteRuns, w.bound, w.incompleteErr)

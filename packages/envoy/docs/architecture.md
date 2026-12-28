@@ -189,9 +189,32 @@ A listener's caches follow their buckets through watchers (`internal/kvwatch`): 
 session and role claim buckets, and the CI bucket on a listener that mounts the GitHub webhook
 route. A start reads each bucket in full, and so does a rewatch after a NATS reconnect or a
 self-health rebuild (`kvwatch.Watcher.Rewatch`), which resumes from no revision: the copy keeps
-every row while the new read runs, each delivered record replaces its row as it arrives, and only
-a completed read removes the rows it did not find, so an incomplete read removes nothing and the
-listener reads again itself. A rewatch that cannot be created is logged at WARN. The role claim
+every row while the new read runs, each delivered record replaces its row as it arrives, and only a
+completed read removes the rows it did not find, so an incomplete read removes nothing and the
+listener reads again itself. A completed read removes no row whose key the bucket held throughout
+the read. Except for a key whose delivered record left no row (below), its copy holds each key that
+the bucket held from the making of the read's consumer until the read completed. After its scan the
+read waits for the newest record of its keys, as the stream's leader names it. A bucket keeps one
+record a key, so a key written again before its earlier record was delivered shows only as a gap in
+the delivered revisions. After a gap past its scan's end, or at its scan's end when that newest
+record is older than the last one in the leader's stream state, or when that state came from another
+server, the read lists the keys that the leader holds
+(`bus.KeyValue.StoredKeys`). It then also waits until its consumer has delivered each one it had not
+delivered yet, at any revision, or until that key has left the bucket. A list takes nothing off the
+wait for the newest record, since an older record of a key pays for that key in the list. The read
+waits for no key first written after its first list, so only a key that is replaced before each of
+its deliveries can keep a read waiting, and `/healthz` reports a read that has waited too long
+(below). A read is incomplete when the leader does not answer it, when its consumer delivers nothing
+for the scan idle timeout while it waits for the newest record, or while the bucket still holds a
+key it waits for, and when a read that lost the copy's revision fences had to list its keys. The
+first read of a recreated bucket drops them, for itself and for each read whose watch had begun by
+then, so an older record can remove a newer row, and the next read puts it back.
+A key whose delivered record left no row can be missing from a completed read's copy when it is
+written again and that record is replaced before its delivery. That is a key that was deleted when
+the read's consumer was made, or after it, or one with a value that the cache refuses. Its next
+record brings it, as in a copy that only follows its bucket. The leader's stream state is taken as
+current. A server that is behind and wrongly calls itself the leader can end a read early.
+A rewatch that cannot be created is logged at WARN. The role claim
 watcher also reads its bucket in full one minute after each read that completed
 (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`),
 by the same rules, and that read repairs both directions of its copy: it puts back a claim the
@@ -1451,10 +1474,10 @@ requests.
 The webhook routes and `/healthz` do their bus work within the request; the last four rows below
 are the checks `/healthz` makes with no call of its own: one from a stall the bus already recorded,
 two from how long a cache and the known-session store have gone without a read that completed since
-one whose read of the newest record of its keys failed or timed out, or how long a read has waited
-for that record, and one from the time the role
-claim copy's last whole read completed. The webhook routes keep
-every answer and status they had, and `/healthz` every answer but a check's that did not answer;
+one that could not learn from the stream's leader what to wait for, that waited in vain, or that
+lost the copy's revision fences and had to list its keys, or how long a read has waited, and one
+from the time the role claim copy's last whole read completed. The webhook
+routes keep every answer and status they had, and `/healthz` every answer but a check's that did not answer;
 what changed is how long a silent bus can hold them.
 
 | Path | Bus work | Bound | A call that did not answer |
@@ -1464,8 +1487,8 @@ what changed is how long a silent bus can hold them.
 | `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` |
 | `/healthz` | flush, each cache's KV ping, the durable consumer's info read | 3 s from the request's start, shared (`healthzBudget`) | `503 unhealthy` naming the dependency and `context deadline exceeded`, so the container health check fails, as it did when the 10 s wait outran it; a check that answered with a failure keeps its answer (`200 degraded` or `503 unhealthy`) |
 | `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it; when the last failure is the fixed naming mode's read of the cutover marker (`bus.ErrMarkerRead`), whose hook runs after the rebuild, `cutover marker read unavailable: <the read's error> (no read has succeeded for 1m0s)` with `"bucket": "envoy_session_consumers"` and `"key": "envoy.bucket"`; deliberately not a refusal, since the ECS container health check and GKE's readiness probe both read `/healthz` on a single task, so refusing would replace or unroute the only listener and its replacement would rebuild into the same failing rewatch with caches that warm up empty, losing the fanout messages the running task's stale caches still place, and the state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead; a shorter stall keeps the answer the checks above gave, since the bus runs the hooks again within seconds of a failed run |
-| `/healthz`, a cache's reads | none: how long the watcher of the interest, session or CI cache has gone without a read of its bucket that completed, since a read that could not read the newest record of its keys from the stream's leader or did not get that record from its consumer within the scan idle timeout, or how long one read has waited for that record (`kvCache.ReadErr`, `kvwatch.Watcher.ReadErr`). Only those reads count: a read whose scan timed out, for one, does not. The role claim cache is left out (`listenerCache.readsReportedApart`): its view and its repair rows report its reads that do not complete | the copy's stale bound: 2 minutes, or half the bucket's maximum age when that is shorter | `200 degraded`, `<cache> KV read unavailable: <watcher> (KV bucket <bucket>): kvwatch: no read of the bucket completed for <age> ...`, with every field of the healthy answer kept, and judged after every check that can answer `503`; deliberately not a refusal, since a read that completes repairs the copy and the watcher reads its bucket again by itself, so a `503` would take a serving listener out of service for a state that repairs itself |
-| `/healthz`, the known-session store's reads | none: how long the known-session store's watcher has gone without a read of `envoy_known_sessions` that completed, since a read that could not read the newest record of its keys from the stream's leader or did not get that record from its consumer within the scan idle timeout, or how long one read has waited for that record, the reads a cache's row counts (`session.KnownSessions.ReadErr`) | the store's stale bound, as for a cache | `200 degraded`, `known session KV read unavailable: known session store (KV bucket envoy_known_sessions): kvwatch: no read of the bucket completed for <age> ...`, with every field of the healthy answer kept, after a cache's report; past that bound the store answers no record (`session.KnownSessions.Opened`), so a send to a stopped session answers `404` and a publish carries no recipient counts; the store is none of the listener's caches, so the self-health monitor does not act on it |
+| `/healthz`, a cache's reads | none: how long the watcher of the interest, session or CI cache has gone without a read of its bucket that completed, since a read that could not read the newest record of its keys, or list the keys the bucket holds, from the stream's leader, or whose consumer did not deliver what the read waited for within the scan idle timeout, or that lost the copy's revision fences and had to list its keys, or how long one read has waited (`kvCache.ReadErr`, `kvwatch.Watcher.ReadErr`). Only those reads count. A read whose scan timed out does not, nor does one that could not read its stream's state when a record it waited for arrived. The role claim cache is left out (`listenerCache.readsReportedApart`): its view and its repair rows report its reads that do not complete | the copy's stale bound: 2 minutes, or half the bucket's maximum age when that is shorter | `200 degraded`, `<cache> KV read unavailable: <watcher> (KV bucket <bucket>): kvwatch: no read of the bucket completed for <age> ...`, with every field of the healthy answer kept, and judged after every check that can answer `503`; deliberately not a refusal, since a read that completes repairs the copy and the watcher reads its bucket again by itself, so a `503` would take a serving listener out of service for a state that repairs itself |
+| `/healthz`, the known-session store's reads | none: how long the known-session store's watcher has gone without a read of `envoy_known_sessions` that completed, since a read that could not read the newest record of its keys, or list the keys the bucket holds, from the stream's leader, or whose consumer did not deliver what the read waited for within the scan idle timeout, or that lost the copy's revision fences and had to list its keys, or how long one read has waited, the reads a cache's row counts (`session.KnownSessions.ReadErr`) | the store's stale bound, as for a cache | `200 degraded`, `known session KV read unavailable: known session store (KV bucket envoy_known_sessions): kvwatch: no read of the bucket completed for <age> ...`, with every field of the healthy answer kept, after a cache's report; past that bound the store answers no record (`session.KnownSessions.Opened`), so a send to a stopped session answers `404` and a publish carries no recipient counts; the store is none of the listener's caches, so the self-health monitor does not act on it |
 | `/healthz`, the role claim repair | none: the time the role claim watcher's last whole read of the role bucket completed (`store.Registry.RoleClaimRepair`), a read it makes again one minute after each that completed (`roleClaimRepairInterval`) | 2 minutes since that read completed (`store.RoleClaimRepairBound`, a constant and no setting: the default 5-minute live window less two 90-second heartbeats) | `200 degraded`, `role claim repair unavailable: the last whole read of the role claims completed <age> ago, past the 2m0s bound`, with every field of the healthy answer kept, and judged only while the role claim view answers, since a view that cannot answer is reported as itself; before the first whole read completes the view cannot answer, so the answer then is the role claim view's `200 degraded`, `role claim view unavailable: ...`; deliberately not a refusal, since a readiness probe that runs `curl -f` against `/healthz` would take the listener out of service on a `503`, and `POST /v1/roles/set` refuses meanwhile to take a role held under the claimant's own session id |
 
 A call through nats.go's legacy KV handle takes no context and waits out the JetStream MaxWait
