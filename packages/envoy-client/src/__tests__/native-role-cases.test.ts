@@ -6,6 +6,7 @@ import {
   roleCallSubject,
   roleServiceReplyPrefix,
   tokenAnswerContextId,
+  ROLE_AUTHORITY_HEADER,
 } from "@legion/contracts/envoy-native";
 import { headers } from "@nats-io/nats-core";
 import { envelopeText } from "../../test/native/envelope-text";
@@ -898,7 +899,7 @@ describe("rights", () => {
     await bench.run(1);
     expect([bench.hears(), bench.service.waiting()]).toEqual([["m1"], 0]);
     const made = headers();
-    made.set("Envoy-Role-Authority", encodeRoleRequestAuthority({ scope: rightsTo("ACME") }));
+    made.set(ROLE_AUTHORITY_HEADER, encodeRoleRequestAuthority({ scope: rightsTo("ACME") }));
     const context = tokenAnswerContextId(MORE, SESSION);
     bench.hub
       .connect()

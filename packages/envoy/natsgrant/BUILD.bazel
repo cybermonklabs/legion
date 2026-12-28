@@ -69,6 +69,7 @@ go_test(
         "privatehub_test.go",
         "protected_server_test.go",
         "protected_test.go",
+        "role_fixture_test.go",
         "role_leases_test.go",
         "role_storage_test.go",
         "role_test.go",
@@ -87,6 +88,7 @@ go_test(
         ],
         exclude = ["*_test.go"],
     ) + [
+        "//packages/contracts:fixtures/role-grants.json",  # keep
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],

@@ -1,0 +1,193 @@
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  type CanonicalScope,
+  ENVOY_HEARTBEAT_VERB,
+  type EnvoyPresence,
+  sessionReplyPrefix,
+  sessionServiceSubject,
+  tokenAnswerContextId,
+} from "@legion/contracts/envoy-native";
+import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { until } from "@legion/test-fixtures/wait";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
+import grants from "../../../contracts/fixtures/role-grants.json";
+import { NatsCluster, type ServerIndex } from "../../test/native/nats-cluster";
+import { rightsTo } from "../../test/native/role-bench";
+import { StandInRoleService } from "../../test/native/role-service";
+import { useNatsServerDirectory } from "../../test/nats-server";
+import { openRoleMail } from "../native/role-links";
+import type { RoleMail } from "../native/role-mail";
+
+setDefaultTimeout(HANG_GUARD_MS);
+
+const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
+const REVIEWER = { role: "reviewer", project: "ACME" };
+const WAITING = 250;
+const CLOSE_MS = 250;
+const FIRST = rightsTo("ACME");
+const LATER = rightsTo("ACME", "OPS");
+const PRESENCE: EnvoyPresence = {
+  protocol: 1,
+  session_id: SESSION,
+  client_instance_id: "process-1",
+  instance_missing: false,
+  plugin: "test",
+  plugin_version: "1.0.0",
+  machine_id: "machine",
+  host: "host",
+  dir: "/",
+  title: "a session",
+  capabilities: [],
+};
+
+interface Grant {
+  readonly publish: readonly string[];
+  readonly subscribe: readonly string[];
+  readonly publish_deny?: readonly string[];
+  readonly subscribe_deny?: readonly string[];
+}
+
+const contextOf = (rights: CanonicalScope) => tokenAnswerContextId(rights, SESSION);
+
+function userOf(name: string, grant: Grant, context = ""): string {
+  const list = (subjects: readonly string[] = []) =>
+    JSON.stringify(
+      subjects.map((subject) =>
+        subject.replaceAll(grants.session_id, SESSION).replaceAll(grants.context_id, context)
+      )
+    );
+  return `{ user: "${name}", password: "${name}", permissions: {
+    publish: { allow: ${list(grant.publish)}, deny: ${list(grant.publish_deny)} }
+    subscribe: { allow: ${list(grant.subscribe)}, deny: ${list(grant.subscribe_deny)} }
+  } }`;
+}
+
+const AUTHORIZATION = `authorization { users: [
+${userOf("service", grants.service)}
+${userOf("storage", grants.storage)}
+${userOf(contextOf(FIRST), grants.session, contextOf(FIRST))}
+${userOf(contextOf(LATER), grants.session, contextOf(LATER))}
+] }`;
+
+const isOfTheHeartbeat = (line: string) =>
+  [FIRST, LATER].some(
+    (rights) =>
+      line.includes(sessionServiceSubject(ENVOY_HEARTBEAT_VERB, SESSION, contextOf(rights))) ||
+      line.includes(`${sessionReplyPrefix(SESSION, contextOf(rights))}.catchup.`)
+  );
+
+describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS servers", () => {
+  const directory = useNatsServerDirectory();
+  let cluster: NatsCluster;
+  let mail: RoleMail | undefined;
+  const connections: NatsConnection[] = [];
+
+  beforeEach(async () => {
+    cluster = new NatsCluster(directory, AUTHORIZATION);
+    await cluster.start();
+  });
+
+  afterEach(async () => {
+    await mail?.close(CLOSE_MS);
+    await Promise.all(connections.splice(0).map((connection) => connection.close()));
+    await cluster.stop();
+  });
+
+  async function dial(server: ServerIndex, name: string): Promise<NatsConnection> {
+    const connection = await connect({
+      servers: [cluster.url(server)],
+      user: name,
+      pass: name,
+      reconnectTimeWait: 50,
+    });
+    connections.push(connection);
+    return connection;
+  }
+
+  test("250 waiting messages and the later ones come once and in order, past a lost push, a stopped server and new rights", async () => {
+    const service = new StandInRoleService({
+      calls: await dial(1, "service"),
+      pushes: await dial(2, "storage"),
+    });
+    const stored: string[] = [];
+    const store = (count: number, options?: { readonly push: boolean }) => {
+      for (let i = 0; i < count; i += 1) {
+        stored.push(`m${stored.length + 1}`);
+        service.store(stored.at(-1) ?? "", options);
+      }
+    };
+    store(WAITING);
+
+    const given: string[] = [];
+    const told: string[] = [];
+    const logged: string[] = [];
+    const sessions: NatsConnection[] = [];
+    let rights = FIRST;
+    let signInAgain = () => {};
+    mail = openRoleMail({
+      session: SESSION,
+      process: PRESENCE.client_instance_id,
+      host: {
+        give: ({ item, answer }) => {
+          given.push(item.kind === "copy" ? item.envelope.payload_summary : "gap");
+          setTimeout(() => answer("handled"), 1);
+        },
+        tell: ({ role }, { kind }) => told.push(`${role} ${kind}`),
+        tellSession: () => {},
+      },
+      signIn: async () => {
+        const stated = rights;
+        const connection = await dial(0, contextOf(stated));
+        sessions.push(connection);
+        return {
+          connection,
+          rights: stated,
+          follow: (changed) => {
+            signInAgain = changed;
+            return () => {};
+          },
+        };
+      },
+      presence: () => PRESENCE,
+      log: (level, text) => logged.push(`${level}: ${text}`),
+    });
+    mail.want(REVIEWER);
+    const allConfirmed = () => until("each receipt", () => service.waiting() === 0);
+
+    await until("the first messages", () => given.length >= 60);
+    store(20);
+    await allConfirmed();
+
+    store(1, { push: false });
+    store(1);
+    await allConfirmed();
+
+    service.plan("receipt", { request: "lost" }, { request: { lateBy: 300 } });
+    service.asked.length = 0;
+    store(1);
+    await until("the receipt that is not taken", () => service.seen.includes("receipt"));
+    const [first] = sessions;
+    const stopped = first?.getServer();
+    await cluster.stopServer(0);
+    store(2);
+    await allConfirmed();
+    expect(first?.getServer()).not.toBe(stopped);
+    await cluster.startServer(0);
+
+    store(3);
+    rights = LATER;
+    signInAgain();
+    store(3);
+    await until("the old connection to end", () => first?.isClosed());
+    store(3);
+    await allConfirmed();
+
+    expect(given).toEqual(stored);
+    expect(told).toEqual(["reviewer held"]);
+    expect(service.faults).toEqual([]);
+    expect(sessions).toHaveLength(2);
+    expect(cluster.refusals().filter((line) => !isOfTheHeartbeat(line))).toEqual([]);
+    expect(logged.filter((line) => !isOfTheHeartbeat(line))).toEqual([]);
+  });
+});

@@ -147,7 +147,7 @@ const SWAPS: Record<string, readonly [swap: () => unknown, path: () => unknown, 
     () => {
       const wire = new Wire();
       for (const request of Object.values(REQUESTS)) wire.link.send(request, () => {});
-      return wire.sent.map(({ headers }) => headers?.get("Envoy-Role-Authority"));
+      return wire.sent.map(({ headers }) => headers?.get(native.ROLE_AUTHORITY_HEADER));
     },
     Object.keys(REQUESTS).map(() => SWAPPED),
   ],

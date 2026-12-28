@@ -246,6 +246,7 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
+        "fixtures/role-grants.json",
         "fixtures/session-grant.json",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -681,6 +682,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/role-grants.json",
         "fixtures/session-grant.json",
     ],
     visibility = [

@@ -8,6 +8,10 @@ import {
   decodeRoleRefuseRequest,
   decodeRoleReleaseRequest,
   decodeRoleRequestAuthority,
+  ENVOY_CATCHUP_PREFIX,
+  ENVOY_HEARTBEAT_VERB,
+  ENVOY_ROLE_CALL_VERBS,
+  ENVOY_ROLE_SERVICE_PREFIX,
   encodeHeartbeatAnswer,
   encodeRoleCatchupAnswer,
   encodeRoleClaimAnswer,
@@ -21,12 +25,20 @@ import {
   sessionLiveSubject,
   sessionReplyPrefix,
   tokenAnswerContextId,
+  ROLE_AUTHORITY_HEADER,
 } from "@legion/contracts/envoy-native";
 import { headers, type Msg, type NatsConnection } from "@nats-io/nats-core";
 import { type NativeClock, systemClock } from "../../src/native/clock";
 import { envelopeText } from "./envelope-text";
 
 const LIVE_MS = 300_000;
+const QUEUE = "envoy-roles";
+
+export interface Connections {
+  readonly calls: NatsConnection;
+  readonly pushes: NatsConnection;
+  readonly heartbeats?: NatsConnection;
+}
 
 export type Verb =
   | "heartbeat"
@@ -84,7 +96,7 @@ export class StandInRoleService {
   pageSize = 100;
   instead: ((verb: Verb) => string | undefined) | undefined;
   isSilentTo: (text: string) => boolean = () => false;
-  readonly #connection: NatsConnection;
+  readonly #pushes: NatsConnection;
   readonly #clock: NativeClock;
   readonly #roles = new Map<string, Role>();
   readonly #beats = new Map<string, number>();
@@ -92,13 +104,18 @@ export class StandInRoleService {
   #epoch = 1_800_000_000_000_000n;
   #seq = 0n;
 
-  constructor(connection: NatsConnection, clock: NativeClock = systemClock) {
-    this.#connection = connection;
+  constructor({ calls, pushes, heartbeats }: Connections, clock: NativeClock = systemClock) {
+    this.#pushes = pushes;
     this.#clock = clock;
-    connection.subscribe("envoy.roles.v1.>", {
-      callback: (_error, message) => this.#answer(message, message.subject.split(".")[3] as Verb),
-    });
-    connection.subscribe("envoy.catchup.v1.heartbeat.>", {
+    for (const verb of ENVOY_ROLE_CALL_VERBS) {
+      calls.subscribe(`${ENVOY_ROLE_SERVICE_PREFIX}${verb}.>`, {
+        queue: QUEUE,
+        callback: (error, message) => {
+          if (error === null) this.#answer(message, verb);
+        },
+      });
+    }
+    heartbeats?.subscribe(`${ENVOY_CATCHUP_PREFIX}${ENVOY_HEARTBEAT_VERB}.>`, {
       callback: (_error, message) => this.#answer(message, "heartbeat"),
     });
   }
@@ -159,7 +176,7 @@ export class StandInRoleService {
     if (holder === undefined) return;
     const made = headers();
     for (const [name, value] of Object.entries(header ?? {})) made.set(name, value);
-    this.#connection.publish(
+    this.#pushes.publish(
       sessionLiveSubject(holder.session, holder.context),
       encodeRolePush({ role, holder_epoch: Number(epoch ?? holder.epoch) }),
       header === undefined ? {} : { headers: made }
@@ -416,7 +433,7 @@ function callerOf({ subject }: Msg): { sid: string; ctx: string } {
 }
 
 function rightsOf(message: Msg, sid: string, ctx: string): CanonicalScope | undefined {
-  const authority = decodeRoleRequestAuthority(message.headers?.get("Envoy-Role-Authority") ?? "");
+  const authority = decodeRoleRequestAuthority(message.headers?.get(ROLE_AUTHORITY_HEADER) ?? "");
   if (!("scope" in authority)) return undefined;
   return tokenAnswerContextId(authority.scope, sid) === ctx ? authority.scope : undefined;
 }

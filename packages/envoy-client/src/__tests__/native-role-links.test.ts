@@ -118,7 +118,11 @@ authorization { users: [
 
   async function open(rights: CanonicalScope | undefined, clock = systemClock) {
     serviceConnection = await connect({ servers: [server.url] });
-    service = new StandInRoleService(serviceConnection);
+    service = new StandInRoleService({
+      calls: serviceConnection,
+      pushes: serviceConnection,
+      heartbeats: serviceConnection,
+    });
     await serviceConnection.flush();
     const connections: NatsConnection[] = [];
     const said: string[] = [];

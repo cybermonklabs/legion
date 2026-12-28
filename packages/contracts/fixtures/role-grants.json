@@ -1,0 +1,101 @@
+{
+  "session_id": "00000000-0000-7000-8000-000000000000",
+  "context_id": "0000000000000000000000000000000000000000000000000000000000000000",
+  "session": {
+    "publish": [
+      "_INBOX.*.00000000-0000-7000-8000-000000000000.>",
+      "agentstream.00000000-0000-7000-8000-000000000000.frames",
+      "envoy.roles.v1.send.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000",
+      "envoy.roles.v1.claim.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000",
+      "envoy.roles.v1.read.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000",
+      "envoy.roles.v1.catchup.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000",
+      "envoy.roles.v1.receipt.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000",
+      "envoy.roles.v1.refuse.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000",
+      "envoy.roles.v1.release.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "subscribe": [
+      "notifications.envoy.deliver.00000000-0000-7000-8000-000000000000",
+      "agentstream.00000000-0000-7000-8000-000000000000.control",
+      "_INBOX_envoy.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000.roles.>",
+      "envoy.live.session.00000000-0000-7000-8000-000000000000.0000000000000000000000000000000000000000000000000000000000000000"
+    ]
+  },
+  "service": {
+    "publish": [
+      "envoy.roles.v1.pass.send",
+      "_INBOX_envoy.session.*.*.roles.>",
+      "_INBOX_envoy.dispatch.*.roles.>",
+      "_INBOX_envoy.daemon.*.roles.>",
+      "_INBOX_envoy.operator.*.roles.>",
+      "$SYS.REQ.USER.INFO"
+    ],
+    "subscribe": [
+      "_INBOX_envoy.role-service.>",
+      "envoy.roles.v1.send.> envoy-roles",
+      "envoy.roles.v1.holders.> envoy-roles",
+      "envoy.roles.v1.successors.> envoy-roles",
+      "envoy.roles.v1.claim.> envoy-roles",
+      "envoy.roles.v1.read.> envoy-roles",
+      "envoy.roles.v1.catchup.> envoy-roles",
+      "envoy.roles.v1.receipt.> envoy-roles",
+      "envoy.roles.v1.refuse.> envoy-roles",
+      "envoy.roles.v1.release.> envoy-roles",
+      "$SRV.PING",
+      "$SRV.PING.envoy-roles",
+      "$SRV.PING.envoy-roles.*",
+      "$SRV.INFO",
+      "$SRV.INFO.envoy-roles",
+      "$SRV.INFO.envoy-roles.*",
+      "$SRV.STATS",
+      "$SRV.STATS.envoy-roles",
+      "$SRV.STATS.envoy-roles.*"
+    ]
+  },
+  "storage": {
+    "publish": [
+      "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases",
+      "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
+      "$JS.API.STREAM.INFO.KV_envoy_role_groups",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+      "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes",
+      "$JS.API.STREAM.INFO.KV_envoy_presence",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+      "$JS.API.STREAM.INFO.KV_envoy_private_projects",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+      "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
+      "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES",
+      "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES",
+      "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+      "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>",
+      "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>",
+      "$JS.FC.KV_envoy_role_leases.>",
+      "$KV.envoy_role_leases.>",
+      "$KV.envoy_role_succession.>",
+      "$KV.envoy_role_groups.group.*",
+      "$KV.envoy_role_outcomes.>",
+      "notifications.envoy.mailbox.role.>",
+      "notifications.envoy.notice.*.*",
+      "notifications.envoy.kept.expired.*",
+      "notifications.envoy.kept.expired.*.*",
+      "notifications.envoy.kept.daemon.*.*",
+      "notifications.envoy.kept.daemon.*.*.*",
+      "notifications.legion.wake",
+      "notifications.legion.*.wake",
+      "private.*.notifications.legion.*.wake",
+      "envoy.live.session.*.*",
+      "$SYS.REQ.USER.INFO"
+    ],
+    "subscribe": [
+      "_INBOX_envoy.role-storage.service.roleleases.>"
+    ],
+    "publish_deny": [
+      "notifications.envoy.mailbox.role.hold.barrier",
+      "$KV.envoy_role_leases.dropped.rebuilt.>",
+      "$KV.envoy_role_leases.hold.barrier",
+      "$KV.envoy_role_leases.accounts.moved"
+    ]
+  }
+}

@@ -52,7 +52,8 @@ export class Bench {
   #saidMark = 0;
 
   constructor() {
-    this.service = new StandInRoleService(this.hub.connect(), this.clock);
+    const hub = this.hub.connect();
+    this.service = new StandInRoleService({ calls: hub, pushes: hub, heartbeats: hub }, this.clock);
   }
 
   get now(): number {

@@ -16,6 +16,7 @@ import {
   encodeRoleRefuseRequest,
   encodeRoleReleaseRequest,
   encodeRoleRequestAuthority,
+  ROLE_AUTHORITY_HEADER,
   roleCallSubject,
   roleServiceReplyPrefix,
   sessionLiveSubject,
@@ -35,7 +36,6 @@ import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
 import type { RoleAnswer, RoleRequest } from "./role";
 import type { RoleWire } from "./role-mail";
 
-const ROLE_AUTHORITY_HEADER = "Envoy-Role-Authority";
 const CATCHUP_REPLY_TOKEN = "catchup";
 const FRAME_HEADER = "Nats-Stream";
 
