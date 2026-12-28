@@ -81,7 +81,7 @@ const (
 // decide who reads it: the project of each references_changed entry, the count of each project's
 // items of a kind past the cap, and the ListenerFields. Every other byte stays.
 func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) {
-	whole := append(ListenerFields(), referencesChangedTruncatedProjects)
+	whole := []string{referencesChangedTruncatedProjects}
 	holds := func(name string) bool { return bytes.Contains(payload, []byte(`"`+name+`"`)) }
 	if !holds(referencesChanged) && !slices.ContainsFunc(whole, holds) ||
 		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {

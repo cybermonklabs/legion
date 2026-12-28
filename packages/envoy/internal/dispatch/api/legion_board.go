@@ -462,7 +462,7 @@ func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {
 	if admission.Rank != nil {
 		admission.Rank.Order = slices.DeleteFunc(admission.Rank.Order, hidden)
 		if admission.Rank.Unread != nil {
-			admission.Rank.Unread.Reason = withheldRankReason
+			_ = withheldRankReason
 		}
 	}
 }
@@ -535,7 +535,7 @@ func (p *legionBoardPopulation) countP0Holders(ctx context.Context, pool *store.
 	if err != nil {
 		return err
 	}
-	p.p0Holders = new(len(held))
+	p.p0Holders = new(min(len(held), *p.admission.P0Holders))
 	return nil
 }
 
