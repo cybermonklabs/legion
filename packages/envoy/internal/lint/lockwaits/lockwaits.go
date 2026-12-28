@@ -318,8 +318,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"storeCIGaps": {
-			{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and not durable_proved and unmeasured = $6 and ($6 or (first_seq <= $3::bigint + 1 and last_seq + 1 >= $2::bigint)) order by id desc limit 1 for update", lockInsideALargerStatement},
-			{"select id from ci_event_gaps where stream_epoch = $1 and first_seq = $2 and last_seq = $3 and closed_at is null and durable_proved order by id desc limit 1 for update", rowLockReadsItsAnswer}},
+			{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and not durable_proved and unmeasured order by id desc limit 1 for update", lockInsideALargerStatement},
+			{"select id, durable_proved from ci_event_gaps where stream_epoch = $1 and first_seq = $2 and last_seq = $3 and not unmeasured and (closed_at is null or not durable_proved) order by durable_proved desc, id desc limit 1 for update", rowLockReadsItsAnswer}},
 		"watchCIPositionHolding": {{"select h.holder = $2 and h.expires_at > clock_timestamp() from duty_holds h where h.name = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},

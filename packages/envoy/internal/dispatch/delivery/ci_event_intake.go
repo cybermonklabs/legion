@@ -967,7 +967,12 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 		startsAtFirst: consumer.Config.DeliverPolicy == nats.DeliverAllPolicy,
 		// Counted after the consumer read: an acknowledgement since then only makes this larger.
 		othersPending: uint64(consumer.NumAckPending) > uint64(len(messages)+c.open.unacknowledged()),
-		quiet:         consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+	}
+	// With nothing held for any reader, a copy this lane still lists as handed back for a retry
+	// was applied by another reader or left the stream: the list does not keep the durable from
+	// being quiet, and the first such copy starts a tail the stream has passed.
+	if consumer.NumPending == 0 && consumer.NumAckPending == 0 {
+		reading.quiet, reading.lostFrom = c.open.quietButHandedBack()
 	}
 	// A replacement keeps the durable's name, so the batch is this consumer's delivery only if
 	// the read before its fetch named the same consumer.
