@@ -636,10 +636,43 @@ async function checkManagedLifecycle(
   async function startEnvoy(preload?: string) {
     const since = registrations
     const priorConnects = hub.connects.length
+    const heldRead = join(root, "held-read.ts")
+    await writeFile(heldRead, `
+import { spyOn } from "bun:test"
+import { appendFileSync } from "node:fs"
+import * as files from "node:fs/promises"
+import * as timers from "node:timers/promises"
+const fourth = Promise.withResolvers()
+const wait = timers.setTimeout
+let waits = 0
+const note = (what) => appendFileSync(${JSON.stringify(`${heldRead}.log`)}, process.pid + " " + what + " at " + Date.now() + "\\n")
+spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
+  if (ms === 1_000 && options?.signal !== undefined) {
+    waits += 1
+    if (waits <= 4) note("wait " + waits + " began")
+    if (waits === 4) fourth.resolve()
+  }
+  return wait(ms, value, options)
+})
+const open = files.open
+spyOn(files, "open").mockImplementation(async (path, ...rest) => {
+  const file = await open(path, ...rest)
+  if (String(path) !== ${JSON.stringify(transcript)}) return file
+  const read = file.read.bind(file)
+  Object.defineProperty(file, "read", { value: async (...args) => {
+    const early = waits < 4
+    if (early) note("read held")
+    await fourth.promise
+    if (early) note("read released")
+    return read(...args)
+  } })
+  return file
+})
+`)
     const parent = Bun.spawn([
       "/bin/sh", "-c",
       'exec 3<&0; "$@" <&3 >/dev/null & child=$!; printf "%s\n" "$child"; wait "$child"',
-      "codex-exec-fixture", process.execPath, ...(preload ? ["--preload", preload] : []),
+      "codex-exec-fixture", process.execPath, "--preload", heldRead, ...(preload ? ["--preload", preload] : []),
       channelEntry, "--host", "codex",
     ], { cwd: state, env: environment, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     const stdout = collected(parent.stdout)
@@ -654,6 +687,8 @@ async function checkManagedLifecycle(
         process.kill(child, "SIGCONT")
       },
       async stop() {
+        const gate = await readFile(`${heldRead}.log`, "utf8").catch(() => "no wait began\n")
+        process.stderr.write(gate.replace(/^/gm, "HELD-READ GATE ").replace(/HELD-READ GATE $/, ""))
         const child = Number(stdout.text().trim())
         if (parent.exitCode === null && Number.isInteger(child) && child > 1) {
           try { process.kill(child, "SIGKILL") } catch (error) {
