@@ -6,6 +6,7 @@ Each plant prints PASS or FAIL against what the approved design must do; exit 1 
 import contextlib
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -14,8 +15,23 @@ import tempfile
 inputs = json.load(open(sys.argv[1]))[sys.argv[2]]
 script = pathlib.Path(sys.argv[3])
 files, paths = dict(inputs["files"]), inputs["paths"]
+os.environ["BAZEL"] = "/bin/false"  # no plant may start Bazel
 sys.path.insert(0, str(pathlib.Path("bazel").resolve()))
 import bazel_patterns as bp  # noqa: E402
+
+HEAD = []  # the head graph's lines of the plant being checked
+
+
+def query_lines(text, output="label", flags=(), **_):
+    """Serve a one-label query from the plant's head graph, as Bazel would answer it for that tree;
+    a checker that also asks a selector-preserving query of the native label sees the same literal record."""
+    found = [line for line in HEAD if json.loads(line)["rule"]["name"] == text.strip()]
+    if not found:
+        raise AssertionError(f"plant queried {text!r}, which its head graph does not hold")
+    return iter(found)
+
+
+bp.query_lines = query_lines
 
 ns = {"__name__": "slow_tests", "__file__": str(script)}
 exec(compile(script.read_text(), str(script), "exec"), ns)
@@ -27,11 +43,15 @@ ARGS = ["3600", "$(rootpath //bazel/sh:harness.sh)", "packages/envoy/scripts/e2e
 
 
 ENV = [{"key": "REFILL_LEGACY_NATS_RUNFILE", "value": "$(rlocationpath //bazel/tools:nats_server_2_14_10)"}]
+DATA = ("//:bazel_pins", "//bazel/sh:harness.sh", "//bazel/tools:nats_server_2_14_10", "//packages/envoy/cmd/listener:listener",
+        "//packages/envoy/scripts:e2e-refill-live.sh", "//packages/envoy/scripts:e2e-refill.sh",
+        "//packages/envoy/scripts:e2e_refill_binaries", "//packages/envoy/scripts:lib/listener-rig.sh",
+        "//packages/envoy/scripts:lib/nats-host.sh")  # the approved runfiles, as #15408 2382f34b pins them
 
 
 def rule(label=NATIVE, size="small", timeout="eternal", tags=("manual", "deadline:3600"), shards=0, args=ARGS,
          platforms=("@platforms//cpu:aarch64", "@platforms//os:linux"), srcs=("//bazel/sh:deadline.sh",),
-         kind="sh_test", data=(), env=ENV, env_inherit=()):
+         kind="sh_test", data=DATA, env=ENV, env_inherit=()):
     attrs = [{"name": "size", "type": "STRING", "stringValue": size},
              {"name": "timeout", "type": "STRING", "stringValue": timeout},
              {"name": "tags", "type": "STRING_LIST", "stringListValue": list(tags)},
@@ -41,7 +61,9 @@ def rule(label=NATIVE, size="small", timeout="eternal", tags=("manual", "deadlin
              {"name": "data", "type": "LABEL_LIST", "stringListValue": list(data)},
              {"name": "shard_count", "type": "INTEGER", "intValue": shards},
              {"name": "env", "type": "STRING_DICT", "stringDictValue": list(env)},
-             {"name": "env_inherit", "type": "STRING_LIST", "stringListValue": list(env_inherit)}]
+             {"name": "env_inherit", "type": "STRING_LIST", "stringListValue": list(env_inherit)},
+             {"name": "local", "type": "BOOLEAN", "booleanValue": False, "intValue": 0, "stringValue": "false"},
+             {"name": "flaky", "type": "BOOLEAN", "booleanValue": False, "intValue": 0, "stringValue": "false"}]
     return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attrs}})
 
 
@@ -63,6 +85,7 @@ class Tree(ns["Tree"]):
 
 def check(head, base=(), head_rows=None):
     extra = {} if head_rows is None else {"bazel/slow-tests.tsv": files["bazel/slow-tests.tsv"] + head_rows}
+    HEAD[:] = [EXISTING, *head]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         problems = ns["check"](bp.RuleGraph([EXISTING, *head]), bp.RuleGraph([EXISTING, *base]), Tree(extra), Tree())
@@ -94,8 +117,8 @@ accepted("P1 approved target, new, exact shape, no row", [rule()], url=True)
 refused("P2 same shape, other label, new", [rule("//packages/envoy/scripts:e2e_refill_native_2")], expect="a new test above 60 s")
 problems, _ = check([rule(), rule("//control:other_manual_test")])
 plant("P3 approved + a second same-shape target", len(problems) == 1 and problems[0].startswith("//control:other_manual_test:"), problems)
-refused("P4a added row `native *`", [rule()], rows=f"{NATIVE}\t*\t3600\tapproved\n", expect="row added after the change base")
-refused("P4b added row `native -`", [rule()], rows=f"{NATIVE}\t-\t-\tapproved\n")
+refused("P4a added row `native *`", [rule()], rows=f"{NATIVE}\t*\t3600\tapproved\n", expect="bazel/slow-tests.tsv")
+refused("P4b added row `native -`", [rule()], rows=f"{NATIVE}\t-\t-\tapproved\n", expect="bazel/slow-tests.tsv")
 refused("P4c unrelated added row", [], rows="//pkg:go_test\tTestNew\t75\tslow\n", expect="row added after the change base")
 for drift in ({"tags": ("deadline:3600",)}, {"tags": ("manual", "deadline:3600", "requires-network")}, {"shards": 2},
               {"args": [*ARGS[:-1], "restore"]}, {"platforms": ("@platforms//cpu:x86_64", "@platforms//os:linux")},
