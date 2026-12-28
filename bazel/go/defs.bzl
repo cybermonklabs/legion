@@ -77,8 +77,8 @@ of its own (each wrapper names the inner in its args).
   testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
   ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
   and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
-- tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag] (and testhooks
-  in the envoy module, _module_gotags), and the
+- tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag] (and
+  ENVOY_TEST_TAGS in the envoy module, _module_gotags), and the
   public test runs only the tag's tests: //tools/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
@@ -103,6 +103,7 @@ load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets", "vet_tw
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//packages/envoy:test_tags.bzl", "ENVOY_TEST_TAGS")
 load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
 load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
@@ -449,23 +450,25 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
 CONFIGURED_TAGS = ["basebuild", "e2e", "memory", "multiprocess", "natslive", "pulumilive", "serverchange", "smoke", "twobuild"]
 
 def _module_gotags(gotags):
-    """The gotags of a Go test declared in this package: gotags, with testhooks added in the envoy
-    module, packages/envoy and every package under it but packages/envoy/infra (a module of its own,
-    whose tests test Envoy's production build). The envoy module's test hooks build only under
-    testhooks, so each test of the module compiles with it, while the production build of each
-    binary passes no tag. rules_go builds a target that sets gotags with those tags in place of the
-    configured ones, so a test with no tags of its own takes testhooks beside the tag of the
-    configuration it is built in (--config=e2e and the others of .bazelrc), through a select() on
-    //bazel/go:tags_<tag>; a target that sets its own tags keeps only those, as before."""
+    """The gotags of a Go test declared in this package: gotags, with ENVOY_TEST_TAGS added in the
+    envoy module, packages/envoy and every package under it but packages/envoy/infra (a module of
+    its own, whose tests test Envoy's production build). rules_go builds a target that sets gotags
+    with those tags in place of the configured ones, so a test with no tags of its own takes
+    ENVOY_TEST_TAGS beside the tag of the configuration it is built in (--config=e2e and the others
+    of .bazelrc), through a select() on //bazel/go:tags_<tag>; a target that sets its own tags keeps
+    only those and ENVOY_TEST_TAGS."""
     package = native.package_name()
     envoy = package == "packages/envoy" or package.startswith("packages/envoy/")
     infra = package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/")
-    if type(gotags) == "select" or not envoy or infra or "testhooks" in gotags:
+    if type(gotags) == "select" or not envoy or infra:
+        return gotags
+    added = [tag for tag in ENVOY_TEST_TAGS if tag not in gotags]
+    if not added:
         return gotags
     if gotags:
-        return gotags + ["testhooks"]
-    configured = {"//bazel/go:tags_" + tag: [tag, "testhooks"] for tag in CONFIGURED_TAGS}
-    configured["//conditions:default"] = ["testhooks"]
+        return gotags + added
+    configured = {"//bazel/go:tags_" + tag: [tag] + added for tag in CONFIGURED_TAGS}
+    configured["//conditions:default"] = added
     return select(configured)
 
 _GO_WRAPPER = "//bazel/go:wrapper.sh"
@@ -750,11 +753,10 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
 
 def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, package_test_files = True, case_caps = None, shared_inner = False, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
-    this package: a wrapper whose inner is `of` compiled with gotags = [tag] (and testhooks in the
-    envoy module, _module_gotags), and whose public test runs only the tests in the package's files
-    constrained by `//go:build <tag>` alone or by `<tag> && testhooks`, which
-    //tools/tagged-tests names when the test runs (it refuses a constraint that names
-    the tag in another shape, and a package with no such test). For a package each of whose test
+    this package: a wrapper whose inner is `of` compiled with gotags = [tag] (and ENVOY_TEST_TAGS in
+    the envoy module, _module_gotags), and whose public test runs only the tests in the package's
+    files constrained by the tag, which //tools/tagged-tests names when the test runs (it refuses a
+    constraint that names the tag in a shape it does not take, and a package with no such test). For a package each of whose test
     files carries the tag, give go_test `tagged` instead, which keeps the plain label.
 
     It takes, unless it gives its own, `of`'s sources, dependencies, embedded library, data and
