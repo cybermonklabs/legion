@@ -146,16 +146,11 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	laterRelease, err := commentPostAttempts.laterReleasePending(r.Context(), tx, comment.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var pending []model.CommentDelivery
 	var receipts []model.Event
 	for index := range answer.Deliveries {
 		attempt := &answer.Deliveries[index]
-		if attempt.State != model.DeliveryStatePending || laterRelease(*attempt) {
+		if attempt.State != model.DeliveryStatePending {
 			continue
 		}
 		pending = append(pending, *attempt)
@@ -163,7 +158,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		receipts = append(receipts, commentDeliveryReceipt(comment, comment.Author, *attempt))
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		queueDeletedPostSettlement(b, comment.ID, commentPostAttempts.read(pending))
+		queueDeletedPostSettlement(b, comment.ID, commentAttemptsRead(pending))
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -177,13 +172,6 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 		events = append(events, appended)
-	}
-	if err := queueExec(ledger, `
-		update comment_fallback_copies set settled_at = now(), published = false
-		where comment_id = $1 and settled_at is null
-	`, comment.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
 	if err != nil {

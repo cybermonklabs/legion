@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -31,12 +30,11 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 		stamp as (select now() as at),
 		due as (
 			select id, post_kind, post_id, target, attempt, claimed_at
-			from delivery_intents renewing, hold
+			from delivery_intents, hold
 			where hold.mine
 			  and state = 'pending'
 			  and claimed_at is not null
 			  and claimed_at < now() - make_interval(secs => $3)
-			  and not `+model.LaterReleaseIntentSQL("renewing")+`
 		),
 		upd_comments as (
 			update comment_deliveries d

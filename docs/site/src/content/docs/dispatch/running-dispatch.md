@@ -597,7 +597,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
   failed, every 2 minutes.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
-  the hour (below).
+  the hour, and one whose latest sync refused the source's notes (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
@@ -641,10 +641,21 @@ nothing and met no failure: for example, the sweep before NATS connects, an arch
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import reads a
-source only once an hour has passed since its last successful sync, so while pushes keep every
-source synced its newest attempt can be any age on a healthy server. The intake counts as running
-from its start, before it reaches NATS, so while NATS is out of reach a source is read once its
-hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
+source only once an hour has passed since its last successful sync,
+so while pushes keep every source synced its newest attempt can be any age on a healthy server.
+A sync refuses the notes when one does not parse or a note or the set is over its size limit;
+while the architecture folder keeps its tree, a later sync by a server of the same version records
+the same failure without reading the notes again, and the architecture import does not read such
+a source at all while the intake runs: its next push imports it. The intake hands a push to the
+import only once the import has marked each source of its repository and branch for the next pass
+in the database, and the import that covers the push clears the mark, so a push a server received
+and did not import, because the server stopped or was killed or the import failed, is imported by
+the next pass of any server. A push that never reaches the import leaves a source whose notes were
+refused as it is until its next push or a **Refresh** (`dispatch architecture-sync`): one the
+delivery durable lost, or one the intake could not hand over within its deliveries because the
+database refused each mark, as while it is out of reach for the whole redelivery window. The intake counts as running
+from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
+succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made
 by a route or a command record nothing.
 
@@ -722,12 +733,10 @@ counts.
 It serves counters and gauges in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
-grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
-for a mention whose send did not settle, unsent because of the state of its role's holder,
+grant, `refused` one NATS refuses however often it is retried,
 `unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
 whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
-publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event,
-`dispatch outbox: publish fallback copy` for a mention's fallback copy, and
+publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
@@ -739,23 +748,28 @@ and the event is retried - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its
 back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
-holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
-event that reaches the dead-letter threshold logs at ERROR however it was held.
+holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that its recipient may
-take first has been published, so the recipient takes them in order. The recipient is the
-mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
-role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
-session, or the role itself, and, where the listener keeps the copy, the first session that holds
-the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
-it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
-the outbox holds for a mention whose send did not settle, and
-`envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
-These gauges carry no label: an issue key is private,
-and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
-that names the owner, the earlier event and that event's last publish error. The cause is the
-earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
-attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+A comment's mention waits until every earlier event of its issue that its recipient may take first
+has been published, so the recipient takes them in order. The recipient is the mentioned session,
+or, for a mention of a role, that role: such a mention waits behind an earlier event the outbox
+still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
+mention for a role no live session holds, the first session that holds the role live takes the
+role's kept copies in the order they were kept. The wait ends a day after the mention was written
+at the latest: the mention then ends `failed`. The cause of a long wait is the earlier event's
+failed publish, which logs `dispatch outbox: publish event` at ERROR at each attempt and counts in
+`envoy_dispatch_outbox_publish_failures_total`.
+
+A server process with the role `worker` looks at its start for copies of comments that a build
+without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
+on. `fallback_copies` counts the copies of a mention that such a build held back, which are never
+sent. `comment_events` counts the unpublished events of new comments that go out as ordinary copies,
+so a session that already has the mention can see the comment twice. Nothing settles a held copy any
+more, so each such start logs the ERROR again until this statement gives those copies up:
+
+```sql
+update comment_fallback_copies set settled_at = now() where settled_at is null;
+```
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that

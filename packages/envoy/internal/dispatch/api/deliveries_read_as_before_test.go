@@ -414,7 +414,6 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 			  and state = 'pending'
 			  and attempt_count >= 1
 			  and next_attempt_at is not null
-			  and created_at > now() - interval '24 hours'
 		`, allPosts); err != nil {
 			t.Fatalf("advance backed-off delivery intents: %v", err)
 		}

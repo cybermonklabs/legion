@@ -142,10 +142,10 @@ var newerPendingIntentSQL = newerPendingIntentOf("d")
 // lane relays the two in its order, side by side (chainRelayWindow). That is also every earlier
 // intent past its bound (intentPastBoundOf), which the pass reads whatever its back-off or its
 // event and settles failed without a send, so an earlier intent that can never be sent holds its
-// lane back until that bound and no longer. An intent held behind a newer pending attempt of its
-// own delivery (newerPendingIntentOf) holds back nothing either: it waits for that attempt, not
-// for its back-off or its event, and a person's Retry, which comes after it in that order, is
-// sent at once beside it.
+// lane back for model.IntentMaxRetryAge from its commit and no longer. An intent held behind a
+// newer pending attempt of its own delivery (newerPendingIntentOf) holds back nothing either: it
+// waits for that attempt, not for its back-off or its event, and a person's Retry, which comes
+// after it in that order, is sent at once beside it.
 //
 // It compares targets, not the destination keys the pass splits its lanes by (intentKey): a role
 // target's key is its holder's, which the pass resolves after this read. So each target keeps its
@@ -164,7 +164,6 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 		      where earlier.state = 'pending'
 		        and ` + unread + `
 		        and not ` + intentPastBoundOf("earlier") + `
-		        and not ` + model.LaterReleaseIntentSQL("earlier") + `
 		        and earlier.target = d.target
 		        and coalesce(earlier.event_owner, '') = coalesce(d.event_owner, '')
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
@@ -173,47 +172,28 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 		  )`
 }
 
-// intentPastBoundOf is whether the delivery_intents row named row is past its bound on the
-// database's clock, the bound model.DeliveryIntent.RetryDeadline gives: the end of its window,
-// model.IntentSendWindow after the earlier of its commit and its attempt's creation
-// (intentPastWindowOf), tried or not; or, for an intent a relay first tried within
-// model.IntentMaxRetryAge of its commit, the end of that span where it comes before the window's
-// end. The second arm needs no test of that order: where the span ends after the window, the
-// window has ended first and the first arm holds. An intent no relay tried inside that span stays
-// inside its bound until its window ends.
+// intentPastBoundOf is whether the delivery_intents row named row is past the relay's bound: its
+// commit lies model.IntentMaxRetryAge or more behind the database's clock, whether or not the
+// relay ever tried it. The interval is written from that constant, which the relay's give-up on a
+// retried failure reads too (intentShouldRetry in internal/dispatch/api), so the two cannot
+// differ.
 func intentPastBoundOf(row string) string {
-	retried := intervalOf(model.IntentMaxRetryAge)
-	return `(` + intentPastWindowOf(row) + `
-		or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
-			and ` + row + `.created_at <= now() - ` + retried + `))`
-}
-
-func intentPastWindowOf(row string) string {
-	attemptCreated := `case when ` + row + `.post_kind = 'comment'
-		then (select a.created_at from comment_deliveries a
-			where a.comment_id = ` + row + `.post_id and a.target = ` + row + `.target and a.attempt = ` + row + `.attempt)
-		else (select a.created_at from message_deliveries a
-			where a.message_id = ` + row + `.post_id and a.attempt = ` + row + `.attempt) end`
-	return `(least(` + row + `.created_at, ` + attemptCreated + `) <= now() - ` + intervalOf(model.IntentSendWindow) + `)`
-}
-
-func intervalOf(bound time.Duration) string {
-	return `interval '` + strconv.FormatInt(int64(bound/time.Second), 10) + ` seconds'`
+	return `(` + row + `.created_at <= now() - interval '` +
+		strconv.FormatInt(int64(model.IntentMaxRetryAge/time.Second), 10) + ` seconds')`
 }
 
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
 // and whether a newer pending intent shares the same (post_kind, post_id, target, dedupe_id).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
-// row (pending or settled), so destinations.hasIntents distinguishes new-build events from
-// old-build events with no intents.
+// row (pending or settled), so an event with none is one of a build that wrote no intents, or one
+// that names nobody.
 func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
 	}
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
-		       `+newerPendingIntentSQL+` as waiting_on_newer, `+intentPastBoundOf("d")+` as past_bound,
-		       `+model.LaterReleaseIntentSQL("d")+` as later_release
+		       `+newerPendingIntentSQL+` as waiting_on_newer, `+intentPastBoundOf("d")+` as past_bound
 		from delivery_intents d
 		where d.event_id = any($1::bigint[])
 		order by d.event_id, d.created_at, d.id
@@ -223,8 +203,8 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var waitingOnNewer, pastBound, laterRelease bool
-		intent, err := scanIntent(rows, &waitingOnNewer, &pastBound, &laterRelease)
+		var waitingOnNewer, pastBound bool
+		intent, err := scanIntent(rows, &waitingOnNewer, &pastBound)
 		if err != nil {
 			return fmt.Errorf("scan a delivery intent for the batch: %w", err)
 		}
@@ -236,7 +216,6 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 		found.eventIntents[eid] = append(found.eventIntents[eid], eventIntent{
 			intent:         intent,
 			waitingOnNewer: waitingOnNewer,
-			laterRelease:   laterRelease,
 		})
 	}
 	return rows.Err()
@@ -247,7 +226,6 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 type eventIntent struct {
 	intent         model.DeliveryIntent
 	waitingOnNewer bool
-	laterRelease   bool
 }
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,
@@ -279,7 +257,7 @@ type intentLane struct {
 //     order, under D2's newest rule, behind every earlier pending intent of its owner and target
 //     that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
 //     under the copy rule (copyrule.Holder); and every pending intent past its bound
-//     (intentPastBoundOf), which settles failed without a send.
+//     (model.IntentMaxRetryAge from its commit), which settles failed without a send.
 //
 // The intents it read are split into their lanes, one per (event_owner, destination key), and
 // the lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after
@@ -540,9 +518,10 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 // loadDuePassIntents reads up to batchSize pending delivery_intents for the intent pass, in
 // (event_owner, event_seq, event_id) order: every intent past its bound, and the due intents
 // eligible for the pass.
-//   - the bound (intentPastBoundOf): an intent past it is read whatever its back-off, its event's
-//     state, D2's newest rule or the intents ahead of it in its lane, and carries PastBound: the
-//     relay settles it failed with no send, and the lane's later intents go on behind it;
+//   - the bound (intentPastBoundOf): an intent whose commit lies model.IntentMaxRetryAge or more
+//     behind the database's clock is read whatever its back-off, its event's state, D2's newest
+//     rule or the intents ahead of it in its lane, and carries PastBound: the relay settles it
+//     failed with no send, and the lane's later intents go on behind it;
 //   - D2's newest rule: skips any other intent while a newer pending intent of the same
 //     (post_kind, post_id, target, dedupe_id) exists;
 //   - the owner's order across passes and across events recorded published out of their order:
@@ -573,7 +552,6 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool) ([]mode
 		    from delivery_intents d
 		    where d.state = 'pending'
 		      and not `+intentPastBoundOf("d")+`
-		      and not `+model.LaterReleaseIntentSQL("d")+`
 		      and (d.next_attempt_at is null or d.next_attempt_at <= now())
 		      and not `+newerPendingIntentSQL+`
 		      and not `+earlierUnreadIntentSQL(relayOnly)+eligibility+`
@@ -581,7 +559,6 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool) ([]mode
 		    select d.*, true
 		    from delivery_intents d
 		    where d.state = 'pending' and `+intentPastBoundOf("d")+`
-		      and not `+model.LaterReleaseIntentSQL("d")+`
 		) d
 		order by coalesce(d.event_owner, ''), coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id
 		limit $1
@@ -651,8 +628,7 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool) intentPassDue 
 		select
 			(extract(epoch from (
 				select min(d.next_attempt_at) from delivery_intents d
-				where d.state = 'pending' and d.next_attempt_at is not null
-				  and not `+model.LaterReleaseIntentSQL("d")+eligibility+`
+				where d.state = 'pending' and d.next_attempt_at is not null`+eligibility+`
 			) - now()) * 1000000)::bigint
 	`).Scan(&relayMicros); err != nil {
 		if ctx.Err() == nil {

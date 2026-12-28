@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -98,11 +99,11 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 	}
 }
 
-func TestANoticeOfACopyTheStreamNoLongerHoldsEndsItsEventAsGone(t *testing.T) {
+func TestANoticeOfACopyTheStreamNoLongerHoldsKeepsItsEventAgain(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
 	const role = "expiry-copy-retention"
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	event := expiredOnce(t, rig, outbox, role)
 	notice, err := rig.client.LastStoredMessage(ctx, bus.KeptExpiredSubject(role))
 	if err != nil {
@@ -118,23 +119,26 @@ func TestANoticeOfACopyTheStreamNoLongerHoldsEndsItsEventAsGone(t *testing.T) {
 	outbox.passKeptExpiries(ctx, unfenced{})
 
 	rows := expiryRows(t, rig.database, event.ID, role)
-	if len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered {
-		t.Fatalf("event %d's expiries are %+v, want its one row settled undelivered", event.ID, rows)
+	if len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+		t.Fatalf("event %d's expiries are %+v, want its one row settled kept", event.ID, rows)
 	}
-	records := undeliveredRecords(t, rig.database, "T-1")
-	if len(records) != 1 || records[0].Payload.(model.RoleUndeliveredEventPayload).Reason != model.RoleUndeliveredCopyGone {
-		t.Fatalf("T-1 holds role.undelivered records %+v, want one with the reason %s", records, model.RoleUndeliveredCopyGone)
+	key := fmt.Sprintf("dispatch-%d", event.ID)
+	if lane := keptLane(t, rig.client, role); len(lane) != 1 || lane[0].MsgID != bus.KeptAttemptMsgID(key, role, 2) {
+		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the event's second keep alone", role, len(lane), lastMsgID(lane))
+	}
+	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
+		t.Fatalf("T-1 holds the undelivered comments %+v, want none of an event kept again", comments)
 	}
 }
 
-func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
+func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyKeepsItsOwnEventAgain(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
 	const role = "expiry-copy-replaced"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	first := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	second := rig.routedEvent(t, "T-2", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
 	firstCopy, secondCopy := newestCopyOf(t, rig, role, first.ID), newestCopyOf(t, rig, role, second.ID)
 	if _, err := rig.database.Pool.Exec(ctx, `
@@ -146,15 +150,14 @@ func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
 
 	outbox.passKeptExpiries(ctx, unfenced{})
 
-	if rows := expiryRows(t, rig.database, first.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered {
-		t.Fatalf("event %d's expiries are %+v, want its one row settled undelivered", first.ID, rows)
+	if rows := expiryRows(t, rig.database, first.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+		t.Fatalf("event %d's expiries are %+v, want its one row settled kept", first.ID, rows)
 	}
-	records := undeliveredRecords(t, rig.database, "T-1")
-	if len(records) != 1 || records[0].Payload.(model.RoleUndeliveredEventPayload).Reason != model.RoleUndeliveredCopyGone {
-		t.Fatalf("T-1 holds role.undelivered records %+v, want one with the reason %s", records, model.RoleUndeliveredCopyGone)
+	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
+		t.Fatalf("T-1 holds the undelivered comments %+v, want none of an event kept again", comments)
 	}
-	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
-		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's two and no keep again", role, len(lane), lastMsgID(lane))
+	if lane := keptLane(t, rig.client, role); len(lane) != 3 || envelopeOf(t, lane[2]).SourceEventID != fmt.Sprint(first.ID) {
+		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's two and event %d's second keep", role, len(lane), lastMsgID(lane), first.ID)
 	}
 	if rows := expiryRows(t, rig.database, second.ID, role); len(rows) != 0 {
 		t.Fatalf("the outbox recorded %+v for event %d, want nothing", rows, second.ID)
@@ -257,7 +260,7 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 		t.Helper()
 		item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "An event's copy."}, contracts.RoleTopicPrefix+role, "dispatch-4242")
 		item.SourceEventID = "4242"
-		return keepCopy(t, rig.client, role, item)
+		return keepCopy(t, rig, role, item)
 	}
 	publishNotice := func(t *testing.T, notice bus.KeptCopyExpiry) bus.StoredMessage {
 		t.Helper()
@@ -272,7 +275,7 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 		notice     func(t *testing.T, role string) bus.StoredMessage
 	}{
 		{"a delivery's notice whose post the store does not hold", "refusal-delivery", false, func(t *testing.T, role string) bus.StoredMessage {
-			expire(t, rig.client, role, keepDelivery(t, rig.client, role, missingPost()))
+			expire(t, rig.client, role, keepDelivery(t, rig, role, missingPost()))
 			return lastOn(t, bus.KeptExpiredSubject(role))
 		}},
 		{"an outbox copy's notice whose event was never routed to the role", "refusal-outbox", false, func(t *testing.T, role string) bus.StoredMessage {
@@ -282,7 +285,7 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 		{"the notice of a copy kept for a time of its own", "refusal-keep-for", true, func(t *testing.T, role string) bus.StoredMessage {
 			item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "Kept for half an hour."},
 				contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+uuid.NewString())
-			notice := expiryNoticeOf(t, role, keepCopy(t, rig.client, role, item))
+			notice := expiryNoticeOf(t, role, keepCopy(t, rig, role, item))
 			notice.KeepFor = (30 * time.Minute).String()
 			return publishNotice(t, notice)
 		}},
@@ -293,11 +296,11 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 			return lastOn(t, bus.KeptExpiredSubject(role))
 		}},
 		{"its role is no role name", "Not-A-Role", true, func(t *testing.T, role string) bus.StoredMessage {
-			expire(t, rig.client, role, keepDelivery(t, rig.client, role, missingPost()))
+			expire(t, rig.client, role, keepDelivery(t, rig, role, missingPost()))
 			return lastOn(t, bus.KeptExpiredSubject(role))
 		}},
 		{"stored on another role's expiry subject", "refusal-misfiled", true, func(t *testing.T, role string) bus.StoredMessage {
-			data, err := json.Marshal(expiryNoticeOf(t, role, keepDelivery(t, rig.client, role, missingPost())))
+			data, err := json.Marshal(expiryNoticeOf(t, role, keepDelivery(t, rig, role, missingPost())))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -307,13 +310,13 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 			return lastOn(t, bus.KeptExpiredSubject("refusal-elsewhere"))
 		}},
 		{"it names a sequence that is not below its own", "refusal-later", true, func(t *testing.T, role string) bus.StoredMessage {
-			notice := expiryNoticeOf(t, role, keepDelivery(t, rig.client, role, missingPost()))
+			notice := expiryNoticeOf(t, role, keepDelivery(t, rig, role, missingPost()))
 			notice.Sequence = 1 << 40
 			return publishNotice(t, notice)
 		}},
 		{"its lane holds another copy at the sequence it names", "refusal-other-copy", true, func(t *testing.T, role string) bus.StoredMessage {
-			notice := expiryNoticeOf(t, role, keepDelivery(t, rig.client, role, missingPost()))
-			notice.Sequence = keepDelivery(t, rig.client, role, missingPost()).Sequence
+			notice := expiryNoticeOf(t, role, keepDelivery(t, rig, role, missingPost()))
+			notice.Sequence = keepDelivery(t, rig, role, missingPost()).Sequence
 			return publishNotice(t, notice)
 		}},
 	} {

@@ -271,9 +271,9 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
 				}
-				return commentPostAttempts.read(pending)
+				return commentAttemptsRead(pending)
 			},
-			none:  commentPostAttempts.read(nil),
+			none:  commentAttemptsRead(nil),
 			move:  movePendingCommentAttempt,
 			state: `select state from comment_deliveries where comment_id = $1`,
 		},
@@ -298,9 +298,9 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the pending attempts of message %s: %v", id, err)
 				}
-				return messagePostAttempts.read(pending)
+				return messageAttemptsRead(pending)
 			},
-			none:  messagePostAttempts.read(nil),
+			none:  messageAttemptsRead(nil),
 			move:  movePendingMessageAttempt,
 			state: `select state from message_deliveries where message_id = $1`,
 		},

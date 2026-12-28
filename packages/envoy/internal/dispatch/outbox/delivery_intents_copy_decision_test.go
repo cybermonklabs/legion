@@ -104,12 +104,12 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			deps := Deps{Store: database}
 			want := newWanted()
-			_, _ = eventDestinations(ctx, deps, batched, want)
+			_, _ = eventDestinations(batched, want)
 			found, err := loadLookups(ctx, database.Pool, want)
 			if err != nil {
 				t.Fatalf("load the batch's lookups: %v", err)
 			}
-			to, err := eventDestinations(ctx, deps, batched, found)
+			to, err := eventDestinations(batched, found)
 			if err != nil {
 				t.Fatalf("the event's destinations: %v", err)
 			}
@@ -154,8 +154,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 // way to the role's holder alone, which the batch resolves, so every other session's copy has
 // nothing to wait for. Holding them all back costs one extra batch for each comment that mentions
 // a role, and, while the relay's role lookup keeps failing, holds every session's copy of the
-// comment - and the owner's later events to those sessions - for as long as the intent retries, up
-// to its bound (model.DeliveryIntent.RetryDeadline).
+// comment - and the owner's later events to those sessions - for as long as the intent retries
+// (model.IntentMaxRetryAge, a day).
 //
 // The role's lookup at the listener answers 503 here, so the mention's attempt stays pending and
 // named by no session for the whole test, which is the shape the finding is about. The outbox
@@ -276,7 +276,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	}
 	decide := func(t *testing.T, rig *relayRig, comment string) (bool, string, error) {
 		t.Helper()
-		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target}, true)
+		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target})
 	}
 	t.Run("an older attempt still waits", func(t *testing.T) {
 		t.Parallel()
@@ -314,25 +314,28 @@ func commentAttemptSession(t *testing.T, database *store.Store, comment, target 
 }
 
 // The copy decision asks the comment's attempts only for a session one of the event's mentions can
-// name (dispatch://INFRA-7343, D4, and the simplify pass's efficiency finding 2). Its read takes
-// the outbox pool's one-statement-at-a-time lock, which holds up every other send of the batch and
-// the statements of the other batches running beside it, so an issue with N followers paid N-1
-// reads that can match no row: an attempt of session:<Y> only ever names Y.
+// name. Its read takes the outbox pool's one-statement-at-a-time lock, which holds up every other
+// send of the batch and the statements of the other batches running beside it, and an attempt of
+// session:<Y> only ever names Y, so a read for any other follower can match no row.
 //
-// The comment mentions one session and is owed to the issue's claimant beside it, so exactly one
-// of the two copies can be decided by a mention at all.
+// The issue's route is the session that the comment mentions, and another session claims the issue,
+// so the event owes each of them a copy and a mention can decide only the first.
 func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.T) {
 	t.Parallel()
 	const mentioned = "s-decide-mentioned"
 	const claimant = "s-decide-claimant"
 	listener := newStandInListener(t, map[string]string{mentioned: answersStored, claimant: answersStored}, nil)
 	rig := newRelayRig(t, listener)
+	if _, err := rig.database.Pool.Exec(t.Context(),
+		`update issues set route = $2 where key = $1`, relayIssue, "session:"+mentioned); err != nil {
+		t.Fatalf("route the issue to %s: %v", mentioned, err)
+	}
 	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
 	comment := rig.mention(t, "s-decide-mentioned, the order holds.", nil, "session:"+mentioned)
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 
-	tracer := &storetest.StatementArgsRecorder{}
+	tracer := &statementTracer{}
 	deps := rig.deps(t)
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.runRelayOn(t, deps, nil)
@@ -341,10 +344,16 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 		return publishedAt(t, rig.database, created) != nil
 	})
 
-	asked := tracer.Matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id")
-	if len(asked) != 1 {
-		t.Fatalf("the batch ran %d copy-decision reads (%+v), want the one for %s: no mention of this comment can "+
-			"name %s, so its copy asks the attempts nothing", len(asked), asked, mentioned, claimant)
+	if copies := countOfCopies(listener.lanes.of(claimant), envelopeKey(created)); copies != 1 {
+		t.Fatalf("%s's subject holds %d copies of the comment's event, want the one it is owed", claimant, copies)
+	}
+	asked := map[any]int{}
+	for _, read := range tracer.matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id") {
+		asked[read.args[1]]++
+	}
+	if asked[mentioned] == 0 || len(asked) != 1 {
+		t.Fatalf("the copy decisions asked the attempts for %v, want for %s alone: no mention of this comment can "+
+			"name %s", asked, mentioned, claimant)
 	}
 }
 

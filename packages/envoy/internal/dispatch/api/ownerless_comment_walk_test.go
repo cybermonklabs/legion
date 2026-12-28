@@ -617,7 +617,10 @@ func (walk *ownerlessWalk) markThreads(t *testing.T) {
 func (walk *ownerlessWalk) listAnswers(t *testing.T) {
 	tour := walk.tour
 	for _, control := range walk.thread.controls {
-		awaitPublishedCommentCreated(t, tour.database, control.id)
+		testwait.Until(t, "the outbox to publish the comment.created of "+control.id, func() (commentCreatedState, bool) {
+			created := commentCreatedRow(t, tour.database, control.id)
+			return created, created.publishedAt != nil
+		})
 	}
 	answers := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/agents/"+tourRecipient+"/answers", nil, "alice")
 	requireNoOwnerlessText(t, "GET /api/v1/agents/"+tourRecipient+"/answers", answers)
