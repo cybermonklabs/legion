@@ -233,7 +233,12 @@ func TestACopyTheDurableSkipsIsAGapWhileTheLeaderStillReportsIt(t *testing.T) {
 	r.awaitRanges(durableGapRange{int64(first), int64(last)})
 }
 
-func TestACopyTheDurableSkipsWithNothingAfterItWaitsForTheNextCopy(t *testing.T) {
+// TestACopyTheDurableSkipsWithNothingAfterItIsAnUnprovedTail pins copies that leave the stream
+// while the durable has nothing after them to deliver. No delivery proves them lost yet, so the
+// lane records the span as a gap row and a loss range the durable did not prove, and the heads it
+// may hold read as incomplete, never as whole. The next copy's delivery proves the span, and the
+// loss range becomes the durable's proof. Mutant: nothing recorded until the next copy (fails).
+func TestACopyTheDurableSkipsWithNothingAfterItIsAnUnprovedTail(t *testing.T) {
 	t.Parallel()
 	r := newDurableGapRig(t, time.Minute)
 	stop := r.run()
@@ -244,11 +249,66 @@ func TestACopyTheDurableSkipsWithNothingAfterItWaitsForTheNextCopy(t *testing.T)
 	last := r.copy(91023)
 	r.expire(last)
 	r.run()
-	r.awaitQuiet()
-	r.requireNoRanges()
+	r.awaitUnprovedSpan(first, last)
 	retained := r.copy(91024)
 	r.awaitFloor(retained)
-	r.awaitRanges(durableGapRange{int64(first), int64(last)})
+	want := []durableGapRange{{int64(first), int64(last)}}
+	testwait.Until(t, "the next copy to prove the tail", func() (string, bool) {
+		gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery")
+		return fmt.Sprintf("proved gaps %v, proved loss ranges %v", gaps, loss), slices.Equal(gaps, want) && slices.Equal(loss, want)
+	})
+}
+
+// TestAQuietDurableBelowAFalseFirstSequenceIsAnUnprovedTail pins the tail rule against a leader that
+// reports the stream's first sequence past copies the stream still holds. The lane's saved position
+// is put back below two copies it applied, so the durable is quiet while the lane holds less than
+// the stream reports gone: the lane cannot tell this from a real expiry, and must record the span
+// as a gap the durable did not prove, never as clean and never as the durable's proof. The copies
+// it names stay applied. Mutant: nothing recorded for a quiet durable (fails).
+func TestAQuietDurableBelowAFalseFirstSequenceIsAnUnprovedTail(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	floor := r.copy(91131)
+	r.awaitFloor(floor)
+	first := r.copy(91132)
+	last := r.copy(91133)
+	r.awaitFloor(last)
+	r.requireRecorded(91132, 91133)
+	stop()
+	r.rewind(floor)
+	r.leaderFirst(last + 1)
+	r.run()
+	r.awaitUnprovedSpan(first, last)
+	if gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery"); len(gaps) != 0 || len(loss) != 0 {
+		t.Fatalf("a quiet durable below a reported first sequence proved gaps %v and loss ranges %v, want none", gaps, loss)
+	}
+}
+
+// rewind puts the copy lane's saved position and delivery back at seq, the durable's first
+// delivery, as a position that lags the copies the lane applied.
+func (r *durableGapRig) rewind(seq uint64) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.t.Context(), `update ci_event_positions set fetched_seq = $2, last_applied_seq = $2,
+		delivered_seq = $2, delivered_consumer_seq = 1 where durable = $1 and worker = 0`,
+		bus.DispatchCICopiesPosition, int64(seq)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// awaitUnprovedSpan waits for a gap row the durable did not prove that holds first..last, and a loss
+// range of exactly first..last that the durable did not prove.
+func (r *durableGapRig) awaitUnprovedSpan(first, last uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("an unproved gap row and loss range over %d..%d", first, last), func() (string, bool) {
+		var gap, loss bool
+		err := r.pool.QueryRow(r.t.Context(), `select
+			exists (select 1 from ci_event_gaps where not durable_proved and first_seq <= $1 and last_seq >= $2),
+			exists (select 1 from ci_loss_recovery where not durable_proved and first_seq = $1 and last_seq = $2)`,
+			int64(first), int64(last)).Scan(&gap, &loss)
+		return fmt.Sprintf("gap %t, loss range %t (%v): gaps %v, loss ranges %v", gap, loss, err,
+			r.ranges("ci_event_gaps"), r.ranges("ci_loss_recovery")), err == nil && gap && loss
+	})
 }
 
 func TestOneCopyMissingBelowAnAppliedCopyIsAGapAcrossARebind(t *testing.T) {
@@ -303,15 +363,30 @@ func TestCopiesAnEarlierHolderLeftPendingThatExpireAreCountedAsUnproved(t *testi
 	stop := r.run()
 	r.awaitFloor(r.copy(91041))
 	stop()
-	r.copy(91042)
+	first := r.copy(91042)
 	r.copy(91043)
 	r.leaveUnacknowledged(2)
-	r.expire(r.copy(91044))
+	last := r.copy(91044)
+	r.expire(last)
 	retained := r.copy(91045)
 	r.run()
 	r.awaitFloor(retained)
 	r.requireRecorded(91045)
 	r.awaitUnproved(1)
+	// The earlier holder's deliveries leave the durable's unacknowledged set once they expire; the
+	// next watch then finds no reader that could still deliver the span.
+	testwait.Until(t, "the durable to hold no unacknowledged delivery", func() (string, bool) {
+		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d unacknowledged", info.NumAckPending), info.NumAckPending == 0
+	})
+	r.awaitFloor(r.copy(91046))
+	r.awaitUnprovedSpan(first, last)
+	if gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery"); len(gaps) != 0 || len(loss) != 0 {
+		t.Fatalf("an unattributable jump proved gaps %v and loss ranges %v, want none", gaps, loss)
+	}
 }
 
 func TestAStopLongerThanTheCopyAgeIsNoGapWhileTheDurableDeliversEveryCopy(t *testing.T) {
@@ -342,9 +417,6 @@ func (r *durableGapRig) awaitUnproved(want int64) {
 		return fmt.Sprintf("counted %d, open %d, ranges %v", counted, open, r.ranges("ci_loss_recovery")),
 			counted >= want && open == 1
 	})
-	if gaps := r.ranges("ci_event_gaps"); len(gaps) != 0 {
-		r.t.Fatalf("an unattributable jump recorded gaps %v, want none: only a proved jump is a gap", gaps)
-	}
 }
 
 func ciMetricValue(t *testing.T, registry *metrics.Registry, name string) int64 {
@@ -930,4 +1002,100 @@ func TestAWatchThatFailsAfterItReadsTheConsumerKeepsThatConsumer(t *testing.T) {
 	if gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery"); !slices.Equal(gaps, want) || !slices.Equal(loss, want) {
 		t.Fatalf("the replacement's batch proved gaps %v and loss ranges %v, want %v\n%s", gaps, loss, want, r.logs.String())
 	}
+}
+
+// TestALateStartReplacementProvesNothingForTheCopiesItPasses pins the replacement anchor. A
+// replacement created to start at a later sequence passes over copies the stream still holds, so
+// its first delivery after the saved position proves nothing about them: only a consumer that
+// delivers from the stream's first message makes that proof. The copies stay in the stream, on all
+// three replicas, while the replacement delivers past them. Mutant: the anchor for any delivery
+// policy (the two stored copies proved lost; fails).
+func TestALateStartReplacementProvesNothingForTheCopiesItPasses(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	r.awaitFloor(r.copy(91111))
+	stop()
+	stored := []uint64{r.copy(91112), r.copy(91113)}
+	start := r.copy(91114)
+	late := durableGapConsumer(time.Minute)
+	late.DeliverPolicy, late.OptStartSeq = natsgo.DeliverByStartSequencePolicy, start
+	if r.swapDurable(late) == 0 {
+		t.FailNow()
+	}
+	r.run()
+	r.awaitFloor(start)
+	r.requireRecorded(91114)
+	testwait.Until(t, "the lane to record the replacement", func() (string, bool) {
+		ranges := r.ranges("ci_loss_recovery")
+		return fmt.Sprint(ranges), len(ranges) != 0
+	})
+	for _, seq := range stored {
+		if _, err := r.js.GetMsg(cievidence.CopiesStream, seq); err != nil {
+			t.Fatalf("copy %d left the stream: %v", seq, err)
+		}
+	}
+	if gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery"); len(gaps) != 0 || len(loss) != 0 {
+		t.Fatalf("a replacement that starts at %d proved gaps %v and loss ranges %v over copies %v the stream still holds, want none\n%s",
+			start, gaps, loss, stored, r.logs.String())
+	}
+}
+
+// TestALeaderChangeIsNoGapWhileTheDurableDeliversEveryCopy pins the no-false-gap rule across a
+// forced change of the stream's and the durable's leaders on the three-replica stream: once while
+// the lane is stopped with copies waiting, once while it runs. The durable delivers every copy, so
+// neither table may hold a range. Mutant: a watch that takes the stream's first sequence after a
+// leader change as proof (fails if the new leader reports a different first sequence).
+func TestALeaderChangeIsNoGapWhileTheDurableDeliversEveryCopy(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	r.awaitFloor(r.copy(91141))
+	stop()
+	var last uint64
+	for _, id := range []int64{91142, 91143, 91144} {
+		last = r.copy(id)
+	}
+	r.stepDown()
+	r.run()
+	r.awaitFloor(last)
+	r.stepDown()
+	r.awaitFloor(r.copy(91145))
+	r.requireRecorded(91142, 91143, 91144, 91145)
+	r.awaitQuiet()
+	r.requireNoRanges()
+}
+
+// stepDown asks the copy stream's and the durable's leaders to step down
+// ($JS.API.STREAM.LEADER.STEPDOWN, $JS.API.CONSUMER.LEADER.STEPDOWN) and waits for a new stream
+// leader.
+func (r *durableGapRig) stepDown() {
+	r.t.Helper()
+	before, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil || before.Cluster == nil || before.Cluster.Leader == "" {
+		r.t.Fatalf("read the copy stream's leader: %+v, %v", before, err)
+	}
+	for _, subject := range []string{
+		"$JS.API.STREAM.LEADER.STEPDOWN." + cievidence.CopiesStream,
+		"$JS.API.CONSUMER.LEADER.STEPDOWN." + cievidence.CopiesStream + "." + bus.DispatchCIDurable,
+	} {
+		msg, err := r.admin.Request(subject, nil, 10*time.Second)
+		if err != nil || strings.Contains(string(msg.Data), `"error"`) {
+			r.t.Fatalf("%s: %v %s", subject, err, msgData(msg))
+		}
+	}
+	testwait.Until(r.t, "a new copy stream leader", func() (string, bool) {
+		info, err := r.js.StreamInfo(cievidence.CopiesStream)
+		if err != nil || info.Cluster == nil {
+			return fmt.Sprint(err), false
+		}
+		return info.Cluster.Leader, info.Cluster.Leader != "" && info.Cluster.Leader != before.Cluster.Leader
+	})
+}
+
+func msgData(msg *natsgo.Msg) string {
+	if msg == nil {
+		return ""
+	}
+	return string(msg.Data)
 }

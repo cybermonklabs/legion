@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -402,5 +403,162 @@ func TestAFreshProofRearmsAWaitingRangeWhoseBoundAgedOut(t *testing.T) {
 	if err != nil || !ready || phase != "ready" {
 		t.Fatalf("the repair left the range %s/%s from bound %v (ready=%t, %v), want ready from the fresh proof's bound %v",
 			phase, reason, cursors[0].earliest, ready, err, now.Add(-time.Hour))
+	}
+}
+
+func recordLossRange(t *testing.T, pool *store.Pool, capture func(context.Context, pgx.Tx, int64, uint64, uint64, time.Time, time.Time) (string, error),
+	first, last uint64, earliest, observed time.Time) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		_, err := capture(t.Context(), tx, 701, first, last, earliest, observed)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pendingLossCursors(t *testing.T, pool *store.Pool) []lossCursor {
+	t.Helper()
+	cursors, err := collect(t.Context(), pool, pendingLossRanges, func(c *lossCursor) []any {
+		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase, &c.proved,
+			&c.after.raw, &c.after.receipt, &c.after.guid, &c.receiptThrough, &c.receiptEpoch}
+	}, lossRangesPerPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cursors
+}
+
+func lossRow(t *testing.T, pool *store.Pool, id int64) (phase, reason string, earliest time.Time) {
+	t.Helper()
+	if err := pool.QueryRow(t.Context(), `select phase, unknown_reason, earliest_at from ci_loss_recovery where id=$1`, id).
+		Scan(&phase, &reason, &earliest); err != nil {
+		t.Fatal(err)
+	}
+	return phase, reason, earliest
+}
+
+// TestAStalePassLeavesARangeAFreshProofRearmed pins the order the serial rearm test misses. A
+// repair pass loads a waiting range whose bound has aged out of the receipt window; a fresh proof
+// of the same span then rearms the row with a bound inside the window; the stale pass, still
+// holding the old bound, judges the old window closed. Its unknown verdict is about a bound the row
+// no longer holds, so the row must stay waiting under the fresh bound, and the next pass readies
+// it. Mutant: the unknown write by id and phase alone (the row goes unknown and no pass loads it
+// again; fails).
+func TestAStalePassLeavesARangeAFreshProofRearmed(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	step := &RepairStep{Pool: pool}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	recordLossRange(t, pool, CaptureCIUnprovedRange, 5, 6, now.Add(-contracts.GitHubCIReceiptTTL-time.Hour), now.Add(-2*time.Hour))
+	stale := pendingLossCursors(t, pool)
+	if len(stale) != 1 {
+		t.Fatalf("pending loss ranges %+v, want one", stale)
+	}
+	fresh := now.Add(-time.Hour)
+	recordLossRange(t, pool, CaptureCILossRange, 5, 6, fresh, now)
+	coverage := receiptCoverage{
+		stream:   bus.NotificationStreamState{Epoch: now.Add(-100 * time.Hour).UnixMicro(), FirstSeq: 1, LastSeq: 4, Now: now},
+		caughtUp: true, coveredAt: now,
+	}
+	if ready, err := step.dedicatedReceiptsReady(t.Context(), stale[0], coverage); err != nil || ready {
+		t.Fatalf("the stale pass readied the range from its old bound: ready=%t, %v", ready, err)
+	}
+	if phase, reason, earliest := lossRow(t, pool, stale[0].id); phase != "waiting" || !earliest.Equal(fresh) {
+		t.Fatalf("after the stale verdict the range is %s/%s from %v, want waiting from the fresh bound %v", phase, reason, earliest, fresh)
+	}
+	again := pendingLossCursors(t, pool)
+	if len(again) != 1 {
+		t.Fatalf("pending loss ranges after the stale verdict %+v, want the rearmed one", again)
+	}
+	if ready, err := step.dedicatedReceiptsReady(t.Context(), again[0], coverage); err != nil || !ready {
+		t.Fatalf("the next pass left the rearmed range unready: ready=%t, %v", ready, err)
+	}
+}
+
+// TestAnUnprovedRangeNeverExtendsAProvedRow pins same-start coalescing. A proved span 5..5 goes
+// unknown because its bound is outside the receipt window; an unproved replacement span 5..9 with
+// an equally old bound follows; a fresh unproved record of 5..9 then rearms the row it lands on.
+// The durable proved only copy 5, so no row the repair reads before the stream has passed it may
+// be marked proved and name copies 6 to 9, which the durable can still deliver. Mutant: the
+// unproved span extends the proved row (5..9 proved and waiting; fails).
+func TestAnUnprovedRangeNeverExtendsAProvedRow(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	old := now.Add(-contracts.GitHubCIReceiptTTL - time.Hour)
+	recordLossRange(t, pool, CaptureCILossRange, 5, 5, old, now)
+	recordLossRange(t, pool, CaptureCIUnprovedRange, 5, 9, old, now)
+	recordLossRange(t, pool, CaptureCIUnprovedRange, 5, 9, now.Add(-time.Hour), now)
+	rows, err := pool.Query(t.Context(), `select first_seq, last_seq, durable_proved, phase from ci_loss_recovery order by first_seq, last_seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var first, last int64
+		var proved bool
+		var phase string
+		err := row.Scan(&first, &last, &proved, &phase)
+		return fmt.Sprintf("%d..%d proved=%t %s", first, last, proved, phase), err
+	})
+	want := []string{"5..5 proved=true unknown", "5..9 proved=false waiting"}
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("loss ranges %v (%v), want %v: a row marked proved names copies only an unproved record named", got, err, want)
+	}
+}
+
+// TestAFreshProofRearmsAReadyRangeWhoseCoverageAgedOut pins a fresh proof of a span that is
+// already ready: its receipt coverage was proved through a time that has since left the receipt
+// window, so the next pass would mark it unknown from that coverage. The fresh bound is inside the
+// window and must be the one the repair checks from. Mutant: the rearm skips ready rows (the fresh
+// bound is dropped and the pass marks the range unknown; fails).
+func TestAFreshProofRearmsAReadyRangeWhoseCoverageAgedOut(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	step := &RepairStep{Pool: pool}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	receipts := now.Add(-100 * time.Hour).UnixMicro()
+	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,durable_proved,receipt_covered_at,receipt_covered_epoch)
+		values (701,5,7,7,$1,$2,'ready',true,$3,$4)`, now.Add(-80*time.Hour), now.Add(-79*time.Hour), now.Add(-73*time.Hour), receipts); err != nil {
+		t.Fatal(err)
+	}
+	recordLossRange(t, pool, CaptureCILossRange, 5, 7, now.Add(-time.Hour), now)
+	cursors := pendingLossCursors(t, pool)
+	if len(cursors) != 1 {
+		t.Fatalf("pending loss ranges %+v, want one", cursors)
+	}
+	ready, err := step.dedicatedReceiptsReady(t.Context(), cursors[0], receiptCoverage{
+		stream:   bus.NotificationStreamState{Epoch: receipts, FirstSeq: 1, LastSeq: 4, Now: now},
+		caughtUp: true, coveredAt: now,
+	})
+	if phase, reason, earliest := lossRow(t, pool, cursors[0].id); err != nil || !ready || phase != "ready" {
+		t.Fatalf("the repair left the range %s/%s from %v (ready=%t, %v), want ready from the fresh proof's bound", phase, reason, earliest, ready, err)
+	}
+}
+
+// TestAFreshProofRearmsAWaitingRangeTheReceiptRetentionClosed pins one rule for the capture and the
+// repair. The first record's bound is inside the fixed 72-hour window but older than the receipt
+// stream's own age limit, so the repair would mark the range unknown from it. A fresh proof of the
+// same span dated inside both must be the bound the repair checks. Mutant: the capture compares
+// the stored bound with the fixed 72 hours only (it keeps the older bound; fails).
+func TestAFreshProofRearmsAWaitingRangeTheReceiptRetentionClosed(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	step := &RepairStep{Pool: pool}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	recordLossRange(t, pool, CaptureCIUnprovedRange, 5, 6, now.Add(-50*time.Hour), now.Add(-49*time.Hour))
+	recordLossRange(t, pool, CaptureCILossRange, 5, 6, now.Add(-time.Hour), now)
+	cursors := pendingLossCursors(t, pool)
+	if len(cursors) != 1 {
+		t.Fatalf("pending loss ranges %+v, want one", cursors)
+	}
+	ready, err := step.dedicatedReceiptsReady(t.Context(), cursors[0], receiptCoverage{
+		stream: bus.NotificationStreamState{Epoch: now.Add(-100 * time.Hour).UnixMicro(), FirstSeq: 1, LastSeq: 4, Now: now,
+			MaxAge: 48 * time.Hour},
+		caughtUp: true, coveredAt: now,
+	})
+	if phase, reason, earliest := lossRow(t, pool, cursors[0].id); err != nil || !ready || phase != "ready" {
+		t.Fatalf("the repair left the range %s/%s from %v (ready=%t, %v), want ready from the fresh proof's bound", phase, reason, earliest, ready, err)
 	}
 }

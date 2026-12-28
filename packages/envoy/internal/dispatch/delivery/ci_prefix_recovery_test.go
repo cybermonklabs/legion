@@ -532,6 +532,52 @@ func TestTheRepairReadsACopyAReplacedConsumerCannotProve(t *testing.T) {
 	}
 }
 
+// TestAnUnprovedTailOverCopiesThatAppliedMakesNoGitHubRead pins how a false tail heals. The lane's
+// saved position is put back below two copies it applied, and the stream then drops them, so a
+// quiet durable sees the stream's first sequence past copies the lane does not hold: the lane
+// cannot tell this from a leader that reports copies gone, and records the span as a tail the
+// durable did not prove. Each copy of the span applied, so its receipt is covered, and the repair
+// scans the span with no GitHub read. Mutant: no record of a quiet tail (no loss range; fails).
+func TestAnUnprovedTailOverCopiesThatAppliedMakesNoGitHubRead(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 124)
+	const kept, first, second = 74000, 74001, 74002
+	stop := c.start()
+	_, floor := c.copy("kept-before-the-tail", kept)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	firstReceipt, a := c.copy("applied-in-the-tail-first", first)
+	secondReceipt, b := c.copy("applied-in-the-tail-second", second)
+	c.publishReceipt(firstReceipt)
+	receiptSeq := c.publishReceipt(secondReceipt)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, b)
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	stop()
+	if _, err := c.pool.Exec(t.Context(), `update ci_event_positions set fetched_seq = $2, last_applied_seq = $2,
+		delivered_seq = $2, delivered_consumer_seq = 1 where durable = $1 and worker = 0`,
+		bus.DispatchCICopiesPosition, int64(floor)); err != nil {
+		t.Fatal(err)
+	}
+	c.remove(floor, a, b)
+	c.set(runRead(first), http.StatusOK, c.seed(first).json())
+	c.set(runRead(second), http.StatusOK, c.seed(second).json())
+	stop = c.start()
+	defer stop()
+	span := fmt.Sprintf("%d..%d proved=false", a, b)
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return strings.Contains(c.lossRanges(), span) }) {
+		t.Fatalf("the quiet tail recorded loss ranges %s, want %s\n%s", c.lossRanges(), span, c.logs.String())
+	}
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		c.clock.set(time.Now().UTC())
+		c.step.Run(t.Context(), time.Now().Add(5*time.Second))
+		return strings.Contains(c.lossRanges(), span+" ready")
+	}) {
+		t.Fatalf("the repair never scanned the tail: loss ranges %s\n%s", c.lossRanges(), c.stepLogs.String())
+	}
+	if got := c.paths(); len(got) != 0 {
+		t.Fatalf("the repair read %v for copies that applied, want nothing", got)
+	}
+}
+
 func (c *copyRepairRig) handBackFirstDelivery() {
 	c.t.Helper()
 	sub, err := c.js.PullSubscribe(cievidence.CopiesSubjects, bus.DispatchCIDurable, natsgo.Bind(cievidence.CopiesStream, bus.DispatchCIDurable))
