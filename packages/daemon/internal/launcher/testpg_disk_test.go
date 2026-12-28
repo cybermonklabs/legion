@@ -809,7 +809,10 @@ func (r *pgDiskRig) assertNextCheckServesAnEmptyCluster(t *testing.T) {
 func TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne(t *testing.T) {
 	t.Parallel()
 	r := newStoppedPGDiskRig(t)
-	r.start(t, 5432)
+	r.start(t, 5433)
+	if serves, err := r.psql("select current_setting('data_directory')", r.dsn); err != nil || serves != filepath.Join(r.dir, "data") {
+		t.Errorf("the first ensure of a new cluster over a socket on port %d serves the data directory %q (%v), want the rig's own in %s", r.port, serves, err, r.dir)
+	}
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	initdb := "#!/bin/sh\n# The reset's own shell runs initdb: killing it here cuts the reset right after its rename.\nkill -KILL \"$PPID\"\nexit 1\n"
 	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, initdb))
