@@ -61,7 +61,6 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 			return issueCreate{}, err
 		}
 	}
-	// The one write whose project its address does not name, so withinProjectScope leaves it
 	callerProject := caller.callerProject
 	if projectKeyPattern.MatchString(input.Project) {
 		viewer, carried := viewerFrom(ctx)
