@@ -66,6 +66,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useListedWrite } from "../writes/useListedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { DueDateControl } from "./DueDateControl";
@@ -87,7 +88,7 @@ import {
 } from "./RouteReach";
 import { SubscribedAgents } from "./SubscribedAgents";
 import { unsubscribeFailure, unsubscribeWriteName } from "./unsubscribe-words";
-import { unsubscribeWrite } from "./unsubscribe-write";
+import { subscribersOf, unsubscribeWrite } from "./unsubscribe-write";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 
@@ -139,11 +140,12 @@ export function IssueHeader({
   });
   const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
-  const unsubscribe = useKeyedWrite({
+  const rereadSubscribers = () =>
+    readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] }));
+  const unsubscribePress = useKeyedWrite({
     ...unsubscribeWrite,
     request: (sessionId: string) => unsubscribeIssueRequest(issue.key, sessionId),
     write: (sessionId, bounds) => api.unsubscribeIssueSession(issue.key, sessionId, bounds),
-    inline: true,
     label: (sessionId) =>
       unsubscribeWriteName(
         agentText.sessionText(
@@ -152,8 +154,13 @@ export function IssueHeader({
         ),
         issue.key
       ),
-    reread: () =>
-      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
+    reread: rereadSubscribers,
+    subject: () => subscribersOf(issue.key),
+  });
+  const unsubscribe = useListedWrite(unsubscribePress, {
+    agentOf: (sessionId) => sessionId,
+    reread: rereadSubscribers,
+    subject: subscribersOf(issue.key),
   });
   const releaseClaim = useKeyedWrite({
     method: "DELETE",

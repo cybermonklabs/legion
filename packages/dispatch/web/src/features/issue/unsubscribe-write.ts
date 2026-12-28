@@ -7,12 +7,17 @@ import {
   unsubscribeNameOfEarlierWrite,
 } from "./unsubscribe-words";
 
-const EARLIER_PATH = /^\/api\/v1(\/(?:artifacts|issues)\/[^/]+\/subscribers\/[^/]+)$/u;
+const EARLIER_PATH = /^\/api\/v1(\/(?:artifacts|issues)\/([^/]+)\/subscribers\/[^/]+)$/u;
+
+/** The subject of each unsubscribe from the issue or document `id`: its list reads them by it. */
+export function subscribersOf(id: string): string {
+  return `subscribers:${id}`;
+}
 
 function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
   if (kept.request?.method !== "DELETE") return undefined;
-  const subscriber = EARLIER_PATH.exec(kept.request.path)?.[1];
-  if (subscriber === undefined) return undefined;
+  const [, subscriber, owner] = EARLIER_PATH.exec(kept.request.path) ?? [];
+  if (subscriber === undefined || owner === undefined) return undefined;
   return {
     ...kept,
     carried: null,
@@ -20,6 +25,7 @@ function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
     kind: "unsubscribe",
     label: unsubscribeNameOfEarlierWrite(kept.label),
     request: { method: "DELETE", path: `/api/v2${subscriber}`, underKey: true },
+    subject: subscribersOf(decodeURIComponent(owner)),
     ...(kept.sent ? { unseen: "elsewhere" } : {}),
   };
 }

@@ -76,7 +76,9 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
-      within(corner).getByText(/^Not saved: Question back on .* — the comment cannot be posted$/)
+      within(corner).getByText(
+        /^Not confirmed: Question back on .* Dispatch's last answer: "the comment cannot be posted"\./
+      )
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {

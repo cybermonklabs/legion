@@ -632,7 +632,9 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
-      within(corner).getByText(/^Not saved: Reply on .* — the reply cannot be posted$/)
+      within(corner).getByText(
+        /^Not confirmed: Reply on .* Dispatch's last answer: "the reply cannot be posted"\./
+      )
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {

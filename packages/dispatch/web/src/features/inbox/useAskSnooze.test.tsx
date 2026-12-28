@@ -1028,7 +1028,11 @@ test("a kept snooze's refused own Retry is the control's one alert, in Dispatch'
     const corner = screen.getByTestId("pending-writes");
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
-    expect(within(corner).getByText(`Not saved: Ask snoozed — ${words}`)).toBeInTheDocument();
+    expect(
+      within(corner).getByText(
+        /^Not confirmed: Ask snoozed .* Dispatch's last answer: "this ask cannot be snoozed"\./
+      )
+    ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {
     second.unmount();

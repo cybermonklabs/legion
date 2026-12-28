@@ -4,7 +4,9 @@ body: |-
   a change got no answer and Dispatch then refused its repeat, the row now says "Not confirmed", that
   the change may have been saved, and what a Retry does, also after a reload and after a Retry. Where
   the page knows no better words, the row quotes Dispatch's last answer. This holds for every kind of
-  change, not only for an unsubscribe.
+  change, not only for an unsubscribe, but a row that names a conflict with another person's change
+  keeps its words. The list where a person unsubscribed an agent, or took one off a question, says the
+  same as that row, also after a reload.
 time: 2026-12-28T01:20:00Z
 custom:
   Issue: INFRA-9377

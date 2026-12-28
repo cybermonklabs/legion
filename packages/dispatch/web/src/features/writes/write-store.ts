@@ -27,6 +27,7 @@ import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   endedWithoutVerdict,
+  endingOf,
   KEYED_SEND_ATTEMPT_MS,
   type RetryWords,
   retriesUnderItsKey,
@@ -1127,7 +1128,7 @@ export class Writes {
             const fellBack = this.#fallBack(entry, refusal);
             if (fellBack && !held) {
               if (!stop.signal.aborted) return decided();
-              refusal = new SendStoppedError();
+              refusal = endingOf(new SendStoppedError(), entry.write.unseen);
             }
             if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
             else this.#refused(entry, refusal);

@@ -3,6 +3,7 @@ import { type ReactNode, useContext, useState } from "react";
 
 import {
   api,
+  askFollowerRequest,
   isFollowerNotFound,
   removedEvenIfGone,
   unsubscribeArtifactRequest,
@@ -32,15 +33,18 @@ import {
   unsubscribeWiderTooltip,
   unsubscribeWriteName,
 } from "../issue/unsubscribe-words";
-import { unsubscribeWrite } from "../issue/unsubscribe-write";
+import { subscribersOf, unsubscribeWrite } from "../issue/unsubscribe-write";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useListedWrite } from "../writes/useListedWrite";
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
   api.removeAskFollower(askId, sessionId, bounds);
+
+const followersOf = (askId: string) => `followers:${askId}`;
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
 
@@ -222,18 +226,26 @@ export function AskRecipients({
     subscription?.id,
   ]);
   const unsettled = unfollowUnsettled ?? unsubscribeUnsettled;
-  const unfollow = useKeyedWrite({
-    method: "DELETE",
-    write: (press: { askId: string; sessionId: string }, bounds) =>
+  const rereadFollowers = (askOfPress: string) =>
+    holdUnfollowThrough(invalidateWaitingForPaused(queryClient, ["ask-thread", askOfPress]), null);
+  const unfollowPress = useKeyedWrite({
+    request: (press: { askId: string; sessionId: string }) =>
+      askFollowerRequest(press.askId, press.sessionId),
+    target: () => undefined,
+    write: (press, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
     label: (press) => `${text.cached.sessionText(press.sessionId, undefined)} taken off this ask`,
-    reread: (press) =>
-      holdUnfollowThrough(
-        invalidateWaitingForPaused(queryClient, ["ask-thread", press.askId]),
-        null
-      ),
+    reread: (press) => rereadFollowers(press.askId),
+    subject: (press) => followersOf(press.askId),
   });
-  const unsubscribe = useKeyedWrite({
+  const unfollow = useListedWrite(unfollowPress, {
+    agentOf: ({ sessionId }) => sessionId,
+    reread: () => rereadFollowers(askId),
+    subject: followersOf(askId),
+  });
+  const rereadSubscribers = (id: string | undefined) =>
+    holdUnsubscribeThrough(invalidateWaitingForPaused(queryClient, ["subscribers", id]), null);
+  const unsubscribePress = useKeyedWrite({
     ...unsubscribeWrite,
     request: (press: { sessionId: string; subscription: OwnerSubscription }) =>
       press.subscription.request(press.sessionId),
@@ -246,16 +258,18 @@ export function AskRecipients({
         ),
         press.subscription.label
       ),
-    reread: (press) =>
-      holdUnsubscribeThrough(
-        invalidateWaitingForPaused(queryClient, ["subscribers", press.subscription.id]),
-        null
-      ),
+    reread: (press) => rereadSubscribers(press.subscription.id),
+    subject: (press) => subscribersOf(press.subscription.id),
+  });
+  const unsubscribe = useListedWrite(unsubscribePress, {
+    agentOf: ({ sessionId }) => sessionId,
+    reread: () => rereadSubscribers(subscription?.id),
+    subject: subscription === undefined ? undefined : subscribersOf(subscription.id),
   });
   const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
   const unsubscribeHeld = useHeldThroughAnswer(unsubscribe.isPending);
-  const unfollowing = unfollow.variables?.sessionId;
-  const unsubscribing = unsubscribe.variables?.sessionId;
+  const unfollowing = unfollow.variables;
+  const unsubscribing = unsubscribe.variables;
 
   if (
     followers.length === 0 &&
@@ -409,7 +423,7 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             message={
-              endedWithoutVerdict(unfollow.error)
+              unfollow.error !== null && endedWithoutVerdict(unfollow.error)
                 ? stoppedWriteNote("the unfollow", "made", {
                     method: "DELETE",
                     stopped: unfollow.error,

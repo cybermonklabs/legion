@@ -30,7 +30,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send went unseen may have been saved, whatever Dispatch answers later, and only `SUBSCRIBER_NOT_FOUND` under the same key proves the opposite.
-  The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`, so the row and the alert of one press say the same.
+  The store keeps that fact with the write, over a reload and a Retry, and each text reads it through `endedWithoutVerdict` and `retryNote`.
+  A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert, its held buttons and its row in Pending changes cannot differ, also after a reload and after a Retry in either place.
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
   `features/issue/unsubscribe-places.test.tsx` fails for a place that it does not list, or that has words of its own.

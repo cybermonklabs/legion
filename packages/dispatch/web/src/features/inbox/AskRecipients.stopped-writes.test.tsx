@@ -156,7 +156,7 @@ async function retryTheRefusal(queryClient: QueryClient) {
   await onRealTurns(() => queryClient.isMutating() === 0, "the Retry's read");
 }
 
-test("AskRecipients retries a stopped unfollow on the ask it was pressed on after the card moves to another ask", async () => {
+test("AskRecipients says what became of an unfollow only on the ask it was pressed on, and retries it there", async () => {
   const removeFollower = mock((_askId: string, _sessionId: string, _bounds: WriteBounds) =>
     Promise.reject<void>(new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch")))
   );
@@ -168,6 +168,8 @@ test("AskRecipients retries a stopped unfollow on the ask it was pressed on afte
     const stopped = removeFollower.mock.calls.length;
 
     page.rerender({ askId: "ask-2" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    page.rerender({ askId: "ask-1" });
     removeFollower.mockImplementation(async () => {});
     await retryTheRefusal(page.queryClient);
 
@@ -183,7 +185,7 @@ test("AskRecipients retries a stopped unfollow on the ask it was pressed on afte
   }
 });
 
-test("AskRecipients retries a stopped unsubscribe on the issue it was pressed on after the card moves to another issue's ask", async () => {
+test("AskRecipients says what became of an unsubscribe only on an ask of the issue it was pressed on, and retries it there", async () => {
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
   );
@@ -197,6 +199,8 @@ test("AskRecipients retries a stopped unsubscribe on the issue it was pressed on
     const stopped = unsubscribeIssueSession.mock.calls.length;
 
     page.rerender({ askId: "ask-2", owner: { artifact_id: null, issue_key: "CORE-2" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    page.rerender({ askId: "ask-1", owner: { artifact_id: null, issue_key: "CORE-1" } });
     unsubscribeIssueSession.mockResolvedValue(undefined);
     await retryTheRefusal(page.queryClient);
 

@@ -76,7 +76,6 @@ interface View {
 interface Place {
   readonly from: string;
   readonly gone: "ARTIFACT_NOT_FOUND" | "ISSUE_NOT_FOUND";
-  readonly keepsRefusals: boolean;
   readonly name: string;
   readonly open: (page: Page, seeded: Subscription) => Promise<View>;
   readonly saved: string;
@@ -166,7 +165,6 @@ async function openQuestion(page: Page, { askId, at }: Subscription): Promise<Vi
 const ISSUE_PAGE: Place = {
   from: "CORE-1",
   gone: "ISSUE_NOT_FOUND",
-  keepsRefusals: false,
   name: "the issue page",
   open: openIssuePage,
   saved: "CORE-1",
@@ -182,7 +180,6 @@ const DETAILS: Place = {
 const DOCUMENT: Place = {
   from: "CORE/design-notes",
   gone: "ARTIFACT_NOT_FOUND",
-  keepsRefusals: true,
   name: "a project document",
   open: openDocument,
   saved: "Design notes",
@@ -196,7 +193,6 @@ const PLACES: readonly Place[] = [
   {
     from: "CORE-1",
     gone: "ISSUE_NOT_FOUND",
-    keepsRefusals: true,
     name: "a question",
     open: openQuestion,
     saved: "CORE-1",
@@ -392,9 +388,7 @@ for (const place of PLACES) {
         await expect(workerIn(list)).toHaveCount(0);
         await expect(refusal(page)).toContainText(NOT_TAKEN);
         const kept = `Not saved: ${REQUESTED_LINE} from ${place.saved} — ${NOT_TAKEN}`;
-        await expect(pendingWrites(page).getByText(kept, { exact: true })).toHaveCount(
-          place.keepsRefusals ? 1 : 0
-        );
+        await expect(pendingWrites(page).getByText(kept, { exact: true })).toBeVisible();
         expect(await subscriptionEvents(seeded.owner)).toEqual([]);
       });
     });
@@ -408,7 +402,7 @@ const REFUSED_REPEATS = [
 
 for (const place of PLACES) {
   // SLOW(>=2s): a page loads twice, and it waits before it repeats a send that got no answer.
-  test(`${place.name} and Pending changes say that a stored request whose repeat is refused may have been saved, also after a reload, and another agent waits for that answer`, async ({
+  test(`${place.name} and Pending changes say that a stored request whose repeat is refused may have been saved, also after a reload, a Retry leaves one row less, and another agent waits for that answer`, async ({
     browser,
   }) => {
     const seeded = await place.seed();
@@ -444,18 +438,30 @@ for (const place of PLACES) {
             await expect(unsubscribeControl(list, OTHER)).toBeDisabled();
           }
           refused.resolve();
-          await expect(refusal(page).locator("p")).toHaveText(`${LOST} ${NEW_REQUEST}`);
+          await expect(refusal(page)).toContainText(`${LOST} ${NEW_REQUEST}`);
           rows.push(`Not confirmed: ${line} — it may have been saved. ${NEW_REQUEST}`);
-          await expectPendingRows(page, place.keepsRefusals ? rows : []);
+          await expectPendingRows(page, rows);
           expect(sends, "the sends of the press").toBe(2);
         });
       }
       const events = ["subscription.remove_requested", "subscription.remove_requested"];
       expect(await subscriptionEvents(seeded.owner)).toEqual(events);
-      await page.reload();
-      await expect(page.getByRole("main").first()).toBeVisible();
-      await expectPendingRows(page, place.keepsRefusals ? rows : []);
-      expect(await subscriptionEvents(seeded.owner)).toEqual(events);
+
+      await test.step("a reload changes no word", async () => {
+        await place.open(page, seeded);
+        await expect(refusal(page)).toContainText(`${LOST} ${NEW_REQUEST}`);
+        await expectPendingRows(page, rows);
+        expect(await subscriptionEvents(seeded.owner)).toEqual(events);
+      });
+
+      await test.step("a Retry on the page takes its row along", async () => {
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+        const taken = answerTo(page, "DELETE", subscriberPath(seeded.owner, OTHER.session_id));
+        await refusal(page).getByRole("button", { exact: true, name: "Retry" }).click();
+        expect((await taken).status()).toBe(202);
+        await expectPendingRows(page, rows.slice(0, 1));
+        expect(await subscriptionEvents(seeded.owner)).toEqual([...events, events[0]]);
+      });
     });
   });
 }
@@ -534,6 +540,10 @@ test("a press kept over a reload is one request, however often its answer is los
 
     await page.reload();
     await expect(pendingWrites(page), "the page took the press up").toBeVisible();
+    await openIssueDetails(page);
+    await page.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
+    await expect(unsubscribeControl(list)).toHaveText("Requesting…");
+    await expect(unsubscribeControl(list)).toBeDisabled();
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     await expect(
       pendingWrites(page)

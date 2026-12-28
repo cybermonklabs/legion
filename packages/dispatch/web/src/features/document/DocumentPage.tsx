@@ -14,7 +14,7 @@ import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure, unsubscribeWriteName } from "../issue/unsubscribe-words";
-import { unsubscribeWrite } from "../issue/unsubscribe-write";
+import { subscribersOf, unsubscribeWrite } from "../issue/unsubscribe-write";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { useCachedAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
@@ -25,6 +25,7 @@ import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useListedWrite } from "../writes/useListedWrite";
 import { useProjectArtifact } from "./useProjectArtifact";
 
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
@@ -34,7 +35,9 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
   const agentText = useCachedAgentText();
-  const unsubscribe = useKeyedWrite({
+  const reread = (artifactId: string) =>
+    readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] }));
+  const press = useKeyedWrite({
     ...unsubscribeWrite,
     label: ({ name, sessionId }: { artifactId: string; name: string; sessionId: string }) =>
       unsubscribeWriteName(
@@ -47,8 +50,13 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
     request: ({ artifactId, sessionId }) => unsubscribeArtifactRequest(artifactId, sessionId),
     write: ({ artifactId, sessionId }, bounds) =>
       api.unsubscribeArtifactSession(artifactId, sessionId, bounds),
-    reread: ({ artifactId }) =>
-      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] })),
+    reread: ({ artifactId }) => reread(artifactId),
+    subject: ({ artifactId }) => subscribersOf(artifactId),
+  });
+  const unsubscribe = useListedWrite(press, {
+    agentOf: ({ sessionId }) => sessionId,
+    reread: () => reread(artifact.id),
+    subject: subscribersOf(artifact.id),
   });
 
   return (
@@ -59,7 +67,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
         }
         ownerLabel={`${artifact.project}/${artifact.slug}`}
         subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
-        unsubscribing={unsubscribe.isPending ? unsubscribe.variables?.sessionId : undefined}
+        unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
       />
       {subscribers.isError ? (
         <QueryError

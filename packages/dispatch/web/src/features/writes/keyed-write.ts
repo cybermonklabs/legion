@@ -288,7 +288,6 @@ export async function writeUnderKey<T>(
   let first: WriteRequest | undefined = planned;
   let underKey: SentRequest | null = carried === null ? null : { ...planned, method: carried };
   let { unseen } = options;
-  let unanswered = false;
   const wentUnseen = () => {
     if (unseen !== undefined) return;
     unseen = "under-key";
@@ -331,7 +330,9 @@ export async function writeUnderKey<T>(
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
         }
         const gone = error instanceof ApiError && error.status === 404;
-        if (gone && unanswered && first?.method === "DELETE" && !goesUnderKey(first)) return null;
+        if (gone && unseen !== undefined && first?.method === "DELETE" && !goesUnderKey(first)) {
+          return null;
+        }
         if (regained) {
           regained = false;
           backoff = FIRST_BACKOFF_MS;
@@ -348,10 +349,7 @@ export async function writeUnderKey<T>(
           unauthorizedWhileSignedIn = false;
         }
         failed?.();
-        if (!(error instanceof ApiError) || mayHaveReachedServer(error.status)) {
-          unanswered = true;
-          wentUnseen();
-        }
+        if (!(error instanceof ApiError) || mayHaveReachedServer(error.status)) wentUnseen();
         if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) {
           throw endingOf(new SendStoppedError(), unseen);
         }

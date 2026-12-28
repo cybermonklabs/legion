@@ -278,7 +278,6 @@ async function openQuestion(owner: {
 interface ListPlace {
   readonly files: readonly string[];
   readonly from: string;
-  readonly keepsRefusals: boolean;
   readonly name: string;
   readonly open: () => Promise<OpenPlace>;
   readonly owner: Pick<DispatchEvent, "artifact_id" | "issue_key">;
@@ -304,7 +303,6 @@ const LISTS: ListPlace[] = [
   {
     ...ON_ISSUE,
     files: [...LIST, "features/issue/IssueHeader.tsx"],
-    keepsRefusals: false,
     name: "the issue page's header",
     open: openHeader,
   },
@@ -315,7 +313,6 @@ const LISTS: ListPlace[] = [
       "features/issue-page/details-more.tsx",
       "features/issue-page/useIssueSubscribers.ts",
     ],
-    keepsRefusals: false,
     name: "the issue page's Details",
     open: openDetails,
   },
@@ -323,7 +320,6 @@ const LISTS: ListPlace[] = [
     ...ON_DOCUMENT,
     files: [...LIST, "features/document/DocumentPage.tsx"],
     from: "CORE/design-notes",
-    keepsRefusals: true,
     name: "a project document",
     open: openDocument,
     saved: "Design notes",
@@ -331,7 +327,6 @@ const LISTS: ListPlace[] = [
   {
     ...ON_ISSUE,
     files: ["features/inbox/AskRecipients.tsx", "features/issue/UnsubscribeDialog.tsx"],
-    keepsRefusals: true,
     name: "a question on an issue",
     open: () => openQuestion(ON_ISSUE.owner),
   },
@@ -339,7 +334,6 @@ const LISTS: ListPlace[] = [
     ...ON_DOCUMENT,
     files: ["features/inbox/AskRecipients.tsx", "features/issue/UnsubscribeDialog.tsx"],
     from: "this document",
-    keepsRefusals: true,
     name: "a question on a document",
     open: () => openQuestion(ON_DOCUMENT.owner),
     saved: "this document",
@@ -524,6 +518,27 @@ function pendingRows({ client }: OpenPlace): (string | null | undefined)[] {
   return rows;
 }
 
+function press(button: HTMLElement): Promise<void> {
+  return act(async () => button.click());
+}
+
+async function retryInPending({ client }: OpenPlace): Promise<void> {
+  const pending = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  await press(within(pending.container).getByRole("button", { name: "Retry" }));
+  pending.unmount();
+}
+
+async function reload({ open }: ListPlace, page: OpenPlace): Promise<OpenPlace> {
+  reloadKeepingWrites(() => page.close());
+  const next = await open();
+  act(() => writesOf(next.client).resume("alice"));
+  return next;
+}
+
 const notSaved = ({ saved }: Pick<ListPlace, "saved">) =>
   `Not saved: Unsubscribe requested for Planner from ${saved} — ${NOT_TAKEN}`;
 
@@ -669,7 +684,7 @@ test.each(LISTS)(
       await waitFor(() => expect(within(page.container).queryByText("Planner")).toBeNull());
       expect(alertText(page)).toBe(NOT_TAKEN);
       expect(sent).toHaveLength(1);
-      expect(pendingRows(page)).toEqual(place.keepsRefusals ? [notSaved(place)] : []);
+      expect(pendingRows(page)).toEqual([notSaved(place)]);
     } finally {
       page.close();
     }
@@ -704,7 +719,7 @@ test.each(LISTS)(
       const repeats = sent.length;
       expect(repeats).toBeGreaterThan(1);
 
-      await user.click(retry());
+      await press(retry());
       await stopTheLateWrite(page.client);
       expect(sent.length).toBeGreaterThan(repeats);
       expect(new Set(sent.map(({ key }) => key))).toEqual(new Set([sent[0]?.key ?? "no key"]));
@@ -712,15 +727,15 @@ test.each(LISTS)(
 
       const underOneKey = sent.length;
       await jump(IDEMPOTENCY_KEY_TTL_MS);
-      await user.click(retry());
+      await press(retry());
       await tick(0);
       expect(sent).toHaveLength(underOneKey);
       expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
 
       answer = taken;
       listed = [{ ...PLANNER, unsubscribe_requested: true }];
-      await user.click(retry());
-      await tick(1_000);
+      await press(retry());
+      await tick(2_000);
       expect(sent).toHaveLength(underOneKey + 1);
       expect(sent.at(-1)).toEqual({
         keepalive: true,
@@ -786,7 +801,7 @@ test.each(
       const taken = outcome === "may have been saved";
       expect(alertText(page)).toBe(taken ? `${LOST} ${NEW_REQUEST}` : NOT_TAKEN);
       const row = taken ? notConfirmed(place, NEW_REQUEST) : notSaved(place);
-      expect(pendingRows(page)).toEqual(place.keepsRefusals ? [row] : []);
+      expect(pendingRows(page)).toEqual([row]);
     } finally {
       realClock();
       page.close();
@@ -809,13 +824,106 @@ test.each(LISTS)(
       expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
       const first = sent.length;
       answer = refusedWith("SUBSCRIBER_NOT_FOUND", 404);
-      await user.click(within(page.container).getByRole("button", { name: "Retry" }));
+      await press(within(page.container).getByRole("button", { name: "Retry" }));
       await tick(1_000);
       expect(sent).toHaveLength(first + 1);
       expect(sent.at(-1)?.key).not.toBe(sent[0]?.key);
       expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
+      expect(pendingRows(page)).toEqual([notConfirmed(place, NEW_REQUEST)]);
     } finally {
       realClock();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name still says after a reload that a request may have been saved, until a Retry in Pending changes is taken",
+  async (place) => {
+    answer = lost;
+    let page = await place.open();
+    try {
+      jest.useFakeTimers();
+      try {
+        await confirmUnsubscribe(page, userOnFakeClock());
+        await tick(0);
+        answer = refusedWith("SESSION_SCOPE", 403);
+        await tick(5_000);
+      } finally {
+        realClock();
+      }
+      page = await reload(place, page);
+      expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
+      expect(pendingRows(page)).toEqual([notConfirmed(place, NEW_REQUEST)]);
+
+      answer = taken;
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      await retryInPending(page);
+      await within(page.container).findByText("Unsubscribe requested");
+      expect(alertText(page)).toBeNull();
+      expect(pendingRows(page)).toEqual([]);
+      expect(distinctSends()).toHaveLength(2);
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name says that a request was not taken once a Retry in Pending changes under the same key proves it",
+  async (place) => {
+    answer = lost;
+    const page = await place.open();
+    try {
+      jest.useFakeTimers();
+      await confirmUnsubscribe(page, userOnFakeClock());
+      await stopTheLateWrite(page.client);
+      expect(alertText(page)).toBe(`${LOST} ${SAME_KEY}`);
+      expect(pendingRows(page)).toEqual([notConfirmed(place, SAME_KEY)]);
+      answer = refusedWith("SUBSCRIBER_NOT_FOUND", 404);
+      await retryInPending(page);
+      await tick(1_000);
+      expect(alertText(page)).toBe(NOT_TAKEN);
+      expect(pendingRows(page)).toEqual([notSaved(place)]);
+      expect(distinctSends()).toHaveLength(1);
+    } finally {
+      realClock();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name takes no press on another agent while a press from before a reload is still out",
+  async (place) => {
+    listed = [PLANNER, TESTER];
+    answer = lost;
+    let page = await place.open();
+    const buttonOf = (title: string) => {
+      const row = within(page.container).getByText(title).closest("li");
+      if (row === null) throw new Error(`${title} is in no list`);
+      return within(row).getByRole("button");
+    };
+    const held = Promise.withResolvers<Response>();
+    try {
+      const user = userEvent.setup();
+      await user.click(buttonOf("Planner"));
+      const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+      await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      answer = () => held.promise;
+      page = await reload(place, page);
+      expect(buttonOf("Planner")).toHaveTextContent("Requesting…");
+      expect(buttonOf("Tester")).toHaveTextContent(/^Unsubscribe$/u);
+      expect(buttonOf("Tester")).toHaveAttribute("aria-disabled", "true");
+
+      listed = [{ ...PLANNER, unsubscribe_requested: true }, TESTER];
+      await act(async () => held.resolve(await taken()));
+      await within(page.container).findByText("Unsubscribe requested");
+      await waitFor(() => expect(buttonOf("Tester")).not.toHaveAttribute("aria-disabled", "true"));
+      expect(distinctSends()).toHaveLength(1);
+    } finally {
+      await act(async () => held.resolve(await taken()));
       page.close();
     }
   }

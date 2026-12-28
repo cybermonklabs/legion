@@ -643,6 +643,13 @@ export function unsubscribeArtifactRequest(id: string, sessionId: string): Write
   };
 }
 
+export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v1/asks/{id}/followers/{session_id}", { id, session_id: sessionId }),
+  };
+}
+
 export function threadReadRequest(threadId: string, readThrough: string) {
   return writeRequest(
     "put",
@@ -1783,11 +1790,7 @@ export class DispatchApiClient {
   }
 
   async removeAskFollower(id: string, sessionId: string, bounds: WriteBounds): Promise<void> {
-    await this.remove(
-      "/api/v1/asks/{id}/followers/{session_id}",
-      { id, session_id: sessionId },
-      bounds
-    );
+    await this.send(askFollowerRequest(id, sessionId), bounds);
   }
 
   async listComments(
