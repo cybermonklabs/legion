@@ -1,4 +1,4 @@
-import { Button, DisclosureButton, TextButton } from "@legion/design/ui";
+import { Button, DisclosureButton, TextButton } from "@legion/design/ui/compact";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentToken } from "../../api/types";

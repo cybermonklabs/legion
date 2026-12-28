@@ -119,7 +119,18 @@ html[data-issue-page-drawn] {
   }
 }
 
+aside[aria-label="Navigation"]:has([data-slot="nav-surface"]) {
+  background-color: var(--color-surface);
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+
 @media (width < 80rem) and (any-pointer: coarse) {
+  aside[aria-label="Navigation"]:has([data-slot="nav-surface"]) button[data-design-focus] {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
   button,
   a:not(.prose a):not(.dispatch-inline-link),
   input:not([type="checkbox"]):not([type="radio"]):not(:where(.bar-control > .bar-search-input)),

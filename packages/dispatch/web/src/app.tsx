@@ -33,8 +33,7 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
-import { heldPress } from "./components/held-press";
+import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
 import {
   type AgentWorkspace,
@@ -76,7 +75,6 @@ import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
 import {
-  buildPersonPath,
   buildProjectPath,
   parseIssuePath,
   parseProjectPath,
@@ -122,6 +120,7 @@ import {
 } from "./features/shell/useDialog";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
+import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
@@ -153,16 +152,12 @@ import {
   linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
-  railAccentHoverText,
-  railAccentText,
   railActiveBg,
   railBg,
   railBorder,
-  railDangerText,
   railFocusOverlayBg,
   railFocusOverlayText,
   railHoverBg,
-  railMutedText,
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railText,
@@ -434,33 +429,17 @@ function NavigationContents({
   signOutPending: boolean;
   user: AuthenticatedUser;
 }): ReactNode {
-  const signOutFooter = useRef<HTMLDivElement>(null);
-  const signOutButton = useRef<HTMLButtonElement>(null);
-  const noteSignOutFocus = useFocusPlace(
-    () => signOutFooter.current,
-    () => signOutButton.current
-  );
   return (
-    <>
-      <div className="flex items-center justify-between">
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <Link className="text-lg font-semibold" onClick={onClose} to="/">
-          Dispatch
-        </Link>
-        {compact ? (
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          <button
-            aria-label="Close navigation"
-            className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-            onClick={onClose}
-            ref={closeButtonRef}
-            type="button"
-          >
-            Close
-          </button>
-        ) : null}
-      </div>
-      {}
+    <div className="flex flex-col gap-2 bg-surface text-text md:any-pointer-coarse:gap-4">
+      <AccountMenu
+        closeButtonRef={closeButtonRef}
+        compact={compact}
+        login={user.login}
+        onClose={onClose}
+        onSignOut={onSignOut}
+        pending={signOutPending}
+        refusal={signOutError}
+      />
       <RailButton
         ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
         className="mt-4"
@@ -471,7 +450,6 @@ function NavigationContents({
         }}
         shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
       />
-      {}
       <RailButton
         ariaKeyshortcuts="C"
         className="mt-1"
@@ -488,44 +466,7 @@ function NavigationContents({
         onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
         user={user}
       />
-      {}
-      <div className={`mt-auto border-t pt-4 ${railBorder}`} ref={signOutFooter}>
-        {}
-        <p className={`px-2 text-sm ${railMutedText}`}>
-          Signed in as{" "}
-          <Link
-            className={`underline ${railAccentText} ${railAccentHoverText}`}
-            onClick={onClose}
-            to={buildPersonPath(user.login)}
-          >
-            {user.login}
-          </Link>
-        </p>
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <button
-          className={`mt-1 px-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${railAccentText} ${railAccentHoverText}`}
-          {...heldPress(signOutPending, onSignOut)}
-          ref={signOutButton}
-          type="button"
-        >
-          {signOutPending ? "Signing out…" : "Sign out"}
-        </button>
-        {signOutError === undefined ? null : (
-          <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
-            {signOutError}{" "}
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <button
-              className="font-medium underline"
-              {...heldPress(signOutPending, onSignOut)}
-              onFocus={noteSignOutFocus}
-              type="button"
-            >
-              Retry
-            </button>
-          </p>
-        )}
-      </div>
-    </>
+    </div>
   );
 }
 

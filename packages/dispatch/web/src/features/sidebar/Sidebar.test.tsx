@@ -148,6 +148,9 @@ test("the rail lists the pinned agents, oldest pin first, with their state and u
   await screen.findByRole("link", { name: "Planner" });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
   expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
+  expect(screen.getByRole("link", { name: "Agents New replies 7" }).textContent).toContain(
+    "New replies 7"
+  );
   expect(screen.queryByRole("link", { name: "Nobody pinned me" })).toBeNull();
   const rows = pinnedRows();
   expect(
@@ -163,7 +166,7 @@ test("a pinned session Dispatch no longer lists reads as not running", async () 
     listed: [agent(REVIEWER, "Reviewer")],
   });
 
-  await waitFor(() => expect(rowTexts()).toHaveLength(1));
+  await waitFor(() => expect(rowTexts()).toEqual(["Agent planner"]));
   const rows = pinnedRows();
   await waitFor(() =>
     expect(
@@ -185,7 +188,7 @@ test("the rail says where the pin is when nothing is pinned", async () => {
   expect(document.getElementById("rail-pinned-agents")?.tagName).toBe("P");
 });
 
-test("the Agents heading folds its rows and still opens the Agents page", async () => {
+test("folding Pinned agents keeps the Agents link available", async () => {
   const user = userEvent.setup();
   renderRail({ agentState: pins });
 

@@ -2,7 +2,7 @@ import {
   DISPATCH_TOKEN_SCOPES,
   isExplicitOnlyScope,
 } from "@legion/contracts/dispatch-api-constants";
-import { Checkbox } from "@legion/design/ui";
+import { Checkbox } from "@legion/design/ui/compact";
 import type { ReactNode } from "react";
 
 import type { DispatchTokenScope } from "../../api/types";

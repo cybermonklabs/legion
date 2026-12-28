@@ -4,7 +4,7 @@ import {
   type ListboxOptionProps,
   ListboxSearch,
   type ListboxSearchProps,
-} from "@legion/design/ui";
+} from "@legion/design/ui/listbox";
 import { type MouseEvent, type ReactNode, type Ref, useId } from "react";
 
 import {
