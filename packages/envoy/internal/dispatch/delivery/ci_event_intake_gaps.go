@@ -426,7 +426,7 @@ func MarkCIPurged(ctx context.Context, pool *store.Pool, epoch int64, cutoff uin
 	if err := cievents.LockCIGapRows(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := recordCIPurgeLoss(ctx, tx, epoch, 0, cutoff-1, at); err != nil {
+	if _, err := tx.Exec(ctx, `update ci_event_gaps set operator_purge = true where stream_epoch = $1 and reason = $2 and not operator_purge and last_seq < $3`, epoch, CIGapPurged, int64(cutoff)); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
