@@ -1506,6 +1506,10 @@ DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
 DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] \
+  --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
 ```
@@ -1562,6 +1566,21 @@ answers `ahead` or `identical`, its line naming the rename; a pin built from any
 is refused by name and never compared. A revision label that is not a commit id, 7 to 40 lowercase
 hex digits, prints `UNKNOWN` and is never compared: GitHub's compare resolves any ref, so a label
 naming a branch (`main`) would compare as wherever that branch points now.
+
+With `--project <KEY>` it checks one project's daemon, both its pin and what runs.
+The pin's line says `<KEY> pins <revision>`.
+The gate then reads the Deployment that `--daemon` names in the cluster of `--context`, lists the pods its labels select, and judges the image digest that each pod reports for its container, never the image that the Deployment asks for.
+That line says `<KEY> (<namespace>/<deployment> in <kube-context>) runs <revision>`.
+
+| Verdict | When |
+| --- | --- |
+| `GATE OPEN`, exit 0 | The pin and every running pod carry `<commit>`. |
+| `GATE SHUT`, exit 1 | The pin or a running pod does not, so a new pin does not cover an old daemon. |
+| `UNKNOWN`, exit 3 | Nothing is shut, and something could not be read: the Deployment, its pods, or an image. A Deployment with no pod, a pod that is not ready, a pod with more than one container, a pod that reports no digest, an empty list of projects and a list without `<KEY>` are `UNKNOWN` too. |
+
+A missing or malformed `--daemon` or `--context` is a usage error, exit 2.
+The two are read only with `--project`.
+This mode also needs `kubectl` with `get` of that Deployment and `list` of the pods in its namespace.
 
 With `--listeners` it reads the listener pins the same way: envoy-cluster's `envoyImage`,
 dispatch's `listenerImage`, which that stack sets on its listener in place of `envoyImage`, the

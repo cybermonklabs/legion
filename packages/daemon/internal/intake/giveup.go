@@ -395,10 +395,11 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 		return
 	}
 	dispatch := dispatchConsumerName(spec.Project)
+	privateDispatch := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)
 	var issues []string
 	for _, failure := range given {
-		issue, _, ok := subjectforms.IssueEventKey(failure.Subject)
-		if ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
+		issue, _, ok := subjectforms.IssueEventKey(intakeSubject(spec.Project, failure.Subject))
+		if ok && (failure.Consumer == dispatch || failure.Consumer == privateDispatch) && !slices.Contains(issues, issue) {
 			issues = append(issues, issue)
 		}
 	}
@@ -450,9 +451,11 @@ type sweptPass struct {
 }
 
 func (c *Consumers) failureSweep() *failureSweep {
-	project := c.spec.Project
-	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo,
-		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}}
+	names := make([]string, len(c.lanes))
+	for i := range c.lanes {
+		names[i] = c.lanes[i].progress.name
+	}
+	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
 }
 
 func (c *Consumers) sweepFailures(ctx context.Context) error {
