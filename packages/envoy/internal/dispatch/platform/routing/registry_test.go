@@ -86,7 +86,7 @@ func (formats) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
 type level int
 
 // integers holds each form of an integer member. The old emitter gives a format to a sized integer
-// that is no pointer, and null to a pointer and to a defined integer type.
+// that is no pointer, and null to a pointer.
 type integers struct {
 	Plain     int    `json:"plain"`
 	Maybe     *int   `json:"maybe" nullable:"true"`
@@ -99,7 +99,7 @@ type integers struct {
 
 func (integers) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
 	s.Properties["maybe_wide"].Format = ""
-	s.Properties["level"].Format, s.Properties["level"].Nullable = "", true
+	s.Properties["level"].Format = ""
 	return s
 }
 
@@ -360,7 +360,7 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 			"list": {"type": ["array", "null"], "items": {"type": "integer"}},
 			"wide": {"type": "integer", "format": "int64"},
 			"maybe_wide": {"type": ["integer", "null"]},
-			"level": {"type": ["integer", "null"]}
+			"level": {"type": "integer"}
 		}`)
 	})
 
