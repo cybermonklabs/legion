@@ -44,6 +44,7 @@ type goingResponse struct {
 	stopped       bool
 	targets       []releasedWorkerSource
 	documents     []goingDocumentTarget
+	wakeRun       string
 }
 
 func (s *server) serveGoingResponse(handler http.HandlerFunc) http.HandlerFunc {
@@ -56,6 +57,9 @@ func (s *server) serveGoingResponse(handler http.HandlerFunc) http.HandlerFunc {
 			}
 			if out.resetDeadline != nil {
 				out.resetDeadline()
+			}
+			if out.wakeRun != "" {
+				s.goingRunEvents.NotifyRunChanged(out.wakeRun)
 			}
 		}()
 		handler(out, out.request)

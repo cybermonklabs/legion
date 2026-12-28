@@ -150,7 +150,12 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 	default:
-		s.goingRunEvents.NotifyRunChanged(id)
+		if out := goingResponseOf(r); out != nil {
+			// Claim skips the run while the approval response holds its row lock.
+			out.wakeRun = id
+		} else {
+			s.goingRunEvents.NotifyRunChanged(id)
+		}
 		if err := protectGoingPlan(r, plan); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
