@@ -2196,10 +2196,14 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 }
 
-func (m *sessionRelays) notReturned(ctx context.Context, start bus.SessionConsumerStart, came []uint64) int {
+func (m *sessionRelays) notReturned(ctx context.Context, sessionID string, start bus.SessionConsumerStart, came []uint64) int {
 	read, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	missing, err := m.delivery.consumers.NotReturned(read, start, came)
+	if err != nil && ctx.Err() == nil {
+		m.logger.Warn("session relay could not read how many of the unconfirmed messages its restart had the server put back are missing, so it counts each one that did not come",
+			slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("came", len(came)), slog.String("error", err.Error()))
+	}
 	if err != nil {
 		return start.Requeued - len(came)
 	}
@@ -2259,7 +2263,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if start.Requeued > 0 {
 		came, err := pull.AwaitRequeued(ctx, start)
 		if err == nil && len(came) < start.Requeued && run.requeueRepeats < relayRequeueRepeats {
-			if missing := m.notReturned(ctx, start, came); missing > 0 {
+			missing := m.notReturned(ctx, sessionID, start, came)
+			if ctx.Err() != nil {
+				return relayEnded
+			}
+			if missing > 0 {
 				run.requeueRepeats++
 				m.logger.Info("session relay restarts again: not all of the unconfirmed messages its restart had the server put back came",
 					slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("came", len(came)),

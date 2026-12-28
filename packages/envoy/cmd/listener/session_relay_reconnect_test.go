@@ -533,6 +533,30 @@ func TestARelayRestartsOnceWhereAnUnconfirmedMessageIsConfirmedMeanwhile(t *test
 	}
 }
 
+func TestARelayThatCannotAskWhatIsMissingCountsEachMessageThatDidNotCome(t *testing.T) {
+	t.Parallel()
+	const unread = "session relay could not read how many of the unconfirmed messages its restart had the server put back are missing, so it counts each one that did not come"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	start := bus.SessionConsumerStart{Name: "s-never-created", Requeued: 3}
+	stopped, stop := context.WithCancel(testwait.Context(t))
+	stop()
+	for _, row := range []struct {
+		name  string
+		ctx   context.Context
+		lines int
+	}{
+		{name: "the relay stops", ctx: stopped},
+		{name: "the server does not know the consumer", ctx: testwait.Context(t), lines: 1},
+	} {
+		if missing := rig.relays.notReturned(row.ctx, "ses_relay_not_counted", start, []uint64{7}); missing != 2 {
+			t.Errorf("%s: %d of three messages count as missing, want the two that did not come", row.name, missing)
+		}
+		if lines := linesIn(rig.harness.logs.String(), unread, map[string]any{"session_id": "ses_relay_not_counted"}); len(lines) != row.lines {
+			t.Errorf("%s: the relay logged %d lines that it could not ask, want %d", row.name, len(lines), row.lines)
+		}
+	}
+}
+
 func TestARelayRestartsOnceWhereAnUnconfirmedMessageArrivesSlowly(t *testing.T) {
 	t.Parallel()
 	const size = 256 << 10
