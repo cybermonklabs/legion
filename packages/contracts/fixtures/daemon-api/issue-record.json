@@ -326,6 +326,9 @@
       "role": "implementer",
       "agent": "implementer",
       "claim": "legion-legion-legion-208-implementer",
+      "workerState": "running",
+      "workerInTurn": true,
+      "lastMovedAt": "2126-09-22T08:58:14Z",
       "phaseEntry": 4,
       "givenEntry": 4,
       "phaseEntryRole": "implementer",
@@ -341,5 +344,9 @@
         "pass": 3
       }
     }
-  ]
+  ],
+  "plan": {
+    "version": 0,
+    "source": "default"
+  }
 }

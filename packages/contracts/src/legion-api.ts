@@ -293,6 +293,9 @@ const legionTaskView = z.object({
   role: nonEmptyString.optional(),
   agent: nonEmptyString.optional(),
   claim: nonEmptyString.optional(),
+  workerState: nonEmptyString.optional(),
+  workerInTurn: z.boolean().optional(),
+  lastMovedAt: timestamp.optional(),
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
   phaseEntryRole: nonEmptyString.optional(),
@@ -732,6 +735,13 @@ const legionIssue = z.object({
     )
     .optional(),
   tasks: z.array(legionTaskView).optional(),
+  plan: z
+    .object({
+      document: nonEmptyString.optional(),
+      version: z.number().int().nonnegative().optional(),
+      source: nonEmptyString.optional(),
+    })
+    .optional(),
   podReleaseRecords: legionPodReleaseRecords.optional(),
 });
 
@@ -1218,6 +1228,24 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
 
 export type LegionState = z.output<typeof LegionStateResponse>;
 export type LegionIssue = LegionState["issues"][string];
+
+/**
+ * The part of the state answer a root architect's goal context reads: each issue's tree, goal,
+ * selected plan and tasks. It picks those fields from the state's own issue schema, so a change to
+ * the contract changes this schema too, and a field the goal read uses that the contract renames
+ * fails to compile. The goal read parses with this one small schema, not LegionStateResponse.
+ *
+ * It is eager, not a lazySchema: the architect's first turn reads it, and that start path uses no
+ * lazy schema (the Legion entry's lazy-schema test). The issue schema it picks from is already
+ * built at import, so this adds one small object schema there.
+ */
+export const LegionGoalStateResponse = z.object({
+  issues: z.record(
+    z.string(),
+    legionIssue.pick({ tree: true, goal: true, plan: true, tasks: true })
+  ),
+});
+export type LegionGoalState = z.output<typeof LegionGoalStateResponse>;
 
 const legionObservedClaim = /* @__PURE__ */ lazySchema("legionObservedClaim", () =>
   z.object({
@@ -2440,8 +2468,16 @@ const ISSUE_RECORD_READS = [
   "phase",
   "completionPhase",
   "completionRetroReport",
+  "tree",
+  "goal",
+  "plan",
+  "plan.document",
+  "plan.version",
   "waits[].id",
   "tasks",
+  "tasks[].id",
+  "tasks[].lastMovedAt",
+  "tasks[].workerState",
   "tasks[].claim",
   "tasks[].state",
   "tasks[].wait",
