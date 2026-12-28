@@ -123,9 +123,9 @@ var outageKinds = map[string]string{
 // MaxAge, both shortened, on a three-node hub the declared topology builds, with Dispatch and the
 // listener under their grants, while the real listener takes signed deliveries. The boot after the
 // outage must record the gap, and each missed object must reach the record from exactly one
-// ci_repair read of it at the fake GitHub, read from its receipt alone, and a missed status whose
-// GraphQL answer has the receipt's second also from one read of the commit's REST status list,
-// which names each status's id; no other caller may read
+// ci_repair read of it at the fake GitHub, read from its receipt alone, a missed status, whose
+// receipt names its version, from one read of the commit's REST status list, which names each
+// status's id, and none through GraphQL; no other caller may read
 // the head's CI. A check run and a status read before the outage with no delivery during it, a copy
 // that outlived the outage and a delivery after it cost none, the status stored before the gap
 // reads whole once the gap's loss range is covered, since every copy is stored after its receipt,
@@ -1368,12 +1368,17 @@ func (r *outageRig) awaitReads(missed []outageObject) {
 	r.t.Helper()
 	reads := testwait.Until(r.t, "one ci_repair read of each missed object", func() (map[string]int, bool) {
 		reads := r.github.repairReads()
+		lists := 0
 		for _, o := range missed {
+			if o.kind == contracts.GithubStatusKind {
+				lists++
+				continue
+			}
 			if reads[o.name()] == 0 {
 				return reads, false
 			}
 		}
-		return reads, true
+		return reads, reads[outageStatusList] >= lists
 	})
 	r.phase(fmt.Sprintf("the repair read %v", reads))
 }
@@ -1386,16 +1391,20 @@ func (r *outageRig) requireReads(missed, unread []outageObject) {
 	lists := 0
 	for _, o := range missed {
 		named[o.name()] = true
-		if reads[o.name()] != 1 {
-			t.Errorf("the repair read %s (%s) %d times, want once", o.label, o.name(), reads[o.name()])
-		}
 		if o.kind == contracts.GithubStatusKind {
 			lists++
+			if reads[o.name()] != 0 {
+				t.Errorf("the repair read %s (%s) %d times through GraphQL, want none: its receipt names its version, so the commit's REST status list answers it", o.label, o.name(), reads[o.name()])
+			}
+			continue
+		}
+		if reads[o.name()] != 1 {
+			t.Errorf("the repair read %s (%s) %d times, want once", o.label, o.name(), reads[o.name()])
 		}
 	}
 	named[outageStatusList] = true
 	if reads[outageStatusList] != lists {
-		t.Errorf("the repair read the commit's REST status list %d times, want once for each of the %d missed statuses, whose GraphQL answer has the receipt's second",
+		t.Errorf("the repair read the commit's REST status list %d times, want once for each of the %d missed statuses",
 			reads[outageStatusList], lists)
 	}
 	for _, o := range unread {
