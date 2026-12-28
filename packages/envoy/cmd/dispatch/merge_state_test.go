@@ -359,8 +359,9 @@ func (mergeStateNoPublisher) Publish(contracts.Envelope) error { return nil }
 
 // TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend: an installation suspended,
 // or a repository removed from it, after the App client cached its token or its id alone, answers
-// the next read with a refusal the client does not name, and the reader still waits for an
-// installation event rather than retrying on a clock.
+// the next read with a refusal the client does not name. The try after it looks the installation up,
+// in place of its query, and the reader then waits for an installation event rather than retrying
+// on a clock.
 func TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend(t *testing.T) {
 	t.Parallel()
 	unsuspend := map[string]any{"action": "unsuspend", "installation": map[string]any{"id": float64(7), "account": map[string]any{"login": "acme"}}}
@@ -475,12 +476,16 @@ func TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend(t *tes
 			suspended = true
 			mu.Unlock()
 			reader.Pass(ctx)
-			before, _ := counts()
+			refused, refusedQueries := counts()
 			now = now.Add(mergestate.LadderWait)
 			reader.Pass(ctx)
+			before, beforeQueries := counts()
+			if before-refused != 1 || beforeQueries != refusedQueries {
+				t.Fatalf("the try after the refusal sent %d requests and %d queries, want the installation lookup alone, in place of its query", before-refused, beforeQueries-refusedQueries)
+			}
 			passes(3 * time.Hour)
 			if after, _ := counts(); after != before {
-				t.Fatalf("a read the installation refuses sent %d more requests to GitHub in 3 hours, want none", after-before)
+				t.Fatalf("a read the installation refuses sent %d more requests to GitHub in 3 hours after its lookup, want none", after-before)
 			}
 			mu.Lock()
 			suspended = false
