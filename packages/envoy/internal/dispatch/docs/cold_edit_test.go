@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -82,7 +83,8 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 // A cold write forks the document its load decoded to read the stored updates back, not a second
 // decode of the update the load answers (loadDecoded). That fork is the document buildFork makes of
 // the update: the client ID, the state, the parked structs, the text and the update an edit of it
-// makes are the same. So is the document a published write is judged on at the stored head.
+// makes are the same. So is the document a published write is judged on at the stored head, and the
+// loss lostAtStoredHead finds in it, after that head moved past the room's previous load.
 func TestAColdForkIsTheDocumentItsLoadedUpdateDecodesTo(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -222,21 +224,50 @@ func TestAColdForkIsTheDocumentItsLoadedUpdateDecodesTo(t *testing.T) {
 		t.Fatalf("store an update whose origin the store lacks: %v", err)
 	}
 	fork, want = coldForkBeside(t, service, artifactID, fresh)
-	if fork.PendingStats().Items == 0 {
-		t.Fatal("the cold fork parks nothing of the update whose origin the store lacks; nothing parked is compared")
-	}
 	requireSameDocument(t, "a cold fork of a history that parks", fork, want)
+	if want.PendingStats().Items == 0 {
+		t.Fatal("a decode of the update whose origin the store lacks parks nothing; nothing parked is compared")
+	}
 	requireSameEdit(t, "a cold fork of a history that parks", fork, want)
 
+	prior, decoded, err := service.loadFork(ctx, artifactID, crdt.NewClientID())
+	if err != nil || decoded == nil {
+		t.Fatalf("a write's fork load of the stored updates answered document %v (%v), want the one it read back", decoded, err)
+	}
+	check := storeParagraphPast(t, service, artifactID, prior.Update)
+	if service.roomHeld(artifactID) {
+		t.Fatal("a room of the document is resident, so lostAtStoredHead judges the room, not a load of the stored head")
+	}
+	rooms, err := service.store.Pool.Rooms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	judgedLost, err := service.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: artifactID, loss: check}, false)
+	if err != nil {
+		t.Fatalf("judge the paragraph stored after the fork's load: %v", err)
+	}
+	atHead, err := service.persistence.Load(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priorLost, priorErr := check.lost(storedDocument(t, prior.Update))
+	headLost, headErr := check.lost(storedDocument(t, atHead.Update))
+	if priorErr != nil || headErr != nil || len(priorLost) == 0 || len(headLost) != 0 {
+		t.Fatalf("the paragraph stored after the fork's load is lost %v (%v) in a decode of that load and %v (%v) in a decode of the stored head, want lost in the first alone: nothing tells the two loads apart", priorLost, priorErr, headLost, headErr)
+	}
+	if !reflect.DeepEqual(judgedLost, headLost) {
+		t.Errorf("lostAtStoredHead finds the paragraph stored after the room's previous load lost %v, a decode of the stored head it loads %v", judgedLost, headLost)
+	}
+
+	storeParagraphPast(t, service, artifactID, atHead.Update)
 	loaded, judged, err := loadDecoded(ctx, service.persistence, artifactID, maxUpdateItems)
 	if err != nil || judged == nil {
 		t.Fatalf("the published write's load of the stored updates answered document %v (%v), want the one it read back", judged, err)
 	}
-	stored = newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(stored, loaded.Update, nil); err != nil {
-		t.Fatal(err)
+	if bytes.Equal(loaded.Update, atHead.Update) {
+		t.Fatal("the stored head did not move past the room's previous load; nothing tells the two loads apart")
 	}
-	requireSameDocument(t, "the document a published write is judged on", judged, stored)
+	requireSameDocument(t, "the document a published write is judged on after the stored head moved", judged, storedDocument(t, loaded.Update))
 }
 
 // A cold fork through a store that wraps PgVersioned is a decode of the update the wrapper answers,
@@ -338,6 +369,38 @@ func decodedFork(t *testing.T, what string, client crdt.ClientID, update []byte)
 		t.Fatalf("%s: buildFork of the loaded update: %v", what, err)
 	}
 	return fork
+}
+
+func storedDocument(t *testing.T, update []byte) *crdt.Doc {
+	t.Helper()
+	doc := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+		t.Fatalf("decode the loaded update: %v", err)
+	}
+	return doc
+}
+
+func storeParagraphPast(t *testing.T, service *Service, artifactID string, loaded []byte) *lossCheck {
+	t.Helper()
+	author := decodedFork(t, "the loaded update", crdt.NewClientID(), loaded)
+	client := author.ClientID()
+	since := author.StateVector()[client]
+	if _, err := service.persistence.pgVersioned().AppendUpdate(context.Background(), artifactID, editOf(author)); err != nil {
+		t.Fatalf("store a paragraph past the load: %v", err)
+	}
+	inserted, err := pmdoc.AuthoredTextRuns(author.GetXmlFragment(fragmentName), client, since, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := map[string]struct{}{}
+	for block := range inserted {
+		blocks[block] = struct{}{}
+	}
+	check := newLossCheck(client, since, []map[string]struct{}{blocks}, inserted)
+	if check == nil {
+		t.Fatal("the stored paragraph holds no text its author wrote")
+	}
+	return check
 }
 
 func requireSameDocument(t *testing.T, what string, got, want *crdt.Doc) {
