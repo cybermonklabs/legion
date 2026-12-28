@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -15,6 +16,7 @@ const (
 )
 
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
+var projectNumber = regexp.MustCompile("^" + keyshape.ProjectNumberShape + "$")
 
 func isLiteral(token string) bool {
 	return token != "" && token != "*" && token != ">"
@@ -28,10 +30,10 @@ func projectOfToken(token string) string {
 }
 
 func IssueProject(key string) (string, bool) {
-	project, number, found := strings.Cut(key, "-")
-	if !found || number == "" || strings.Trim(number, "0123456789") != "" || !projectKey.MatchString(project) {
+	if !projectNumber.MatchString(key) {
 		return "", false
 	}
+	project, _, _ := strings.Cut(key, "-")
 	return project, true
 }
 

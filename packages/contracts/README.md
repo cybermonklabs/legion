@@ -52,6 +52,7 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
+  It also writes `internal/contracts/keyshape/keyshape_generated.go` in `packages/envoy`, the import-free project and issue key grammar shared by webhook attribution and Dispatch text.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

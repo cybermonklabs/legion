@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"math/bits"
 	"math/rand/v2"
 	"strings"
@@ -252,6 +253,21 @@ func heldContainer(outer string, held bool) *containerIndex {
 		return nil
 	}
 	return newContainerIndex(outer)
+}
+
+func (s *server) documentBlockPlacements(ctx context.Context, blocks []refs.DocumentBlock, texts []string) ([]blockPlacement, error) {
+	var held []refs.DocumentBlock
+	for at, block := range blocks {
+		if strings.Contains(texts[at], "\n") {
+			held = append(held, block)
+		}
+	}
+	outermost, err := refs.OutermostContainers(ctx, s.deps.Store.Pool, held)
+	if err != nil {
+		return nil, err
+	}
+	left := placementWorkMax
+	return containerPlacements(outermost, blocks, texts, &left), nil
 }
 
 func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, texts []string, left *int) []blockPlacement {

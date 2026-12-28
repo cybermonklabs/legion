@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -62,7 +63,7 @@ func shapedTargets(entry decisionEntry) []string {
 	return targets
 }
 
-func shapedLink(t *testing.T, entry decisionEntry, target string) model.DecisionLink {
+func shapedLink(t *testing.T, entry decisionEntry, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -70,10 +71,10 @@ func shapedLink(t *testing.T, entry decisionEntry, target string) model.Decision
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", entryKey(entry), target, shapedTargets(entry))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
 }
 
-func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -87,7 +88,7 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) m
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, asJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, asJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
 }
 
 func agentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content string, body map[string]any) {

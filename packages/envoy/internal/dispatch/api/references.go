@@ -228,12 +228,8 @@ func (s *server) projectStatusReferenceExcerpt(edge *refs.Edge, source string, s
 	}
 }
 
-func isGeneratedStatusReference(node *model.GraphNode) bool {
-	return len(node.MadeBy) == 1 && contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID)
-}
-
 func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool {
-	if !isGeneratedStatusReference(node) {
+	if !refs.IsGeneratedStatusComment(node) {
 		return false
 	}
 	node.Text, _ = contracts.RedactDispatchStatusComment(node.Text, sees)
@@ -364,7 +360,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.writeHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true}
+	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true, SeesStatusProject: statusProjectSeen(r.Context())}
 	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
@@ -491,7 +487,7 @@ func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.writeHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true})
+	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true, SeesStatusProject: statusProjectSeen(r.Context())})
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return "", false
@@ -1067,7 +1063,7 @@ func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []ref
 		edge := &edges[i]
 		node := &edge.Node
 		if edge.Excerpt == nil || edge.Source().Head != "" || node.ChangedVersion <= 0 ||
-			!isGeneratedStatusReference(node) {
+			!refs.IsGeneratedStatusComment(node) {
 			continue
 		}
 		if kind, _, _, ok := refs.ParseItemBlockNode(node.ID); !ok || kind != refs.ItemComment {

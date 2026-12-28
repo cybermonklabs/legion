@@ -5,6 +5,9 @@ package delivery
 import (
 	transport "github.com/sjawhar/envoy/internal/bus"
 	_ "github.com/sjawhar/envoy/internal/bus/sub" // want "cannot import github.com/sjawhar/envoy/internal/bus/sub"
+	_ "github.com/sjawhar/envoy/internal/contracts/keyshape"
+	_ "github.com/sjawhar/envoy/internal/contracts/keyshape/sub" // want "cannot import github.com/sjawhar/envoy/internal/contracts/keyshape/sub"
+	_ "github.com/sjawhar/envoy/internal/contracts/other"        // want "cannot import github.com/sjawhar/envoy/internal/contracts/other"
 	_ "github.com/sjawhar/envoy/internal/githubrepo"
 	_ "github.com/sjawhar/envoy/internal/githubrepo/githubrepotest" // want "cannot import github.com/sjawhar/envoy/internal/githubrepo/githubrepotest"
 	_ "github.com/sjawhar/envoy/internal/statetoken"

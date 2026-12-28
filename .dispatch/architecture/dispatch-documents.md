@@ -1,7 +1,7 @@
 ---
 title: Dispatch documents
 parent: dispatch-server
-depends_on: {dispatch-issues: build, dispatch-graph: build, dispatch-projects: build, dispatch-lib: build, dispatch-platform: build, dispatch-versions: build}
+depends_on: {contracts: build, dispatch-issues: build, dispatch-graph: build, dispatch-projects: build, dispatch-lib: build, dispatch-platform: build, dispatch-versions: build}
 paths:
   - packages/envoy/internal/dispatch/texttrees
   - packages/envoy/internal/dispatch/texttreefill

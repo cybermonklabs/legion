@@ -273,7 +273,7 @@ func (w *driveWorld) seedReportReads(t *testing.T) {
 	issue := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": driveProject, "title": "The drive reads an accepted step report", "force": true,
 	}, http.StatusCreated))
-	w.reportRead = seedStepReportForWorker(t, w.rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, driveSession,
+	w.reportRead = seedStepReportForWorker(t, w.rig, issue.Key, `{"summary":"The step report belongs to the **machine** login."}`, driveSession,
 		tourCaller{Token: w.writer, Broker: w.caller})
 	w.values["reportIssue"], w.values["reportRun"], w.values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
