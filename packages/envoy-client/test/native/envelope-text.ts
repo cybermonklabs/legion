@@ -1,7 +1,7 @@
-export function envelopeText(summary: string): string {
+export function envelopeText(summary: string, source = "agent"): string {
   return JSON.stringify({
     event_id: summary,
-    source: "agent",
+    source,
     source_event_id: summary,
     topic: "notifications.role.reviewer",
     dedupe_key: summary,

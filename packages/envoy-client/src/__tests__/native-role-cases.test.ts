@@ -8,6 +8,7 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { headers } from "@nats-io/nats-core";
+import { envelopeText } from "../../test/native/envelope-text";
 import {
   Bench,
   MINUTE,
@@ -177,7 +178,7 @@ describe("reading", () => {
     const bench = await held();
     const origin = `notifications.legion.acme.input.v1.${SESSION}.instruction`;
     bench.service.store("an instruction", { origin });
-    bench.service.store("from Dispatch");
+    bench.service.store("from Dispatch", { body: envelopeText("from Dispatch", "dispatch") });
     await bench.run(1);
     expect(bench.hears()).toEqual(["from Dispatch"]);
     expect(bench.service.refused).toEqual(["agent_input_refused"]);
@@ -891,6 +892,11 @@ describe("rights", () => {
 
   test("A4", async () => {
     const bench = await held();
+    bench.program.signInAgain(MORE);
+    await bench.run(1);
+    bench.service.store("m1");
+    await bench.run(1);
+    expect([bench.hears(), bench.service.waiting()]).toEqual([["m1"], 0]);
     const made = headers();
     made.set("Envoy-Role-Authority", encodeRoleRequestAuthority({ scope: rightsTo("ACME") }));
     const context = tokenAnswerContextId(MORE, SESSION);
