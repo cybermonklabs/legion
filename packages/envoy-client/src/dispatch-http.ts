@@ -1384,7 +1384,7 @@ export type IssueNeedsMember = "needs_add" | "needs_remove";
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
-  readonly #wholeProjectDocuments = new Map<string, readonly ArtifactV2[]>();
+  readonly #olderServerDocuments = new Map<string, readonly Artifact[]>();
   #referenceRefused = false;
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
@@ -1559,7 +1559,7 @@ export class DispatchClient {
   async listProjectDocuments(
     project: string,
     { reference, includeDeleted = false }: ProjectDocumentListOptions = {}
-  ): Promise<readonly ArtifactV2[]> {
+  ): Promise<readonly DocumentArtifact[]> {
     if (reference !== undefined && !this.#referenceRefused) {
       try {
         return await this.#projectDocuments(project, includeDeleted, reference);
@@ -1576,14 +1576,14 @@ export class DispatchClient {
       }
     }
     if (!this.#referenceRefused) return await this.#projectDocuments(project, includeDeleted);
+    const list = `${project} ${includeDeleted}`;
     const documents =
-      this.#wholeProjectDocuments.get(project) ?? (await this.#projectDocuments(project, true));
-    this.#wholeProjectDocuments.set(project, documents);
-    return documents.filter(
-      ({ id, slug, name, deleted_at }) =>
-        (includeDeleted || deleted_at === undefined) &&
-        (reference === undefined || [id, slug, name].includes(reference))
-    );
+      this.#olderServerDocuments.get(list) ??
+      (await this.listProjectArtifacts(project, true, {}, { includeDeleted }));
+    this.#olderServerDocuments.set(list, documents);
+    return reference === undefined
+      ? documents
+      : documents.filter(({ id, slug, name }) => [id, slug, name].includes(reference));
   }
 
   async #projectDocuments(

@@ -2562,8 +2562,8 @@ The client then reads the list again from its first row.
 When three readings each meet a change, the command fails with that reason: it reports no document as absent and uploads nothing.
 Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
 An older Dispatch refuses that key with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
-The client then reads the list once, without `reference=` and with `include_deleted=true`, and takes every answer the command still needs from that one reading.
-It keeps the rows whose id, slug or file name equals the text, and leaves out the rows with `deleted_at` where the command did not ask for deleted documents.
+The client then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true`, which every older Dispatch answers in one read, and keeps the rows whose id, slug or file name equals the text.
+It adds `include_deleted=true` only for the deleted-document lookup, because a Dispatch can be older than that key too, and it reads each of the two lists at most once per command.
 A not-found refusal reads every ordinary page for its count and nearest-name hints.
 On a Dispatch that takes `reference=` it never scans the full inclusive list.
 The upload name check filters by the stored name and preserves slug-before-name matching.

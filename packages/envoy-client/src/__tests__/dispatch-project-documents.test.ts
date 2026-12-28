@@ -13,6 +13,9 @@ const makeDirectory = temporaryDirectories("dispatch-project-documents");
 
 const TOKEN = fixtureSecret("dsp");
 const LIST = "/api/v2/projects/DSP/artifacts";
+const V1_LIST = "/api/v1/projects/DSP/artifacts";
+const liveV1List = "v1 unlinked=true";
+const wholeV1List = "v1 unlinked=true&include_deleted=true";
 
 const document = (number: number, stated: Partial<ArtifactV2> = {}): ArtifactV2 => ({
   id: `id-${number}`,
@@ -41,6 +44,20 @@ const deleted = {
   deleted_at: "2026-11-29T08:00:00Z",
   deleted_by: { kind: "session", id: "ses-other" },
 } as const;
+
+const storedArtifact = (row: ArtifactV2) => ({
+  ...row,
+  versions: [
+    {
+      number: 1,
+      named: false,
+      summary: null,
+      authors: [],
+      created_at: row.created_at,
+      size: 6,
+    },
+  ],
+});
 
 const referenceUnknown = {
   code: "QUERY_KEY_UNKNOWN",
@@ -78,6 +95,14 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   const request = new Request(input, init);
   const { pathname, search, searchParams } = new URL(request.url);
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
+  const rowsAsked = () =>
+    held.filter(
+      (row) => searchParams.get("include_deleted") === "true" || row.deleted_at === undefined
+    );
+  if (pathname === V1_LIST) {
+    lists.push(`v1 ${search.slice(1)}`);
+    return Response.json(rowsAsked().map(storedArtifact));
+  }
   if (pathname !== LIST) {
     const [, id, version] = /^\/api\/v1\/artifacts\/([^/]+)(\/versions\/1)?$/.exec(pathname) ?? [];
     const row = held.find((candidate) => candidate.id === id);
@@ -87,19 +112,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
     if (version !== undefined) {
       return new Response("stored", { headers: { "Content-Type": "text/plain" } });
     }
-    return Response.json({
-      ...row,
-      versions: [
-        {
-          number: 1,
-          named: false,
-          summary: null,
-          authors: [],
-          created_at: row.created_at,
-          size: 6,
-        },
-      ],
-    });
+    return Response.json(storedArtifact(row));
   }
   lists.push(search.slice(1));
   const list = lists.length;
@@ -116,10 +129,8 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
     asking--;
   }
   if (++answered === 3) threeAnswered.resolve();
-  const rows = held.filter(
-    (row) =>
-      (searchParams.get("include_deleted") === "true" || row.deleted_at === undefined) &&
-      (reference === null || [row.id, row.slug, row.name].includes(reference))
+  const rows = rowsAsked().filter(
+    (row) => reference === null || [row.id, row.slug, row.name].includes(reference)
   );
   const offset = Number(searchParams.get("offset"));
   const limit = Number(searchParams.get("limit"));
@@ -134,7 +145,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
 const client = (signal?: AbortSignal) =>
   new DispatchClient("http://dispatch.test", bearerCredential(TOKEN), stubDispatch, { signal });
 
-const idsOf = (rows: readonly ArtifactV2[]) => rows.map((row) => row.id);
+const idsOf = (rows: readonly { readonly id: string }[]) => rows.map((row) => row.id);
 
 const remove = (...ids: readonly string[]) => {
   held = held.filter((row) => !ids.includes(row.id));
@@ -145,24 +156,12 @@ describe("listProjectDocuments against a server that does not declare reference=
     ["id", "id-2"],
     ["slug", "slug-2"],
     ["file name", "Name 2"],
-  ])("finds the document of that %s in the whole list", async (_member, reference) => {
+  ])("finds the document of that %s in one v1 list", async (_member, reference) => {
     held = documents(3);
     expect(idsOf(await client().listProjectDocuments("DSP", { reference }))).toEqual(["id-2"]);
     expect(lists).toEqual([
       `issue=none&reference=${reference.replace(" ", "+")}&limit=200&offset=0`,
-      "issue=none&include_deleted=true&limit=200&offset=0",
-    ]);
-  });
-
-  test("finds a match on a later page", async () => {
-    held = documents(450);
-    expect(idsOf(await client().listProjectDocuments("DSP", { reference: "Name 450" }))).toEqual([
-      "id-450",
-    ]);
-    expect(lists.slice(1)).toEqual([
-      "issue=none&include_deleted=true&limit=200&offset=0",
-      "issue=none&include_deleted=true&limit=200&offset=199",
-      "issue=none&include_deleted=true&limit=200&offset=398",
+      liveV1List,
     ]);
   });
 
@@ -195,18 +194,18 @@ describe("listProjectDocuments against a server that does not declare reference=
     ).toEqual(["id-1", "id-2"]);
   });
 
-  test("takes the live lookup and the lookup with deleted documents from one list", async () => {
-    held = documents(201);
-    held[200] = document(201, { ...deleted, name: "gone.md" });
+  test("reads the live list and the list with deleted documents once each", async () => {
+    held = [document(1), document(2, { ...deleted, name: "gone.md" })];
     const reader = client();
     expect(await reader.listProjectDocuments("DSP", { reference: "gone.md" })).toEqual([]);
     expect(
       await reader.listProjectDocuments("DSP", { reference: "gone.md", includeDeleted: true })
-    ).toEqual([document(201, { ...deleted, name: "gone.md" })]);
+    ).toMatchObject([{ id: "id-2", ...deleted }]);
+    expect(idsOf(await reader.listProjectDocuments("DSP"))).toEqual(["id-1"]);
     expect(lists).toEqual([
       "issue=none&reference=gone.md&limit=200&offset=0",
-      "issue=none&include_deleted=true&limit=200&offset=0",
-      "issue=none&include_deleted=true&limit=200&offset=199",
+      liveV1List,
+      wholeV1List,
     ]);
   });
 
@@ -215,7 +214,7 @@ describe("listProjectDocuments against a server that does not declare reference=
     expect(await client().listProjectDocuments("DSP", { reference: "" })).toEqual([]);
   });
 
-  test("starts again without reference= when a later page is refused", async () => {
+  test("takes the v1 list when a later page is refused", async () => {
     held = Array.from({ length: 250 }, (_, index) => document(index + 1, { name: "shared.md" }));
     held[0] = document(1);
     refusesReference = (list) => list === 2;
@@ -224,8 +223,7 @@ describe("listProjectDocuments against a server that does not declare reference=
     expect(lists).toEqual([
       "issue=none&reference=shared.md&limit=200&offset=0",
       "issue=none&reference=shared.md&limit=200&offset=199",
-      "issue=none&include_deleted=true&limit=200&offset=0",
-      "issue=none&include_deleted=true&limit=200&offset=199",
+      liveV1List,
     ]);
   });
 
@@ -545,7 +543,7 @@ async function readDocument(name: string): Promise<{ code: number; stdout: strin
 }
 
 describe("dispatch doc-read against a server that does not declare reference=", () => {
-  test("a name no document has is refused with the live documents' count, from one list", async () => {
+  test("a name no document has is refused with the live documents' count, from the base command's two lists", async () => {
     held = [...documents(201), document(202, deleted)];
     const { code, stdout } = await readDocument("absent.md");
     expect(code).not.toBe(0);
@@ -553,8 +551,8 @@ describe("dispatch doc-read against a server that does not declare reference=", 
     expect(stdout).toContain("this project's 201 documents and files include: slug-201 (Name 201)");
     expect(lists).toEqual([
       "issue=none&reference=absent.md&limit=200&offset=0",
-      "issue=none&include_deleted=true&limit=200&offset=0",
-      "issue=none&include_deleted=true&limit=200&offset=199",
+      liveV1List,
+      wholeV1List,
     ]);
   });
 
@@ -563,17 +561,6 @@ describe("dispatch doc-read against a server that does not declare reference=", 
     const { code, stdout } = await readDocument("shared.bin");
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("File shared.bin: text/plain, version 1");
-  });
-
-  test("a name is not called absent when the list kept changing", async () => {
-    held = documents(230);
-    beforeList = () => {
-      if (lists.at(-1)?.endsWith("&offset=199")) held.shift();
-    };
-    const { code, stdout } = await readDocument("absent.md");
-    expect(code).not.toBe(0);
-    expect(stdout).toContain("documents changed during each of 3 readings");
-    expect(stdout).not.toContain("not found");
   });
 });
 

@@ -554,8 +554,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   One query key is an exception: `reference` on `GET /api/v2/projects/{key}/artifacts`.
   The `dispatch` command sends it before every process declares it (`listProjectDocuments`, `packages/envoy-client/src/dispatch-http.ts`).
   An older process refuses the read with `400 QUERY_KEY_UNKNOWN` and names the key in the answer's `key`.
-  The command then reads every page of the same list once, without `reference` and with `include_deleted=true`.
-  It matches the id, slug or file name itself, and leaves deleted documents out where it did not ask for them.
+  The command then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true` instead, and matches the id, slug or file name itself.
+  Only its lookup of deleted documents adds `include_deleted=true`.
 
 - **History capability probes across builds.**
   Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (`apicode.QueryKeyUnknown`, [API errors](/legion/dispatch/server/api-errors/)).

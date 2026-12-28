@@ -244,6 +244,9 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
       total: matches.length,
     });
   }
+  if (request.method === "GET" && pathname === "/api/v1/projects/DSP/artifacts") {
+    return Response.json(held.map(artifactOf));
+  }
   const detail = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)$/);
   if (request.method === "GET" && detail?.[1] !== undefined) {
     const artifact = held.find((candidate) => candidate.id === detail[1]);
@@ -479,60 +482,50 @@ describe("dispatch artifact under a name the owner holds", () => {
     ]);
   });
 
-  describe("a project upload whose name check reads a list that changes", () => {
-    const firstAfterPageOne = "held-201.md";
-    const upload = () =>
-      run(["artifact", "--project", "DSP", "--name", firstAfterPageOne, "--content", "# Mine\n"]);
+  test("a project upload on a server without reference= checks the name in one v1 list", async () => {
+    projectOwner = true;
+    declaresReference = false;
+    const refused = await run([
+      "artifact",
+      "--project",
+      "DSP",
+      "--name",
+      "notes",
+      "--path",
+      pathOf("notes.txt", textOf("second")),
+    ]);
+    expect(refused.code, refused.stdout).toBe(2);
+    expect(refused.stdout).toContain("project DSP already holds notes");
+    expect(requests).toEqual([
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=notes&limit=200&offset=0",
+      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
+    ]);
+  });
 
-    beforeEach(() => {
-      projectOwner = true;
-      held = Array.from({ length: 210 }, (_, index) => ({
-        id: `doc-${index + 1}`,
-        name: `held-${index + 1}.md`,
-        slug: `held-${index + 1}-md`,
-        kind: "doc" as const,
-        versions: [{ number: 1, bytes: textOf("# Held"), mime: "text/markdown", hashed: false }],
-      }));
-    });
-
-    test.each([
-      ["later documents move up past the name's holder", 210, 3],
-      ["the next page is empty", 201, 2],
-    ])(
-      "refuses a held name on a server without reference= when %s",
-      async (_change, documents, leaving) => {
-        declaresReference = false;
-        held.length = documents;
-        let left = false;
-        beforeListPage = (offset) => {
-          if (offset === 0 || left) return;
-          left = true;
-          held.splice(0, leaving);
-        };
-        const refused = await upload();
-        expect(refused.code, refused.stdout).toBe(2);
-        expect(refused.stdout).toContain(`project DSP already holds ${firstAfterPageOne}`);
-        expect(uploads).toEqual([]);
-      }
-    );
-
-    test.each([
-      ["declares", true],
-      ["does not declare", false],
-    ])(
-      "sends no upload when the list of a server that %s reference= never stands still",
-      async (_server, declares) => {
-        declaresReference = declares;
-        held = held.map((artifact) => ({ ...artifact, name: firstAfterPageOne }));
-        beforeListPage = (offset) => {
-          if (offset > 0) held.shift();
-        };
-        const failed = await upload();
-        expect(failed.code).not.toBe(0);
-        expect(failed.stdout).toContain("documents changed during each of 3 readings");
-        expect(uploads).toEqual([]);
-      }
-    );
+  test("a project upload sends nothing when the list of its name's holders never stands still", async () => {
+    projectOwner = true;
+    held = Array.from({ length: 210 }, (_, index) => ({
+      id: `doc-${index + 1}`,
+      name: "held.md",
+      slug: `held-${index + 1}-md`,
+      kind: "doc" as const,
+      versions: [{ number: 1, bytes: textOf("# Held"), mime: "text/markdown", hashed: false }],
+    }));
+    beforeListPage = (offset) => {
+      if (offset > 0) held.shift();
+    };
+    const failed = await run([
+      "artifact",
+      "--project",
+      "DSP",
+      "--name",
+      "held.md",
+      "--content",
+      "# Mine\n",
+    ]);
+    expect(failed.code).not.toBe(0);
+    expect(failed.stdout).toContain("documents changed during each of 3 readings");
+    expect(uploads).toEqual([]);
   });
 
   test.each([false, true])("a new project name uploads with force=%s", async (force) => {
