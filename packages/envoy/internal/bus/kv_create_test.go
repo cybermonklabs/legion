@@ -20,10 +20,7 @@ import (
 
 func createAsTheEnsure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) error {
 	answer, err := createBucketStream(ctx, conn, js, config)
-	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
-		err = updateInUseBucketStream(ctx, slog.New(slog.DiscardHandler), js, answer.stream, err)
-	}
-	return err
+	return updateInUseBucketStream(ctx, slog.New(slog.DiscardHandler), js, answer.stream, err)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -179,7 +176,9 @@ func (j *conflictedCreate) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.
 	if held == nil || held.Name != stream {
 		return j.JetStreamContext.StreamInfo(stream, opts...)
 	}
-	return &nats.StreamInfo{Config: *held}, nil
+	older := *held
+	older.Discard = nats.DiscardOld
+	return &nats.StreamInfo{Config: older}, nil
 }
 
 func (j *conflictedCreate) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -219,6 +218,101 @@ func TestABucketCreateAnsweredInUseWhoseUpdateNATSRefusedSendsTheUpdateAgainAndN
 	if refusals := logs.recordsWithMsg(t, refusedAgainLine); len(refusals) != 1 || refusals[0]["request"] != "KV_"+bucket+" STREAM.UPDATE" {
 		t.Fatalf("the ensure logged %v, want one %q line naming the update KV_%s STREAM.UPDATE: the create was sent and answered", refusals, refusedAgainLine, bucket)
 	}
+}
+
+type inUseStream struct {
+	nats.JetStreamContext
+	read   func() (*nats.StreamInfo, error)
+	update func(cfg *nats.StreamConfig) (*nats.StreamInfo, error)
+}
+
+func (j inUseStream) StreamInfo(string, ...nats.JSOpt) (*nats.StreamInfo, error) { return j.read() }
+
+func (j inUseStream) UpdateStream(cfg *nats.StreamConfig, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return j.update(cfg)
+}
+
+func inUseBucketStream(t *testing.T, bucket string) *nats.StreamConfig {
+	t.Helper()
+	stream, err := bucketStreamConfig(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}, "2.15.4")
+	if err != nil {
+		t.Fatalf("the bucket's stream configuration: %v", err)
+	}
+	return stream
+}
+
+func TestAnInUseUpdateSentAgainReadsTheStreamAgainAndStopsWhenItChanged(t *testing.T) {
+	t.Parallel()
+	stream := inUseBucketStream(t, "envoy_in_use_changed")
+	var mu sync.Mutex
+	current := *stream
+	current.Discard = nats.DiscardOld
+	var sent []nats.StreamConfig
+	js := inUseStream{
+		read: func() (*nats.StreamInfo, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return &nats.StreamInfo{Config: current}, nil
+		},
+		update: func(cfg *nats.StreamConfig) (*nats.StreamInfo, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			sent = append(sent, *cfg)
+			if len(sent) == 1 {
+				current.Replicas = 3
+				return nil, reconnectingSend{refusal: nats.ErrConnectionReconnecting}
+			}
+			current = *cfg
+			return &nats.StreamInfo{Config: current}, nil
+		},
+	}
+	err := updateInUseBucketStream(testwait.Context(t), slog.New(slog.DiscardHandler), js, stream, nats.ErrStreamNameAlreadyInUse)
+	mu.Lock()
+	defer mu.Unlock()
+	if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) || len(sent) != 1 || current.Replicas != 3 {
+		t.Fatalf("an in-use update whose first send nats.go refused, while another member raised the stream to 3 copies, = %v after %d updates, leaving %d copies; want the stream left in use after the one update: the read before the second send found the stream changed", err, len(sent), current.Replicas)
+	}
+}
+
+func TestAnInUseUpdateEndsOnItsReadByName(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_in_use_read"
+	noUpdate := func(t *testing.T) func(*nats.StreamConfig) (*nats.StreamInfo, error) {
+		return func(*nats.StreamConfig) (*nats.StreamInfo, error) {
+			t.Error("the in-use update sent an update its read never answered")
+			return nil, nil
+		}
+	}
+	t.Run("a read the server refused", func(t *testing.T) {
+		t.Parallel()
+		answer := &nats.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
+		js := inUseStream{read: func() (*nats.StreamInfo, error) { return nil, answer }, update: noUpdate(t)}
+		err := updateInUseBucketStream(testwait.Context(t), slog.New(slog.DiscardHandler), js, inUseBucketStream(t, bucket), nats.ErrStreamNameAlreadyInUse)
+		if prefix := "KV_" + bucket + " STREAM.INFO: "; err == nil || !strings.HasPrefix(err.Error(), prefix) || !errors.Is(err, answer) || errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+			t.Fatalf("an in-use update whose read the server refused with %v = %v, want that answer named %q, not the create's in-use answer", answer, err, prefix)
+		}
+	})
+	t.Run("a read held when the wait ends", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		reached, release := make(chan struct{}), make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		js := inUseStream{read: func() (*nats.StreamInfo, error) {
+			close(reached)
+			<-release
+			return nil, nats.ErrTimeout
+		}, update: noUpdate(t)}
+		ended := runCall(func() (struct{}, error) {
+			return struct{}{}, updateInUseBucketStream(ctx, slog.New(slog.DiscardHandler), js, inUseBucketStream(t, bucket), nats.ErrStreamNameAlreadyInUse)
+		})
+		testwait.Receive(t, "the in-use update's read to reach the server's stand-in", reached)
+		cancel()
+		_, err := ended.await(t, "the in-use update to end with its wait while its read is held")
+		if prefix := "KV_" + bucket + " STREAM.INFO: "; err == nil || !strings.HasPrefix(err.Error(), prefix) || !errors.Is(err, context.Canceled) || errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+			t.Fatalf("an in-use update whose read was held when its wait ended = %v, want it named %q, ending with the wait, not the create's in-use answer", err, prefix)
+		}
+	})
 }
 
 type answeredAccountRead struct {

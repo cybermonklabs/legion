@@ -83,7 +83,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		var answer bucketCreateAnswer
 		answer, err = sentAgain(ctx, logger, create, send)
 		outcome = answer.outcome
-		if mode != createOnly && errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+		if mode != createOnly {
 			err = updateInUseBucketStream(ctx, logger, js, answer.stream, err)
 		}
 		switch {

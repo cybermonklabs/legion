@@ -797,6 +797,14 @@ func TestARefusedUpdateNamesTheConsumerCapAndTheServerThatTakesItOnlyForTheServe
 			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
 		},
 		{
+			name:     "an insufficient-resources answer (10023) to a cap change names no setting",
+			refusal:  answer(503, nats.JSErrCodeInsufficientResourcesErr, "insufficient resources"),
+			deployed: uncapped,
+			request:  capped,
+			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
+		},
+		{name: "no error at all names nothing", refusal: nil, deployed: uncapped, request: capped},
+		{
 			name:     "a refusal of an update that changes no cap is returned as it is",
 			refusal:  serversRefusal,
 			deployed: capped,

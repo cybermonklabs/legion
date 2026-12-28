@@ -234,9 +234,10 @@ func TestAStartsStreamReadThatNATSRefusesUntilTheGuardFailsByName(t *testing.T) 
 			}
 			endsOnlyAt(t, fake, guard, "the start's hang guard", ended.done)
 			err = ended.err
+			var send reconnectingSend
 			if err == nil || !strings.HasPrefix(err.Error(), row.prefix) || !strings.Contains(err.Error(), "nothing was sent") ||
-				!errors.Is(err, errHangGuard) || !errors.Is(err, ErrReconnecting) || !row.refused(err) {
-				t.Fatalf("%s while NATS stayed down = %v, want it named %q, saying nothing was sent, and ending at the start's hang guard with ErrReconnecting and %s in its chain",
+				!errors.Is(err, errHangGuard) || !errors.Is(err, ErrReconnecting) || !row.refused(err) || !errors.As(err, &send) || send.refusal == nil {
+				t.Fatalf("%s while NATS stayed down = %v, want it named %q, saying nothing was sent, and ending at the start's hang guard with ErrReconnecting, the bus's reconnecting send carrying %s, in its chain",
 					row.name, err, row.prefix, row.refusal)
 			}
 			if creates, updates := writes.creates.Load(), writes.updates.Load(); creates != 0 || updates != 0 {
@@ -593,6 +594,7 @@ func TestABucketCreateOnAConnectionClosedAfterItsLookupEndsOnTheClosedConnection
 	t.Parallel()
 	const bucket = "envoy_closed_create"
 	conn, js := closedConnection(t)
-	_, err := EnsureKeyValue(testwait.Context(t), conn, closedAfterLookup{JetStreamContext: js, conn: conn}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	ctx := withWaitClock(testwait.Context(t), clocktest.New(time.Now()))
+	_, err := ensureKeyValue(ctx, slog.New(slog.DiscardHandler), startHangGuard, conn, closedAfterLookup{JetStreamContext: js, conn: conn}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	requireEndedOnTheClosedConnection(t, "a bucket create on a connection closed after its lookup found no bucket", err, "KV_"+bucket+" create: ")
 }

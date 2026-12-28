@@ -205,7 +205,7 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 	for sends := 1; ; sends++ {
 		answer, answered, err := Bounded(ctx, nil, send)
 		if !answered {
-			return last, unansweredUntil(sends-1, lastErr, refusal, context.Cause(ctx))
+			return last, unansweredUntil(sends, lastErr, refusal, context.Cause(ctx))
 		}
 		if LockHeld(ctx) && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)) {
 			return answer, err
@@ -250,6 +250,8 @@ func unansweredUntil(sends int, last, refusal, ended error) error {
 	switch {
 	case last != nil:
 		return fmt.Errorf("%d sends drew no answer when the wait ended: %w: %w", sends, last, ended)
+	case refusal != nil && sends > 0:
+		return fmt.Errorf("%d sends drew no answer when the wait ended, after a send refused before it left: %w: %w", sends, refusal, ended)
 	case refusal != nil:
 		return fmt.Errorf("nothing was sent when the wait ended, the last send refused before it left: %w: %w", refusal, ended)
 	}

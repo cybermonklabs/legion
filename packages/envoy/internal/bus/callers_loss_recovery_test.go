@@ -610,20 +610,35 @@ func TestABucketCreateRefusedForNoServerVersionIsSentAgainOnceConnected(t *testi
 	}
 }
 
-type cutAfterLookup struct {
+type missDelivered struct {
 	nats.JetStreamContext
-	looked chan<- struct{}
-	cut    <-chan struct{}
-	once   *sync.Once
+	missed *atomic.Bool
 }
 
-func (j cutAfterLookup) KeyValue(bucket string) (nats.KeyValue, error) {
+func (j missDelivered) KeyValue(bucket string) (nats.KeyValue, error) {
 	kv, err := j.JetStreamContext.KeyValue(bucket)
-	j.once.Do(func() {
-		j.looked <- struct{}{}
-		<-j.cut
-	})
+	if errors.Is(err, nats.ErrBucketNotFound) {
+		j.missed.Store(true)
+	}
 	return kv, err
+}
+
+type heldAtNextNow struct {
+	*clocktest.Fake
+	armed   *atomic.Bool
+	reached chan<- struct{}
+	resume  <-chan struct{}
+	once    *sync.Once
+}
+
+func (c heldAtNextNow) Now() time.Time {
+	if c.armed.Load() {
+		c.once.Do(func() {
+			c.reached <- struct{}{}
+			<-c.resume
+		})
+	}
+	return c.Fake.Now()
 }
 
 func TestABucketCreateThatMeetsADroppedConnectionNothingGatesIsSentAgainOnceConnected(t *testing.T) {
@@ -632,30 +647,35 @@ func TestABucketCreateThatMeetsADroppedConnectionNothingGatesIsSentAgainOnceConn
 	logs := captureLogs()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	t.Cleanup(proxy.Restore)
-	conn, err := nats.Connect(proxy.URL(), nats.MaxReconnects(-1))
+	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
-	t.Cleanup(conn.Close)
+	t.Cleanup(client.Close)
+	conn := client.Connection()
+	if followedLife(conn) == nil {
+		t.Fatal("nothing follows the client's connection, so its lookup would not run on the watched path")
+	}
 	handed, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open a JetStream context of the test's own: %v", err)
 	}
 	t.Cleanup(func() { _ = handed.DeleteKeyValue(bucket) })
-	looked, cut := make(chan struct{}, 1), make(chan struct{})
-	letLookupGo := sync.OnceFunc(func() { close(cut) })
-	t.Cleanup(letLookupGo)
-	lookup := cutAfterLookup{JetStreamContext: handed, looked: looked, cut: cut, once: &sync.Once{}}
+	var missed atomic.Bool
+	reached, resume := make(chan struct{}, 1), make(chan struct{})
+	letEnsureGo := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(letEnsureGo)
 	reads := clocktest.New(time.Now())
+	afterMiss := heldAtNextNow{Fake: reads, armed: &missed, reached: reached, resume: resume, once: &sync.Once{}}
 	var kv KeyValue
 	step := runHeld(func() error {
 		var err error
-		kv, err = ensureKeyValue(withWaitClock(testwait.Context(t), reads), logs.logger, startHangGuard, conn, lookup, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		kv, err = ensureKeyValue(withWaitClock(testwait.Context(t), afterMiss), logs.logger, startHangGuard, conn, missDelivered{JetStreamContext: handed, missed: &missed}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 		return err
 	})
-	testwait.UntilBeforeAnswer(t, "the bucket's lookup to find no bucket", "the bucket's ensure", step, func() (bool, bool) {
+	testwait.UntilBeforeAnswer(t, "the watched lookup to deliver its miss to the start (its read limit's clock read after the answer)", "the bucket's ensure", step, func() (bool, bool) {
 		select {
-		case <-looked:
+		case <-reached:
 			return true, true
 		default:
 			return false, false
@@ -666,7 +686,7 @@ func TestABucketCreateThatMeetsADroppedConnectionNothingGatesIsSentAgainOnceConn
 		status := conn.Status()
 		return status, status != nats.CONNECTED
 	})
-	letLookupGo()
+	letEnsureGo()
 	waitCap := reads.Now().Add(RequestTimeout)
 	testwait.UntilBeforeAnswer(t, "the create refused for no server version to wait for its connection (awaitReconnect's cap armed on the read clock)", "the bucket's ensure", step, func() ([]time.Time, bool) {
 		armed := reads.Armed()
@@ -920,6 +940,33 @@ func TestAWaitThatEndsAfterRefusalsAloneHoldsTheLastRefusal(t *testing.T) {
 	}
 	if calls := sends.calls.Load(); calls != 2 {
 		t.Fatalf("the wait made %d sends, want 2: it ended after the second refusal", calls)
+	}
+}
+
+func TestAWaitThatEndsWhileTheSendAfterARefusalIsInFlightSaysThatSendDrewNoAnswer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	refusal := reconnectingSend{refusal: nats.ErrConnectionReconnecting}
+	reached, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var calls atomic.Int32
+	ended := runCall(func() (struct{}, error) {
+		return sentAgain(ctx, slog.New(slog.DiscardHandler), "KV_envoy_in_flight create", func() (struct{}, error) {
+			if calls.Add(1) == 1 {
+				return struct{}{}, refusal
+			}
+			close(reached)
+			<-release
+			return struct{}{}, nil
+		})
+	})
+	testwait.Receive(t, "the send after the refusal to reach the server's stand-in", reached)
+	cancel()
+	_, err := ended.await(t, "the wait's end while the second send is held")
+	if err == nil || strings.Contains(err.Error(), "nothing was sent") || !strings.Contains(err.Error(), "1 sends drew no answer") ||
+		!errors.Is(err, nats.ErrConnectionReconnecting) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a wait that ended while the send after a refusal was held = %v, want it to say that send drew no answer, not that nothing was sent, holding the refusal before it (%v) and the wait's end", err, nats.ErrConnectionReconnecting)
 	}
 }
 

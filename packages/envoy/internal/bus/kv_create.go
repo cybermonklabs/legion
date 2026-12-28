@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -22,22 +23,43 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	return answer, err
 }
 
-func updateInUseBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, stream *nats.StreamConfig, inUse error) error {
-	if ctx.Err() != nil {
-		return inUse
+func updateInUseBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, stream *nats.StreamConfig, err error) error {
+	if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+		return err
 	}
-	info, _ := js.StreamInfo(stream.Name)
-	if info == nil || ctx.Err() != nil {
-		return inUse
-	}
-	info.Config.Discard = stream.Discard
-	info.Config.AllowDirect = stream.AllowDirect
-	if !reflect.DeepEqual(&info.Config, stream) {
-		return inUse
-	}
+	inUse := err
+	lookup := stream.Name + " STREAM.INFO"
 	update := stream.Name + " STREAM.UPDATE"
-	_, err := sentAgain(ctx, logger, update, func() (*nats.StreamInfo, error) { return js.UpdateStream(stream) })
-	return namedRequest(update, err)
+	var sends atomic.Int32
+	var inFlight atomic.Pointer[string]
+	_, err = sentAgain(ctx, logger, update, func() (*nats.StreamInfo, error) {
+		again := sends.Add(1) > 1
+		inFlight.Store(&lookup)
+		defer inFlight.Store(nil)
+		info, err := js.StreamInfo(stream.Name)
+		switch {
+		case streamNotFound(err):
+			return nil, inUse
+		case err != nil:
+			return nil, namedRequest(lookup, err)
+		}
+		current := info.Config
+		current.Discard = stream.Discard
+		current.AllowDirect = stream.AllowDirect
+		switch {
+		case !reflect.DeepEqual(&current, stream):
+			return nil, inUse
+		case again && info.Config.Discard == stream.Discard && info.Config.AllowDirect == stream.AllowDirect:
+			return info, nil
+		}
+		inFlight.Store(&update)
+		info, err = js.UpdateStream(stream)
+		return info, namedRequest(update, err)
+	})
+	if step := inFlight.Load(); err != nil && step != nil {
+		err = namedRequest(*step, err)
+	}
+	return err
 }
 
 func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (bucketCreateAnswer, error) {

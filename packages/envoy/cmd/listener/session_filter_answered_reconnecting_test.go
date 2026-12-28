@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -130,4 +131,7 @@ func TestAFilterWriteTheGrantRefusesEndsOnTheFenceAndAsksNoRewriteUnderTheShippe
 
 	err = delivery.storedFilterWrite(testwait.Context(t), deps.registry, deps.sessions, refusedFilterSession, "the test's write")
 	requireEndedOnTheFenceAlone(t, "the filter write whose update the grant refused", err, rewrites)
+	if !regexp.MustCompile(`Publish Violation - .*Subject "` + regexp.QuoteMeta("$JS.API.CONSUMER.CREATE."+bus.Stream+".")).MatchString(grant.Log()) {
+		t.Fatalf("the filter write ended on the fence, but the server recorded no refusal of a consumer create on %s, so a failed interest read could have ended it:\n%s", bus.Stream, grant.Log())
+	}
 }
