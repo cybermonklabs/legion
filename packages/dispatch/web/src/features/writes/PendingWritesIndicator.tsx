@@ -6,6 +6,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 
@@ -35,7 +36,7 @@ import {
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
-import { hasLostCopy, listenForCopies } from "./restart-copies";
+import { type Copy, copiesFor, hasLostCopy, listenForCopies } from "./restart-copies";
 import { EVERY_WRITE } from "./write-groups";
 import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
@@ -197,12 +198,41 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
   return panel;
 }
 
-export function PendingWritesIndicator(): ReactNode {
+function useRestartedWrites(login: string | undefined) {
+  const [copies, setCopies] = useState<Copy[]>([]);
+  useEffect(() => {
+    if (login === undefined) return;
+    let generation = 0;
+    let timer: number | undefined;
+    const refresh = () => {
+      const reading = ++generation;
+      window.clearTimeout(timer);
+      void copiesFor(login, "dispatch.write:").then((found) => {
+        if (reading !== generation) return;
+        setCopies(found);
+        if (found.some((copy) => copy.occupied)) timer = window.setTimeout(refresh, 1000);
+      }).catch(() => {
+        if (reading === generation) setCopies([]);
+      });
+    };
+    const stop = listenForCopies(refresh);
+    refresh();
+    return () => {
+      generation++;
+      stop();
+      window.clearTimeout(timer);
+    };
+  }, [login]);
+  return copies;
+}
+
+export function PendingWritesIndicator({ login }: { login?: string }): ReactNode {
   const writes = useWrites();
   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
   const panel = usePanelFocusReturn();
   const atRisk = useSyncExternalStore(listenForCopies, hasLostCopy);
-  if (rows.length === 0 && !atRisk) return null;
+  const restarted = useRestartedWrites(login);
+  if (rows.length === 0 && !atRisk && restarted.length === 0) return null;
   const out = rows.filter(
     (row) =>
       checkingEdit(row) === undefined &&
@@ -233,6 +263,30 @@ export function PendingWritesIndicator(): ReactNode {
       ref={panel}
     >
       {atRisk ? <p role="alert">Some unsent changes will not survive a browser restart. Keep this tab open.</p> : null}
+      {login === undefined ? null : restarted.map((copy) => {
+        const kept = writes.recoveredWrite(copy, login);
+        return (
+          <div className="flex flex-wrap items-center gap-2" key={copy.key}>
+            <span className="min-w-0 flex-1">
+              {copy.occupied ? "Another tab is sending this change." :
+                kept ? `${kept.label} — Not confirmed` : "This build cannot resume a saved change."}
+            </span>
+            {copy.occupied ? null : (
+              <>
+                {kept ? (
+                  <button className={secondaryButtonCompact} type="button"
+                    onClick={() => void writes.takeRecovered(copy, login, "retry")}>Retry</button>
+                ) : (
+                  <button className={secondaryButtonCompact} type="button"
+                    onClick={() => window.location.reload()}>Reload</button>
+                )}
+                <button className={secondaryButtonCompact} type="button"
+                  onClick={() => void writes.takeRecovered(copy, login, "discard")}>Discard</button>
+              </>
+            )}
+          </div>
+        );
+      })}
       {out.length === 0 ? null : (
         <p aria-live="polite" className={`font-medium ${textSecondaryOnSurface}`} role="status">
           {late ? `Dispatch has not confirmed ${count} — still trying` : `Saving ${count}…`}

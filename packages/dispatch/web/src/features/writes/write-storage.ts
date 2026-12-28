@@ -136,6 +136,23 @@ const keptEntryShape = shape.record({
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
 
+export function readKeptWrite(entry: unknown, name: string, login: string): KeptWrite | undefined {
+  if (!keptEntryShape(entry) || `${ENTRY_PREFIX}${entry.key}` !== name || entry.login !== login) {
+    return undefined;
+  }
+  const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
+  const derived = write.sent && write.request !== null ? write.request.method : null;
+  const carried = keptCarried === undefined ? derived : keptCarried;
+  const method = write.request?.method ?? carried;
+  return {
+    ...write,
+    carried,
+    keyed: keyed ?? (method === null || goesUnderKey(method)),
+    made: made ?? DEFAULT_MADE,
+    ...(subject === undefined ? {} : { subject }),
+  };
+}
+
 export function keptRefusal(error: Error): KeptRefusal {
   if (error instanceof SendInterruptedError) return { kind: "interrupted" };
   if (error instanceof SendStoppedError) return { kind: "stopped" };
@@ -239,25 +256,9 @@ export class WriteStorage {
     const loaded: KeptWrite[] = [];
     for (const name of entryNames(storage, ENTRY_PREFIX)) {
       const entry = readEntry(storage, name);
-      if (
-        !keptEntryShape(entry) ||
-        `${ENTRY_PREFIX}${entry.key}` !== name ||
-        entry.login !== login
-      ) {
-        removeEntry(storage, name);
-        continue;
-      }
-      const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
-      const derived = write.sent && write.request !== null ? write.request.method : null;
-      const carried = keptCarried === undefined ? derived : keptCarried;
-      const method = write.request?.method ?? carried;
-      loaded.push({
-        ...write,
-        carried,
-        keyed: keyed ?? (method === null || goesUnderKey(method)),
-        made: made ?? DEFAULT_MADE,
-        ...(subject === undefined ? {} : { subject }),
-      });
+      const write = readKeptWrite(entry, name, login);
+      if (write !== undefined) loaded.push(write);
+      else removeEntry(storage, name);
     }
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);
   }

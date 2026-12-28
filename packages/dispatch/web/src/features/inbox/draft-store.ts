@@ -2,7 +2,7 @@ import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore }
 
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../threads/quote-reply";
-import { removeCopy, saveCopy } from "../writes/restart-copies";
+import { copiesFor, removeCopy, saveCopy, takeCopy } from "../writes/restart-copies";
 import {
   entryNames,
   pageStorage,
@@ -242,6 +242,26 @@ export function draftStore<D>(
     }
   };
 
+  const recover = async (login: string) => {
+    if (storage === undefined || storage !== pageStorage()) return;
+    for (const copy of await copiesFor(login, prefix)) {
+      const kept = copy.value;
+      if (copy.occupied || !keptDraftShape(kept)) continue;
+      const key = copy.name.slice(prefix.length);
+      await takeCopy(copy, () => {
+        if (owner !== login || ended || drafts.has(key) || storage.getItem(copy.name) !== null) {
+          return false;
+        }
+        const draft = kind.parse(kept.text, kept);
+        if (draft === undefined || kind.isEmpty(draft)) return false;
+        if (write(key, draft, kept.text) !== undefined) return false;
+        drafts.set(key, draft);
+        tell(key);
+        return true;
+      });
+    }
+  };
+
   function useSelected<T>(key: string, select: (draft: D) => T): T {
     const subscribeToKey = useCallback((listener: () => void) => subscribe(key, listener), [key]);
     return useSyncExternalStore(subscribeToKey, () => select(read(key)));
@@ -311,6 +331,7 @@ export function draftStore<D>(
       ended = false;
       owner = login;
       load(login);
+      void recover(login).catch(() => noteNotKept(prefix, "refused"));
     },
     signedOut: (login) => {
       if (login === owner) {
