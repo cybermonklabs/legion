@@ -69,10 +69,8 @@ bun_test(
     script = None,
     tags = ["block-network"],
     tools = [
-        "git",
         "go_sdk",
         "go_stdlib",
-        "jq",
     ],
 )
 

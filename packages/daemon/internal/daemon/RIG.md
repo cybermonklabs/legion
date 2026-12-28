@@ -2,8 +2,7 @@
 
 The daemon's live proofs run on one rig: the whole daemon, as `localruntime_live_test.go` boots it, among the real parts production runs around it.
 This note is how a proof uses the rig.
-The rig is `rig_live_test.go`, `rig_nats_live_test.go` and `rig_runtime_live_test.go`, each behind the `e2e` build tag, with `rig_model_test.go` and `rig_notices_test.go`, which carry no tag, so their tests run in the package's ordinary `go test` and the tagged rig reads the same types.
-Each file's header says what it holds.
+The rig is `rig_live_test.go`, `rig_nats_live_test.go`, `rig_runtime_live_test.go`, `rig_model_test.go` and `rig_notices_test.go`, each behind the `e2e` build tag, with `rig_children_test.go`, which carries no tag and holds the child lookup the tagged rig uses, and `rig_children_linux_test.go`, whose test of that lookup runs in the package's ordinary `go test` on Linux.
 `packages/daemon/internal/testenvoy` starts the listener, `scripts/e2e/lib/live-rig.sh` makes the run around a driver, and `scripts/e2e/live-rig-smoke.sh` runs the rig's own proof, `rig_smoke_live_test.go`, which drives each part the rig carries once.
 
 ## What the rig is
@@ -66,7 +65,8 @@ Every other input it cannot use fails the test with the reason.
 | `LEGION_E2E_RUN` (`rigRunEnv`) | the run's mark | tells every pane it |
 | `TMPDIR` | the run's work directory | keeps its temporary directories there |
 
-An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own. Configured Bazel tests use binaries built from their own tree: they refuse a `LEGION_E2E_PREBUILT_ENVOY` override, and a `LEGION_E2E_REPO_ROOT` other than the test's own copy of its declared files under `TEST_TMPDIR`, which a live proof's Bazel target (`scripts/e2e/lib/proofs.bzl`) runs its script from.
+An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own.
+Configured Bazel tests use binaries built from their own tree: they refuse a `LEGION_E2E_PREBUILT_ENVOY` override, and a `LEGION_E2E_REPO_ROOT` other than the test's own copy of its declared files under `TEST_TMPDIR`, which a live proof's Bazel target (`scripts/e2e/lib/proofs.bzl`) runs its script from.
 The server runs in that checkout and serves its web files unless an explicit `scratchDispatchOptions.root` selects another; without either root input, it uses four directories above the working directory.
 An explicit `scratchDispatchOptions.binary`, an archived checkout's server, uses an empty private database and migrates it on its first start.
 Without one, testbuild builds the server, or takes the one `LEGION_E2E_PREBUILT_ENVOY` names, and the server uses a private clone of the database this process's first boot migrated.
@@ -89,7 +89,8 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 ```
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
-The role retry proof uses the same library without a separate entry script. From the checkout, with the inputs above set:
+The role retry proof uses the same library without a separate entry script.
+From the checkout, with the inputs above set:
 
 ```sh
 bash -c 'set -euo pipefail; root=$PWD; export LEGION_E2E_REPO_ROOT="$root"; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "live role retry" live-role-retry "^TestRoleClaimSurvivesLostAnswers$" "" pass standin'
@@ -323,19 +324,13 @@ It reads nothing of how the daemon answers the death: each piece proves that for
 
 ## The checker-wait safety test
 
-`TestAWaitingCheckersPodIsNotTornDownBetweenLooks` runs the idle pass and the outbox against the
-fake pod runtime while a production checker waits between its looks. It holds another role's turn,
-then stops that role, leaves the pod quiet for 30 minutes and runs three idle passes: no pass queues
-a row or takes the pod, and the waiting check and the checker's session stay as they were. No idle
-pass tears a pod down between production checks.
+`TestAWaitingCheckersPodIsNotTornDownBetweenLooks` runs the idle pass and the outbox against the fake pod runtime while a production checker waits between its looks.
+It holds another role's turn, then stops that role, leaves the pod quiet for 30 minutes and runs three idle passes: no pass queues a row or takes the pod, and the waiting check and the checker's session stay as they were.
+No idle pass tears a pod down between production checks.
 
-`TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session
-and Dispatch-comment messages to the live checker and checks that it receives each one without
-moving the saved check or issue. It also checks that two competing looks send no overlapping
-worker-stream prompts, that each sends once under its own look ID, and that the final looks
-and closed-check cleanup run. Its `done-` cases are open Dispatch children of `running-tree`, so
-that parent starts no phase while they are open (dispatch://INFRA-3320 R9): the rig waits for it to
-stand in `awaiting_children` on them, with no pod or role process, instead of waiting for its pod.
+`TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session and Dispatch-comment messages to the live checker and checks that it receives each one without moving the saved check or issue.
+It also checks that two competing looks send no overlapping worker-stream prompts, that each sends once under its own look ID, and that the final looks and closed-check cleanup run.
+Its `done-` cases are open Dispatch children of `running-tree`, so that parent starts no phase while they are open (dispatch://INFRA-3320 R9): the rig waits for it to stand in `awaiting_children` on them, with no pod or role process, instead of waiting for its pod.
 
 ```sh
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \

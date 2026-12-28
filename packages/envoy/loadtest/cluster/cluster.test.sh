@@ -1256,7 +1256,9 @@ cat >"$bin/git" <<'EOF'
 #!/usr/bin/env bash
 # The fake git: the git store holds a commit SHA when FAKE_DIR/git-trees/SHA lists its tree's files,
 # and its tree holds each listed file and each directory above one, each file empty unless
-# FAKE_DIR/git-files/SHA/<path> holds its content; `cat-file -p SHA:PATH` prints a file, and
+# FAKE_DIR/git-files/SHA/<path> holds its content; `cat-file -p SHA:PATH` prints a file,
+# `ls-tree --name-only SHA:DIR` names the files under DIR and fails when there is none,
+# `ls-tree --name-only SHA -- PATH...` prints those PATHs that the tree lists, and
 # `archive SHA PATH...` writes a tar of those files under the PATHs.
 printf '%s\n' "$*" >>"$FAKE_DIR/git.log"
 [ "${1:-}" != -C ] || shift 2
