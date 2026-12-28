@@ -223,15 +223,18 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 		}
 		sideMerges = append(sideMerges, afterMergeStep{pull: pull})
 	}
+	selection := afterMergeSelection{branch: branch, merge: mergeAnswer{state: mergeAbsent}}
 	var visits map[int]landingVisit
 	if len(sideMerges) != 0 {
 		candidates, visits = c.afterMergeLandings(ctx, repo, branch, sideMerges, candidates)
 		if visits == nil {
-			return unknown
+			if len(candidates) != 0 {
+				return unknown
+			}
+			selection = unknown
 		}
 	}
 	if len(candidates) == 0 {
-		selection := afterMergeSelection{branch: branch, merge: mergeAnswer{state: mergeAbsent}}
 		if c.resultBases && len(sideMerges) != 0 {
 			pull := sideMerges[0].pull
 			selection.recorded = []recordedBase{{branch: pull.BaseRef}}
@@ -309,7 +312,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 		step := &queue[index]
 		set := c.landingsFrom(ctx, repo, step.pull.BaseRef)
 		if !set.read {
-			return nil, nil
+			return candidates, nil
 		}
 		depth := step.depth + 1
 		var source string
@@ -353,7 +356,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 			}
 			landing, known := c.afterMergePullBase(ctx, landing)
 			if !known {
-				return nil, nil
+				return candidates, nil
 			}
 			visit.state = mergeHeld
 			visits[landing.Number] = visit
@@ -366,7 +369,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 	}
 	for _, visit := range visits {
 		if visit.state == mergeUnknown {
-			return nil, nil
+			return candidates, nil
 		}
 	}
 	return candidates, visits
