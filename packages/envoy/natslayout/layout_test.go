@@ -42,6 +42,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_refusals":           "STORE",
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
+	"KV_envoy_ci_evidence":        "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -1363,7 +1364,7 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 
 	for _, row := range []CatchupStorageCall{
 		{Call: "layout.catchup.requests.r1", Target: "ENVOY_CATCHUP_REQUESTS", Response: single},
-		{Call: "notifications.envoy.mailbox.session.s1", Target: "ENVOY_MAILBOXES", Response: single},
+		{Call: "layout.catchup.mailbox.s1", Target: "ENVOY_MAILBOXES", Response: single},
 		{Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single},
 	} {
 		t.Run("no-captures-added/"+row.Target, func(t *testing.T) {
@@ -1388,6 +1389,29 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 			require.NoError(t, err, "%s refuses the control store's leader reads", step)
 		}
 	})
+}
+
+// Each account whose service import carries a publish into a store has a name that the bound of the
+// Nats-Request-Info line counts (topology.ImportingAccountNameMaxBytes), and one name fills it. The
+// break it catches is an importing account with a longer name, whose largest write a store sized by
+// that bound refuses.
+func TestEachImportingAccountsNameFitsTheRequestInfoBound(t *testing.T) {
+	t.Parallel()
+	in := fixtureCatchupInputs()
+	longest := 0
+	for _, step := range declaredSteps {
+		for _, account := range declared(t, step, in).Accounts {
+			for _, i := range account.ServiceImports {
+				for stream, captures := range declaredCaptures(in) {
+					if slices.ContainsFunc(captures, func(capture string) bool { return natsgrant.SubjectsOverlap(i.Subject, capture) }) {
+						require.LessOrEqual(t, len(account.Name), topology.ImportingAccountNameMaxBytes, "%s imports %s, which %s captures", account.Name, i.Subject, stream)
+						longest = max(longest, len(account.Name))
+					}
+				}
+			}
+		}
+	}
+	require.Equal(t, topology.ImportingAccountNameMaxBytes, longest, "no importing account's name fills the bound")
 }
 
 // The control store sits in JETSTREAM at the first hold, where CLIENTS' whole-API import from

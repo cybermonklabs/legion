@@ -75,7 +75,7 @@ func (r *unreadableTakeover) write(t *testing.T, record bus.TakeoverRecord) bus.
 	if record.ClaimedAt == 0 {
 		record.ClaimedAt = time.Now().Add(-takeoverRecordLife - 10*time.Minute).UnixMilli()
 	}
-	if err := r.harness.client.WriteTakeoverRecord(testwait.Context(t), bus.TakeoverSubject(r.role, r.previous, id.New()), record); err != nil {
+	if err := r.harness.client.WriteTakeoverRecord(testwait.Context(t), bus.NewTakeoverAttempt(r.role, r.previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record of %s: %v", r.role, err)
 	}
 	return r.record(t)
@@ -395,8 +395,9 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 			const blockedRole, pendingRole = "a-unreadable-sweep", "b-pending-sweep"
 			const blockedPrevious, previous, successor = "ses_sweep_blocked", "ses_sweep_pending", "ses_sweep_successor"
 			now := time.Now()
-			blocked := bus.TakeoverSubject(blockedRole, blockedPrevious, id.New())
-			if err := harness.client.WriteTakeoverRecord(ctx, blocked, bus.TakeoverRecord{
+			blockedAttempt := bus.NewTakeoverAttempt(blockedRole, blockedPrevious, id.New())
+			blocked := blockedAttempt.Subject()
+			if err := harness.client.WriteTakeoverRecord(ctx, blockedAttempt, bus.TakeoverRecord{
 				Role: blockedRole, Previous: blockedPrevious, ClaimedAt: now.UnixMilli(),
 			}); err != nil {
 				t.Fatalf("store the independently unreadable record: %v", err)
@@ -676,7 +677,7 @@ func TestTheProductionMainClientSeparatesSessionAndRoleUnreadableReads(t *testin
 		{role: "production-unreadable-record", previous: "ses_production_record_previous", writer: "listener_role"},
 		{role: "production-unreadable-agent", previous: "ses_production_agent_previous", writer: "listener_session", agent: true},
 	} {
-		recordSubject := bus.TakeoverSubject(row.role, row.previous, id.New())
+		attempt := bus.NewTakeoverAttempt(row.role, row.previous, id.New())
 		agent := contracts.LegacyAgentSubject(row.previous)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+row.role, "production-unreadable."+id.New())
 		ack, err := publisher.JS().Publish(agent, marshalListenerEnvelope(t, item))
@@ -685,10 +686,10 @@ func TestTheProductionMainClientSeparatesSessionAndRoleUnreadableReads(t *testin
 		}
 		record := bus.TakeoverRecord{Role: row.role, Previous: row.previous, Next: ack.Sequence,
 			ClaimedAt: time.Now().Add(-takeoverRecordLife - time.Hour).UnixMilli()}
-		if err := publisher.WriteTakeoverRecord(testwait.Context(t), recordSubject, record); err != nil {
+		if err := publisher.WriteTakeoverRecord(testwait.Context(t), attempt, record); err != nil {
 			t.Fatalf("write the takeover record: %v", err)
 		}
-		faultSubject := recordSubject
+		faultSubject := attempt.Subject()
 		if row.agent {
 			faultSubject = agent
 		}
@@ -741,6 +742,8 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 	reply := httptest.NewRecorder()
 	met.Handler().ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := reply.Body.String()
+	client := bus.ClientUnreadableSeries("listener")
+	counts := map[string]int{"listener_session": sessions, "listener_role": roles}
 	for _, name := range []string{"envoy_unreadable_subject_total", "envoy_unreadable_subjects"} {
 		series := 0
 		for line := range strings.Lines(body) {
@@ -748,13 +751,22 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 				series++
 			}
 		}
-		if series != 2 {
-			t.Errorf("%s exports %d series; want only the two bounded stream/writer series:\n%s", name, series, body)
+		if series != len(client) {
+			t.Errorf("%s exports %d series; want only the client's %d bounded stream/writer series:\n%s", name, series, len(client), body)
 		}
-		for writer, want := range map[string]int{"listener_session": sessions, "listener_role": roles} {
+		for writer, want := range counts {
 			key := name + `{stream="ENVOY_NOTIFICATIONS",writer="` + writer + `"}`
 			if got, present := bodySeriesValue(body, key); !present || got != float64(want) {
 				t.Errorf("%s = %g (present %t); want %d:\n%s", key, got, present, want, body)
+			}
+		}
+		for _, guarded := range client {
+			if _, read := counts[guarded.Writer]; read {
+				continue
+			}
+			key := fmt.Sprintf("%s{stream=%q,writer=%q}", name, guarded.Stream, guarded.Writer)
+			if got, present := bodySeriesValue(body, key); !present || got != 0 {
+				t.Errorf("%s = %g (present %t); want 0 on a guarded write's series:\n%s", key, got, present, body)
 			}
 		}
 	}

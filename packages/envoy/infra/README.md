@@ -25,7 +25,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 
 ## Commands and runbooks
 
-- <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
+- <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass) and, for a hub whose only static user is the auth service's, [recovery of the hub](docs/nats-hub.md#recovery-of-the-hub).
 - <a name="envoy-infra-topology"></a>[`envoy-infra topology`](docs/topology.md): list, check and apply declared JetStream stores and consumers.
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
 - [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.

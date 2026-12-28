@@ -25,7 +25,7 @@ func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *t
 		{name: "an acknowledgement that did not come", err: nats.ErrTimeout},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			named := storedRefusal(row.err)
+			named := (&Client{}).storedRefusal(Stream, row.err)
 			if got := errors.Is(named, ErrDuplicateInProcess); got != row.inProcess {
 				t.Fatalf("%v names ErrDuplicateInProcess: %t, want %t", named, got, row.inProcess)
 			}

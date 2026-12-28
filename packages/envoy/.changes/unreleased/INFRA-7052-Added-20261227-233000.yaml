@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The listener reads `ENVOY_COPIED_BUCKET_REPAIR`, as `envoy-infra topology apply` does, and names
+  the same repair of a missing copied bucket in its log and on `/healthz`: `create`, plain
+  `envoy-infra buckets create`; `restore`, "Recovery of the hub" in
+  `packages/envoy/infra/docs/nats-hub.md`, for a hub whose only static user is the auth service's;
+  unset, today's text. Any other value stops its start. The WARN of a start with
+  `envoy_known_sessions` missing carries the repair under `action`, no longer inside `error`.
+  `envoy-listener raise-holder-epochs` reads the variable too, and names that repair where the role
+  bucket is missing. The AWS `bucket-missing` alarm's description points at the line's `action`.
+time: 2026-12-27T23:30:00Z
+custom:
+  Issue: INFRA-7052

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Bucket interface {
@@ -27,6 +28,7 @@ var ErrUnchanged = errors.New("mergestate: unchanged")
 
 func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (Record, bool, error) {
 	key := Key(p)
+	var refused error
 	for range updateAttempts {
 		value, revision, err := b.Get(key)
 		var r Record
@@ -61,11 +63,12 @@ func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (R
 		if err == nil {
 			return r, true, nil
 		}
-		if !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyExists) {
+		if !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyExists) && !errors.Is(err, bus.ErrWriteUnknown) {
 			return Record{}, false, fmt.Errorf("write the merge-state record %s: %w", key, err)
 		}
+		refused = err
 	}
-	return Record{}, false, fmt.Errorf("write the merge-state record %s: %d writers moved it first", key, updateAttempts)
+	return Record{}, false, fmt.Errorf("write the merge-state record %s: no write landed in %d attempts: %w", key, updateAttempts, refused)
 }
 
 func records(ctx context.Context, b Bucket, filter string, log *slog.Logger) ([]Record, error) {
@@ -89,6 +92,9 @@ type KV struct {
 	KV  bus.KeyValue
 	JS  nats.JetStreamContext
 	Log *slog.Logger
+
+	unreadable    *metrics.Counter
+	guardRequests guardRequests
 }
 
 const scanIdle = 5 * time.Second
@@ -101,7 +107,42 @@ func (k KV) Get(key string) ([]byte, uint64, error) {
 	return entry.Value(), entry.Revision(), nil
 }
 
-func (k KV) Create(key string, value []byte) (uint64, error) { return k.KV.Create(key, value) }
+// Create writes a record's first value through the guard of a write that expects its key empty
+// (bus.CreateIfAbsent): a value the stream's leader holds answers an error matching
+// nats.ErrKeyExists, as a create over a live key does, a create the stream refused over a key that
+// then holds no value answers bus.ErrWriteUnknown, and a key the leader lists but cannot read
+// answers bus.ErrUnreadableSubject and writes nothing.
+func (k KV) Create(key string, value []byte) (uint64, error) {
+	revision, err := bus.CreateIfAbsent(context.Background(), k.subjectGuard(), "KV_"+k.KV.Bucket(), "$KV."+k.KV.Bucket()+"."+key, mergeStateWriter, func(_ context.Context, expected uint64) (uint64, error) {
+		return k.KV.Update(key, value, expected)
+	})
+	if errors.Is(err, bus.ErrSubjectExists) {
+		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
+	return revision, err
+}
+
+const (
+	mergeStateStream = "KV_" + bus.MergeStateBucket
+	mergeStateWriter = "merge_state"
+)
+
+// UnreadableSeries names the envoy_unreadable_subject_total series of a record's create
+// (Bound.Unreadable), which a Bound also exports at 0 when it first opens the bucket.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: mergeStateStream, Writer: mergeStateWriter}}
+}
+
+type guardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+func (k KV) subjectGuard() bus.JetStreamAPI {
+	if k.guardRequests != nil {
+		return bus.JetStreamAPI{Requests: k.guardRequests, Unreadable: k.unreadable}
+	}
+	return bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: k.KV.Conn()}, Unreadable: k.unreadable}
+}
 
 func (k KV) Update(key string, value []byte, last uint64) (uint64, error) {
 	return k.KV.Update(key, value, last)

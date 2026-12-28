@@ -65,6 +65,16 @@ func WithRecordBound(bound int) Option {
 	return func(p *Producer) { p.bound = bound }
 }
 
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which the census clock's first write counts on through the
+// guard of a write that expects its subject empty (bus.CreateIfAbsent), under the writer
+// census_clock. A process that runs the census names that series (UnreadableSeries) when it
+// registers the counter, so it reads 0 from the process's start; Run exports it at 0 too. A
+// producer without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) Option {
+	return func(p *Producer) { p.unreadable = counter }
+}
+
 type Producer struct {
 	config       Config
 	tick         time.Duration
@@ -75,6 +85,7 @@ type Producer struct {
 	refused      *metrics.Counter
 	bound        int
 	boundRefused *metrics.Counter
+	unreadable   *metrics.Counter
 	published    atomic.Pointer[report]
 
 	clock           clockEntry
@@ -339,7 +350,7 @@ func (p *Producer) Run(ctx context.Context, sessions *session.SessionRegistry, k
 	if !p.config.Enabled {
 		return
 	}
-	p.store = &knownBucketStore{bucket: known.Bucket, rows: known.EachCensusRow}
+	p.store = newKnownBucketStore(known.Bucket, known.EachCensusRow, p.unreadable)
 	listener := newListenerSource(sessions, known, p.config.Machines)
 	defer listener.stop()
 	p.source = listener

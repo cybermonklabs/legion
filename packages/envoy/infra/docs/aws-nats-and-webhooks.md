@@ -358,7 +358,7 @@ times out or returns `bus.ErrUnreadableSubject` while the parent context remains
 messages wait until the handover record ends after the stream's retention or the replaced
 session registers again as the successor's principal, and the successor was told once) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
-holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
+holds until the bucket is there again, by [the repair the line's `action` names](buckets.md#missing-buckets-and-replica-counts)).
 For `envoy_known_sessions`, a WARN is logged once per start:
 `listener KV bucket is missing; the listener serves without it ...` if it is lost while the
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`

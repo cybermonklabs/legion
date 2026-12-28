@@ -82,19 +82,6 @@ const (
 // Declared is every harm of Envoy's code that a fault case declares. A trial of Envoy's code that
 // shows harm passes only as one of these, against an answered record that names each harm's kind.
 var Declared = []Declaration{
-	// Row A2, a claim's handover record (INFRA-7052), after landing: under every fault the
-	// successor's handover record lands over the first, and no pass copies role messages 3 and 4.
-	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"skipped"}, Ask: patchAsk},
-	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"skipped"}, Ask: patchAsk},
-	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "every-copy", Placement: "before-reads", Harms: []string{"skipped"}, Ask: patchAsk},
-	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"skipped"}, Ask: patchAsk},
-	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "transient", Placement: "", Harms: []string{"skipped"}, Ask: patchAsk},
-	// Row A4, a role's claim (INFRA-7052): the second claim's write lands over the first. Under the
-	// leader-copy fault, and before the landing under the transient fault, both sessions are told
-	// their claims landed, so both act as the holder until the first session's renewal finds its
-	// claim replaced.
-	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
-	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "every-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "", Harms: []string{"two_holders", "lost"}, Ask: patchAsk},

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The grant the auth service answers a `measure` entry with (`natsgrant.Measure`) denies
+  `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, the info of the CI events stream, which its
+  `$JS.API.STREAM.INFO.*` reached. It keeps the names and the list of streams, every other stream's
+  info, and the names, list and infos of consumers.
+time: 2026-12-27T21:00:00Z
+custom:
+  Issue: INFRA-7052

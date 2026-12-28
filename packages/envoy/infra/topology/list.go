@@ -11,19 +11,28 @@ import (
 )
 
 type listing struct {
+	Version   string        `json:"version"`
 	FileStore int64         `json:"fileStore"`
 	Stores    []listedStore `json:"stores"`
 }
 
 type listedStore struct {
-	Name      string   `json:"name"`
-	Kind      string   `json:"kind"`
-	Owner     string   `json:"owner"`
-	MaxBytes  int64    `json:"maxBytes"`
-	MaxMsgs   int64    `json:"maxMsgs"`
-	MaxAge    string   `json:"maxAge"`
-	Replicas  int      `json:"replicas"`
-	Consumers []string `json:"consumers"`
+	Name              string      `json:"name"`
+	Kind              string      `json:"kind"`
+	Owner             string      `json:"owner"`
+	MaxBytes          int64       `json:"maxBytes"`
+	MaxMsgs           int64       `json:"maxMsgs"`
+	MaxAge            string      `json:"maxAge"`
+	Replicas          int         `json:"replicas"`
+	Consumers         []string    `json:"consumers"`
+	Subjects          []string    `json:"subjects"`
+	MaxMsgsPerSubject int64       `json:"maxMsgsPerSubject"`
+	MaxMsgSizeOwed    *listedOwed `json:"maxMsgSizeOwed,omitempty"`
+}
+
+type listedOwed struct {
+	Floor  int32    `json:"floor"`
+	OwedBy []string `json:"owedBy"`
 }
 
 func list(args []string, stdout, stderr io.Writer) int {
@@ -49,8 +58,21 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	rows := topology.Declared()
+	data, err := listingJSON(topology.Declared())
+	if err != nil {
+		stderrf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+	if _, err := stdout.Write(data); err != nil {
+		stderrf(stderr, "%s: write: %v\n", program, err)
+		return 1
+	}
+	return 0
+}
+
+func listingJSON(rows []topology.Store) ([]byte, error) {
 	out := listing{
+		Version:   topology.Version,
 		FileStore: reconcile.FileStore(rows),
 		Stores:    make([]listedStore, 0, len(rows)),
 	}
@@ -67,20 +89,24 @@ func list(args []string, stdout, stderr io.Writer) int {
 		for _, consumer := range row.Consumers {
 			consumers = append(consumers, consumer.Config.Durable)
 		}
-		out.Stores = append(out.Stores, listedStore{
+		perSubject := config.MaxMsgsPerSubject
+		if perSubject == 0 {
+			perSubject = -1
+		}
+		listed := listedStore{
 			Name: row.Name(), Kind: kind, Owner: row.Owner,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
 			Replicas: config.Replicas, Consumers: consumers,
-		})
+			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...), MaxMsgsPerSubject: perSubject,
+		}
+		if owed := row.MaxMsgSizeOwed; owed != nil {
+			listed.MaxMsgSizeOwed = &listedOwed{Floor: owed.Floor, OwedBy: owed.OwedBy()}
+		}
+		out.Stores = append(out.Stores, listed)
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
-		stderrf(stderr, "%s: %v\n", program, err)
-		return 1
+		return nil, err
 	}
-	if _, err := stdout.Write(append(data, '\n')); err != nil {
-		stderrf(stderr, "%s: write: %v\n", program, err)
-		return 1
-	}
-	return 0
+	return append(data, '\n'), nil
 }

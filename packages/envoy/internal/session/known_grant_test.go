@@ -79,6 +79,41 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 }
 
+// The WARN is the only line a listener logs of a known-session bucket that is missing at its start.
+func TestAStoreThatOpensOverAMissingBucketNamesTheDeploymentsRepair(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, want, never string
+		options           []KnownSessionsOption
+	}{
+		{"set to restore", "#recovery-of-the-hub", "buckets create", []KnownSessionsOption{WithKnownSessionBucketRepair("restore")}},
+		{"unset", "--break-glass", "#recovery-of-the-hub", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := bus.Connect([]string{testnats.URL(t)}, append(givenUpWallOptions(t), bus.WithName(t.Name()))...)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(client.Close)
+			logs := &lockedWriter{}
+			known, err := OpenKnownSessions(t.Context(), client.Conn, append(append(givenUpKnownOptions(t),
+				WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
+				withKnownSessionRetry(time.Hour, time.Hour)), row.options...)...)
+			if err != nil {
+				t.Fatalf("open the store over a server without its bucket: %v", err)
+			}
+			t.Cleanup(known.StopWatch)
+			if !known.BucketMissing() {
+				t.Fatalf("control: the store does not report its bucket missing; its log:\n%s", logs.String())
+			}
+			if warned := logs.Lines("the known-session bucket is not open"); !strings.Contains(warned, row.want) || strings.Contains(warned, row.never) {
+				t.Fatalf("the start's WARN reads %q, want it to name %q and not %q", warned, row.want, row.never)
+			}
+		})
+	}
+}
+
 // A store whose NATS user may not open the bucket opens all the same, within one attempt's wait:
 // it stops no start, waits for no cache, answers no record and writes nothing, and says so once.
 // When the grant arrives an attempt of its own opens the bucket, with no restart, and the store

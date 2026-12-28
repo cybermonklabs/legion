@@ -31,7 +31,7 @@ func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, b
 		t.Fatalf("%s claims %s: %v", termTaker, termRole, err)
 	}
 	record := bus.TakeoverRecord{Role: termRole, Previous: termPrevious, ClaimedAt: time.Now().UnixMilli(), FloorMissed: true}
-	if err := harness.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(termRole, termPrevious, id.New()), record); err != nil {
+	if err := harness.client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(termRole, termPrevious, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record of %s: %v", termRole, err)
 	}
 	records := termRecords(t, harness)

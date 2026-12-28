@@ -1328,6 +1328,30 @@ check "names the uncovered !race subtest skip" \
 extra="$(part daemon_plain_sub_test auto '^TestPlainOnly$$/^one$$')"$'\n'
 run_check norace_skip_plain_cover
 check "a plain part covers the !race subtest skip: exits 0" "$(is "$status:$out" '0:')"
+defaults
+skip='^(TestA|TestPackOne|TestPackTwo|TestPlainOnly)$$'
+norace_race=on
+extra="$(rule "$pkg:daemon_plain_test" go_test auto - "$pkg:all_files")"$'\n'
+run_check norace_skip_whole_plain
+check "a plain target with no -test.run covers a race target's skip of a !race test: exits 0" "$(is "$status:$out" '0:')"
+extra="$(rule "$pkg:daemon_plain_test" go_test auto - "$pkg:all_files" -test.skip '^TestPlainOnly$$/^one$$')"$'\n'
+run_check norace_skip_whole_plain_skips
+check "the control: a subtest that it skips needs a target of its own: exits 1" "$(is "$status" 1)"
+check "names that subtest under the plain target, and not the race target's skip" \
+  "$(is "$(contains "$out" "^$pkg:daemon_plain_test: its -test.skip takes TestPlainOnly/one,"):$(contains "$out" "^$pkg:daemon_test: its -test.skip takes")" 'true:false')"
+extra=
+
+echo "case: rule 4 counts no part whose build does not compile the test"
+defaults
+smoke_whole="$(RULE_GOTAGS=smoke rule "$pkg:daemon_smoke_whole_test" go_test auto - "$pkg:all_files" -test.skip '^TestSmoke$$/^one$$')"
+extra="$smoke_whole"$'\n'"$(part daemon_smoke_one_test auto '^TestSmoke$$/^one$$')"$'\n'
+run_check smoke_untagged_part
+check "an untagged part does not cover a skip of a tagged file's subtest: exits 1" "$(is "$status" 1)"
+check "names the uncovered subtest and says how to split a test" \
+  "$(contains "$out" "^$pkg:daemon_smoke_whole_test: its -test.skip takes TestSmoke/one, .*or skip only the subtests that the parts run$")"
+extra="$smoke_whole"$'\n'"$(RULE_GOTAGS=smoke part daemon_smoke_one_test auto '^TestSmoke$$/^one$$')"$'\n'
+run_check smoke_tagged_part
+check "the control: a part of the tagged build covers it: exits 0" "$(is "$status:$out" '0:')"
 extra=
 
 for constraint in '!race && testhooks' 'linux && !race && testhooks'; do
@@ -2023,7 +2047,7 @@ extra="$(part daemon_group2_test on '^TestA$$/^(one|two)$$')"$'\n'
 run_check skip_partition_overlap_list
 check "whole test minus two beside (one|two) fails: exits 1" "$(is "$status" 1)"
 check "names both overlapping parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+  "$(contains "$out" "^//$dir: TestA/one is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
 extra="$(part daemon_group2_test on '^TestA$$' -test.skip '^TestA$$/^one$$')"$'\n'
 run_check skip_partition_overlap_both
 check "whole test minus two beside whole test minus one fails: exits 1" "$(is "$status" 1)"
@@ -2041,7 +2065,7 @@ extra="$(part daemon_group2_test on '^TestA$$/^(two|three)$$')"$'\n'
 run_check overlap_subtest_lists
 check "two subtest lists sharing two fail: exits 1" "$(is "$status" 1)"
 check "names both overlapping parts" \
-  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+  "$(contains "$out" "^//$dir: TestA/two is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
 defaults
 skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^2[.]15[.]3$$/^release$$|^TestA$$/^2[.]15[.]3$$/^abort$$'
 group1_run='^TestA$$/^2[.]15[.]3$$/^release$$'
@@ -2055,7 +2079,7 @@ for selection in \
   run_check overlapping_subtests
   check "$selection overlaps the first part: exits 1" "$(is "$status" 1)"
   check "names both overlapping public parts" \
-    "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+    "$(contains "$out" "^//$dir: TestA/2.15.3/release is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
 done
 extra=
 defaults
@@ -2077,6 +2101,15 @@ run_check skip_order_body_not_skipped
 check "a subtest skip placed before a whole-test skip leaves the body running in Go: exits 1" "$(is "$status" 1)"
 check "names the unskipped whole test" \
   "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA, which $pkg:daemon_group1_test runs")"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$|^TestA$$/^rel'
+group1_run='^TestA$$/^[a-z]+$$'
+extra="$(part daemon_group2_test auto '^TestA$$/^rel')"$'\n'
+run_check pattern_wider_than_skip
+check "a skip that may take only some of a part's pattern does not take the part: exits 1" "$(is "$status" 1)"
+check "names the part's pattern as it is written" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA/^\[a-z\]+\$, which $pkg:daemon_group1_test runs")"
+extra=
 defaults
 group1_run='^TestA$$/^one$$'
 group1_skip='^TestA$$/^one$$'

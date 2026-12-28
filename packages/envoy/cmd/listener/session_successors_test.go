@@ -22,7 +22,7 @@ import (
 func writeHandoverRecords(t *testing.T, client *bus.Client, subjects ...string) {
 	t.Helper()
 	for _, subject := range subjects {
-		if err := client.WriteTakeoverRecord(t.Context(), subject, bus.TakeoverRecord{ClaimedAt: 1}); err != nil {
+		if err := client.WriteHandoverRecord(t.Context(), subject, bus.TakeoverRecord{ClaimedAt: 1}); err != nil {
 			t.Fatalf("write the record %s: %v", subject, err)
 		}
 	}
@@ -77,9 +77,11 @@ func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 	writeHandoverRecords(t, client,
 		bus.HandoverSubject("ACME.reviewer", replaced, "ses_successors_route_b"),
 		bus.HandoverSubject("plain-role", replaced, "ses_successors_route_a"),
-		bus.TakeoverSubject("plain-role", replaced, "attempt1"),
 		bus.HandoverSubject("plain-role", unrecorded, "ses_successors_route_a"),
 	)
+	if err := client.WriteTakeoverRecord(t.Context(), bus.NewTakeoverAttempt("plain-role", replaced, "attempt1"), bus.TakeoverRecord{ClaimedAt: 1}); err != nil {
+		t.Fatalf("write plain-role's takeover record from %s: %v", replaced, err)
+	}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 

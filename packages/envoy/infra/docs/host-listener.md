@@ -139,12 +139,12 @@ By default the docker provider waits up to 90 seconds for the container's health
 and `pulumi up` fails if it does not. The check passes once `/healthz` answers `200`, which it does
 from `starting` on, before the listener has connected to NATS, with one exception: while the start
 waits for a key-value bucket it copies that the server does not hold, `/healthz` answers 503
-`"waiting"` and every route 503, so the wait fails and `pulumi up` with it. Make the bucket with
-[`envoy-infra buckets create`](buckets.md), and the start goes on; apply again once it
+`"waiting"` and every route 503, so the wait fails and `pulumi up` with it. Repair the bucket as
+[the answer's `error` names](buckets.md#missing-buckets-and-replica-counts), and the start goes on; apply again once it
 serves. A listener is connected when `/healthz` answers `"status":"healthy"` or
 `"status":"degraded"`. A degraded answer is either a dependency that repairs itself, such as a role
 claim view whose first scan has not delivered every claim, or, under `"missing_buckets"`, a copied
-bucket that went missing while the listener ran, which only `envoy-infra buckets create` repairs;
+bucket that went missing while the listener ran, whose repair the answer's `error` names;
 either way the listener behind it is connected and serving. The answers are listed under
 [Health and readiness](https://cybermonklabs.github.io/legion/dispatch/envoy/#health-and-readiness).
 

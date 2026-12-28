@@ -4,12 +4,15 @@ package main
 import (
 	"context"
 	"log/slog"
+	"slices"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -32,7 +35,10 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
 		var err error
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		state.unreadableSubjects = bus.RegisterUnreadableSubjects(state.met, dispatchUnreadableSeries(state.appCfg)...)
+		state.storeFullRefusals = bus.RegisterStoreFullRefusals(state.met)
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"), bus.WithUnreadableSubjects(state.unreadableSubjects, dispatchUnreadableWriter),
+			bus.WithStoreFullRefusals(state.storeFullRefusals))
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}
@@ -96,6 +102,16 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
+}
+
+const dispatchUnreadableWriter = "dispatch"
+
+func dispatchUnreadableSeries(app *auth.AppConfig) []bus.UnreadableSeries {
+	series := bus.ClientUnreadableSeries(dispatchUnreadableWriter)
+	if app == nil || app.PEM == "" {
+		return series
+	}
+	return slices.Concat(series, redeliver.UnreadableSeries(), mergeStateUnreadableSeries(), ciReconcilerUnreadableSeries())
 }
 
 func serverBus() []bus.DialOption {

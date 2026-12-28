@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  `envoy-infra buckets create` now makes each absent copied bucket from its row of the topology
+  table the release carries: the row's byte limit, history, age, storage, discard policy and
+  duplicate window, at `--replicas` or `ENVOY_NATS_REPLICAS` copies, with the row's
+  `envoy.topology.version` and `envoy.topology.inputs` stamps on its stream. It reads
+  `ENVOY_SESSION_MAX_AGE` as the topology Job does, for the session bucket's age and the inputs
+  stamp, and exits 2 on a value that is no positive Go duration. The topology Job's `apply` and
+  `check` find nothing to change on a bucket it made at the row's copies. A bucket that is there is
+  judged as before, with its byte limit and the topology stamps not compared, so a bucket an older
+  `create` made, with neither, is still present and left as it is. A server whose
+  `max_file_store` has no room for a bucket's byte limit refuses its create: `envoy_ci_state`'s is
+  22,723 MiB.
+time: 2026-12-24T10:30:08Z
+custom:
+  Issue: INFRA-7052

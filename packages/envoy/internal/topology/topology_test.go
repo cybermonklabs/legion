@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,18 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
+const fixtureMsgSize = 1 << 20
+
+func atFixtureMsgSize(row topology.Store) topology.Store {
+	if row.MaxMsgSizeOwed == nil {
+		return row
+	}
+	stream := *row.Stream
+	stream.MaxMsgSize = fixtureMsgSize
+	row.Stream, row.MaxMsgSizeOwed = &stream, nil
+	return row
+}
+
 type hub struct {
 	cluster *testnats.Cluster
 	js      nats.JetStreamContext
@@ -52,7 +65,22 @@ type hub struct {
 
 func startHub(t *testing.T) *hub {
 	t.Helper()
-	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
+	start := testnats.LargeFileStoreLimit.StartCluster
+	if runtime.GOOS == "linux" {
+		start = testnats.LargeFileStoreLimit.StartClusterOnMemoryFilesystem
+	}
+	return hubOn(t, start(t, 3))
+}
+
+func hubOn(t *testing.T, cluster *testnats.Cluster) *hub {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, member := range cluster.Servers {
+				t.Logf("server %s log:\n%s", member.StoreDir(), member.Log())
+			}
+		}
+	})
 	conn := testnats.Connect(t, cluster.Servers[0].URL(), nats.CustomInboxPrefix(natsgrant.TopologyInbox))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -229,7 +257,43 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
-	return reconcile.Apply(testwait.Context(t), h.api, stores)
+	h.seedCopied(t, stores)
+	seeded := h.seedReserved(t, stores)
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores, reconcile.Options{})
+	return slices.DeleteFunc(append(seeded, changes...), func(c reconcile.Change) bool { return c.Owed != "" }), err
+}
+
+// Apply cannot create copied buckets; the operator provisions them before a stack's first apply.
+func (h *hub) seedCopied(t *testing.T, stores []topology.Store) {
+	t.Helper()
+	for _, store := range stores {
+		if !store.Copied {
+			continue
+		}
+		if _, _, err := reconcile.CreateOnly(testwait.Context(t), h.api, store); err != nil {
+			t.Fatalf("make the copied bucket %s: %v", store.Name(), err)
+		}
+	}
+}
+
+// Reserved streams require the topology Job's hold before a stack's cut; ordinary applies create none.
+func (h *hub) seedReserved(t *testing.T, stores []topology.Store) []reconcile.Change {
+	t.Helper()
+	var seeded []reconcile.Change
+	for _, store := range stores {
+		if !store.Reserved {
+			continue
+		}
+		if _, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
+			continue
+		}
+		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{atFixtureMsgSize(store)}, reconcile.Options{Hold: true, BeforeCut: true})
+		if err != nil {
+			t.Fatalf("make the reserved stream %s by its first creation: %v", store.Name(), err)
+		}
+		seeded = append(seeded, changes...)
+	}
+	return seeded
 }
 
 func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {
@@ -244,16 +308,19 @@ func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change 
 
 func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Difference {
 	t.Helper()
-	differences, err := reconcile.Check(testwait.Context(t), h.api, stores)
+	differences, err := reconcile.Check(testwait.Context(t), h.api, stores, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	return differences
+	return slices.DeleteFunc(differences, func(d reconcile.Difference) bool { return d.Owed != "" })
 }
 
 func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
+		if atFixtureMsgSize(store).Unresolved() {
+			continue
+		}
 		config := store.Config()
 		h.cluster.AwaitStream(t, store.Name(), strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 		for _, consumer := range store.Consumers {
@@ -409,21 +476,21 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 	}
 }
 
-// A second apply on a hub the first made sends no create, update or delete, and returns no change:
-// every declared zero and the server's default for it compare equal.
 func TestASecondApplySendsNoRequest(t *testing.T) {
 	t.Parallel()
-	h := startHub(t)
-	h.applied(t, topology.Declared())
-	watch := h.watchWrites(t)
-	changes, err := h.apply(t, topology.Declared())
-	if err != nil {
-		t.Fatalf("the second apply: %v", err)
-	}
-	watch.requireNone(t, "the second apply")
-	if len(changes) > 0 {
-		t.Fatalf("the second apply returned %v, want no change", changes)
-	}
+	onDeclaredHubs(t, 1, []declaredRow{
+		{name: "a second apply sends no request", run: func(t *testing.T, h *hub) {
+			watch := h.watchWrites(t)
+			changes, err := h.apply(t, topology.Declared())
+			if err != nil {
+				t.Fatalf("the second apply: %v", err)
+			}
+			watch.requireNone(t, "the second apply")
+			if len(changes) > 0 {
+				t.Fatalf("the second apply returned %v, want no change", changes)
+			}
+		}},
+	})
 }
 
 func TestEveryConfigKeyHasARule(t *testing.T) {
@@ -449,18 +516,29 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 		}
 	}
 
-	h := startHub(t)
-	h.applied(t, topology.Declared())
-	for _, store := range topology.Declared() {
-		declared := streamAsCreated(store.Config())
-		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
-		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
-		for _, consumer := range store.Consumers {
-			config := consumerAsCreated(consumer.Config)
-			held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
-			requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, consumerRules, config, config.Metadata)
-		}
-	}
+	onDeclaredHubs(t, 1, []declaredRow{
+		{name: "each key the hub holds is as its rule says", run: func(t *testing.T, h *hub) {
+			for _, row := range topology.Declared() {
+				store := atFixtureMsgSize(row)
+				if store.Unresolved() {
+					continue
+				}
+				declared := streamAsCreated(store.CreateConfig().StreamConfig)
+				held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
+				rules := streamRules
+				if store.AllowAtomic {
+					rules = maps.Clone(streamRules)
+					rules["allow_atomic"] = reconcile.Rule{Kind: reconcile.RuleServerDefault, Default: json.RawMessage(`true`)}
+				}
+				requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, rules, declared, declared.Metadata)
+				for _, consumer := range store.Consumers {
+					config := consumerAsCreated(consumer.Config)
+					held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
+					requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, consumerRules, config, config.Metadata)
+				}
+			}
+		}},
+	})
 }
 
 func configJSONKeys(t *testing.T, typ reflect.Type) []string {
@@ -509,6 +587,9 @@ func streamAsCreated(config nats.StreamConfig) nats.StreamConfig {
 	}
 	if config.MaxMsgSize <= 0 {
 		config.MaxMsgSize = -1
+	}
+	if config.MaxConsumers <= 0 {
+		config.MaxConsumers = -1
 	}
 	if config.Duplicates == 0 && config.Mirror == nil && len(config.Sources) == 0 {
 		config.Duplicates = 2 * time.Minute
@@ -569,6 +650,8 @@ func requireRules[C any](t *testing.T, what string, held map[string]json.RawMess
 					t.Errorf("%s holds metadata.%s at %q, want the row's %q", what, name, metadata[name], value)
 				case strings.HasPrefix(name, "_nats."):
 					t.Logf("%s: metadata.%s: server-filled", what, name)
+				case name == topology.StreamIDMetadataKey:
+					t.Logf("%s: metadata.%s: the stream's identity, which Apply gives a new stream", what, name)
 				default:
 					t.Errorf("%s holds metadata.%s, which the row does not declare and the server does not set", what, name)
 				}
@@ -659,21 +742,9 @@ const (
 	forgedMetadataField = `metadata."envoy.test\nforged"`
 )
 
-// Each field Check compares, changed alone after an apply, is the one difference Check returns,
-// naming its store and field, and Check sends no write. A change of the server's own metadata is
-// none; a deleted store is named missing; a store just made differs in nothing. ClickHouse's
-// durable declares no replica count and follows its stream's three copies, so the durable at one
-// copy differs in its replicas alone.
-// No row of the table declares a stream's or a consumer's metadata, so the rows of a declared
-// metadata key, held at another value or lacked, apply and check the table with the CI events
-// stream declaring one (withStreamMetadata) or ClickHouse's durable declaring one
-// (withDurableMetadata).
-// A metadata key no row declares whose name holds a newline is one difference too, and the line
-// that names it shows the name escaped, on one line.
-// A consumer of another kind than the declared pull durable also holds a key the declared durable
-// holds at its default, which Check names beside the field: a consumer that is not durable carries
-// an inactive threshold, past which the server deletes it, and a push consumer no waiting-request
-// limit, which the server gives a pull consumer alone.
+// ClickHouse's durable declares no replica count and follows its stream's three copies.
+// A consumer that is not durable carries an inactive threshold, past which the server deletes it,
+// and a push consumer no waiting-request limit, which the server gives a pull consumer alone.
 func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	t.Parallel()
 	const (
@@ -688,7 +759,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"retention", updated(measure, func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }), measure, "", "retention", true},
 		{"storage", remade(measure, func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage }), measure, "", "storage", true},
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
-		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }), measure, "", "discard", true},
+		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }), measure, "", "discard", true},
 		{"max age, a bucket's TTL", updated(listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), listener, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
@@ -768,13 +839,9 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	onDeclaredHubs(t, 4, cases)
 }
 
-// A drift of a field the table leaves at its default, through which a CI event can be lost or
-// reach ClickHouse without its body, is a difference Check names, alone and with no write:
-// per-message TTLs on the CI events stream, which let a publisher's Nats-TTL header expire an
-// event before ClickHouse has read it; no publish acknowledgement, so a publisher sees neither the
-// stored sequence nor a full stream's refusal; an inactive threshold on ClickHouse's durable, past
-// which nats-server deletes the durable and ClickHouse reads nothing more from it; and headers only
-// on the durable, which delivers each event without its body.
+// Per-message TTLs can expire a CI event before ClickHouse has read it.
+// Without publish acknowledgements, a publisher sees neither the stored sequence nor a full stream's refusal.
+// An inactive threshold lets nats-server delete ClickHouse's durable; headers only omits each event's body.
 func TestCheckNamesADriftThroughWhichACIEventIsLostOrReadWithoutItsBody(t *testing.T) {
 	t.Parallel()
 	const (
@@ -845,7 +912,7 @@ func (h *hub) measureMirror(t *testing.T, messages int) {
 			t.Fatalf("publish to %s: %v", measureOrigin.Name, err)
 		}
 	}
-	mirror := *rowNamed(t, topology.MeasureStream).Stream
+	mirror := rowNamed(t, topology.MeasureStream).Config()
 	mirror.Subjects = nil
 	mirror.Mirror = &nats.StreamSource{Name: measureOrigin.Name}
 	h.cluster.CreateStream(t, mirror)
@@ -881,9 +948,10 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 		})},
 	} {
 		cases = append(cases, declaredRow{name: row.name, store: measure, run: func(t *testing.T, h *hub) {
+			stores := []topology.Store{rowNamed(t, measure), rowNamed(t, "KV_legion_tasks")}
 			row.plant(t, h)
 			watch := h.watchWrites(t)
-			differences := h.check(t, topology.Declared())
+			differences := h.check(t, stores)
 			watch.requireNone(t, "Check")
 			if !slices.ContainsFunc(differences, func(d reconcile.Difference) bool {
 				return d.Stream == measure && d.Consumer == "" && d.Field == row.field
@@ -965,6 +1033,10 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			return withStream(measure(t), func(c *nats.StreamConfig) { c.Replicas = 1 })
 		}, func(c *nats.StreamConfig) { c.Replicas = 3 }, "num_replicas", "3", "1", true,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.Replicas) }},
+		{"retention", func(t *testing.T) topology.Store {
+			return withStream(measure(t), func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy })
+		}, func(c *nats.StreamConfig) { c.Retention = nats.LimitsPolicy }, "retention", "Limits", "Interest", true,
+			func(c nats.StreamConfig) string { return c.Retention.String() }},
 		{"control: a byte limit below", measure, func(c *nats.StreamConfig) { c.MaxBytes = 512 << 10 }, "max_bytes", "524288", "1048576", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxBytes) }},
 		{"control: a message limit below", func(t *testing.T) topology.Store {
@@ -1057,11 +1129,6 @@ func differenceKeys(differences []reconcile.Difference) []changeKey {
 	return keys
 }
 
-// Apply moves each state the admin makes toward the row's declared values: it makes a missing
-// durable alone, updates an existing durable in place, keeping its creation time, sets a durable's
-// declared metadata key that the hub holds at another value, raises a byte limit, removes a planted
-// source, republish or mirror, the last in place with every message the mirror copied, and restores
-// the declared subjects, returning one change for each field it set; Check then returns nothing.
 func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1206,16 +1273,10 @@ func appliedThen(change func(*testing.T, *hub)) func(*testing.T, *hub, []topolog
 	}
 }
 
-// Each key no row declares that the hub holds at another value than nats-server gives a create
-// that omits it is a difference Check names, and Apply moves each such key back to that default,
-// one change for each, after which Check names nothing: a stream's atomic and batched publish and a
-// durable's pinned-client priority policy with its groups and pinned TTL, which nats.go's legacy
-// configuration types have no field for; no publish acknowledgement on the CI events stream;
-// ClickHouse's durable's inactive threshold and headers only; and a metadata key of the CI events
-// stream whose name holds a newline, which the line of Apply's change shows escaped, on one line.
+// nats.go's legacy configuration types have no fields for atomic or batched publish, or for a
+// durable's pinned-client priority policy, groups and pinned TTL.
 // nats-server v2.15.1 turns a stream's per-message TTLs on in place but never off
-// (configUpdateCheckLocked, server/stream.go:2607-2609), so Apply refuses that key with the
-// server's reason, sends nothing, and Check still names it.
+// (configUpdateCheckLocked, server/stream.go:2607-2609).
 func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1358,11 +1419,6 @@ func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 	h.settle(t, []topology.Store{row})
 }
 
-// Check compares every key of an existing durable, ClickHouse's, with its row. Apply reconciles a
-// differing ack wait, a lower limit of deliveries not yet acknowledged than the row's, which it
-// raises, and each setting no row declares in place, moving each back to the row's value or the
-// server's default and keeping the consumer's creation time and every other setting, and Check
-// then reports no difference.
 func TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1465,9 +1521,6 @@ func (u *deleteBeforeUpdate) RequestWithContext(ctx context.Context, subject str
 
 const consumerDoesNotExist = 10149
 
-// A consumer update never recreates a durable that vanishes at the read/update boundary: Apply
-// returns the vanished-consumer error and no change, the stream holds no consumer, and Check then
-// names the durable missing.
 func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1501,9 +1554,6 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	}
 }
 
-// Topology must leave an existing ENVOY_CI_REVISIONS stream alone. Apply makes the declared
-// stores beside it. Check reports no difference, and a second apply sends no writes. The old
-// stream keeps its configuration, messages and durable.
 func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	t.Parallel()
 	const stored = 3

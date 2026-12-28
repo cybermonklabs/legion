@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -81,9 +84,25 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 		})
 	}
 	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
+		if revision == 0 {
+			return r.createInterestHead(ctx, kv, sessionID, head)
+		}
 		return kv.UpdateWithin(ctx, sessionID, head, revision)
 	}, r.now, r.logger(), interestRecord, sent)
 	return written, epoch, err
+}
+
+const interestRecordWriter = "interest_record"
+
+func (r *Registry) createInterestHead(ctx context.Context, kv bus.KeyValue, sessionID string, head []byte) (uint64, error) {
+	api := bus.JetStreamAPI{Requests: cmp.Or[bus.Requester](r.interestRequests, bus.ConnRequester{Conn: kv.Conn()}), Unreadable: r.subjectGuard.Unreadable}
+	revision, err := bus.CreateIfAbsentKeepingRead(ctx, api, "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+sessionID, interestRecordWriter, func(ctx context.Context) (uint64, error) {
+		return kv.UpdateWithin(ctx, sessionID, head, 0)
+	})
+	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrChangedSinceRead) {
+		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
+	return revision, err
 }
 
 func ChunkedRecordView(room int, topics []string, encode func(topics []string) ([]byte, error)) ([]byte, error) {

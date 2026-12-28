@@ -16,7 +16,8 @@ The auth service and the GCP hubs add the stack's protected-consumer denies wher
 A hub user with `permissions` is the exception: the hub adds none of these denies to its rules ([The hub's users](nats-hub.md#the-hubs-users)).
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
-The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer.
+The held operator keeps the delete of `dispatch-ci` and `clickhouse-notifications` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer; outside a hold it keeps none.
+The topology service keeps the create of `clickhouse-notifications`, so its Job can make again a consumer that the held operator deleted, and the operator keeps that create in no phase.
 No grant owns catch-up's durables, `catchup-retirements` on `ENVOY_NOTIFICATIONS` and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
@@ -378,9 +379,12 @@ come the session consumers' selection bucket's calls, `envoy_session_consumers`,
 which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
 in the default fixed mode reads at its start and on every new connection, making no consumer call
-on that connection until the read says the cutover has not converted the bucket: the leader read
-of a key's last message, `$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`, and the writes to
-`$KV.envoy_session_consumers.>` (`natsgrant.KVRecordStore`), the two calls the selection store
+on that connection until the read says the cutover has not converted the bucket: the leader's
+filtered info of the stream, `$JS.API.STREAM.INFO.KV_envoy_session_consumers`, which the guard of
+a record's first write reads beside the key's last message, so no listener writes a record at
+revision 0 without the guard's read; the leader read of a key's last message,
+`$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`; and the writes to
+`$KV.envoy_session_consumers.>` (`natsgrant.KVRecordStore`), the three calls the selection store
 makes. They hold no create or update of the bucket's stream, so no listener makes the bucket, or
 makes it again empty after a loss: the operator's create-bucket does, and every session-consumer
 call of the fresh mode refuses until it has. `HostPermissions` holds
@@ -653,8 +657,9 @@ What the lists do not hold back:
   takeover subjects wherever a client subscribes them: the cycle refusal above holds only for the
   notification stream's own consumers. No row creates such a consumer: this one is read from the
   server's rule above.
-- Its selection bucket calls are `ListenerPermissions`' leader read
-  (`$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`) and, in place of its write of every key, the
+- Its selection bucket calls are `ListenerPermissions`' leader reads
+  (`$JS.API.STREAM.INFO.KV_envoy_session_consumers` and
+  `$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`) and, in place of its write of every key, the
   writes of a session's record and of its own durable's: `$KV.envoy_session_consumers.*` (a session
   id is one token) and `$KV.envoy_session_consumers.durable.listener-<machine id>`. So it writes
   every session's selection record, which names the consumer a session's messages come from in the
@@ -795,7 +800,10 @@ once for each account of the provisioning Job that runs `envoy-infra topology ap
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
-two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at most
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). A `measure`
+entry (`natsgrant.Measure`) lists every stream and consumer and reads their infos, but not the info
+of `ENVOY_CI_EVENTS`, which its one deny refuses: asked with a subject filter, that info counts the
+stored events of each repository. List at most
 one `consumer-drill/-/*=<account>` entry for the drill job, with no machine ID or project scope.
 Its grant uses the inbox prefix `_INBOX_envoy._consumer_drill` and allows the job to create,
 update, inspect and delete `clickhouse-drill` on `ENVOY_NOTIFICATIONS`, inspect that stream and
@@ -1077,27 +1085,31 @@ The authoritative inventory is `envoy-infra topology list --json`. The grant tak
 stores from `topology.Declared()` and publishes
 `$JS.API.INFO` and, for every declared stream (including `KV_<bucket>` and `OBJ_<bucket>`),
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
-by the stream's exact name; and for each declared consumer,
+by the stream's exact name, with no create of a bucket a listener copies (a `Copied` row:
+`KV_envoy_interests`, `KV_envoy_roles`, `KV_envoy_sessions`, `KV_envoy_known_sessions` and
+`KV_envoy_ci_state`), which only the operator makes; and for each declared consumer,
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
 `$JS.API.CONSUMER.CREATE.<stream>.<durable>.>`, the last because nats.go sends the create of a
 consumer with one filter subject on the subject that ends in that filter. It subscribes its own
 inbox prefix alone, `_INBOX_envoy._topology.>` (`natsgrant.TopologyInbox`, under the reply root),
 so the commands connect with that prefix, never `_INBOX.>`; it has no deny list. It names no
-wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and it holds no pull,
-no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
+wildcard over a stream or a consumer, and of `ENVOY_NOTIFICATIONS`' consumers only the declared
+`clickhouse-notifications`; it holds no pull, no acknowledgement, no delete of a stream or a
+consumer, no stored-message get and no direct get.
 What its names do not hold back: a stream create or update carries a configuration of the caller's
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
 consumer create carries one too, so while a declared durable is absent a holder can create it
 as a push consumer that delivers to a subject of its choosing. This applies to the intake
-route durables as well as to `clickhouse-ci`. NATS does not restrict the configuration in the
-request body, so only the provisioning Job's service account holds the kind and its token reaches
-no serving process. On a hub without an auth callout the same reach is a static user's
-long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
-a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-its choosing (`released`, above). The table includes CI events from all projects, so the grant cannot
-be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
-one with a machine id or with `-` at its start, naming the entry. A broker older than this release
-refuses to start on a `topology` entry, as an entry of an unknown kind.
+route durables as well as to `clickhouse-ci` and `clickhouse-notifications`. NATS does not
+restrict the configuration in the request body, so only the provisioning Job's service account
+holds the kind and its token reaches no serving process. On a hub without an auth callout the
+same reach is a static user's long-lived seed, whose permissions are a copy of
+`natsgrant.Topology()`. As every grant that holds a JetStream API request, it can have the server
+publish a JetStream answer on a reply subject of its choosing (`released`, above). The table
+includes CI events from all projects, so the grant cannot be held to projects: a `topology` entry
+takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-` at its
+start, naming the entry. A broker older than this release refuses to start on a `topology` entry,
+as an entry of an unknown kind.
 
 ## Release and stream compatibility
 
