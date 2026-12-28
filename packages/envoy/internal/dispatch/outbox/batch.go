@@ -29,8 +29,8 @@ type destination struct {
 	id      string
 	role    string
 	forward *roleForward
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, its
+	// place taken by no later attempt). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string

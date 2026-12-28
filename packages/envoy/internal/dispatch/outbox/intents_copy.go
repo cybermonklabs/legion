@@ -95,8 +95,12 @@ type mentionAttempt struct {
 	dedupeID *string
 }
 
+// key is the key the attempt's sends go under: its intent's own, which an older build may have given
+// a later attempt without its number. The later release gives the intent of a carried message's
+// mention the message's key, under which another text may have reached the session, so that one is
+// no key of the mention.
 func (a mentionAttempt) key(commentID string) string {
-	if a.dedupeID != nil {
+	if a.dedupeID != nil && strings.HasPrefix(*a.dedupeID, commentID+":"+a.target+":") {
 		return *a.dedupeID
 	}
 	return model.CommentMentionIdempotencyKey(commentID, a.target, a.mode, a.attempt)
@@ -206,7 +210,7 @@ func copyWaitsForIntentAttempt(
 		return false
 	}
 	if read.sessionID != nil || !strings.HasPrefix(read.target, "role:") {
-		return true
+		return !read.abandoned
 	}
 	resolved, err := resolveRole(ctx, deps, strings.TrimPrefix(read.target, "role:"))
 	if err != nil {

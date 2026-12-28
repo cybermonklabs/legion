@@ -669,8 +669,8 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 		name      string
 		commentID string
 		viaRoute  bool
-		oldKey    bool
 		seed      func(t *testing.T, database *store.Store, commentID string)
+		stored    func(t *testing.T, database *store.Store, commentID string)
 		wantKey   string
 	}{
 		{
@@ -709,12 +709,50 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 		{
 			name:      "a failed attempt 2 that an older build keyed as the first",
 			commentID: "00000000-0000-0000-0004-000000000004",
-			oldKey:    true,
 			seed: func(t *testing.T, database *store.Store, commentID string) {
 				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
 				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
 			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the key an older build gave each attempt", `
+					update delivery_intents set dedupe_id = $2 where post_id = $1
+				`, commentID, model.CommentMentionIdempotencyKey(commentID, "session:mentioned", "steer", 1))
+			},
 			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000004:session:mentioned:steer",
+		},
+		{
+			// The message that the later release carried may have reached the session under that key,
+			// with the text before the edit that mentions the role.
+			name:      "a failed attempt that the later release keyed as the message it carried",
+			commentID: "00000000-0000-0000-0004-000000000005",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the key the later release gave the attempt", `
+					update delivery_intents set dedupe_id = $2 where post_id = $1
+				`, commentID, model.MessageIdempotencyKey(commentID, "steer"))
+			},
+			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000005:role:reviewer:steer",
+		},
+		{
+			// Neither the sweep nor the adoption takes the first attempt any more, so nothing settles it.
+			name:      "an older build's attempt past the window, beside another session's failed Retry",
+			commentID: "00000000-0000-0000-0004-000000000006",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "pending")
+				seedDelivery(t, database, commentID, "role:reviewer", "new-holder", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the age of the older build's attempt", `
+					update comment_deliveries set created_at = now() - interval '73 hours', claimed_at = now() - interval '73 hours'
+					where comment_id = $1 and attempt = 1
+				`, commentID)
+				laterExec(t, database, "the intent that build did not write", `
+					delete from delivery_intents where post_id = $1 and attempt = 1
+				`, commentID)
+			},
+			wantKey: eventKey,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -740,10 +778,8 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, tc.commentID)
-			if tc.oldKey {
-				laterExec(t, database, "the key an older build gave each attempt", `
-					update delivery_intents set dedupe_id = $2 where post_id = $1
-				`, tc.commentID, model.CommentMentionIdempotencyKey(tc.commentID, "session:mentioned", "steer", 1))
+			if tc.stored != nil {
+				tc.stored(t, database, tc.commentID)
 			}
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}

@@ -91,6 +91,19 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	awaitFiring(t, timers, "the later message on "+session+"'s subject once the mention gave its key up", func() bool {
 		return indexOf(listener.lanes.of(session), envelopeKey(later.ID)) >= 0
 	})
+
+	ended := commentAttempt(t, rig.database, comment, "session:"+session, 1)
+	listener.answer(session, answersStored)
+	if attempt := createdAttempt(t, "the Retry of the mention that ended", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+		map[string]any{"delivery": "steer", "target": "session:" + session})); attempt != 2 {
+		t.Fatalf("the Retry of the mention that ended opened attempt %d, want 2", attempt)
+	}
+	if retried := awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, comment)[1].ID); retried.State != model.IntentSent {
+		t.Errorf("the Retry of the mention that ended settled as %+v, want sent", retried)
+	}
+	if first := commentAttempt(t, rig.database, comment, "session:"+session, 1); first.state != ended.state || *first.failure != *ended.failure {
+		t.Errorf("once the Retry was sent, attempt 1 reads %s with error %q, want %s with its own error %q", first.state, *first.failure, ended.state, *ended.failure)
+	}
 }
 
 // TestARetryIsSentAtOnceBesideAPendingAttempt: a person's Retry is sent at once, beside an earlier

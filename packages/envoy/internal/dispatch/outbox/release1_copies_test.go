@@ -65,6 +65,41 @@ func (r laterRoleLookup) RoleClaim(ctx context.Context, role string) (envoystore
 	return r.standInRoles.RoleClaim(ctx, role)
 }
 
+// The later release carried a message to s-carried into comments, and its edit mentions a role. The
+// attempt for the role failed and named no session. That release keys it as the message, under which
+// s-carried holds the text before the edit, so the edit's copy goes out under the key of the mention.
+func TestAnEditOfACarriedMessageReachesTheMessagesSession(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterCarried: answersStored}, nil))
+	db := rig.database
+	laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, db, "T-1's route to s-carried", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterCarried)
+	post := seedLaterCarriedRows(t, db, "s-carried, the text before the edit.", laterCarried)
+	laterExec(t, db, "the message's delivery to s-carried", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent')
+	`, post, laterCarried)
+	_, edit := seedLaterRoleEdit(t, db, rig, post, laterHeldRole)
+	laterExec(t, db, "the end of the attempt for the role", `
+		with ended as (update delivery_intents set state = 'failed', settled_at = now() where event_id = $2)
+		update comment_deliveries set state = 'failed', error = 'no session holds the role', claimed_at = null where comment_id = $1 and target like 'role:%'
+	`, post, edit)
+
+	publisher := &laterRolePublisher{lanePublisher: rig.published}
+	deps := rig.deps(t)
+	deps.Publisher = publisher
+	holding(t, deps).scan(testwait.Context(t), unfenced{})
+	subject := contracts.LegacyAgentSubject(laterCarried)
+	if count := publisher.copies(subject, edit); count != 1 {
+		t.Fatalf("s-carried has %d copies of the edit, want one", count)
+	}
+	want := contracts.AgentSendDedupeKey(laterCarried, model.CommentMentionIdempotencyKey(post, "role:"+laterHeldRole, "steer", 1))
+	for _, item := range publisher.items {
+		if item.Topic == subject && item.DedupeKey != want {
+			t.Errorf("s-carried's copy of the edit goes under %q, want the mention's key %q", item.DedupeKey, want)
+		}
+	}
+}
+
 func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 	t.Parallel()
 	const otherRole = "later-other"
@@ -134,28 +169,38 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 				deps.RoleClaims = laterRoleLookup{deps.RoleClaims.(standInRoles)}
 			}
 			outbox := holding(t, deps)
+			requireCopies := func(when string) {
+				t.Helper()
+				if count := publisher.copies(claimant, event); count != 1 {
+					t.Errorf("%s, the claimant %s has %d copies of the event, want one", when, laterHeld, count)
+				}
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != row.forwards {
+					t.Errorf("%s, the route role's holder %s has %d copies of the event, want %d", when, laterPaired, count, row.forwards)
+				}
+				kept := publisher.keeps()
+				if len(kept) != row.keeps {
+					t.Errorf("%s, the route role's lane holds %d copies, want %d", when, len(kept), row.keeps)
+				}
+				for _, copy := range kept {
+					if copy.subject != bus.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
+						t.Errorf("%s, the outbox kept %+v, want event %d for %s", when, copy, event, routeRole)
+					}
+				}
+			}
 			outbox.scan(ctx, unfenced{})
 			if publishedAt(t, db, event) == nil {
 				t.Errorf("event %d is unpublished after one pass, want no wait on the later release's attempt", event)
 			}
-			if count := publisher.copies(claimant, event); count != 1 {
-				t.Errorf("the claimant %s has %d copies of the event, want one", laterHeld, count)
-			}
-			if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != row.forwards {
-				t.Errorf("the route role's holder %s has %d copies of the event, want %d", laterPaired, count, row.forwards)
-			}
-			kept := publisher.keeps()
-			if len(kept) != row.keeps {
-				t.Errorf("the route role's lane holds %d copies, want %d", len(kept), row.keeps)
-			}
-			for _, copy := range kept {
-				if copy.subject != bus.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
-					t.Errorf("the outbox kept %+v, want event %d for %s", copy, event, routeRole)
-				}
-			}
+			requireCopies("while the later release owes the attempt")
 			if after := storetest.LaterReleaseRows(t, db, []string{post}, reads...); !maps.Equal(before, after) {
 				t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
 			}
+			laterExec(t, db, "the failure of the later release's attempts", `
+				update comment_deliveries set state = 'failed', error = 'the later release could not send it'
+				where comment_id = $1 and state = 'pending'
+			`, post)
+			outbox.scan(ctx, unfenced{})
+			requireCopies("once the later release's attempt failed")
 			if sends := rig.listener.allSends(); len(sends) != 0 {
 				t.Errorf("listener took relay sends %+v, want none", sends)
 			}

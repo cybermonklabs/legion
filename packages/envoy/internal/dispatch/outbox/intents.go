@@ -166,15 +166,22 @@ func overtakenIntentOf(row string) string {
 // nor the lane split, which orders only the intents one pass read, holds one of them behind an
 // intent of the other that the pass cannot read. The candidates are the pending rows, which the
 // partial index delivery_intents_pending serves.
-func earlierUnreadIntentSQL(relayOnly bool) string {
+//
+// readsOn is whether the pass reads on behind a batch that settled nothing. An earlier intent at or
+// before that batch's last is then one it does not read again, though the event it waited for is
+// published or its back-off has ended since.
+func earlierUnreadIntentSQL(relayOnly, readsOn bool) string {
 	unread := `earlier.next_attempt_at > now()`
 	if !relayOnly {
-		unread = `(earlier.next_attempt_at > now() or not ` + intentPassEligibleOf("earlier") + `)`
+		unread += ` or not ` + intentPassEligibleOf("earlier")
+	}
+	if readsOn {
+		unread += ` or ` + intentPassPlaceOf("earlier") + ` <= ` + intentPassCursorSQL
 	}
 	return `exists (
 		      select 1 from delivery_intents earlier
 		      where earlier.state = 'pending'
-		        and ` + unread + `
+		        and (` + unread + `)
 		        and not ` + intentPastBoundOf("earlier") + `
 		        and not ` + model.LaterReleaseIntentSQL("earlier") + `
 		        and earlier.target = d.target
@@ -185,6 +192,17 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 		        and not ` + overtakenIntentOf("earlier") + `
 		  )`
 }
+
+// intentPassPlaceOf is the place of the delivery_intents row named row in the order the intent pass
+// reads in (loadDuePassIntents).
+func intentPassPlaceOf(row string) string {
+	return `(coalesce(` + row + `.event_owner, ''), coalesce(` + row + `.event_seq, 0), coalesce(` + row + `.event_id, 0), ` +
+		row + `.created_at, ` + row + `.id)`
+}
+
+// intentPassCursorSQL is the place of the last intent that the pass read, over the arguments
+// loadDuePassIntents passes from $2 on.
+const intentPassCursorSQL = `($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
 
 // intentPastBoundOf is whether the delivery_intents row named row is past its bound on the
 // database's clock, the bound model.DeliveryIntent.RetryDeadline gives: the end of its window,
@@ -308,8 +326,10 @@ type intentLane struct {
 //
 // It reads batchSize intents at a time and, where none of them settled, reads on behind the last:
 // they can all wait for one event that stays unpublished, and an intent of another owner behind them
-// waits for none. Once one settled, the pass ends and is due again at once, since that may free an
-// older intent of the same dedupe_id (D2) or the rest of its lane.
+// waits for none. An intent that an earlier read of the pass left pending holds back its lane's later
+// ones for the rest of the pass, whatever changed since (earlierUnreadIntentSQL). Once one settled,
+// the pass ends and is due again at once, since that may free an older intent that it held back (D2)
+// or the rest of its lane.
 //
 // Returns again (an intent settled, so the pass is due at once), failed (a read or a relay failed),
 // fenced (the publisher hold was lost or its deadline passed) and adopted, what its adoption did.
@@ -594,8 +614,7 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool, last *m
 	behind, args := "", []any{batchSize}
 	if last != nil {
 		behind = `
-		where (coalesce(d.event_owner, ''), coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id)
-		    > ($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
+		where ` + intentPassPlaceOf("d") + ` > ` + intentPassCursorSQL
 		args = append(args, last.EventOwner, last.EventSeq, last.EventID, last.CreatedAt, last.ID)
 	}
 	rows, err := o.deps.intentStore().Pool.Query(ctx, `
@@ -608,14 +627,14 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool, last *m
 		      and not `+model.LaterReleaseIntentSQL("d")+`
 		      and (d.next_attempt_at is null or d.next_attempt_at <= now())
 		      and not `+newerPendingIntentSQL+`
-		      and not `+earlierUnreadIntentSQL(relayOnly)+eligibility+`
+		      and not `+earlierUnreadIntentSQL(relayOnly, last != nil)+eligibility+`
 		    union all
 		    select d.*, true
 		    from delivery_intents d
 		    where d.state = 'pending' and `+intentPastBoundOf("d")+`
 		      and not `+model.LaterReleaseIntentSQL("d")+`
 		) d`+behind+`
-		order by coalesce(d.event_owner, ''), coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id
+		order by `+intentPassPlaceOf("d")+`
 		limit $1
 	`, args...)
 	if err != nil {
