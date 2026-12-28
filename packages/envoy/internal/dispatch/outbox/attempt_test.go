@@ -29,12 +29,16 @@ type countingPublisher struct {
 	fail       error
 	failTopics map[string]error
 	topics     []string
+	published  func(topic string)
 }
 
 func (p *countingPublisher) Publish(item contracts.Envelope) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.topics = append(p.topics, item.Topic)
+	if p.published != nil {
+		p.published(item.Topic)
+	}
 	if err, ok := p.failTopics[item.Topic]; ok {
 		return err
 	}
@@ -284,10 +288,10 @@ func TestABatchThatLosesItsTakeKeepsTheRowsOfTheSessionsItReached(t *testing.T) 
 	wantRows, wantRecorded, wantStream := map[int64][]storetest.RecipientRow{}, map[int64][]string{}, map[string][]int64{}
 	for index, event := range written {
 		ids = append(ids, event.ID)
-		row := storetest.RecipientRow{Kind: "session", Addressee: "session-at-commit", Reason: "route", PersonWords: true, AtCommit: true}
+		row := storetest.RecipientRow{Kind: "session", Addressee: "session-at-commit", Reason: "route", Place: 1, PersonWords: true, AtCommit: true}
 		if index%2 == 1 {
 			unmark(t, scene.database, event.ID)
-			row.Addressee, row.AtCommit = "session-at-publish", false
+			row.Addressee, row.Place, row.AtCommit = "session-at-publish", int64(len(laneSubjects())+1), false
 		}
 		if event.Actor.Kind == "user" {
 			wantRows[event.ID] = []storetest.RecipientRow{row}
@@ -302,23 +306,15 @@ func TestABatchThatLosesItsTakeKeepsTheRowsOfTheSessionsItReached(t *testing.T) 
 		t.Helper()
 		recorded := storetest.ReadRecipientRows(t, scene.database, ids)
 		for _, id := range ids {
-			rows := recorded[id]
-			for index := range rows {
-				rows[index].Place = 0
-			}
-			if !slices.Equal(rows, wantRows[id]) {
-				t.Errorf("%s event %d has the rows %+v, want %+v", when, id, rows, wantRows[id])
+			if !slices.Equal(recorded[id], wantRows[id]) {
+				t.Errorf("%s event %d has the rows %+v, want %+v", when, id, recorded[id], wantRows[id])
 			}
 		}
 	}
 
 	scene.publisher.firstGate = make(chan struct{})
 	lost := takeHold(t, scene.outbox)
-	run := &laneScan{done: make(chan struct{})}
-	go func() {
-		run.end = scene.outbox.scan(t.Context(), lost)
-		close(run.done)
-	}()
+	run := scene.scanUntil(t.Context(), lost)
 	scene.firstBatch(t, run)
 	again := takeHold(t, scene.outbox)
 	scene.publisher.releaseFirst()
