@@ -3026,7 +3026,6 @@ func TestABrowserThatJoinsDuringARebuildNeverHoldsTheReplacedHistory(t *testing.
 	var dialed chan dialedBrowser
 	var joined dialedBrowser
 	refused := false
-	before := service.currentLoad(artifactID)
 	err := joinedWrite(service, func(ctx context.Context) error {
 		op, err := service.openLiveOperation(ctx, artifactID)
 		if err != nil {
@@ -3046,7 +3045,7 @@ func TestABrowserThatJoinsDuringARebuildNeverHoldsTheReplacedHistory(t *testing.
 		case <-read:
 		case joined = <-dialed:
 			refused = true
-			if joined.err == nil || service.currentLoad(artifactID) != before {
+			if joined.err == nil || service.currentLoad(artifactID) != nil {
 				return fmt.Errorf("the join ended with error %v after a load of its own began", joined.err)
 			}
 		case <-testwait.Context(t).Done():
@@ -3102,8 +3101,8 @@ func TestAnIssueWakeLoadsNoRoomInPlaceOfTheOneItLost(t *testing.T) {
 	if !swept {
 		t.Fatal("the wake did not ask for the room, so nothing here is tested")
 	}
-	if service.roomHeld(artifactID) || service.currentLoad(artifactID) != load && service.currentLoad(artifactID) != nil {
-		t.Fatal("the wake loaded the document again in place of the room it lost")
+	if service.roomHeld(artifactID) || service.currentLoad(artifactID) != load {
+		t.Fatal("the wake loaded the document again in place of the room it lost, or dropped the record of its load")
 	}
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 	if _, err := adapter.LoadDocContext(withRoomClose(context.Background()), artifactID); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, websocket.ErrRoomNotFound) {
