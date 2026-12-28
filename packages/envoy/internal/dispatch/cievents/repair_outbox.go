@@ -216,7 +216,7 @@ func (s *RepairStep) publishOutbox(ctx context.Context) (int64, error) {
 	}
 	errs := s.dropStoredAnswers(ctx, copyStream, copies.Epoch, notifications.Epoch)
 	rows, err := collect(ctx, s.Pool, `select `+storedAnswerColumns+` from ci_repair_outbox
-		where state = 'pending' and retry_at <= now() and `+publishableAnswer+`
+		where state = 'pending' and `+publishableAnswer+`
 		order by failures, stored_at, message_id limit $5`,
 		(*storedAnswer).targets, copyStream, copies.Epoch, outboxReplayWindow.Microseconds(), notifications.Epoch,
 		CIRepairMostReadsPerPass)
