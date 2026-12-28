@@ -250,20 +250,26 @@
       "valid": [
         {
           "name": "nothing waits, up to a copy",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":812}",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":812,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
           "decoded": {
             "id": "0123456789abcdef0123456789abcdef",
             "state": "none",
-            "up_to": 812
+            "up_to": {
+              "copy": 812,
+              "stores": "fedcba9876543210fedcba9876543210"
+            }
           }
         },
         {
           "name": "nothing waits, and the session never had a copy",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":0}",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":0,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
           "decoded": {
             "id": "0123456789abcdef0123456789abcdef",
             "state": "none",
-            "up_to": 0
+            "up_to": {
+              "copy": 0,
+              "stores": "fedcba9876543210fedcba9876543210"
+            }
           }
         },
         {
@@ -272,15 +278,6 @@
           "decoded": {
             "id": "0123456789abcdef0123456789abcdef",
             "state": "none"
-          }
-        },
-        {
-          "name": "nothing waits, up to the largest number",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":9007199254740991}",
-          "decoded": {
-            "id": "0123456789abcdef0123456789abcdef",
-            "state": "none",
-            "up_to": 9007199254740991
           }
         },
         {
@@ -303,13 +300,16 @@
         },
         {
           "name": "the largest answer",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\",\"since\":\"9999-12-31T23:59:59.999999999Z\"}",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":9007199254740991,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
           "decoded": {
             "id": "0123456789abcdef0123456789abcdef",
-            "state": "waits",
-            "since": "9999-12-31T23:59:59.999999999Z"
+            "state": "none",
+            "up_to": {
+              "copy": 9007199254740991,
+              "stores": "fedcba9876543210fedcba9876543210"
+            }
           },
-          "bytes": 98
+          "bytes": 134
         }
       ],
       "refused": [
@@ -330,7 +330,7 @@
         },
         {
           "name": "waits with a copy",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\",\"since\":\"2026-12-27T22:00:00Z\",\"up_to\":1}",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\",\"since\":\"2026-12-27T22:00:00Z\",\"up_to\":{\"copy\":1}}",
           "names": "up_to"
         },
         {
@@ -339,9 +339,9 @@
           "names": "since"
         },
         {
-          "name": "a copy that names its mailbox",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1,\"mailbox\":\"a\"}}",
-          "names": "up_to"
+          "name": "a copy without its stores",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1}}",
+          "names": "stores"
         },
         {
           "name": "a copy that is null",
@@ -350,8 +350,8 @@
         },
         {
           "name": "a copy below 0",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":-1}",
-          "names": "up_to"
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":-1,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
+          "names": "copy"
         },
         {
           "name": "a refusal without a reason",
@@ -364,14 +364,19 @@
           "names": "reason"
         },
         {
-          "name": "a copy whose number is a text",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":\"812\"}",
-          "names": "up_to"
+          "name": "stores that are no digest",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1,\"stores\":\"a\"}}",
+          "names": "stores"
+        },
+        {
+          "name": "stores in upper case",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1,\"stores\":\"FEDCBA9876543210FEDCBA9876543210\"}}",
+          "names": "stores"
         },
         {
           "name": "a copy above the largest number",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":9007199254740992}",
-          "names": "up_to"
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":9007199254740992,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
+          "names": "copy"
         }
       ]
     },
