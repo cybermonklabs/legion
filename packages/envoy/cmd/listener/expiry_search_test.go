@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,6 +113,67 @@ func TestASearchFindsAMessageThatARunningCycleHasPassed(t *testing.T) {
 		t.Fatalf("UNKNOWN: the first message was answered before the cycle saved its place: %t, and the place is %+v, want it through %d", settled, place, second)
 	}
 	rig.requireOwed(t, "with the second message passed by the cycle's own copy, and the first one's search ended before the place was saved", second)
+}
+
+func TestASearchFindsEachMessageThatAnotherBuildHadCovered(t *testing.T) {
+	t.Parallel()
+	for _, build := range []string{"", "an earlier build"} {
+		t.Run(fmt.Sprintf("a record marked %q", build), func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			first, second := rig.storeProjectMail(t, "ACME"), rig.storeProjectMail(t, "ACME")
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "after the first cycle", first)
+			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+				owed := &record.Expiry.Owed[0]
+				owed.AccessFacts.EdgeRules = append(slices.Clone(owed.AccessFacts.EdgeRules), session.ExpiryAccessRule{Project: "ACME"})
+				owed.Build = build
+				return nil
+			}); err != nil {
+				t.Fatalf("give the owed message the access facts of another build: %v", err)
+			}
+			third := rig.storeProjectMail(t, "ACME")
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "with the third message passed by this build", first, third)
+			rig.answered(t, first)
+			rig.awaitSearches(t)
+			rig.requireOwed(t, "after the answer to the first message", second)
+			rig.answered(t, second)
+			rig.awaitSearches(t)
+			rig.requireOwed(t, "after the answer to the second message", third)
+			rig.ageOut(t, third)
+			rig.requireLoss(t, "after the third message expired unread", expiryReturn{resume: &rig.resume}, third)
+		})
+	}
+}
+
+func TestALossIsToldAfterTheListenerLearnsItsRepositorysNewName(t *testing.T) {
+	t.Parallel()
+	former, current := contracts.GithubRepositoryPrefix("acme", "old-widgets"), contracts.GithubRepositoryPrefix("acme", "widgets")
+	topics := []string{former + ".ci.>"}
+	rig := newExpiryRig(t, topics...)
+	var stored []uint64
+	for _, delivery := range []string{"d1", "d2", "d3"} {
+		_, item := expiryCIMailOf(t, delivery)
+		item.Topic = strings.Replace(item.Topic, current, former, 1)
+		stored = append(stored, rig.storeRaw(t, item.Topic, marshalListenerEnvelope(t, item)))
+	}
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", stored[0])
+	before := rig.readExpiry(t, rig.sessionID).Owed[0].AccessFacts
+	renames, err := ghrename.Parse("acme/old-widgets=acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.relays.cfg.repositoryRenames, rig.relays.expiry.build = renames, expiryBuild(renames)
+	rig.answered(t, stored[0])
+	rig.awaitSearches(t)
+	rig.requireOwed(t, "after the answer to the first message", stored[1])
+	if after := rig.readExpiry(t, rig.sessionID).Owed[0].AccessFacts; after.Equal(before) {
+		t.Fatalf("UNKNOWN: the new name changes nothing of the access facts %+v", before)
+	}
+	rig.ageOut(t, stored[1])
+	rig.requireLoss(t, "after the second message expired unread", expiryReturn{topics: topics, resume: &rig.resume}, stored[1])
 }
 
 func TestAFrontThatMovesDuringASearchIsToldOnce(t *testing.T) {

@@ -217,7 +217,7 @@ func TestAnAnswerCountsFromItsPlaceOnTheRecord(t *testing.T) {
 				t.Fatalf("UNKNOWN: with a loss told and the search for the next message not ended, the answer changes nothing on %+v", expiry)
 			}
 			expiry.Answer(answered, streamID, row.recorded+1)
-			search := expiry.Search(streamID)
+			search := expiry.Search(streamID, "")
 			expiry.EndSearch(search, left(2))
 			second, _ := expiry.Report(permits, ExpiryReportKey(2))
 			if told := second != nil; told != row.told || len(expiry.Open) != 0 {
@@ -239,7 +239,7 @@ func TestNoEventTakesAnOpenSetsPlaceBack(t *testing.T) {
 		}
 	}
 	search := func(e *KnownExpiry, first uint64) {
-		try := e.Search(stream)
+		try := e.Search(stream, "")
 		try.Through = read
 		e.EndSearch(try, through(first))
 	}

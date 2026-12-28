@@ -38,7 +38,7 @@ func (m *sessionRelays) expiryReceiptSubject(stored bus.StoredMessage) string {
 }
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage) session.ExpiryCandidate {
-	return session.ExpiryCandidate{StreamID: streamID, Sequence: stored.Sequence, AccessFacts: m.expiryAccessFacts(sessionID, stored)}
+	return session.ExpiryCandidate{StreamID: streamID, Sequence: stored.Sequence, AccessFacts: m.expiryAccessFacts(sessionID, stored), Build: m.expiry.build}
 }
 
 func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (bool, error) {

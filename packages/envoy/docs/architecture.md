@@ -1125,10 +1125,12 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
   Delivery and the record read them from the same scope with the same rules (`copyScopeOf`, `privateFrameProjects`, `edgeFrameRules`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
+  Another build of the listener can work out other facts for the same message, so each owed message and each open set also names the build that judged it: a short hash of the listener's commit and its table of renamed repositories (`expiryBuild`).
+  The name is empty where several builds did, and where the build that wrote the record knew no such name.
   A set whose owed message was read, withheld or lost is open until its next message is found.
   Of an open set the record holds the facts, one sequence, the last that is accounted for, and whether a loss of the set was recorded since the session's last answer (`session.ExpiryOpenSet`).
   The rules are functions of the record alone (`internal/session/known_expiry_rule.go`), and the listener feeds them what it has read.
-  `TestNoOrderOfEventsLosesALossOrTellsOneTwice` walks through every order of the events around two messages, with a restart, a stop or a lost access, against a truth of its own.
+  `TestNoOrderOfEventsLosesALossOrTellsOneTwice` walks through every order of the events around two messages, with a restart, a stop, a lost access or a listener of another build, against a truth of its own.
 
 - **How an open set finds its next message:** a search asks the stream's leader for the next message on each of the session's filters, up to 64 at once, always going on with the filters furthest behind (`sessionRelays.searchExpiry`).
   No cycle, registration, settling write or consumer's delete waits for it.
@@ -1138,6 +1140,9 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   It does not end at the saved place: a cycle that runs can be past it, and it leaves a message there to the older one of its set by the listener's copy alone, so the search that follows the older one's answer has to find that message.
   No cycle has passed a message that is behind the place and that young, so the walk still comes to it; the hour is what the listener's clock can be off.
   A set closes once every filter is read through its next message, or to the end where it has none, since an older message can stand on another filter.
+  The walk can have passed a message because an older one of the same facts was owed, and for the build that searches it can have other facts, so that no open set's search would look for it.
+  Behind the sequence of a set that another build opened, a search therefore also records the oldest unread message of each other set of facts, and it leaves out only what another build has recorded as owed.
+  That set keeps the other build's name, in its next owed message too, until a search has read every filter to its end.
   A try has 5 s for its reads (`expirySearchBudget`), and one that runs out moves the set's sequence on to the lowest that every filter is read through, so each try gets further and the record holds nothing more.
   Each cycle gives each open session one try, side by side with the others: the session's own listener while one runs it, and else the listener that walks.
   A session whose search has not ended for an hour is named in one WARN.
@@ -1150,12 +1155,14 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The front can also pass the sequence that a search asked from while the message that the server cannot load is still stored, and the session is then told of a loss that is none; telling is the safe side.
   Once a loss of an open set is recorded, what leaves the stream joins its notice until the session's next answer, so a front that moves on tells no second one.
   Any answer of the session ends that for each open set, and moves the set's sequence up to the last one before the front.
-  No event moves the sequence of an open set back: a search can have read far ahead of the front, and a step back would tell the session of mail that it had read, and begin the search again.
+  Only a search behind another build's sequence moves the sequence of an open set back, to an unread message that it found there, and never before the stream's first one.
+  Nothing else may: a search can have read far ahead of the front, and a step back would tell the session of mail that it had read, and begin the search again.
   A `done` that comes after its message was recorded as lost leaves the loss on the record, since that loss can stand for others that left with it.
   Before a search records what it found, it asks again whether the session has answered it: an answered message is not owed, and the set goes on from it.
 
 - **Notices with no loss behind them:** a session can be told once of a message whose `done` was lost before it was recorded, or came only after the message had left the stream.
   While the listener is still looking for a set's next message, it can tell such a gap once, and once more after each message that the session takes, for each set.
+  In a rolling deploy it can also tell a message twice: the listener that leaves is still searching, the new one gives the message other facts and tells its loss, and then the search records the same loss under the facts that it knows.
 
 - **When an answer counts, and the second loss right at it:** an answer counts from the moment it is on the record, not from the moment the listener hears it.
   Where a set is open and the session was told of a loss of it, a message of the set that leaves the stream between the two is never told: the listener takes it as covered by that notice, though the session answered since.

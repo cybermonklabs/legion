@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session that finishes the first of two old unread messages is still told of the second one when
+  it expires, also where the listener was upgraded in between, or its table of renamed repositories
+  changed. Before, the listener could forget the second message in silence, since the new listener
+  works out who may read a message in its own way.
+time: 2026-12-28T11:00:00Z
+custom:
+  Issue: INFRA-8612

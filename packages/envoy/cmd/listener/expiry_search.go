@@ -195,7 +195,7 @@ func (m *sessionRelays) readExpirySearch(ctx context.Context, record session.Kno
 	if err != nil {
 		return nil, fmt.Errorf("read the position of %s for its search: %w", record.SessionID, err)
 	}
-	search := record.Expiry.Search(stream.StreamID)
+	search := record.Expiry.Search(stream.StreamID, m.expiry.build)
 	from := search.From()
 	if from == math.MaxUint64 {
 		return search, nil

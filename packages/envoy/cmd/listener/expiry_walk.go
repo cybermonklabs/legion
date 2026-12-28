@@ -47,6 +47,7 @@ type expiryFloorRead struct {
 }
 
 type expiryWalker struct {
+	build      string
 	revision   uint64
 	stopped    session.ExpiryKey
 	floors     map[string]expiryFloorRead

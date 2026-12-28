@@ -65,10 +65,13 @@ func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread
 }
 
+// ExpiryCandidate is a message that a session is owed or has lost. Build names the listener build that judged its access
+// facts, and is empty where several did, where none is known, and for a loss.
 type ExpiryCandidate struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
 	AccessFacts ExpiryAccessFacts `json:"access_facts"`
+	Build       string            `json:"build,omitempty"`
 }
 
 func (c ExpiryCandidate) Key() ExpiryKey {
@@ -95,12 +98,13 @@ func AfterKeyStream(streamID string) string { return afterKeyPrefix + streamID }
 // ExpiryOpenSet is a set of access facts whose next stored message is still to be found. Sequence is its place, the
 // last sequence accounted for: a message that was read, the last to leave the stream where a loss is told, or the last
 // that a search has read through. Told says that a loss of the set has been recorded since the session's last answer, so
-// what leaves the stream until the next one joins that notice.
+// what leaves the stream until the next one joins that notice. Build is that of the message whose end opened the set.
 type ExpiryOpenSet struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
 	Told        bool              `json:"told,omitempty"`
 	AccessFacts ExpiryAccessFacts `json:"access_facts"`
+	Build       string            `json:"build,omitempty"`
 }
 
 // ExpiryReport is a notice the session has not confirmed, and exactly what its confirmation clears.

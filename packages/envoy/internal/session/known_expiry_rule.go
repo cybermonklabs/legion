@@ -44,7 +44,7 @@ func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 		}
 		e.Lose(owed)
 		if owed.StreamID == read.StreamID {
-			open := e.open(owed.StreamID, owed.AccessFacts, read.First-1)
+			open := e.open(owed, read.First-1)
 			open.Sequence, open.Told = max(open.Sequence, read.First-1), true
 		}
 		return true
@@ -93,19 +93,27 @@ func (e *KnownExpiry) take(read func(ExpiryCandidate) bool) {
 		if !read(owed) {
 			return false
 		}
-		e.open(owed.StreamID, owed.AccessFacts, owed.Sequence)
+		e.open(owed, owed.Sequence)
 		return true
 	})
 }
 
-func (e *KnownExpiry) open(streamID string, facts ExpiryAccessFacts, after uint64) *ExpiryOpenSet {
+func (e *KnownExpiry) open(ended ExpiryCandidate, after uint64) *ExpiryOpenSet {
 	for i := range e.Open {
-		if e.Open[i].StreamID == streamID && e.Open[i].AccessFacts.Equal(facts) {
-			return &e.Open[i]
+		if open := &e.Open[i]; open.StreamID == ended.StreamID && open.AccessFacts.Equal(ended.AccessFacts) {
+			open.Build = oneBuild(open.Build, ended.Build)
+			return open
 		}
 	}
-	e.Open = append(e.Open, ExpiryOpenSet{StreamID: streamID, Sequence: after, AccessFacts: facts})
+	e.Open = append(e.Open, ExpiryOpenSet{StreamID: ended.StreamID, Sequence: after, AccessFacts: ended.AccessFacts, Build: ended.Build})
 	return &e.Open[len(e.Open)-1]
+}
+
+func oneBuild(first, second string) string {
+	if first != second {
+		return ""
+	}
+	return first
 }
 
 func (e *KnownExpiry) leftUnseen(set ExpiryOpenSet, first uint64) bool {
@@ -114,19 +122,34 @@ func (e *KnownExpiry) leftUnseen(set ExpiryOpenSet, first uint64) bool {
 
 // ExpirySearch is one try to find the next stored message of each set that a record has open. Through is the last
 // sequence through which each of the session's filters has been read, math.MaxUint64 where each was read to its end.
+// Behind mixed, the lowest place of a set that another build opened, the walk can have passed messages as covered whose
+// access facts are others now, so others holds the oldest unread message there of each access facts that is the next of
+// no set. What another build has recorded as owed is no find: its own end tells of it.
 type ExpirySearch struct {
 	Through  uint64
 	streamID string
 	sets     []ExpiryOpenSet
 	next     []ExpiryCandidate
+	mixed    uint64
+	others   []ExpiryCandidate
+	owed     []ExpiryCandidate
 }
 
-// Search begins a try for the sets that e has open on the stream at streamID.
-func (e *KnownExpiry) Search(streamID string) *ExpirySearch {
-	search := &ExpirySearch{Through: math.MaxUint64, streamID: streamID}
+// Search begins a try of the listener build for the sets that e has open on the stream at streamID.
+func (e *KnownExpiry) Search(streamID, build string) *ExpirySearch {
+	search := &ExpirySearch{Through: math.MaxUint64, streamID: streamID, mixed: math.MaxUint64}
 	for _, set := range e.Open {
-		if set.StreamID == streamID {
-			search.sets = append(search.sets, set)
+		if set.StreamID != streamID {
+			continue
+		}
+		search.sets = append(search.sets, set)
+		if set.Build != build {
+			search.mixed = min(search.mixed, set.Sequence)
+		}
+	}
+	for _, owed := range e.Owed {
+		if owed.Build != build {
+			search.owed = append(search.owed, owed)
 		}
 	}
 	search.next = make([]ExpiryCandidate, len(search.sets))
@@ -144,12 +167,31 @@ func (s *ExpirySearch) From() uint64 {
 
 // Find takes a stored message that the session has not read.
 func (s *ExpirySearch) Find(found ExpiryCandidate) {
+	if slices.ContainsFunc(s.owed, func(owed ExpiryCandidate) bool {
+		return owed.Key() == found.Key() && !owed.AccessFacts.Equal(found.AccessFacts)
+	}) {
+		return
+	}
 	for i, set := range s.sets {
-		if set.AccessFacts.Equal(found.AccessFacts) && found.Sequence > set.Sequence &&
-			(s.next[i].Sequence == 0 || found.Sequence < s.next[i].Sequence) {
-			s.next[i] = found
+		if set.AccessFacts.Equal(found.AccessFacts) && found.Sequence > set.Sequence {
+			if s.next[i].Sequence == 0 || found.Sequence < s.next[i].Sequence {
+				s.next[i] = found
+			}
+			return
 		}
 	}
+	if found.Sequence <= s.mixed {
+		return
+	}
+	for i, other := range s.others {
+		if other.AccessFacts.Equal(found.AccessFacts) {
+			if found.Sequence < other.Sequence {
+				s.others[i] = found
+			}
+			return
+		}
+	}
+	s.others = append(s.others, found)
 }
 
 // Enough is the sequence behind which no filter can hold an earlier message than those found: math.MaxUint64 while a
@@ -168,15 +210,20 @@ func (s *ExpirySearch) Enough() uint64 {
 // EndSearch records what search has found, read.First having been read after it. The front is judged against each
 // set's place before that place moves. A set closes once every filter has been read through its next message, or to the
 // end where it has none. A message that was answered meanwhile is not owed, and as the search kept none behind it, the
-// set's place moves no further than to that one. EndSearch reports whether an open set can be searched again at once.
+// set's place moves no further than to that one. What another build opened stays marked so, in its next message too,
+// until a search has read to the end. EndSearch reports whether an open set can be searched again at once.
 func (e *KnownExpiry) EndSearch(search *ExpirySearch, read ExpiryRead) (again bool) {
 	if e == nil || read.StreamID != search.streamID {
 		return false
 	}
+	wasRead := func(found ExpiryCandidate) bool {
+		return read.Answered(found.Sequence) || e.Settles(found.StreamID, found.Sequence, found.Sequence)
+	}
 	var open []ExpiryOpenSet
 	for _, set := range e.Open {
 		at := slices.IndexFunc(search.sets, func(searched ExpiryOpenSet) bool {
-			return searched.StreamID == set.StreamID && searched.Sequence == set.Sequence && searched.AccessFacts.Equal(set.AccessFacts)
+			return searched.StreamID == set.StreamID && searched.Sequence == set.Sequence && searched.Build == set.Build &&
+				searched.AccessFacts.Equal(set.AccessFacts)
 		})
 		if set.StreamID != search.streamID {
 			continue
@@ -188,16 +235,23 @@ func (e *KnownExpiry) EndSearch(search *ExpirySearch, read ExpiryRead) (again bo
 		next := search.next[at]
 		found := next.Sequence != 0
 		whole := search.Through == math.MaxUint64 || found && next.Sequence <= search.Through
-		taken := found && (read.Answered(next.Sequence) || e.Settles(next.StreamID, next.Sequence, next.Sequence))
+		taken := found && wasRead(next)
 		ended := found && !taken && read.First > next.Sequence
 		if ended {
-			e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == next.Key() })
-			e.Lose(next)
+			e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool {
+				return owed.Key() == next.Key() && owed.AccessFacts.Equal(next.AccessFacts)
+			})
+			if !e.Owes(next.Key()) {
+				e.Lose(next)
+			}
 		} else if !set.Told && e.leftUnseen(set, read.First) {
 			e.LoseAfter(set)
 			set.Told = true
 		}
 		if found && !taken && !ended {
+			if search.Through != math.MaxUint64 {
+				next.Build = oneBuild(set.Build, next.Build)
+			}
 			e.Owe(next)
 		}
 		if whole && !taken && !ended {
@@ -215,6 +269,22 @@ func (e *KnownExpiry) EndSearch(search *ExpirySearch, read ExpiryRead) (again bo
 		open = append(open, set)
 	}
 	e.Open = open
+	for _, other := range search.others {
+		switch {
+		case e.owesEarlier(other):
+			continue
+		case wasRead(other), read.First > other.Sequence:
+			e.open(other, other.Sequence)
+			again = true
+		default:
+			e.Owe(other)
+		}
+		for i, set := range e.Open {
+			if set.StreamID == other.StreamID && set.AccessFacts.Equal(other.AccessFacts) {
+				e.Open[i].Sequence = max(min(set.Sequence, other.Sequence), read.First-1)
+			}
+		}
+	}
 	return again
 }
 
@@ -229,11 +299,14 @@ func (e *KnownExpiry) Settles(streamID string, first, through uint64) bool {
 // unsettled message of the same access facts, stored no later, is owed. Whatever ends that message
 // opens its set, and the set's search then finds next.
 func (e *KnownExpiry) Covers(next ExpiryCandidate) bool {
-	return e.Settles(next.StreamID, next.Sequence, next.Sequence) ||
-		e != nil && slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
-			return held.StreamID == next.StreamID && held.Sequence <= next.Sequence && held.AccessFacts.Equal(next.AccessFacts) &&
-				!e.Settles(held.StreamID, held.Sequence, held.Sequence)
-		})
+	return e.Settles(next.StreamID, next.Sequence, next.Sequence) || e.owesEarlier(next)
+}
+
+func (e *KnownExpiry) owesEarlier(next ExpiryCandidate) bool {
+	return e != nil && slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
+		return held.StreamID == next.StreamID && held.Sequence <= next.Sequence && held.AccessFacts.Equal(next.AccessFacts) &&
+			(held.Build == next.Build || held.Build == "") && !e.Settles(held.StreamID, held.Sequence, held.Sequence)
+	})
 }
 
 // Followed reports whether topic was followed when the message at sequence was stored. A record
@@ -250,22 +323,30 @@ func (e *KnownExpiry) Followed(streamID, topic string, sequence uint64) bool {
 	return sequence > e.RegisteredAfter
 }
 
-// Owe keeps the oldest owed message of each set of access facts.
+// Owe keeps the oldest owed message of each set of access facts, and each message once: what another build recorded
+// under its own access facts stands for next too, and is of several builds from then on.
 func (e *KnownExpiry) Owe(next ExpiryCandidate) {
-	for i, held := range e.Owed {
-		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) {
-			if next.Sequence < held.Sequence {
-				e.Owed[i] = next
-			}
-			return
-		}
+	at := slices.IndexFunc(e.Owed, func(held ExpiryCandidate) bool { return held.Key() == next.Key() })
+	if at < 0 {
+		at = slices.IndexFunc(e.Owed, func(held ExpiryCandidate) bool {
+			return held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts)
+		})
 	}
-	e.Owed = append(e.Owed, next)
+	if at < 0 {
+		e.Owed = append(e.Owed, next)
+		return
+	}
+	build := oneBuild(e.Owed[at].Build, next.Build)
+	if next.Sequence < e.Owed[at].Sequence {
+		e.Owed[at] = next
+	}
+	e.Owed[at].Build = build
 }
 
 // Lose keeps the oldest loss of each set that no outstanding report covers: a report's
 // confirmation clears only its own, so a later loss of the same set stands beside it.
 func (e *KnownExpiry) Lose(next ExpiryCandidate) {
+	next.Build = ""
 	for i, held := range e.Lost {
 		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) && !e.reported(held.Key()) {
 			if next.Sequence < held.Sequence {

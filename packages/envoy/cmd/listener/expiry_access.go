@@ -1,11 +1,22 @@
 package main
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/session"
 )
+
+func expiryBuild(renames ghrename.Renames) string {
+	build := buildversion.Current()
+	sum := sha256.Sum256([]byte(cmp.Or(build.Commit, build.Revision) + "\n" + renames.String()))
+	return hex.EncodeToString(sum[:4])
+}
 
 func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
 	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
