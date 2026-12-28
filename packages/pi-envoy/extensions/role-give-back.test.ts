@@ -6,14 +6,17 @@ import {
   ANY_CLIENT_INSTANCE,
   createPi,
   rowLogSink,
+  rowShutdown,
   sessionContext,
   useExtensionHarness,
 } from "../test/extension-harness";
 import {
   busOutageAnswer,
+  currentRow,
   inRow,
   response,
   responseWithRegistration,
+  rowScope,
 } from "../test/listener-stand-in";
 
 useExtensionHarness();
@@ -223,33 +226,30 @@ describe("envoy OMP extension", () => {
           ? busOutageAnswer(500)
           : response({ role: "alpha", holder: "ses_omp", state: "live", last_seen: 1 });
       };
-      const realSetTimeout = globalThis.setTimeout;
       const draw = spyOn(Math, "random");
-      try {
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?role-lookup-retry-delay"
-        );
-        const fixture = createPi();
-        await envoyExtension(fixture.pi);
-        await fixture.handlers.get("session_start")?.({}, sessionContext());
-        const get = fixture.tools.find((tool) => tool.name === "envoy_role_get");
-        if (get === undefined) throw new Error("role getter was not registered");
-        const waits: (number | undefined)[] = [];
-        globalThis.setTimeout = ((run: () => void, ms?: number) => {
-          waits.push(ms);
-          return realSetTimeout(run, 0);
-        }) as unknown as typeof setTimeout;
+      rowShutdown(() => draw.mockRestore());
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?role-lookup-retry-delay"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, sessionContext());
+      const get = fixture.tools.find((tool) => tool.name === "envoy_role_get");
+      if (get === undefined) throw new Error("role getter was not registered");
+      const realSetTimeout = globalThis.setTimeout;
+      const waits: (number | undefined)[] = [];
+      globalThis.setTimeout = ((run: () => void, ms?: number, ...args: unknown[]) => {
+        if (rowScope.getStore() !== currentRow) return realSetTimeout(run, ms, ...args);
+        waits.push(ms);
+        return realSetTimeout(run, 0, ...args);
+      }) as unknown as typeof setTimeout;
 
-        for (const drawn of [0, 1]) {
-          draw.mockReturnValue(drawn);
-          const found = await get.execute("", { role: "alpha" });
-          expect(found.details).toMatchObject({ holder: "ses_omp" });
-        }
-        expect({ lookups, waits }).toEqual({ lookups: 4, waits: [125, 250] });
-      } finally {
-        globalThis.setTimeout = realSetTimeout;
-        draw.mockRestore();
+      for (const drawn of [0, 1]) {
+        draw.mockReturnValue(drawn);
+        const found = await get.execute("", { role: "alpha" });
+        expect(found.details).toMatchObject({ holder: "ses_omp" });
       }
+      expect({ lookups, waits }).toEqual({ lookups: 4, waits: [125, 250] });
     })
   );
 

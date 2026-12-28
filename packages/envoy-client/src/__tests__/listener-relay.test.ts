@@ -84,8 +84,12 @@ describe("a relay socket", () => {
       server.close(4401, "credential_expired");
       await turnsUntil("the 4401 close", () => logged().length === 1);
       jest.advanceTimersByTime(1);
-      await turnsUntil("the reopen after the 4401 close", () => opens(server).length === 2);
-      await turnsUntil("the subject taken again", () => server.subs.length === 2);
+      const state = () =>
+        `upgrades ${JSON.stringify(server.upgrades)}, subscriptions ${JSON.stringify(server.subs)}`;
+      await turnsUntil("the reopen after the 4401 close", () => opens(server).length === 2, {
+        state,
+      });
+      await turnsUntil("the subject taken again", () => server.subs.length === 2, { state });
     });
     expect(logged()).toEqual([
       "the listener's relay socket for ses_a closed (4401 credential_expired); it opens again in 0 ms",
