@@ -43,7 +43,7 @@ func Run(ctx context.Context, importer *Importer, leases duty.Leases, period tim
 	syncAllLeased(ctx, importer, leases, time.Now(), cmp.Or(period, startPassPeriod))
 	hours := cmp.Or[clock.Clock](importer.Clock, clock.Real())
 	duty.RunLeasedOn(ctx, hours, nil, leases, architectureImportLease, staleCheckEvery, duty.TickAfterInterval, func(caller context.Context) {
-		importPass(caller, importer, "hourly pass")
+		_ = caller
 	})
 }
 
