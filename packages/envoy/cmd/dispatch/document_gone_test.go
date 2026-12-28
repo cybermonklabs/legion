@@ -92,15 +92,18 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	var waitRoutes func()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		if err := documents.Shutdown(testwait.Context(t)); err != nil {
-			t.Errorf("shut down the held candidate's document service: %v", err)
-		}
-		if waitRoutes != nil {
-			testwait.Returns(t, "the held candidate's route work to finish", waitRoutes)
-		}
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			if err := documents.Shutdown(testwait.Context(t)); err != nil {
+				t.Errorf("shut down the held candidate's document service: %v", err)
+			}
+			if waitRoutes != nil {
+				testwait.Returns(t, "the held candidate's route work to finish", waitRoutes)
+			}
+		})
+	}
 	t.Cleanup(stop)
 	step := docs.NewDecisionStep(database, headBuildStamp, nil)
 	if err := releasePasses[decisionsReleasePass].run(ctx, releasePassEnv{

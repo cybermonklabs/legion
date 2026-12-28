@@ -1004,12 +1004,15 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	if got := changedOf(t, preview); !slices.Equal(got, want) {
 		t.Fatalf("planned steps = %v, want %v", got, want)
 	}
-	inject := sync.OnceFunc(func() {
-		writeBrowserDocument(t, documents, artifact, initial+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
-		if got := len(documentVersions(t, rig.handler, artifact)); got != len(versions) {
-			t.Fatalf("before settlement, Verification has %d saved versions, want %d", got, len(versions))
-		}
-	})
+	var injectOnce sync.Once
+	inject := func() {
+		injectOnce.Do(func() {
+			writeBrowserDocument(t, documents, artifact, initial+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
+			if got := len(documentVersions(t, rig.handler, artifact)); got != len(versions) {
+				t.Fatalf("before settlement, Verification has %d saved versions, want %d", got, len(versions))
+			}
+		})
+	}
 	rig.served.deps.Docs = closeCheckBeforeSettlementDocs{API: documents, before: func(key string) {
 		if key == child {
 			inject()

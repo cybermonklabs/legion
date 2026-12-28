@@ -2161,10 +2161,13 @@ func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := cistore.StartSummaryLoop(ctx, r.listener.store, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
 		metrics.New().NewGauge("ci_legacy_held", "held"), logging.New("listener"))
-	r.stopSummary = sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the listener's summary loop to stop", done)
-	})
+	var stopSummaryOnce sync.Once
+	r.stopSummary = func() {
+		stopSummaryOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the listener's summary loop to stop", done)
+		})
+	}
 	testcleanup.Add(t, r.stopSummary)
 }
 
