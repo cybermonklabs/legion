@@ -26,8 +26,6 @@ export function focusPageMain(main: HTMLElement | null): void {
   for (const landed of [...pageMainLandings]) landed(main);
 }
 
-/** Calls `landed` at each landing of the shell's on the page's main element, including one where
- *  main already holds the focus, which the browser reports as no move of the focus at all. */
 export function watchPageMainLandings(
   landed: (main: HTMLElement) => void,
   signal: AbortSignal

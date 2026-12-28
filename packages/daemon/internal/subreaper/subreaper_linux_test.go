@@ -69,6 +69,8 @@ func runHelper(helper string) int {
 		err = h.noSpin()
 	case "retry":
 		err = h.retry()
+	case "retry-shipped-timer":
+		err = h.retryOnTheShippedTimer()
 	case "drain-reparented":
 		err = h.drainReparented()
 	case "drain-past-a-stuck-entry":
@@ -350,6 +352,66 @@ func (h *helperRun) retry() error {
 	woke := h.reapWake[orphan]
 	h.mu.Unlock()
 	fmt.Printf("orphan=%s\norphan-wake=%s\n", gone, woke)
+	return nil
+}
+
+func (h *helperRun) retryOnTheShippedTimer() error {
+	const missing = "/proc/no-such-directory"
+	var failedAt, reapedAt time.Time
+	failed := 0
+	record := h.guard.passed
+	h.guard.passed = func(reaped []int, woke string) {
+		h.guard.mu.Lock()
+		read := h.guard.proc
+		h.guard.proc = "/proc"
+		h.guard.mu.Unlock()
+		h.mu.Lock()
+		if read == missing {
+			failed++
+			failedAt = time.Now()
+		}
+		if len(reaped) > 0 {
+			reapedAt = time.Now()
+		}
+		h.mu.Unlock()
+		record(reaped, woke)
+	}
+	h.guard.exits = make(chan os.Signal, 1)
+	if err := h.serve(); err != nil {
+		return err
+	}
+	release := h.dir + "/release"
+	defer func() { _ = os.WriteFile(release, nil, 0o600) }()
+	first, _, waited := h.guarded(fmt.Sprintf(`/bin/sh -c 'while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do /bin/sleep 0.01; done' orphan %s %d </dev/null >/dev/null 2>&1 & echo $!`,
+		shellprefix.Literal(release), os.Getpid()))
+	if waited != nil {
+		return fmt.Errorf("the shell's own wait: %w", waited)
+	}
+	orphan, err := strconv.Atoi(first)
+	if err != nil {
+		return fmt.Errorf("the shell printed %q, not the orphan's pid", first)
+	}
+	if !h.awaitPasses(2) {
+		return fmt.Errorf("the start's and the shell's Done passes did not both run within their share of the wait-allocation deadline %s", h.deadline.Format(time.RFC3339Nano))
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		return fmt.Errorf("release the orphan: %w", err)
+	}
+	if state := awaitZombie(orphan, h.share()); state != "zombie" {
+		return fmt.Errorf("the orphan did not become a zombie within its share of the wait-allocation deadline %s; last read: %s", h.deadline.Format(time.RFC3339Nano), state)
+	}
+	h.guard.mu.Lock()
+	h.guard.proc = missing
+	h.guard.mu.Unlock()
+	h.guard.again <- struct{}{}
+	gone := awaitGone(orphan, h.share())
+	if gone == "reaped" {
+		h.awaitReaps(orphan, 1)
+	}
+	h.mu.Lock()
+	woke, failures, wait := h.reapWake[orphan], failed, reapedAt.Sub(failedAt)
+	h.mu.Unlock()
+	fmt.Printf("failed-passes=%d\norphan=%s\norphan-wake=%s\nretry-wait=%s\n", failures, gone, woke, wait)
 	return nil
 }
 
@@ -652,6 +714,17 @@ func TestAFailedPassIsTriedAgainWithNoFurtherEvent(t *testing.T) {
 	if !strings.Contains(out, "trying again in") {
 		t.Errorf("no pass failed, so the case shows nothing of the retry\n%s", out)
 	}
+}
+
+func TestAFailedPassIsTriedAgainByTheShippedTimerAlone(t *testing.T) {
+	report, out := runCase(t, "retry-shipped-timer")
+	if report["failed-passes"] != "1" {
+		t.Errorf("%q passes failed, want exactly the one that would have reaped the orphan\n%s", report["failed-passes"], out)
+	}
+	if report["orphan"] != "reaped" || report["orphan-wake"] != "retry" {
+		t.Errorf("the orphan is %q, reaped by wake %q, want reaped by the pass the shipped retry timer woke\n%s", report["orphan"], report["orphan-wake"], out)
+	}
+	t.Logf("the retried pass came %s after the failed one\n%s", report["retry-wait"], out)
 }
 
 func TestTheDrainKillsADetachedGrandchildThatComesToTheGuard(t *testing.T) {
