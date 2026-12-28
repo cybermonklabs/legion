@@ -25,9 +25,7 @@ func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing
 	keyed := store.WithBeforeCommit(ctx, markRequestKeyCommitted(requestKeyClaim{login: "alice", key: key, attempt: 1}, &running, func() string { return "" }))
 	version := pmdoc.DisplayTreeVersionNow()
 	partition := fmt.Sprintf("text_trees_v%d", version)
-	if attachedTextTreePartition(t, database, partition) {
-		t.Fatalf("precondition: %s is attached before the store, so the store would make no partition", partition)
-	}
+	storetest.DropTextTreePartition(t, database, version)
 
 	if err := texttrees.For(database).Store(keyed, pmdoc.DisplayLatest, "A text whose store makes its version's partition."); err != nil {
 		t.Fatalf("store a display tree: %v", err)
