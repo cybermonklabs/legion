@@ -6,6 +6,7 @@ import {
   type Interest,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   type ChannelNotification,
   type ChannelSession,
@@ -818,7 +819,7 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
       await waitFor(async () => nats.repliesOn(reply).length > 1, `delivery ${delivered}'s answer`)
     }
     deliver("ses_old", old, 11, 3)
-    await holding.promise
+    await settled("the replay entering the held notifier write", holding.promise)
     await waitFor(
       async () => logged("frame 11 failed and does not come again"),
       "the give-up of the old id's frame",
