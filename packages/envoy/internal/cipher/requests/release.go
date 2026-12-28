@@ -344,7 +344,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		reservation, err := m.reserveGoogleToken(ctx, served, grantID)
+		reservation, err := m.reserveGoogleToken(ctx, g.name, served, grantID)
 		if err != nil {
 			err = m.readFailed(grantID, checked.enrollmentID, g.name, err)
 			if errors.Is(err, ErrAccountTokenLive) {
@@ -423,10 +423,24 @@ func googleTokenHold(row pgx.Row) error {
 	}
 }
 
-func (m *Machine) reserveGoogleToken(ctx context.Context, served policy.Secret, grantID string) (googleTokenReservation, error) {
+// reserveGoogleToken holds name's Google account for its release, served being the policy's
+// Secret for name: nothing for a name bound to no account; a read of the account's live token
+// record for an untagged one, which refuses the release while a token of the account lives
+// (ErrAccountTokenLive) or a mint of it is reserved (ErrAccountTokenPending); and a one-minute
+// reservation for a one-live-token one, which the release makes the live record once it hands the
+// token over. Before either, a google-service-account name whose minting source
+// (Machine.GoogleMintSources) names an account reads that account's record the same way, since
+// its mint calls IAM with a token of that account: a live token or a reserved mint of the source
+// account refuses the release, tagged or not.
+func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served policy.Secret, grantID string) (googleTokenReservation, error) {
 	account := served.GoogleAccount
 	if account == "" {
 		return googleTokenReservation{}, nil
+	}
+	if source := m.GoogleMintSources[name]; source != "" && served.Type() == policy.TypeGoogleServiceAccount {
+		if err := googleTokenHold(m.Store.Pool.QueryRow(ctx, readGoogleTokenHold, source)); err != nil {
+			return googleTokenReservation{}, err
+		}
 	}
 	if !served.OneLiveToken {
 		return googleTokenReservation{}, googleTokenHold(m.Store.Pool.QueryRow(ctx, readGoogleTokenHold, account))

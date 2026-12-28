@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,6 +172,36 @@ func TestProfilesCheckHoldsOneLiveTokenTagRules(t *testing.T) {
 	}
 }
 
+// refusalLine is one refusal `profiles check` writes, read back into its parts: the subject
+// ("secret" or "profile"), the name, the reason code and the detail after it, "" for none.
+type refusalLine struct{ subject, name, reason, detail string }
+
+// readRefusal reads one refusal written after "profiles check: <path>: ".
+func readRefusal(t *testing.T, line, path string) refusalLine {
+	t.Helper()
+	rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "profiles check: "+path+": ")
+	if !ok {
+		t.Fatalf("stderr line %q is no refusal of %s", line, path)
+	}
+	subject, rest, _ := strings.Cut(rest, " ")
+	quoted, rest, _ := strings.Cut(rest, ": ")
+	name, err := strconv.Unquote(quoted)
+	if err != nil {
+		t.Fatalf("stderr line %q names no quoted name: %v", line, err)
+	}
+	reason, detail, _ := strings.Cut(rest, ": ")
+	return refusalLine{subject, name, reason, detail}
+}
+
+// TestProfilesCheckUsesOneLiveTokenAccountBindings: with --secrets-json and a --config descriptor,
+// the check holds the store's tags to the descriptor's account rules: a tagged secret with no
+// binding, an untagged secret bound to the tagged secret's account, and a name whose
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES entry, a member of the descriptor, names that account. Each
+// refusal is read back into its subject, name and reason, and the detail is held to each value the
+// check computes (the account, the tagged secret, the name), never to its sentence. The control: a
+// minting source that names an untagged account passes. Without --config, the check says, for
+// each tagged secret alone, that the minting sources were not checked, naming the flag that gives
+// them.
 func TestProfilesCheckUsesOneLiveTokenAccountBindings(t *testing.T) {
 	t.Parallel()
 	const account = "test-robot@example-project.iam.gserviceaccount.com"
@@ -180,9 +211,9 @@ func TestProfilesCheckUsesOneLiveTokenAccountBindings(t *testing.T) {
 	tags := gcloudList(t, []memory.Secret{source, alias})
 	path := profilesFile(t, `{"generation":2,"profiles":[{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT"}]}`)
 	old := profilesFile(t, `{"generation":1,"profiles":[]}`)
-	descriptor := func(t *testing.T, bindings string) string {
+	descriptor := func(t *testing.T, bindings, mintSources string) string {
 		t.Helper()
-		settings := withSettings(map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": bindings})
+		settings := withSettings(map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": bindings, "BROKER_SERVICE_ACCOUNT_MINT_SOURCES": mintSources})
 		inputs, err := config.LoadPolicyInputs(func(name string) string { return settings[name] })
 		if err != nil {
 			t.Fatal(err)
@@ -193,55 +224,75 @@ func TestProfilesCheckUsesOneLiveTokenAccountBindings(t *testing.T) {
 		}
 		return writeTempFile(t, "descriptor.json", line)
 	}
-	baseline := descriptor(t, "GOOGLE_ACCOUNT="+account)
+	baseline := descriptor(t, "GOOGLE_ACCOUNT="+account, "")
 	valid := "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=other-robot@example-project.iam.gserviceaccount.com"
-	const notChecked = `profiles check: secret "GOOGLE_ACCOUNT" carries one-live-token; whether BROKER_SERVICE_ACCOUNT_MINT_SOURCES names its account as a minting source was not checked (no --mint-sources)`
+	// want is one refusal the check must write: its subject, name and reason, and each value its
+	// detail must name.
+	type want struct {
+		subject, name, reason string
+		names                 []string
+	}
 	for _, test := range []struct {
-		name, bindings string
-		args           []string
-		// refusals is the exact set of refusals the check writes, each after "<path>: ", and nil
-		// for a check that passes.
-		refusals []string
-		// notChecked is whether a passing check says it did not check the minting sources.
-		notChecked bool
+		name, bindings, mintSources string
+		// refusals is the exact set of refusals the check writes, by subject and then name, and
+		// nil for a check that passes.
+		refusals []want
 	}{
-		{name: "valid", bindings: valid, notChecked: true},
-		{name: "missing_binding", refusals: []string{
-			`profile "GOOGLE_PROFILE": profile-source-missing: source GOOGLE_ACCOUNT: one-live-token-binding`,
-			`secret "GOOGLE_ACCOUNT": one-live-token-binding`,
+		{name: "valid", bindings: valid},
+		{name: "missing_binding", refusals: []want{
+			{"profile", "GOOGLE_PROFILE", policy.ReasonProfileSourceMissing, []string{"GOOGLE_ACCOUNT", policy.ReasonOneLiveTokenBinding}},
+			{"secret", "GOOGLE_ACCOUNT", policy.ReasonOneLiveTokenBinding, nil},
 		}},
-		{name: "untagged_alias", bindings: "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=" + account, refusals: []string{
-			`secret "GOOGLE_ALIAS": one-live-token-account: another secret bound to this Google service account carries one-live-token`,
+		{name: "untagged_alias", bindings: "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=" + account, refusals: []want{
+			{"secret", "GOOGLE_ALIAS", policy.ReasonOneLiveTokenAccount, nil},
 		}},
-		{name: "mint_source_of_an_untagged_account", bindings: valid, args: []string{"--mint-sources", "GOOGLE_ALIAS=third-robot@example-project.iam.gserviceaccount.com"}},
-		{name: "no_mint_sources", bindings: valid, args: []string{"--mint-sources", ""}},
-		{name: "mint_source_of_the_tagged_account", bindings: valid, args: []string{"--mint-sources", "GOOGLE_ALIAS=" + account}, refusals: []string{
-			`secret "GOOGLE_ALIAS": one-live-token-mint-source: BROKER_SERVICE_ACCOUNT_MINT_SOURCES names ` + account + ` as the minting source of GOOGLE_ALIAS, and GOOGLE_ACCOUNT, which carries one-live-token, is bound to that account`,
+		{name: "mint_source_of_an_untagged_account", bindings: valid, mintSources: "GOOGLE_ALIAS=third-robot@example-project.iam.gserviceaccount.com"},
+		{name: "mint_source_of_the_tagged_account", bindings: valid, mintSources: "GOOGLE_ALIAS=" + account, refusals: []want{
+			{"secret", "GOOGLE_ALIAS", policy.ReasonOneLiveTokenMintSource, []string{account, "GOOGLE_ALIAS", "GOOGLE_ACCOUNT"}},
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			args := append([]string{path, "--secrets-json", tags, "--against", old, "--config", descriptor(t, test.bindings), "--against-config", baseline}, test.args...)
-			code, stdout, stderr := runCheck(t, args...)
+			code, stdout, stderr := runCheck(t, path, "--secrets-json", tags, "--against", old, "--config", descriptor(t, test.bindings, test.mintSources), "--against-config", baseline)
 			if test.refusals == nil {
-				if code != 0 || stderr != "" || !strings.Contains(stdout, "is valid") || strings.Contains(stdout, notChecked) != test.notChecked {
-					t.Errorf("configured check = exit %d, stdout %q, stderr %q; want success, no unknowns, and the minting sources' not-checked line %t", code, stdout, stderr, test.notChecked)
+				if code != 0 || stderr != "" || !strings.Contains(stdout, "is valid") || strings.Contains(stdout, "BROKER_SERVICE_ACCOUNT_MINT_SOURCES") {
+					t.Errorf("configured check = exit %d, stdout %q, stderr %q; want success, no unknowns, and no line on the minting sources the descriptor gave", code, stdout, stderr)
 				}
 				return
 			}
-			var refusals []string
+			var got []refusalLine
 			for line := range strings.Lines(stderr) {
-				refusal, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "profiles check: "+path+": ")
-				if !ok {
-					t.Errorf("stderr line %q is no refusal of %s", line, path)
-				}
-				refusals = append(refusals, refusal)
+				got = append(got, readRefusal(t, line, path))
 			}
-			slices.Sort(refusals)
-			if code != 1 || stdout != "" || !slices.Equal(refusals, test.refusals) {
-				t.Errorf("configured check = exit %d, refusals %q; want exit 1 and exactly %q", code, refusals, test.refusals)
+			slices.SortFunc(got, func(a, b refusalLine) int {
+				return cmp.Or(strings.Compare(a.subject, b.subject), strings.Compare(a.name, b.name))
+			})
+			if code != 1 || stdout != "" || len(got) != len(test.refusals) {
+				t.Fatalf("configured check = exit %d, stdout %q, refusals %+v; want exit 1 and the %d refusals %+v", code, stdout, got, len(test.refusals), test.refusals)
+			}
+			for i, w := range test.refusals {
+				if got[i].subject != w.subject || got[i].name != w.name || got[i].reason != w.reason {
+					t.Errorf("refusal %d = %s %q %s; want %s %q %s", i, got[i].subject, got[i].name, got[i].reason, w.subject, w.name, w.reason)
+				}
+				for _, value := range w.names {
+					if !strings.Contains(got[i].detail, value) {
+						t.Errorf("refusal %d's detail %q does not name %s", i, got[i].detail, value)
+					}
+				}
 			}
 		})
 	}
+	t.Run("no_configuration", func(t *testing.T) {
+		code, stdout, _ := runCheck(t, path, "--secrets-json", tags)
+		var notChecked []string
+		for line := range strings.Lines(stdout) {
+			if strings.Contains(line, "BROKER_SERVICE_ACCOUNT_MINT_SOURCES") {
+				notChecked = append(notChecked, line)
+			}
+		}
+		if code != exitUnknown || len(notChecked) != 1 || !strings.Contains(notChecked[0], `"GOOGLE_ACCOUNT"`) || !strings.Contains(notChecked[0], "--"+configFlag) {
+			t.Errorf("check without --config = exit %d, minting-source lines %q; want exit %d and one line that names GOOGLE_ACCOUNT and --%s", code, notChecked, exitUnknown, configFlag)
+		}
+	})
 }
 
 func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
@@ -1219,6 +1270,7 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 	versionOne := rewrittenDescriptor(t, base, true, func(members, inputs map[string]json.RawMessage) {
 		members["descriptor_version"] = json.RawMessage("1")
 		delete(inputs, "azure_login_secret")
+		delete(inputs, mintSourcesMember)
 	})
 	versionOneEdited := rewrittenDescriptor(t, versionOne, false, func(_, inputs map[string]json.RawMessage) {
 		inputs["uppercase_names_off"] = json.RawMessage("true")
@@ -1244,8 +1296,8 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 		{"inputs edited after the digest", equal, []string{configArg, edited, againstConfigArg, base}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
 		{"a newer descriptor version at a greater generation", greater, []string{configArg, nextVersion, againstConfigArg, base}, 1, []string{newer}, true},
 		{"version 1 on both sides at an equal generation", equal, []string{configArg, versionOne, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration unchanged: "}, false},
-		{"version 1 against this version at an equal generation", equal, []string{configArg, base, againstConfigArg, versionOne}, 1, []string{"the policy configuration changed at", "descriptor_version 1 → 2", `azure_login_secret absent → ""`}, true},
-		{"version 1 against this version at a greater generation", greater, []string{configArg, base, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration: descriptor_version 1 → 2", `profiles check: policy configuration: azure_login_secret absent → ""`}, false},
+		{"version 1 against this version at an equal generation", equal, []string{configArg, base, againstConfigArg, versionOne}, 1, []string{"the policy configuration changed at", fmt.Sprintf("descriptor_version 1 → %d", policy.DescriptorVersion), `azure_login_secret absent → ""`, mintSourcesMember + " absent → {}"}, true},
+		{"version 1 against this version at a greater generation", greater, []string{configArg, base, againstConfigArg, versionOne}, 0, []string{fmt.Sprintf("profiles check: policy configuration: descriptor_version 1 → %d", policy.DescriptorVersion), `profiles check: policy configuration: azure_login_secret absent → ""`, "profiles check: policy configuration: " + mintSourcesMember + " absent → {}"}, false},
 		{"a version-1 descriptor edited after its digest", greater, []string{configArg, base, againstConfigArg, versionOneEdited}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
 		{"a version-1 descriptor that holds azure_login_secret", greater, []string{configArg, base, againstConfigArg, versionOneWithAzure}, 1, []string{"is not the canonical inputs of descriptor_version 1"}, true},
 		{"--config without --against-config", equal, []string{configArg, base}, 2, []string{profilesCheckUsage}, true},

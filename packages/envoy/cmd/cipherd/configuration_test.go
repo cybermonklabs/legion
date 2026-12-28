@@ -300,8 +300,9 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 }
 
 // TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource: the broker's own loader
-// (policyLoader) carries BROKER_SERVICE_ACCOUNT_MINT_SOURCES to the policy, so a name whose minting
-// source is a one-live-token secret's account is refused at the first load. The control: the same
+// (policyLoader) runs with BROKER_SERVICE_ACCOUNT_MINT_SOURCES as a member of its configuration,
+// so a name whose minting source is a one-live-token secret's account is refused at the first
+// load, and the configuration's digest differs from the one without it. The control: the same
 // configuration with no minting source serves the name.
 func TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource(t *testing.T) {
 	t.Parallel()
@@ -309,9 +310,15 @@ func TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource(t *testing.T) 
 	tagged := policytest.TypeSecret("GCP_TAGGED", loaderPerson, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+protected+`"}`)
 	tagged.Tags[policy.TagOneLiveToken] = "true"
 	reader := policytest.TypeSecret("GCP_READER", loaderPerson, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+target+`"}`)
+	digests := map[string]bool{}
 	for _, mintSources := range []map[string]string{nil, {"GCP_READER": protected}} {
-		cfg := config.Config{GoogleMintSources: mintSources}
-		cfg.PolicyConfiguration = policy.Configuration{Prefix: policytest.Prefix, ServiceAccounts: map[string]string{"GCP_TAGGED": protected, "GCP_READER": target}}
+		var cfg config.Config
+		cfg.PolicyConfiguration = policy.Configuration{Prefix: policytest.Prefix, ServiceAccounts: map[string]string{"GCP_TAGGED": protected, "GCP_READER": target}, GoogleMintSources: mintSources}
+		_, digest, err := cfg.PolicyConfiguration.Descriptor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		digests[digest] = true
 		current, err := policy.NewCurrentOn(t.Context(), policyLoader(cfg, nil, memory.New(tagged, reader), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{}), time.Hour, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -325,5 +332,8 @@ func TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource(t *testing.T) 
 		if mintSources != nil && (served || refusal.Reason != policy.ReasonOneLiveTokenMintSource) {
 			t.Errorf("with GCP_READER minting through %s GCP_READER served = %t, refusal %+v; want %s", protected, served, refusal, policy.ReasonOneLiveTokenMintSource)
 		}
+	}
+	if len(digests) != 2 {
+		t.Errorf("the configurations with and without the minting source have %d configuration digests; want 2", len(digests))
 	}
 }

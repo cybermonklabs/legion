@@ -537,6 +537,8 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, or it
 //     has an allow, which narrows only at the proxy (ReasonProfileSourceNotProxied); no fault
 //     follows;
+//   - it is behind a kind, and its source carries one-live-token (ReasonOneLiveTokenProxy), since
+//     a source whose account holds one live token is served behind no proxy; no fault follows;
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);

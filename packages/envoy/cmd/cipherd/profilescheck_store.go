@@ -76,12 +76,13 @@ func readStoreTags(path string) (*storeTags, error) {
 	return tags, nil
 }
 
-// proxyFaults holds the profiles file now and the store's tags to the load's rules. accounts is
-// the candidate configuration's BROKER_SERVICE_ACCOUNT_SECRETS, nil where no descriptor gives it,
-// and mintSources is BROKER_SERVICE_ACCOUNT_MINT_SOURCES as --mint-sources gives it, nil where it
-// is not given; the one-live-token minting-source rule (policy.OneLiveTokenMintSourceFaults) needs
-// both, and is held only where both are given.
-func proxyFaults(now policy.Profiles, tags *storeTags, accounts, mintSources map[string]string) (refused, unknown []string) {
+// proxyFaults holds the profiles file now and the store's tags to the load's rules. configuration
+// is the candidate policy configuration the --config descriptor gives, nil where none is given;
+// the one-live-token account rules read its BROKER_SERVICE_ACCOUNT_SECRETS bindings
+// (policy.OneLiveTokenAccountFaults), and the minting-source rule its
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES (policy.OneLiveTokenMintSourceFaults), which a descriptor of
+// a version before that member gives as none.
+func proxyFaults(now policy.Profiles, tags *storeTags, configuration *policy.Configuration) (refused, unknown []string) {
 	fault := func(subject, name string, f policy.ProfileFault) {
 		text := fmt.Sprintf("%s %q: %s", subject, name, f.Reason)
 		if f.Detail != "" {
@@ -109,23 +110,22 @@ func proxyFaults(now policy.Profiles, tags *storeTags, accounts, mintSources map
 			}
 			maps.Copy(narrowed, ofProfiles)
 		}
-		if accounts != nil {
-			faults := policy.OneLiveTokenAccountFaults(accounts, func(name string) map[string]string { return tags.secrets[name] }, sources)
+		if configuration != nil {
+			tagsOf := func(name string) map[string]string { return tags.secrets[name] }
+			faults := policy.OneLiveTokenAccountFaults(*configuration, tagsOf, sources)
 			for _, name := range slices.Sorted(maps.Keys(faults)) {
 				f := faults[name]
 				fault("secret", name, f)
 				refusedReason[name], refusedDetail[name] = f.Reason, f.Detail
 				delete(sources, name)
 			}
-			if mintSources != nil {
-				faults := policy.OneLiveTokenMintSourceFaults(accounts, mintSources, func(name string) map[string]string { return tags.secrets[name] })
-				for _, name := range slices.Sorted(maps.Keys(faults)) {
-					subject := "secret"
-					if now.Lookup(name) != nil {
-						subject = "profile"
-					}
-					fault(subject, name, faults[name])
+			faults = policy.OneLiveTokenMintSourceFaults(*configuration, tagsOf)
+			for _, name := range slices.Sorted(maps.Keys(faults)) {
+				subject := "secret"
+				if now.Lookup(name) != nil {
+					subject = "profile"
 				}
+				fault(subject, name, faults[name])
 			}
 		}
 	}

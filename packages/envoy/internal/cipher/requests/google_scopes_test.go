@@ -380,6 +380,141 @@ func TestOneLiveTokenStillBlocksAnAliasAfterRemovingTheTags(t *testing.T) {
 	checkAccountTokenRefusal(t, f, release, err)
 }
 
+// mintSourceBroker is one broker over a new database. Its store holds GCP_FIRST, which is bound
+// to singleTokenAccount and tagged one-live-token when the fixture asks, and GCP_READER, which is
+// bound to its own account. BROKER_SERVICE_ACCOUNT_MINT_SOURCES names singleTokenAccount as
+// GCP_READER's minting source. The machine and the minter read one map of minting sources, as
+// cipherd wires them. asked returns each IAM call so far as the account and the lifetime asked.
+type mintSourceBroker struct {
+	m      *Machine
+	cur    *policy.Current
+	store  *memory.Store
+	first  memory.Secret
+	expiry time.Time
+	asked  func() []string
+}
+
+const mintSourceTarget = "reader-robot@example-project.iam.gserviceaccount.com"
+
+func newMintSourceBroker(t *testing.T, tagged bool) mintSourceBroker {
+	t.Helper()
+	first := policytest.TypeSecret("GCP_FIRST", fixtureOperator, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+singleTokenAccount+`"}`)
+	if tagged {
+		first.Tags[policy.TagOneLiveToken] = "true"
+	}
+	reader := policytest.TypeSecret("GCP_READER", fixtureOperator, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+mintSourceTarget+`"}`)
+	secretStore := memory.New(first, reader)
+	accounts := map[string]string{"GCP_FIRST": singleTokenAccount, "GCP_READER": mintSourceTarget}
+	mintSources := map[string]string{"GCP_READER": singleTokenAccount}
+	loader := policytest.Loader(secretStore)
+	loader.Configuration.ServiceAccounts = accounts
+	loader.Configuration.GoogleMintSources = mintSources
+	expiry := time.Now().Add(45 * time.Minute).UTC().Truncate(time.Second)
+	var mu sync.Mutex
+	var asked []string
+	iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var sent secrets.GenerateAccessTokenRequest
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		account := strings.TrimSuffix(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], ":generateAccessToken")
+		mu.Lock()
+		asked = append(asked, account+" "+sent.Lifetime)
+		n := len(asked)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(secrets.GenerateAccessTokenAnswer{AccessToken: "minted-" + strconv.Itoa(n), ExpireTime: expiry.Format(time.RFC3339)})
+	}))
+	t.Cleanup(iam.Close)
+	minter := &secrets.GoogleServiceAccount{BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
+		Accounts: accounts, MintSources: mintSources}
+	st, err := store.Open(t.Context(), storetest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	cur := policytest.Bound(t, loader, st, nil)
+	m := &Machine{
+		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: time.Hour, Audience: testAudience,
+		Skew: time.Minute, Replay: replayer(st), Subjects: identities(t),
+		Chain:             NewChainVerifier(st, testAudience, time.Minute, cur),
+		Minters:           map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}},
+		GoogleMintSources: mintSources,
+	}
+	return mintSourceBroker{m: m, cur: cur, store: secretStore, first: first, expiry: expiry, asked: func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(asked)
+	}}
+}
+
+// TestAMintSourceReleaseReadsTheSourceAccountsRecord: GCP_READER mints through its minting
+// source, singleTokenAccount, which is GCP_FIRST's account. Before IAM is asked, GCP_READER's
+// release reads that account's live token record, as an alias's release would:
+//   - live: GCP_FIRST, tagged one-live-token, hands out its token. Then the tag is removed, so the
+//     policy serves GCP_READER again. While that token lives, GCP_READER's release is refused
+//     ErrAccountTokenLive, until the token's expiry, with no value and no IAM call.
+//   - pending: with no tag at any time, a reserved mint of the source account refuses
+//     GCP_READER's release ErrAccountTokenPending, with no value and no IAM call.
+//   - the control: with no tag and no record, GCP_READER's release mints, and IAM is asked for
+//     the source account's token and then GCP_READER's.
+func TestAMintSourceReleaseReadsTheSourceAccountsRecord(t *testing.T) {
+	t.Parallel()
+	readerRelease := func(t *testing.T, b mintSourceBroker) (Release, []string, error) {
+		t.Helper()
+		before := len(b.asked())
+		enrollment, key := newEnrollment(t, b.m.Store, "session", "reader", new(fixtureOperator), nil)
+		grant := approvedSingleTokenGrant(t, b.m, "GCP_READER", enrollment, fixtureOperator, key)
+		release, err := b.m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+		return release, b.asked()[before:], err
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		b := newMintSourceBroker(t, true)
+		if refusal := b.cur.Get().Refused[policytest.ID("GCP_READER")]; refusal.Reason != policy.ReasonOneLiveTokenMintSource {
+			t.Fatalf("precondition: GCP_READER's refusal while the tag stands = %+v; want %s", refusal, policy.ReasonOneLiveTokenMintSource)
+		}
+		enrollment, key := newEnrollment(t, b.m.Store, "session", "first", new(fixtureOperator), nil)
+		grant := approvedSingleTokenGrant(t, b.m, "GCP_FIRST", enrollment, fixtureOperator, key)
+		if release, err := b.m.Values(t.Context(), grant, enrollment, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-1" {
+			t.Fatalf("GCP_FIRST's release = %v, %v; want minted-1", release.Values, err)
+		}
+		delete(b.first.Tags, policy.TagOneLiveToken)
+		b.store.Put(b.first)
+		if err := b.cur.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, served := b.cur.Get().Secrets["GCP_READER"]; !served {
+			t.Fatalf("precondition: GCP_READER is not served after the tag's removal: %+v", b.cur.Get().Refused[policytest.ID("GCP_READER")])
+		}
+		release, asked, err := readerRelease(t, b)
+		want := "until " + b.expiry.Format(time.RFC3339Nano)
+		if !errors.Is(err, ErrAccountTokenLive) || !strings.Contains(err.Error(), want) || len(release.Values) != 0 || len(asked) != 0 {
+			t.Errorf("GCP_READER's release while GCP_FIRST's token lives = %v, %v, IAM asked %q; want ErrAccountTokenLive %s, no value and no IAM call", release.Values, err, asked, want)
+		}
+	})
+	t.Run("pending", func(t *testing.T) {
+		t.Parallel()
+		b := newMintSourceBroker(t, false)
+		var expires time.Time
+		if err := b.m.Store.Pool.QueryRow(t.Context(), `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
+			values ($1, gen_random_uuid(), gen_random_uuid(), false, statement_timestamp() + interval '1 minute') returning expires_at`, singleTokenAccount).Scan(&expires); err != nil {
+			t.Fatal(err)
+		}
+		release, asked, err := readerRelease(t, b)
+		want := "until " + expires.UTC().Format(time.RFC3339Nano)
+		if !errors.Is(err, ErrAccountTokenPending) || !strings.Contains(err.Error(), want) || len(release.Values) != 0 || len(asked) != 0 {
+			t.Errorf("GCP_READER's release while a mint of its source account is reserved = %v, %v, IAM asked %q; want ErrAccountTokenPending %s, no value and no IAM call", release.Values, err, asked, want)
+		}
+	})
+	t.Run("control", func(t *testing.T) {
+		t.Parallel()
+		b := newMintSourceBroker(t, false)
+		release, asked, err := readerRelease(t, b)
+		want := []string{singleTokenAccount + " 300s", mintSourceTarget + " " + secrets.GoogleAccessTokenLifetime}
+		if err != nil || release.Values["GCP_READER"] != "minted-2" || !slices.Equal(asked, want) {
+			t.Errorf("GCP_READER's release with no record of its source account = %v, %v, IAM asked %q; want minted-2 and IAM asked %q", release.Values, err, asked, want)
+		}
+	})
+}
+
 type tokenPoolReader struct {
 	secretstore.Reader
 	store *store.Store

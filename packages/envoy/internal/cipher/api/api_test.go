@@ -1281,9 +1281,14 @@ func TestAMintInProgressIs409AccountTokenPending(t *testing.T) {
 	path := "/v1/grants/" + approve(second, secondKey) + "/values"
 	status, body := ts.session(t, secondKey, second, http.MethodPost, path, nil)
 	reply := decode[wireError](t, body)
-	if status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_PENDING" || !strings.Contains(reply.Error, "a token mint for this Google service account is reserved until ") ||
+	var reserved bool
+	var expires time.Time
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select not released, expires_at from google_account_live_tokens where account = $1`, account).Scan(&reserved, &expires); err != nil {
+		t.Fatalf("read the first release's reservation of %s: %v", account, err)
+	}
+	if want := expires.UTC().Format(time.RFC3339Nano); status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_PENDING" || !reserved || !strings.HasSuffix(reply.Error, " "+want) ||
 		strings.Contains(string(body), "fixture-google-token") || mints.Load() != 1 {
-		t.Fatalf("release during the first mint = %d %s, %d mints; want 409 ACCOUNT_TOKEN_PENDING with the reservation's expiry and no second mint", status, body, mints.Load())
+		t.Fatalf("release during the first mint = %d %s, %d mints, reservation row unreleased %t; want 409 ACCOUNT_TOKEN_PENDING ending with the reservation's expiry %s and no second mint", status, body, mints.Load(), reserved, want)
 	}
 	allowMint()
 	testwait.Receive(t, "the first release to answer", firstDone)

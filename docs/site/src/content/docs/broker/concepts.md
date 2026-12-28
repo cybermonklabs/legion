@@ -836,6 +836,7 @@ marked with tags or annotations:
   While the account is held, another release gets HTTP `409 ACCOUNT_TOKEN_LIVE` with the token's expiry, and the refused grant ends.
   If the response is lost, wait for the token to expire and make a new request that an owner must approve.
   The limit holds across sessions, grants, secret names, and profiles, even if the account's last tag is removed while the token lives.
+  A name whose `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` entry names the account is refused `one-live-token-mint-source` while the tag stands. Its release also reads the account's hold before it mints, so after the tag is removed it gets the same `409` answers.
   The broker refuses an untagged secret while another secret bound to the account carries the tag.
   It also refuses a tagged secret or profile behind the proxy.
   A request for two names of one protected account is refused `DUPLICATE_GOOGLE_ACCOUNT` before approval.
@@ -2541,8 +2542,7 @@ and the variables its kind declares. A placeholder is the kind's `placeholder_pr
 file is the deployment's own, and the broker reads it once at start, so a change to it rolls the
 brokers; `envoy-broker profiles check <file> [--against <old file> [--config <new descriptor>
 --against-config <old descriptor>]] [--secrets-json <file>]
-[--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]
-[--mint-sources '<NAME>=<account> ...']` says whether a broker
+[--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
 would serve a file, and what that file adds and removes against the one in force: the kinds,
 hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
 the file's `namespaces`. It prints each profile's `github` and `google` block on lines of their

@@ -167,7 +167,7 @@ Activate only once every serving broker runs a build that reads the ring, and ro
 such a build. Like `revoke-dispatch-signins`, it reads no broker setting but
 `BROKER_DATABASE_URL`, binds no listener and applies no migration, and any other form exits 2
 with its usage line.
-`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>] [--mint-sources '<NAME>=<account> ...']`
+`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the
 results profile `DISPATCH_RESULTS_TOKEN` to a name and a proxy block of kind `dpop`, and the
@@ -190,10 +190,11 @@ rule the start's whole one, so an address outside the private ranges and outside
 exits 2 and one inside a range given passes; without it such an address, which only a broker's
 `BROKER_AIRLOCK_CLUSTER_RANGES` admit, prints one line saying it was not judged against the
 cluster ranges.
-`--mint-sources` takes the value `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` gives the broker, empty for
-none. With `--secrets-json` and `--config`, it refuses each name whose minting source is an account
-a `one-live-token` secret is bound to (`one-live-token-mint-source`), as the policy load refuses
-it; without it, each tagged secret gets one line saying the minting sources were not checked.
+With `--secrets-json` and a `--config` descriptor of version 3 or later, which holds
+`service_account_mint_sources` (`BROKER_SERVICE_ACCOUNT_MINT_SOURCES`), it refuses each name whose
+minting source is an account a `one-live-token` secret is bound to (`one-live-token-mint-source`),
+as the policy load refuses it; with no such descriptor, each tagged secret gets one line saying the
+minting sources were not checked.
 On a file it would serve it prints every field of each kind and each profile the file adds and
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
@@ -283,7 +284,8 @@ it with: run it with the image whose descriptor version is the higher of the two
 The report writes the configuration's digest, unchanged or old → new, then
 `profiles check: policy configuration: descriptor_version <old> → <new>` where the version changed,
 and each input that changed, `profiles check: policy configuration: <input> <old> → <new>`, an input
-that one version does not hold as `absent` (version 1 holds no `azure_login_secret`); at an equal
+that one version does not hold as `absent` (version 1 holds no `azure_login_secret`, and versions 1
+and 2 hold no `service_account_mint_sources`); at an equal
 generation a changed configuration exits 1 naming those changes, and at a greater generation it
 passes.
 Without the two flags it writes that the configuration was not compared, and at an equal generation
@@ -319,8 +321,9 @@ be read, or that is not a JSON array of log entries, exits 1 naming why.
 `envoy-broker policy-config settings` prints, one a line, every setting the broker's policy parse
 reads in this build (`config.LoadPolicyInputs`, which the boot runs): the secret store, its
 prefixes and key (the 1Password vault, `BROKER_ONEPASSWORD_VAULT`, among them), the memory store's
-file (`BROKER_MEMORY_SECRETS_FILE`), the registered services, `BROKER_SERVICE_ACCOUNT_SECRETS`, the
-service logins and enrollers, `BROKER_AZURE_LOGIN_SECRET`, the project check's URL, the sign-in,
+file (`BROKER_MEMORY_SECRETS_FILE`), the registered services, `BROKER_SERVICE_ACCOUNT_SECRETS`,
+`BROKER_SERVICE_ACCOUNT_MINT_SOURCES`, the service logins and enrollers, `BROKER_AZURE_LOGIN_SECRET`,
+the project check's URL, the sign-in,
 uppercase-names and GitHub-field switches and lists, and the identity providers' service bindings
 (`BROKER_VM_SERVICES`).
 It holds no credential and no setting whose value is one, and no sign-in client setting; a store's

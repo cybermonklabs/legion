@@ -706,11 +706,16 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 }
 
 // warnRedundantProxies writes ProxyKindRedundantMessage for each profile of the live set whose
-// proxy names a kind its source already holds.
+// proxy names a kind its source already holds. It skips a name the live set does not serve as a
+// profile, so a refusal that runs after the profiles are applied and leaves a name in the list
+// writes no line for it and reads no Profile it does not hold.
 func (c *Current) warnRedundantProxies() {
 	live := c.Get()
 	for _, name := range live.redundantProxy {
-		served := live.Secrets[name]
+		served, ok := live.Secrets[name]
+		if !ok || served.Profile == nil {
+			continue
+		}
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
 }

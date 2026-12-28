@@ -606,17 +606,23 @@ Without descriptors it reports those checks as `UNKNOWN` for tagged secrets.
 The broker refuses `one-live-token-mint-source` for each name whose `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` entry names a tagged secret's account as its minting source, since each release of that name would mint a token of the protected account outside the limit.
 The refusal names the name, the account and the tagged secret.
 The policy load holds it at the first load and at every reload and reread, so it also holds when a policy update adds the tag to an account that a minting source names already.
-Give `profiles check` the deployment's `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` value as `--mint-sources '<NAME>=<account> ...'`, empty for none, beside `--secrets-json` and the descriptors, and it refuses the same names.
-Without `--mint-sources` it writes, for each tagged secret, that the minting sources were not checked, and its exit status does not change.
+`BROKER_SERVICE_ACCOUNT_MINT_SOURCES` is a member of the policy descriptor from `descriptor_version` 3, so `profiles check --secrets-json` reads it from the `--config` descriptor and refuses the same names.
+Without `--config`, or with a descriptor of version 1 or 2, it writes, for each tagged secret, a line saying the minting sources were not checked; that line does not change its exit status.
+A release of a name with a minting source reads the source account's live token record before it mints, as a release of an untagged secret bound to that account does: while a token of the source account lives, the release gets `409 ACCOUNT_TOKEN_LIVE` and its grant ends; while a mint of it is reserved, the release gets `409 ACCOUNT_TOKEN_PENDING`.
+That read does not depend on the tag, so it also holds when the account's last tag is removed while its token lives.
+`BROKER_DIRECTORY_ACCOUNT` and `BROKER_PERSON_POD_ACCOUNT` also have the broker mint a token of a configured account.
+The broker refuses to start when `BROKER_SERVICE_ACCOUNT_SECRETS` binds any secret to either account, tagged or not, so no `one-live-token` secret can be bound to one, and the tag needs no policy-load refusal for them.
 
+A release of a tagged secret reserves its account for one minute while it mints.
+Another release of the account in that minute gets `409 ACCOUNT_TOKEN_PENDING` with the reservation's expiry, and its grant stays live.
 The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, whether or not the client receives it.
-The hold persists through a tag change, secret deletion or grant revocation.
+The hold persists through a tag change, secret deletion or grant revocation, for every name bound to the account and every name whose minting source it is.
 If the response writer returns an error to the values handler, the broker logs the grant, account and token expiry.
 A client that loses the response waits for the token to expire and makes a new request that an owner must approve.
 The one-hour token lifetime runs from minting.
 The broker allows one minute of clock skew when it validates Google's expiry.
 
-Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token profiles that must call IAM as another service account. It takes whitespace-separated `PROFILE=account` entries. The profile must name a target in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from that target. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other profiles still use the broker's default Google credentials. The broker never returns the source token. Do not name an account that a `one-live-token` secret is bound to as a source: the broker refuses the name with `one-live-token-mint-source` (above).
+Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token names that must call IAM as another service account. It takes whitespace-separated `NAME=account` entries, where the name is the stored secret's or the profile's name as a session asks for it. Each name must also have an entry of its own in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from the account that entry names. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other names still use the broker's default Google credentials. The broker never returns the source token. Do not name an account that a `one-live-token` secret is bound to as a source: the broker refuses the name with `one-live-token-mint-source` (above).
 
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated
@@ -3379,7 +3385,8 @@ envoy-broker profiles check profiles.json --against old-profiles.json \
 `envoy-broker policy-config settings` prints the settings the image's policy parse reads, one a
 line: the secret store, its prefixes and key (on 1Password, the vault, `BROKER_ONEPASSWORD_VAULT`),
 the memory store's file (`BROKER_MEMORY_SECRETS_FILE`), the services, the service-account
-bindings, logins and enrollers, the azure-login secret (`BROKER_AZURE_LOGIN_SECRET`), the project
+bindings, minting sources (`BROKER_SERVICE_ACCOUNT_MINT_SOURCES`), logins and enrollers, the
+azure-login secret (`BROKER_AZURE_LOGIN_SECRET`), the project
 check's URL, the sign-in, uppercase-names and GitHub-field switches and lists, and
 `BROKER_VM_SERVICES`. The 1Password token file and daily request count are no policy settings: the
 broker reads them at boot, after the parse, and the list does not name them. A settings file is
