@@ -54,122 +54,25 @@ func readAgentComments(t *testing.T, response *httptest.ResponseRecorder) agentC
 	return page
 }
 
-// TestTheAgentListFollowsTheSessionRule: GET /agents/{session_id}/comments is read under the
-// session rule of a direct post, at both versions. The person scope reads any session's list, and
-// a session reads its own. The session is the one the credential proves: a session parameter that
-// names another is refused 403 ACTOR_SESSION_MISMATCH, as a write that names another actor is; a
-// credential without the person scope that proves another session than the path's is refused 403
-// THREAD_FORBIDDEN, listing nothing; and one that proves no session, 400 SESSION_REQUIRED. A list
-// that took the session parameter at its word, or judged only the path's session, lists S's posts
-// to T.
-func TestTheAgentListFollowsTheSessionRule(t *testing.T) {
+// TestTheAgentListNeedsThePersonScope: GET /agents/{session_id}/comments, at both versions, lists
+// the session's posts and no other session's to a person, and refuses the session's own token and
+// a credential that proves no session 403 OAUTH_SCOPE_REQUIRED, with no text of a post.
+func TestTheAgentListNeedsThePersonScope(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
-	texts := []string{directText("S's first direct post"), directText("S's second direct post")}
-	posts := []string{rig.post(t, "v1", directSession, texts[0]), rig.post(t, "v2", directSession, texts[1])}
-	theirs := rig.post(t, "v1", outsideSession, directText("T's direct post"))
-	tToken, sToken := rig.sessionToken(outsideSession, true), rig.sessionToken(directSession, true)
+	text := directText("S's direct post")
+	post := rig.post(t, "v1", directSession, text)
+	rig.post(t, "v1", outsideSession, directText("T's direct post"))
 	for _, version := range []string{"v1", "v2"} {
 		list := "/api/" + version + "/agents/" + directSession + "/comments"
-		for _, refused := range []struct {
-			name     string
-			response *httptest.ResponseRecorder
-			status   int
-			code     string
-		}{
-			{"T's token naming S as its session", rig.asSession(t, tToken, http.MethodGet, list+"?session="+directSession, nil), http.StatusForbidden, "ACTOR_SESSION_MISMATCH"},
-			{"T's token", rig.asSession(t, tToken, http.MethodGet, list, nil), http.StatusForbidden, "THREAD_FORBIDDEN"},
-			{"a credential that proves no session", bearerRequest(t, rig.handler, http.MethodGet, list+"?session="+directSession, nil), http.StatusBadRequest, "SESSION_REQUIRED"},
-		} {
-			requireDirectRefusal(t, version+": "+refused.name, refused.response, refused.status, refused.code, texts[0])
-			if strings.Contains(refused.response.Body.String(), texts[1]) {
-				t.Errorf("%s: %s: the refusal holds S's post: %s", version, refused.name, refused.response.Body.String())
-			}
-		}
-		for _, allowed := range []struct {
-			name     string
-			response *httptest.ResponseRecorder
-		}{
-			{"S's token", rig.asSession(t, sToken, http.MethodGet, list, nil)},
-			{"a person", dispatchRequest(t, rig.handler, http.MethodGet, list, nil, "alice")},
-		} {
-			if roots := readAgentComments(t, allowed.response).roots(); !slices.Contains(roots, posts[0]) || !slices.Contains(roots, posts[1]) || slices.Contains(roots, theirs) {
-				t.Errorf("%s: %s lists %v, want S's posts %v and not T's %s", version, allowed.name, roots, posts, theirs)
-			}
-		}
-		if roots := readAgentComments(t, rig.asSession(t, tToken, http.MethodGet, "/api/"+version+"/agents/"+outsideSession+"/comments", nil)).roots(); !slices.Equal(roots, []string{theirs}) {
-			t.Errorf("%s: T's own list holds %v, want its post %s alone", version, roots, theirs)
-		}
-	}
-}
-
-// TestTheAgentListShowsNoRolePostThatAnotherSessionOwns: for a caller without the person scope, a
-// listed post of no issue and no document passes its own by-id session rule for the session the
-// credential proves. A role post P that S owns, whose later attempt reached T, the role's next
-// holder, is not in T's list under T's token at either version, and v2's total counts none of it;
-// S's list holds it, and so does T's list read by a person. More than a page of T's own
-// conversations, older than P, stands beside it, so a rule judged after the page's window leaves
-// P's place on the page empty. T's token is refused at GET /agents/{session_id}/messages, as today.
-func TestTheAgentListShowsNoRolePostThatAnotherSessionOwns(t *testing.T) {
-	t.Parallel()
-	rig := newDirectPostRig(t)
-	ctx := context.Background()
-	const own = 55
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into comments (id, direct_session_id, author, body, created_at)
-		select gen_random_uuid(), $1, '{"kind":"user","id":"alice"}', 'T''s conversation ' || g, now() - make_interval(mins => g)
-		from generate_series(1, $2::int) g`, outsideSession, own); err != nil {
-		t.Fatalf("write T's conversations: %v", err)
-	}
-	text := directText("A post to the role that S owns")
-	var post string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
-		text, "role:"+directRole).Scan(&post); err != nil {
-		t.Fatalf("write the role post: %v", err)
-	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', $2, 'sent'), ($1, 2, 'steer', $3, 'sent')`, post, directSession, outsideSession); err != nil {
-		t.Fatalf("write the role post's attempts: %v", err)
-	}
-	var owner *string
-	if err := rig.database.Pool.QueryRow(ctx, `select direct_session_id from comments where id = $1`, post).Scan(&owner); err != nil || owner == nil || *owner != directSession {
-		t.Fatalf("the role post's comment is owned by %v (%v), want %s, whose attempt it reached first", owner, err, directSession)
-	}
-	tToken := rig.sessionToken(outsideSession, true)
-	for _, version := range []string{"v1", "v2"} {
-		page := readAgentComments(t, rig.asSession(t, tToken, http.MethodGet, "/api/"+version+"/agents/"+outsideSession+"/comments", nil))
-		if slices.Contains(page.roots(), post) || strings.Contains(page.Items2Text(), text) {
-			t.Errorf("%s: T's list under T's token holds the role post S owns", version)
-		}
-		if version == "v2" && (page.Total != own || len(page.Items) != 50) {
-			t.Errorf("v2: T's list under T's token counts %d conversations on a page of %d, want %d on a page of 50", page.Total, len(page.Items), own)
-		}
-		if version == "v1" && len(page.Items) != 50 {
-			t.Errorf("v1: T's list under T's token holds %d conversations, want the 50 latest", len(page.Items))
-		}
-		if roots := readAgentComments(t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/agents/"+outsideSession+"/comments", nil, "alice")).roots(); !slices.Contains(roots, post) {
-			t.Errorf("%s: T's list read by a person does not hold the role post", version)
-		}
-		if roots := readAgentComments(t, rig.asSession(t, rig.sessionToken(directSession, true), http.MethodGet, "/api/"+version+"/agents/"+directSession+"/comments", nil)).roots(); !slices.Contains(roots, post) {
-			t.Errorf("%s: S's list under S's token does not hold the role post S owns", version)
-		}
-		requireDirectRefusal(t, version+": T's token at /messages", rig.asSession(t, tToken, http.MethodGet, "/api/"+version+"/agents/"+outsideSession+"/messages", nil),
+		requireDirectRefusal(t, version+": S's own token", rig.asSession(t, rig.sessionToken(directSession, true), http.MethodGet, list, nil),
 			http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", text)
-	}
-}
-
-// Items2Text is every body of the page, its replies' among them, as one text.
-func (page agentCommentsPage) Items2Text() string {
-	var texts []string
-	for _, item := range page.Items {
-		texts = append(texts, item.Body)
-		for _, reply := range item.Replies {
-			texts = append(texts, reply.Body)
+		requireDirectRefusal(t, version+": a credential that proves no session", bearerRequest(t, rig.handler, http.MethodGet, list+"?session="+directSession, nil),
+			http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", text)
+		if roots := readAgentComments(t, dispatchRequest(t, rig.handler, http.MethodGet, list, nil, "alice")).roots(); !slices.Equal(roots, []string{post}) {
+			t.Errorf("%s: a person lists %v, want S's post %s alone", version, roots, post)
 		}
 	}
-	return strings.Join(texts, "\n")
 }
 
 // TestTheAgentListShowsNoCommentTheCallerCannotRead: an issue's or a document's comment that
@@ -214,12 +117,18 @@ func TestTheAgentListShowsNoCommentTheCallerCannotRead(t *testing.T) {
 	_, privateText := mention("/api/v1/issues/"+privateIssue+"/comments", "A private issue's comment to S")
 	_, documentText := mention("/api/v1/artifacts/"+privateDocument+"/comments", "A private document's comment to S")
 	hidden := []string{privateText, documentText}
+	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/me/agent-tokens",
+		map[string]any{"name": "REL reader", "projects": []string{"REL"}, "scopes": []string{model.ScopePerson}}, "alice")
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint alice's token of REL: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	token := decodeBody[agentTokenResponse](t, minted).Token
 	readers := []struct {
 		name string
 		read func(path string) *httptest.ResponseRecorder
 	}{
 		{"a token of another project", func(path string) *httptest.ResponseRecorder {
-			return rig.asSession(t, rig.sessionToken(directSession, false), http.MethodGet, path, nil)
+			return agentRequest(t, rig.handler, http.MethodGet, path, nil, token)
 		}},
 		{"a person the private project's list leaves out", func(path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")

@@ -17,6 +17,8 @@ a `/api/v2` `PUT` answers `200` with the object, the follower `PUT` included, wh
 The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route and then to its `/api/v2` route is two requests under one key, `422 KEY_REUSED`.
 A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`, bare or double-quoted, and belongs to the caller who sent it, in the owner `requestKeyLogin` ([`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go)) names for that caller:
 for example a person's canonical login, from the dashboard or through a personal token, or a results token's CI job run (`ci-run:<repository>#<check run>`, since the person its result entry names sent nothing).
+On a session's answer to a direct post (`POST /comments/{id}/direct-replies`) and its take of one (`PUT /comments/{id}/deliveries/{attempt}/state`), a key sent under a token that proves a session belongs to that session (`SessionOwnsKey`).
+Another session of the same person that sends the same key there is answered as for its own request, and never with the first session's answer.
 Dispatch keeps each key's answer for 24 hours (`request_keys`, migration `0137`); the [maintenance sweep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go) deletes older rows.
 
 For an array or bodiless success, `Prefer: return=representation; include="dispatch-recipients"` asks this build for an object whose `value` is the original answer and whose `write_recipients` names its audience.

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -280,6 +282,164 @@ func TestTheDirectReplyRouteTakesADelegatedTokenOnlyForItsSessionsAnswer(t *test
 			})
 		}
 	}
+}
+
+// TestNoSessionIsAnsweredFromAnotherSessionsKey: session S sends its answer to a direct post, or
+// its take of one, under an Idempotency-Key, and session T, whose token proves the same person,
+// sends that request under the same key. At each version T gets the refusal it gets with no key,
+// whether the body names S, T or no one, with neither the answer's text and id nor the post's
+// text. S's own repeat is answered from its key wherever the route takes one, so each row reaches
+// a key that holds an answer. A key that belongs to the tokens' person answers T with S's answer.
+func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	for _, write := range directSessionWrites {
+		for _, named := range []struct{ name, first, second, code string }{
+			{"naming S", directSession, directSession, "ACTOR_SESSION_MISMATCH"},
+			{"naming T", directSession, outsideSession, write.forbidden},
+			{"naming no one", "", "", write.forbidden},
+		} {
+			t.Run(write.version+" "+write.name+" "+named.name, func(t *testing.T) {
+				text, answer := directText("A direct post to S"), directText("S's answer")
+				path := write.on(rig.post(t, "v1", directSession, text))
+				send := func(t *testing.T, session, method, path, key string, body map[string]any) *httptest.ResponseRecorder {
+					return rig.sendUnderKey(t, rig.sessionToken(session, false), method, path, key, body)
+				}
+				as := func(session string) map[string]any { return write.as(session, answer) }
+				key := uuid.NewString()
+				first := send(t, directSession, write.method, path, key, as(named.first))
+				if first.Code != write.stored {
+					t.Fatalf("S's request: status=%d body=%s, want %d", first.Code, first.Body.String(), write.stored)
+				}
+				if again := send(t, directSession, write.method, path, key, as(named.first)); again.Code != write.stored || replayed(again) != write.keyed {
+					t.Fatalf("S's repeat: status=%d replayed=%t body=%s, want %d, replayed %t", again.Code, replayed(again), again.Body.String(), write.stored, write.keyed)
+				}
+				secrets := []string{text, answer}
+				if write.stored == http.StatusCreated {
+					secrets = append(secrets, decodeBody[struct {
+						ID string `json:"id"`
+					}](t, first).ID)
+				}
+				for _, secret := range secrets {
+					requireDirectRefusal(t, "T's request with no key", send(t, outsideSession, write.method, path, "", as(named.second)), http.StatusForbidden, named.code, secret)
+					requireDirectRefusal(t, "T's request under S's key", send(t, outsideSession, write.method, path, key, as(named.second)), http.StatusForbidden, named.code, secret)
+				}
+			})
+		}
+	}
+}
+
+// TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing: session S sends its answer to a direct post,
+// or its take of one, under an Idempotency-Key, and sends it again under that key, as after a lost
+// answer. With the same token and with one renewed since, S is answered what the first request
+// was, from the key wherever the route takes one. The session the listener confirms as S's
+// successor has no share in the key: its answer is 200 with S's own, marked duplicate, its take is
+// 403 ACCEPT_FORBIDDEN, and either one naming S is 403 ACTOR_SESSION_MISMATCH. No repeat stores a
+// post, a take or an event. A key that no second request of the session finds fails S's rows, and
+// one that belongs to the tokens' person the successor's.
+func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	named := ciphertoken.Caller{Person: brokerTestPerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{brokerTestProject}}.Principal()
+	rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{successors: []string{successorSession}, principal: named})
+	renewed := liveNamedToken(rig.caller.jkt)
+	renewed.Session = directSession
+	rig.broker.Says("renewed-"+directSession, renewed)
+	type answered struct {
+		ID         string `json:"id"`
+		CommentID  string `json:"comment_id"`
+		Body       string `json:"body"`
+		AcceptedAt string `json:"accepted_at"`
+		Duplicate  bool   `json:"duplicate"`
+	}
+	for _, write := range directSessionWrites {
+		t.Run(write.version+" "+write.name, func(t *testing.T) {
+			text, answer, key := directText("A direct post to S"), directText("S's answer"), uuid.NewString()
+			post := rig.post(t, "v1", directSession, text)
+			send := func(token, session string) *httptest.ResponseRecorder {
+				return rig.sendUnderKey(t, token, write.method, write.on(post), key, write.as(session, answer))
+			}
+			stored := func() string {
+				var counted string
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select concat_ws(' ', (select count(*) from comments where reply_to = $1),
+					                      (select count(*) from comment_deliveries where comment_id = $1 and accepted_at is not null),
+					                      (select count(*) from events where type in ('comment.answered', 'comment.accepted')))`, post).Scan(&counted); err != nil {
+					t.Fatalf("count what post %s holds: %v", post, err)
+				}
+				return counted
+			}
+			response := send(rig.sessionToken(directSession, false), directSession)
+			if response.Code != write.stored {
+				t.Fatalf("S's request: status=%d body=%s, want %d", response.Code, response.Body.String(), write.stored)
+			}
+			first, held := decodeBody[answered](t, response), stored()
+			for _, repeat := range []struct{ name, token string }{
+				{"S's repeat with the same token", rig.sessionToken(directSession, false)},
+				{"S's repeat with a renewed token", "renewed-" + directSession},
+			} {
+				again := send(repeat.token, directSession)
+				if again.Code != write.stored || replayed(again) != write.keyed || decodeBody[answered](t, again) != first {
+					t.Errorf("%s: status=%d replayed=%t body=%s, want %d, replayed %t, as %+v", repeat.name, again.Code, replayed(again), again.Body.String(), write.stored, write.keyed, first)
+				}
+			}
+			successor := rig.sessionToken(successorSession, false)
+			if again := send(successor, successorSession); write.stored == http.StatusCreated {
+				want := first
+				want.Duplicate = true
+				if again.Code != http.StatusOK || replayed(again) || decodeBody[answered](t, again) != want {
+					t.Errorf("the successor's repeat: status=%d replayed=%t body=%s, want 200 with S's answer %+v", again.Code, replayed(again), again.Body.String(), want)
+				}
+			} else {
+				requireDirectRefusal(t, "the successor's repeat", again, http.StatusForbidden, write.forbidden, text)
+			}
+			requireDirectRefusal(t, "the successor's repeat naming S", send(successor, directSession), http.StatusForbidden, "ACTOR_SESSION_MISMATCH", text)
+			if now := stored(); now != held {
+				t.Errorf("after the repeats the post's answers, its takes and their events count %s, want %s", now, held)
+			}
+		})
+	}
+}
+
+type directSessionWrite struct {
+	name, version, method, path string
+	members                     map[string]any
+	stored                      int
+	keyed                       bool
+	forbidden                   string
+}
+
+var directSessionWrites = []directSessionWrite{
+	{"the answer", "v1", http.MethodPost, "direct-replies", map[string]any{"attempt": 1}, http.StatusCreated, true, "REPLY_FORBIDDEN"},
+	{"the answer", "v2", http.MethodPost, "direct-replies", map[string]any{"attempt": 1}, http.StatusCreated, true, "REPLY_FORBIDDEN"},
+	{"the take", "v1", http.MethodPut, "deliveries/1/state", map[string]any{"state": "accepted"}, http.StatusOK, false, "ACCEPT_FORBIDDEN"},
+	{"the take", "v2", http.MethodPut, "deliveries/1/state", map[string]any{"state": "accepted"}, http.StatusOK, true, "ACCEPT_FORBIDDEN"},
+}
+
+func (write directSessionWrite) on(post string) string {
+	return "/api/" + write.version + "/comments/" + post + "/" + write.path
+}
+
+func (write directSessionWrite) as(session, answer string) map[string]any {
+	body := maps.Clone(write.members)
+	if write.stored == http.StatusCreated {
+		body["body"] = answer
+	}
+	if session != "" {
+		body["actor"] = sessionActorOf(session)
+	}
+	return body
+}
+
+func (rig *directPostRig) sendUnderKey(t *testing.T, token, method, path, key string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := rig.caller.presenting(t, method, path, token, body)
+	if key != "" {
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	response := httptest.NewRecorder()
+	rig.handler.ServeHTTP(response, request)
+	return response
 }
 
 // refusalMessage is a refusal's error text.

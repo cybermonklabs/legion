@@ -433,7 +433,10 @@ func requestKeyHeader(r *http.Request) (key string, present bool, err error) {
 	return key, true, nil
 }
 
-const serviceLoginPrefix = "service:"
+const (
+	serviceLoginPrefix = "service:"
+	sessionLoginPrefix = "session:"
+)
 
 func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
@@ -584,6 +587,9 @@ func (s *server) prepareKeyedBody(
 			return r, prepared, false
 		}
 		prepared.login = requestKeyLogin(caller, human)
+		if mounted.SessionOwnsKey && credentialProvesSession(caller) && !caller.Credential.Delegated {
+			prepared.login = sessionLoginPrefix + caller.ID
+		}
 		var err error
 		prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, key)
 		if err != nil {

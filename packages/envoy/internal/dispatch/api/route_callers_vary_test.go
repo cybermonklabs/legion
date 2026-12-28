@@ -115,15 +115,6 @@ var callerValueChecks = []callerValueCheck{
 			}
 			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Set("reader", reader.ID) }), v.built.target)
 		}},
-	{code: apicode.ThreadForbidden, check: "the list of a session's conversations (listAgentComments)",
-		value: "the session the path names", why: "a credential that does not hold person reads the list of the session it proves alone, and the path names another session",
-		mounts:  []string{"GET /api/v1/agents/{session_id}/comments", "GET /api/v2/agents/{session_id}/comments"},
-		witness: callerMounted{mount: "GET /api/v2/agents/{session_id}/comments"},
-		vary: func(t *testing.T, v callerVary) callerReply {
-			send := v.built.send.rekeyed()
-			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": v.credentialActor(t, v.built).ID}, nil)
-			return v.send(t, send, v.built.target)
-		}},
 	{code: apicode.IssueCreateScopeRequired, check: "the issue-create scope's project check (refuseIssueCreateWithoutScope)",
 		value: "the body's project", why: "the rule admits a credential that holds issue-create, which creates issues in the one project it names alone",
 		mounts:  callerIssueCreateMounts,

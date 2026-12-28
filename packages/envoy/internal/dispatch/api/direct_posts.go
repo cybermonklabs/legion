@@ -478,11 +478,10 @@ type agentCommentRow struct {
 // the reader has not read. The roots are the session's direct posts, broadcast copies among them,
 // each comment that mentions it, with or without an attempt, and each comment one of whose
 // attempts reached it. An issue's or a document's comment passes its own project's read rule for
-// the viewer bound at $4 (access.ItemOwnerClause), and a post of no issue and no document passes
-// the person scope ($5) or, for a credential without it, its own by-id session rule for the session
-// the credential proves ($6): that session owns it or wrote in it. The unread arm reads the
-// reader's own direct posts' replies against their marks, as unreadDirectRepliesCTE reads a
-// direct message's, keyed by the reader's canonical login ($1) and raw id ($2).
+// the viewer bound at $4 (access.ItemOwnerClause), and a post of no issue and no document, which
+// has no project, is every person's to read. The unread arm reads the reader's own direct posts'
+// replies against their marks, as unreadDirectRepliesCTE reads a direct message's, keyed by the
+// reader's canonical login ($1) and raw id ($2).
 const agentCommentRootsCTE = `
 	with direct_roots as (
 		select c.id as root_id, c.direct_session_id as session_id
@@ -525,11 +524,7 @@ const agentCommentRootsCTE = `
 		       c.id in (select root_id from unread_roots) as unread
 		from candidates
 		join comments c on c.id = candidates.id
-		where case when c.issue_key is null and c.artifact_id is null then
-		           $5::boolean or c.direct_session_id = $6::text or exists (
-		               select 1 from comments reply
-		               where reply.reply_to = c.id and reply.author->>'kind' = 'session' and reply.author->>'id' = $6::text)
-		      else ` + "`ITEM_OWNER`" + ` end
+		where (c.issue_key is null and c.artifact_id is null) or ` + "`ITEM_OWNER`" + `
 	)`
 
 // agentCommentRoots is agentCommentRootsCTE with its read rule of an issue's and a document's
@@ -538,11 +533,7 @@ var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`ITEM_OWNER`", ac
 
 // listAgentComments is GET /agents/{session_id}/comments at both versions: one page of the
 // session's conversations (agentCommentRoots), the one that moved last first, each as an agent
-// list's row (agentCommentRow). It is read under the session rule of a direct conversation: the
-// person scope reads any session's list; a credential without it is read as the session it
-// proves, never one a session parameter names, so a parameter naming another session is 403
-// ACTOR_SESSION_MISMATCH, a credential proving no session 400 SESSION_REQUIRED, and one proving
-// another session than the path's 403 THREAD_FORBIDDEN, before any row is read.
+// list's row (agentCommentRow), read by the person scope, as GET /agents/{session_id}/messages is.
 func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
@@ -553,46 +544,19 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	person := caller.Credential.Holds(model.ScopePerson)
-	who, proven := caller.Recorded(), ""
-	if person {
-		acting, ok := s.actingPerson(w, r)
-		if !ok {
-			return
-		}
-		who = acting
-	} else {
-		if caller.Credential != nil {
-			proven = caller.Credential.Session
-		}
-		named := requestSession(r)
-		switch {
-		case proven == "":
-			writeError(w, r, apicode.SessionRequired, "a session's list is read by the person scope, or as that session by a credential that proves it")
-			return
-		case named != "" && named != proven:
-			writeError(w, r, apicode.ActorSessionMismatch,
-				"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
-			return
-		case proven != session:
-			writeError(w, r, apicode.ThreadForbidden, "session "+proven+" reads its own list alone, not session "+session+"'s")
-			return
-		}
-	}
-	r = requestWithViewer(r, caller)
-	login := ""
-	if person {
-		login = who.ID
+	who, ok := s.actingPerson(w, r)
+	if !ok {
+		return
 	}
 	query := v2Query[agentCommentsQuery](r)
-	args := []any{model.CanonicalLogin(login), login, session, nil, person, proven, query.Unread}
+	args := []any{model.CanonicalLogin(who.ID), who.ID, session, nil, query.Unread}
 	items, total, err := s.agentCommentReads(r.Context(), who, caller, args, agentCommentRoots+`
-		select count(*) from roots where not $7::boolean or unread`, agentCommentRoots+`
+		select count(*) from roots where not $5::boolean or unread`, agentCommentRoots+`
 		select `+inboxsql.CommentColumns+`, unread
 		from comments join roots using (id)
-		where not $7::boolean or unread
+		where not $5::boolean or unread
 		order by last_moved desc, id desc
-		limit $8 offset $9`, []any{query.Limit, query.Offset}, wantsDisplayTrees(r))
+		limit $6 offset $7`, []any{query.Limit, query.Offset}, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

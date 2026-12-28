@@ -39,9 +39,10 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
 			},
 		},
-		Scope:  scopeSession,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadCommentReply,
+		Scope:          scopeSession,
+		IDs:            v2CommentIDs(),
+		SessionOwnsKey: true,
+		Reread:         (*server).rereadCommentReply,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal,

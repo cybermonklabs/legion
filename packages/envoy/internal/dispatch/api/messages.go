@@ -479,7 +479,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reads, _, err := s.agentConversations(r.Context(), who, caller, args[:6], "", agentCommentRoots+`,
+	reads, _, err := s.agentConversations(r.Context(), who, caller, args[:4], "", agentCommentRoots+`,
 		ranked as (
 			select id, unread, last_moved, row_number() over (order by last_moved desc, id desc) as rank from roots
 		)
@@ -508,7 +508,7 @@ func (s *server) agentMessageRoots(w http.ResponseWriter, r *http.Request, unrea
 		writeError(w, r, apicode.MessageInput, "session id is required")
 		return model.Actor{}, model.Actor{}, nil, false
 	}
-	return who, caller, []any{model.CanonicalLogin(who.ID), who.ID, session, nil, true, "", unread}, true
+	return who, caller, []any{model.CanonicalLogin(who.ID), who.ID, session, nil, unread}, true
 }
 
 func (s *server) agentConversations(
