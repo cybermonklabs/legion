@@ -1,3 +1,6 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347,dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7347,dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347,dispatch://INFRA-7349
 package main
 
 import (
@@ -115,6 +118,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
+	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
+	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
 	if problems.stop() {
 		return boot
 	}

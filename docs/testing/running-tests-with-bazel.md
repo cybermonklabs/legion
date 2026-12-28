@@ -38,8 +38,8 @@ In a developer run, the launcher removes directories of mise shims because the s
 
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation.
 `//packages/daemon/internal/platform/pg/gatewalk:gatewalk_test` reads the daemon's non-test source by syntax and fails on each use that opens the database, or writes past the leader gate, and that its list does not hold.
-The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:go_vet_darwin`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:go_vet_linux_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
+The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
+`//packages/envoy:code_rules_vet_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
@@ -140,6 +140,8 @@ A shard lists every case its partition holds, including the cases its wrapper th
 Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
 
 Remove stale rows when deleting statically enumerated cases.
+Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
+The actual build tags and skip filter still apply.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 
 ## What a test's deadline does when it passes

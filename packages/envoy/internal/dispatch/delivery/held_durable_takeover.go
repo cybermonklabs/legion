@@ -1,3 +1,5 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
@@ -177,7 +179,7 @@ func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.Consum
 }
 
 func (d *heldDurable) handlingContext(call context.Context) (context.Context, context.CancelFunc, error) {
-	if !d.tuning.fencedHold {
+	if !d.fencedHold {
 		handling, abandon := context.WithCancel(context.Background())
 		return handling, abandon, nil
 	}

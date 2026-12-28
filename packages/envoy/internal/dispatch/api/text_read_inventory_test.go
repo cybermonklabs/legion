@@ -507,6 +507,12 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/asks", form: "a short source", kinds: comment, status: http.StatusConflict,
 			target: fixed("/api/v2/asks?source=comment:" + scopedReadCommentPrefix), texts: scopedCandidates,
 			expect: scopedNames("pc1", "pc2")},
+		{route: "/api/v2/asks", form: "a short ask source", kinds: ask, status: http.StatusConflict,
+			target: fixed("/api/v2/asks?source=ask:" + scopedReadAskPrefix), texts: scopedCandidates,
+			expect: scopedNames("pa1", "pa2")},
+		{route: "/api/v2/asks", form: "a short message source", kinds: message, status: http.StatusConflict,
+			target: fixed("/api/v2/asks?source=message:" + scopedReadMessagePrefix), texts: scopedCandidates,
+			expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v2/asks", form: "waiting on a login nobody signed in as", status: http.StatusBadRequest, refusal: true,
 			target: fixed("/api/v2/asks?waiting_on=mallory")},
 
@@ -610,6 +616,10 @@ func scopedReadInventory() []scopedRead {
 			target: referenceTo("/api/v2/references", "cD3", ""), texts: scopedGraphNodesV2, expect: scopedNames("cD3")},
 		{route: "/api/v2/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v2/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
+		{route: "/api/v2/references", form: "a short ask id", kinds: ask, status: http.StatusConflict,
+			target: shortReference("/api/v2/references", "ask", scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
+		{route: "/api/v2/references", form: "a short message id", kinds: message, status: http.StatusConflict,
+			target: shortReference("/api/v2/references", "message", scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
 		{route: "/api/v1/search", kinds: every(), target: fixed("/api/v1/search?q=" + scopedReadTerm + "&limit=50"),
 			texts: []scopedTextAt{{path: "results[]"}}, expect: searched},
@@ -889,10 +899,7 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	f.project, f.projectSlug = project.ID, project.Slug
 	projectOwner := "dispatch://" + scopedReadProject + "/artifact/" + f.projectSlug
 	f.reservedIssue = createProjectIssue(t, handler, scopedReadProject, "A spec its author keeps", "# Spec\n\nThe kept passage.\n")
-	if err := database.Pool.QueryRow(ctx, `select id::text, ref_key from artifacts where issue_key = $1 and is_primary`,
-		f.reservedIssue).Scan(&f.reservedSpec, &f.reservedSpecKey); err != nil {
-		t.Fatalf("read the spec of %s: %v", f.reservedIssue, err)
-	}
+	f.reservedSpec, f.reservedSpecKey = scopedIssueSpec(t, database, f.reservedIssue)
 
 	f.add("bq1", "ask", scopedBlockAsk(t, handler, f.spec, "q1"))
 	f.add("bq2", "ask", scopedBlockAsk(t, handler, f.spec, "q2"))
@@ -1001,6 +1008,15 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	setScopedReservedNodes(t, database, f, author)
 	requireScopedSeedDecides(t, database, f)
 	return f
+}
+
+func scopedIssueSpec(t *testing.T, database *store.Store, key string) (id, refKey string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `select id::text, ref_key from artifacts where issue_key = $1 and is_primary`,
+		key).Scan(&id, &refKey); err != nil {
+		t.Fatalf("read the spec of %s: %v", key, err)
+	}
+	return id, refKey
 }
 
 func scopedReadMark(t *testing.T, database *store.Store) string {

@@ -1,11 +1,12 @@
 package graphstoretest
 
 // StoreWriteCallSites is the register of the store's writers, a fresh map for each caller: every
-// function outside the tests that calls one of graphstore's writers, named as the file, from
-// internal/dispatch where it lives under it, and the function, without its receiver. Beside each
-// site is the test that drives its lock steps (internal/dispatch/store/storetest/lockstep) against
-// the order written on api/inbox_read.go's markInboxReadThreads, as "<package dir>#<Test>": the
-// package's directory, named as a site's file is, and the test's name. Such a test runs the
+// function outside the tests that calls one of graphstore's writers (WriteFunctions), named as
+// docs' register names a pass: the file, from internal/dispatch where it lives under it, and the
+// function, without its receiver. Beside each site is the test that drives its lock steps
+// (internal/dispatch/store/storetest/lockstep) against the order written on api/inbox_read.go's
+// markInboxReadThreads, as "<package dir>#<Test>": the package's directory, named as a site's file
+// is (the code-rule analyzer storewriters' siteKey), and the test's name. Such a test runs the
 // site's real code, holds each step it takes in another transaction, and reads where the write
 // waits and which table locks it holds by then. graphstore's TestEveryStoreWriteTakesOneLockOrder
 // proves the order on that package's own writers. A site no such test drives yet, whose store
@@ -14,11 +15,16 @@ package graphstoretest
 // refs' TestCausedTakesTheStoreLockOrder for Caused, or api's TestEveryCreateStoresItsNode for a
 // create's node before its row), as the comment beside it says. A site that is not listed has had
 // nobody prove its steps, and a site whose driver is missing or names no test of that package is
-// one c-lock-order's run drives no test of.
+// one c-lock-order's run drives no test of, so the code-rule analyzer storewriters reports each
+// until it is put right.
 //
-// It is held in a package that imports no package of the module. graphcensus's
-// TestTheSizingCountsEveryTupleTheWritersAppend reads it: it drives every site the register lists
-// and reads off graph_tuples what each one appended.
+// It is held in a package that imports no package of the module, so its two readers read one
+// list and neither links the store: the code-rule analyzer storewriters
+// (internal/lint/storewriters), which holds it to the module's source and each site's driver to a
+// test of that site's package, and graphcensus's TestTheSizingCountsEveryTupleTheWritersAppend,
+// which drives every site it lists and reads off graph_tuples what each one appended. It returns
+// its literal and sits beside WriteFunctions, since storewriters reads that literal in the pass of
+// the package that declares WriteFunctions.
 func StoreWriteCallSites() map[string]string {
 	return map[string]string{
 		// The follow of an ask, which records the following session's node in the caller's
@@ -294,10 +300,8 @@ func StoreWriteCallSites() map[string]string {
 		"docs/ask_blocks.go#planRemovalRetractions":          "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"graphcensus/backfill_asks.go#writeAskBatch":         "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
 		"graphcensus/backfill_asks.go#writeAskFollowerBatch": "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
-		// The publisher's record of a batch, which splices the store's arms into its statement, and
-		// its record of a fallback pass, which splices in what each published copy delivered.
-		"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",
-		"outbox/publisher.go#recordBatch":         "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
+		// The publisher's record of a batch, which splices the store's arms into its statement.
+		"outbox/publisher.go#recordBatch": "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
 		// The block index: its nodes inside the revision fence, queued on the write phase of the
 		// writer that runs it (BlockIndexing.Queue), with the typed-node pass's own nodes and their
 		// authors' (refs.PlanBlocks' typed facts), whose tuples and cause wait for the event that

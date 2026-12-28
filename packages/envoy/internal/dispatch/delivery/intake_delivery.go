@@ -1,3 +1,5 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7349
 package delivery
 
 import (
@@ -415,7 +417,7 @@ func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
 }
 
 func (d *intakeDelivery) holdCovers() bool {
-	return d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())
+	return (d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())) && !fencedOut(d.handling)
 }
 
 func (d *intakeDelivery) mayAnswer() bool {

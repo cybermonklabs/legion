@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
 package api
 
 import (
@@ -335,9 +336,9 @@ func (g *ciGate) noteRecords(owner, repo string, numbers []int, sha string) {
 	}
 }
 
-func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (watches, gets int64)) {
+func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (listings, gets int64)) {
 	counted, count := cistore.WithReadCount(ctx)
-	return counted, func() (int64, int64) { return count.Watches(), count.Gets() }
+	return counted, func() (int64, int64) { return count.Listings(), count.Gets() }
 }
 
 type ciRecordRead struct {
