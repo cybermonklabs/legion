@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
@@ -60,7 +61,6 @@ const (
 	echoRole         = "evl-echo"
 	invalidRole      = "-evl-invalid"
 	skippedRole      = "evl-skipped"
-	keptRole         = "evl-kept"
 	behindRole       = "evl-behind"
 	twinRole         = "evl-twin"
 	releasedRole     = "evl-released"
@@ -122,6 +122,7 @@ type eventLinesRig struct {
 	project   string
 	issues    map[string]string
 	child     string
+	keptRole  string
 	run       *eventLinesRun
 	liveMu    sync.Mutex
 	live      map[string]bool
@@ -239,10 +240,13 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 	r.project = uniqueProjectKey(t, "EVL")
 	r.process.createProject(t, r.project, "Event lines")
 	for _, role := range []string{heldRole, unclaimedRole, unackedRole, unresponsiveRole, echoRole, invalidRole,
-		skippedRole, keptRole, behindRole, twinRole, releasedRole} {
+		skippedRole, behindRole, twinRole, releasedRole} {
 		key, _ := r.process.createIssueIn(t, r.project, "Routed to "+role, "The issue routed to "+role+".")
 		r.issues[role] = key
 	}
+	ownRole, _ := r.process.createIssueIn(t, r.project, "Routed to a role of its own", "The issue routed to its implementer.")
+	r.keptRole = legionclaim.RoleToken(strings.ToLower(r.project), ownRole, "implementer")
+	r.issues[r.keptRole] = ownRole
 	r.child, _ = r.process.createIssueIn(t, r.project, "The echo route's child", "A child the echo route's holder files.")
 	waitForEveryEventPublished(t, r.database)
 	ctx := context.Background()

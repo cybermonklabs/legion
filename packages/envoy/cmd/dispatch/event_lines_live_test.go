@@ -221,8 +221,8 @@ func (r *eventLinesRig) skipped(t *testing.T) {
 }
 
 func (r *eventLinesRig) kept(t *testing.T) {
-	r.listener.keeps(keptRole)
-	r.skippedForItsMention(t, "kept", keptRole)
+	r.listener.keeps(r.keptRole)
+	r.skippedForItsMention(t, "kept", r.keptRole)
 }
 
 func (r *eventLinesRig) skippedForItsMention(t *testing.T, name, role string) {
