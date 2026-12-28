@@ -77,8 +77,7 @@ const BASE_FAILS: ReadonlySet<string> = new Set<(typeof DEEP_DOCUMENTS)[number][
 ]);
 
 interface DeepView {
-  readonly expected: DocumentShape;
-  readonly markdown: string;
+  readonly deepest: number;
   readonly name: string;
   readonly view: View;
 }
@@ -184,8 +183,11 @@ async function documentDifferences(
 async function checkDeepView(
   browser: Browser,
   testInfo: TestInfo,
-  { expected, markdown, name, view }: DeepView
+  { deepest, name, view }: DeepView
 ): Promise<DeepViewRecord> {
+  const { markdown, pm_json } = fixture(name);
+  const expected = shapeOf(pm_json);
+  expect(expected.deepest, `${name}'s deepest level`).toBe(deepest);
   const base = baseSource();
   const record: DeepViewRecord = {
     base: baseName(base),
@@ -460,15 +462,7 @@ for (const { deepest, name } of DEEP_DOCUMENTS) {
     // SLOW(>=2s): a deep document and a one-paragraph one stored through the API, both drawn on
     test(title, async ({ browser }, testInfo) => {
       test.setTimeout(ROW_BUDGET_MS);
-      const entry = fixture(name);
-      const expected = shapeOf(entry.pm_json);
-      expect(expected.deepest, `${name}'s deepest level`).toBe(deepest);
-      const record = await checkDeepView(browser, testInfo, {
-        expected,
-        markdown: entry.markdown,
-        name,
-        view,
-      });
+      const record = await checkDeepView(browser, testInfo, { deepest, name, view });
       expect(record.failures, `${name} on the ${view} page against ${record.base}`).toEqual([]);
     });
   }

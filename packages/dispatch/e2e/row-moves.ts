@@ -48,4 +48,82 @@ export const rowMoves: Readonly<Record<string, RowMove>> = {
       project: "stub",
       to: "e2e/table-controls-interactions.stub.e2e.ts › a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768 › stub › ",
     },
+  "e2e/deep-layout.e2e.ts › a version stored without its deepest level fails step 0 before any geometry is read › chromium-layout › ":
+    {
+      caughtBy: "the deep documents' step 0, which compares each drawing with its fixture's shape",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/deep-layout.e2e.ts › a version stored with its h1 as an h2 fails step 0 before any geometry is read › chromium-layout › ":
+    {
+      caughtBy: "the deep documents' step 0, which compares each drawing with its fixture's shape",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/deep-layout.e2e.ts › a version stored with two sibling items merged into one fails step 0 before any geometry is read › chromium-layout › ":
+    {
+      caughtBy: "the deep documents' step 0, which compares each drawing with its fixture's shape",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/deep-layout.e2e.ts › step 0 rejects hidden headings and keeps visible boxless, zero-width and empty blocks › chromium-layout › ":
+    {
+      caughtBy: "the shallow corpus case that reads nested-empty-items, for its drawn shape",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/deep-layout.e2e.ts › step 0 rejects a real outliner fold without changing the document › chromium-layout › ":
+    {
+      caughtBy:
+        "e2e/outliner.e2e.ts › heading and list folds are reader-local and preserve remote edits",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/deep-layout.e2e.ts › step 5 rejects blur, a range and a moved DOM selection › chromium-layout › ":
+    {
+      caughtBy:
+        "nothing: step 5 of the deep documents reads the caret, and no test checks that reading",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/deep-layout.e2e.ts › step 2 reports a column moved 2 px, a margin or panel 2 px shorter, and a panel that scrolls › chromium-layout › ":
+    {
+      caughtBy:
+        "nothing: step 2 of the deep documents compares the page around the document, and no test checks that comparison",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/shallow-layout.e2e.ts › the 2 px control parts a kept corpus document that draws a list or a quote from the base at each window › chromium-layout › ":
+    {
+      caughtBy:
+        "each shallow corpus case, which parts the head from its base by 2 px where it draws a list or a quote",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/shallow-layout.e2e.ts › step 3 passes over text the page does not draw and reports text it draws 0 px wide › chromium-layout › ":
+    {
+      caughtBy:
+        "nothing: step 3 measures each text's room, and no test checks which texts it leaves out",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/shallow-layout.e2e.ts › step 3 reports a task's inline paragraph whose line a box beside it leaves short of twenty zeros in an item wide enough for them › chromium-layout › ":
+    {
+      caughtBy: "the shallow corpus case that reads tasks, for the text beside its box",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/shallow-layout.e2e.ts › a page loaded at 1280x720 and resized to 390x844 is no load at 390x844 › chromium-layout › ":
+    {
+      caughtBy: "nothing: each shallow case checks its page's load, and no test checks that check",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
+  "e2e/shallow-layout.e2e.ts › a fitting real base with a different source tree still exposes a 2 px head geometry change › chromium-layout › ":
+    {
+      caughtBy:
+        "each shallow corpus case, which parts the head from its base by 2 px where it draws a list or a quote",
+      defectClass: "a fault of the layout check itself, which Dispatch does not hold",
+      kind: "deleted",
+    },
 };
