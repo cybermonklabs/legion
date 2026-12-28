@@ -32,7 +32,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - **A head held for what a suite of it lacks.**
   A `check_suite` completion names no attempt, so the listener holds a rerun until the end of its own workflow run is on record, from the `workflow_run` webhook or from GitHub's list of workflow runs.
   GitHub sends no `workflow_job` webhook for a job that a rerun kept and did not run again, and no read says which attempt such a job belongs to, so in most cases that rerun stays held.
-  GitHub can also leave a workflow queued with no job and no end, and its head then stays held while nothing else of it has failed.
+  GitHub can also leave a workflow queued with no job and no end, and its head then stays held while no run or commit status of it has failed and no run was cancelled.
 
 - **A workflow run waiting for approval.**
   GitHub can require a maintainer to [approve a fork's workflow run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks) before it runs.
