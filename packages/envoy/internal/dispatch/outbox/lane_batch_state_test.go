@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -41,6 +42,8 @@ type laneStateSender struct {
 	plain    []contracts.Envelope
 	singles  []*laneStateAnswer
 	requests []*laneStateAnswer
+	keeps    []*laneStateAnswer
+	probing  chan struct{}
 }
 
 func (s *laneStateSender) slot() *laneStateAnswer {
@@ -149,6 +152,31 @@ func (s *laneStateSender) Request(string, contracts.Envelope, bus.RequestOptions
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, slot)
 	return slot.answer
+}
+
+func (s *laneStateSender) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+	slot := s.slot()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keeps = append(s.keeps, slot)
+	return slot.answer
+}
+
+func (s *laneStateSender) Probe(time.Duration) error {
+	if s.probing != nil {
+		<-s.probing
+	}
+	return nil
+}
+
+func (s *laneStateSender) kept(t *testing.T, index int) *laneStateAnswer {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if index >= len(s.keeps) {
+		t.Fatalf("the pass made %d keeps, want at least %d", len(s.keeps), index+1)
+	}
+	return s.keeps[index]
 }
 
 func (s *laneStateSender) single(t *testing.T, index int) *laneStateAnswer {
