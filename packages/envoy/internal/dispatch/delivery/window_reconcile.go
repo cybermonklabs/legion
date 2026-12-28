@@ -281,9 +281,6 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	if interval == 0 {
 		interval, gap = WindowReconcileInterval, windowWakeGap
 	}
-	if r.interval > 0 {
-		interval = r.interval
-	}
 	if len(r.readiness) != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
