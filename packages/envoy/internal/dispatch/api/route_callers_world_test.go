@@ -188,6 +188,7 @@ type callerWorld struct {
 	key                            *brokerCaller
 	cookies                        map[string]*http.Cookie
 	personalTokens                 map[string]string
+	ended                          map[string]string
 	iapAssertion                   string
 	serviceListed, serviceUnlisted string
 	cut                            string
@@ -258,7 +259,7 @@ func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, da
 		exclusionRosterReaders:   callerExclusionRosterReaders,
 		agentStream:              stream,
 		agentSecretsURL:          fakes.AgentSecrets,
-		brokerTokens:             stubBrokerTokensAt(t, fakes.Broker),
+		brokerTokens:             stubBrokerTokensAt(t, fakes.Broker, serveDelegationForTest),
 		listenerRosterUncached:   true,
 		logger:                   callerQuiet,
 		documentLogger:           callerQuiet,
@@ -278,7 +279,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: appKey},
 		githubAPIBase:            fakes.GitHub,
 		agentSecretsURL:          fakes.AgentSecrets,
-		brokerTokens:             stubBrokerTokensAt(t, fakes.Broker),
+		brokerTokens:             stubBrokerTokensAt(t, fakes.Broker, serveDelegationForTest),
 		oidc:                     serviceVerifierAt(t, fakes.ServiceIssuer),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
 		privacyStores:            callerPrivacyStores,

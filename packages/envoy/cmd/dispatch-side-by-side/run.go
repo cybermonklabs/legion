@@ -159,6 +159,7 @@ func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
 
 func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
 	r.cmp.route = request.Mount
+	r.log.Answered = append(r.log.Answered, answeredBy(sides[base].answer))
 	r.cmp.pairTokens(sides[base].answer, sides[head].answer)
 	found := r.cmp.rows(at, r.shapes, sides[base].changes, sides[head].changes)
 	found = append(found, r.cmp.published(at, sides[base].published, sides[head].published)...)
@@ -332,7 +333,7 @@ func (s *sideServers) send(ctx context.Context, client *http.Client, request sid
 		return dialSocket(ctx, address, request, header)
 	}
 	sent := time.Now()
-	sending, err := http.NewRequestWithContext(ctx, request.Method, address+request.Target, bytes.NewReader(request.Body))
+	sending, err := http.NewRequestWithContext(ctx, request.Method, address+request.Target, bytes.NewReader(request.Pad.Of(request.Body)))
 	if err != nil {
 		return answer{}, fmt.Errorf("build the request: %w", err)
 	}
@@ -352,6 +353,9 @@ func (s *sideServers) send(ctx context.Context, client *http.Client, request sid
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		return answer{}, fmt.Errorf("read the answer: %w", err)
+	}
+	if body, err = sidebyside.PlainBody(response.Header, body); err != nil {
+		return answer{}, err
 	}
 	return answer{Status: response.StatusCode, Header: response.Header, Body: body, asked: window{start: sent, end: time.Now()}}, nil
 }
