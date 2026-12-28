@@ -16,20 +16,6 @@
         "authentication": "ON_INSTALL"
       },
       "category": "Productivity"
-    },
-    {
-      "name": "codex-cipher",
-      "description": "The agent-secrets skill for Codex. Version '*' resolves after the first npm publish.",
-      "source": {
-        "source": "npm",
-        "package": "@sjawhar/codex-cipher",
-        "version": "*"
-      },
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_INSTALL"
-      },
-      "category": "Security"
     }
   ]
 }
