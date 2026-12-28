@@ -15,16 +15,21 @@ body: |-
   not, the claim is released under the object's lock before that pass's reads, the repair logs
   `dispatch ci loss recovery: released a lapsed claim`, its receipt is owed again and its object can
   be read again in that pass. A loss range no longer finishes while one of its receipts holds a claim
-  whose lease has not ended, so a claim whose answer was lost late in the range's coverage window
-  is still read again once its lease lapses. Each pass also settles a receipt, claimed or checked by the loss
-  scan, that a repair answer of its object missed, as when another intake inserted the receipt
-  while the claim was taken or the answer applied; unsettled, it kept its commit's CI evidence
-  incomplete. A receipt's own applied delivery settles no other receipt. A read whose object request never went out still releases its claim
-  at once, now under the object's lock, so a receipt that arrives during the release no longer
-  keeps the released claim. A stored answer that applies after its claim was released, or under a
-  later read's claim, still settles the receipt. Each pass gives a claim with no time, one an older
-  release took, the time of that pass, so such a claim lapses 30 minutes after the release rolls
-  out unless its answer arrives first. The search for a lapsed claim's answer starts
+  whose lease has not ended, or is owed again because an overlapping pass released its claim after
+  the range's last scan, so a claim whose answer was lost late in the range's coverage window is
+  released into an open range once its lease lapses. Each pass also settles a receipt, claimed
+  or checked by the loss scan, that a repair answer of its object missed, as when another intake
+  inserted the receipt while the claim was taken or the answer applied; unsettled, it kept its
+  commit's CI evidence incomplete. The answer is taken only from a receipt that holds a claim at or
+  after its own sequence and an answer through that claim's boundary, so neither a receipt's own
+  applied delivery nor a mark a receipt copied when it was inserted settles another receipt, unless
+  the copied mark reaches the boundary of the claim it copied. A read whose object request never
+  went out still releases its claim at once, now under the object's lock, so a receipt that arrives
+  during the release no longer keeps the released claim. A stored answer that applies after its
+  claim was released, or under a later read's claim, still settles the receipt. Each pass gives a
+  claim with no time, one an older release took, the time of that pass, so such a claim lapses 30
+  minutes after the first pass of this release that finds it, unless its answer arrives first. The
+  search for a lapsed claim's answer starts
   at the earliest time any receipt of the claim records for its answer, less 5 minutes of clock
   skew, or at the subject's first message where one of them records none, as a claim an older
   release took or one this migration timed; where a later pass finds an earlier start, the search

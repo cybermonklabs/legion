@@ -173,12 +173,14 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 }
 
 // rangeHoldsLease answers whether a receipt of the range from $2 to $3 of epoch $1 on raw stream $4
-// holds a claim whose lease has not ended. The claim's read may have lost its answer, and the release
-// of a lapsed claim opens no finished range, so the range does not finish until the lease ends or
-// lapses and the claim is released.
+// is unanswered and unchecked and has no ended lease: it holds a claim whose lease has not ended, or it
+// is owed. The claim's read may have lost its answer, and the release of a lapsed claim opens no
+// finished range, so the range does not finish until the lease ends or lapses and the claim is
+// released. The range's scan found no owed receipt, so an owed one is one an overlapping pass released,
+// or the intake inserted, after that scan; the next scan reads it.
 const rangeHoldsLease = `select exists (select 1 from ci_receipt_debts
-	where stream_epoch = $1 and raw_seq between $2 and $3 and raw_stream = $4 and claimed_through > 0
-		and claimed_through >= raw_seq and raw_seq > answered_through and not recovery_checked
+	where stream_epoch = $1 and raw_seq between $2 and $3 and raw_stream = $4
+		and raw_seq > answered_through and not recovery_checked
 		and claimed_at is distinct from 'infinity')`
 
 // rewindLossCursors moves each cursor of epoch's ranges, and of its interior scan, that has passed a
