@@ -101,10 +101,24 @@ func TestMergeWindowCountsTheUnreadResultsWaitFromTheEndOfAPass(t *testing.T) {
 // TestMergeWindowJudgesNoCompletedInputInsideAMintHold: another process's refused mint holds the
 // check token until a stored time. A process with no token mints nothing and judges nothing before
 // it, neither for a completed input whose retry is due nor for one with undecided journal rows, and
-// does both at that time.
+// does both at that time. It fills a new journal row of an input that is decided inside the hold.
 func TestMergeWindowJudgesNoCompletedInputInsideAMintHold(t *testing.T) {
 	t.Parallel()
-	for name, row := range map[string]struct{ complete, again func(*verdictRig) }{
+	newRow := func(r *verdictRig) {
+		r.h.Exec(`update merge_window_events set decided_at = null where id = (select max(id) from merge_window_events where repo = $1)`, mergewindowtest.Repo)
+	}
+	for name, row := range map[string]struct {
+		complete, again func(*verdictRig)
+		fills           bool
+	}{
+		"retry due and a new row of a decided input": {
+			complete: func(r *verdictRig) { r.results.unreadable("ACME-1") },
+			again: func(r *verdictRig) {
+				r.h.Clock.Advance(6 * time.Second)
+				newRow(r)
+			},
+			fills: true,
+		},
 		"retry due": {
 			complete: func(r *verdictRig) { r.results.unreadable("ACME-1") },
 			again:    func(r *verdictRig) { r.h.Clock.Advance(6 * time.Second) },
@@ -154,6 +168,11 @@ func TestMergeWindowJudgesNoCompletedInputInsideAMintHold(t *testing.T) {
 			}
 			if !next.Equal(*hold) {
 				t.Fatalf("the held process's next pass is at %s, want the hold's end %s", next, *hold)
+			}
+			var undecided int
+			if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_events where repo = $1 and decided_at is null`,
+				mergewindowtest.Repo).Scan(&undecided); err != nil || row.fills && undecided != 0 {
+				t.Fatalf("inside the hold %d journal rows of a decided input are undecided, %v; want each filled from the recorded decisions", undecided, err)
 			}
 			r.h.Clock.Set(*hold)
 			other.Pass(t.Context())
