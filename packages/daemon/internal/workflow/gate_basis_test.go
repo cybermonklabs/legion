@@ -235,7 +235,7 @@ func TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused(t *testing.T) {
 		t.Fatalf("the ancestor after Dispatch closed it has status %q, want done", closed.Status)
 	}
 
-	refusedWith(t, apply("register-on-basis", onBasis(approvedBasis(), 6)), "BASIS_ACCEPTED", "The daemon records "+basisAncestor+" done")
+	refusedWith(t, apply("register-on-basis", onBasis(approvedBasis(), 6)), "BASIS_ACCEPTED", "Dispatch shows "+basisAncestor+" done")
 
 	refusedRegistrationLeftNothing(t, pool, "register-on-basis")
 }
