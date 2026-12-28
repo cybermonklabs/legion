@@ -1,0 +1,357 @@
+diff --git a/packages/dispatch/README.md b/packages/dispatch/README.md
+index 547b762d8d6ddb64a026e1ce198664278d07bc7c..d9d9580913e02761ebe0695e9b0b09a35ffebfa9 100644
+--- a/packages/dispatch/README.md
++++ b/packages/dispatch/README.md
+@@ -42,8 +42,9 @@ is coarse. A touch screen is a coarse pointer. With only a mouse, each control k
+ by its own classes.
+ 
+ Both issue pages show properties beside the body from 1280 px wide.
+-Between 761 and 1279 px, click the group names under the header or press Shift+M to open or close the properties.
+-At 760 px or less, scroll below the body to see them.
++Between 761 and 1279 px, click the group names under the header to open or close the properties.
++At 760 px or less, the properties start open below the body.
++Below 1280 px, Shift+M opens and closes the properties.
+ The Code group lists the repository and pull requests.
+ Open Referenced by at the foot of the page to read incoming references.
+ 
+diff --git a/packages/dispatch/e2e/issue-header-sidebar.e2e.ts b/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
+index cbb3e48181892b8d52daa281586c9b988f975126..30ce4e65b6c2803c1daa463b18048f93fee0edb4 100644
+--- a/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
++++ b/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
+@@ -201,41 +201,47 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
+   });
+ });
+ 
+-test("the header failure to pin draws the word list sentence", async ({ page }) => {
+-  const key = await seedRootIssue();
+-  await page.setViewportSize({ height: 900, width: 1440 });
+-  await page.route(`**/api/v1/me/issues/${key}/state`, (route) =>
+-    route.request().method() === "PUT"
+-      ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
+-      : route.continue()
+-  );
+-  await page.goto(`/issues/${key}?issue_page=new`);
+-  await page.getByRole("button", { name: "Issue actions", exact: true }).first().click();
+-  await page.locator('button[data-issue-action="pin"]').first().click();
+-  const alert = page.getByTestId("issue-header").getByRole("alert");
+-  await expect(alert.locator("p")).toHaveText(/could not.*pin/i);
+-  await expect(alert.getByRole("button", { name: "Retry" })).toBeEnabled();
+-});
++for (const reader of ["tabs", "outline"] as const) {
++  test(`${reader}: the header failure to pin draws the word list sentence`, async ({ page }) => {
++    const key = await seedRootIssue();
++    await page.setViewportSize({ height: 900, width: 1440 });
++    await page.route(`**/api/v1/me/issues/${key}/state`, (route) =>
++      route.request().method() === "PUT"
++        ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
++        : route.continue()
++    );
++    await page.goto(`/issues/${key}${reader === "outline" ? "?issue_page=new" : ""}`);
++    const header = page.getByTestId("issue-header");
++    if (reader === "outline") {
++      await header.getByRole("button", { name: "Issue actions", exact: true }).click();
++      await header.locator('button[data-issue-action="pin"]').click();
++    } else {
++      await header.getByRole("button", { name: "Pin issue", exact: true }).click();
++    }
++    const alert = header.getByRole("alert");
++    await expect(alert.locator("p")).toHaveText(process.env.SIDEBAR_PIN_WORDS ?? /could not.*pin/i);
++    await expect(alert.getByRole("button", { name: "Retry" })).toBeEnabled();
++  });
+ 
+-test("the header failure to update the issue draws the word list sentence", async ({ page }) => {
+-  const key = await seedRootIssue();
+-  await page.setViewportSize({ height: 900, width: 1440 });
+-  await page.route(`**/api/v1/issues/${key}`, (route) =>
+-    route.request().method() === "PATCH"
+-      ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
+-      : route.continue()
+-  );
+-  await page.goto(`/issues/${key}?issue_page=new`);
+-  // A title's write, which the header says refused in its own line; a status pick alone rolls
+-  // back in its control instead.
+-  await page.getByRole("button", { name: "Edit title", exact: true }).first().click();
+-  const title = page.getByRole("textbox", { name: "Issue title" });
+-  await title.fill("A title the server refuses");
+-  await title.press("Enter");
+-  const alert = page.getByTestId("issue-header").getByRole("alert");
+-  await expect(alert.locator("p")).toHaveText(/could not.*update.*issue/i);
+-  await expect(alert.getByRole("button", { name: "Retry" })).toBeEnabled();
+-});
++  test(`${reader}: the header failure to update the issue draws the word list sentence`, async ({ page }) => {
++    const key = await seedRootIssue();
++    await page.setViewportSize({ height: 900, width: 1440 });
++    await page.route(`**/api/v1/issues/${key}`, (route) =>
++      route.request().method() === "PATCH"
++        ? route.fulfill({ json: { code: "FORBIDDEN", error: "refused" }, status: 403 })
++        : route.continue()
++    );
++    await page.goto(`/issues/${key}${reader === "outline" ? "?issue_page=new" : ""}`);
++    const header = page.getByTestId("issue-header");
++    await header.getByRole("button", { name: "Edit title", exact: true }).click();
++    const title = header.getByRole("textbox", { name: "Issue title" });
++    await title.fill("A title the server refuses");
++    await title.press("Enter");
++    const alert = header.getByRole("alert");
++    await expect(alert.locator("p")).toHaveText(process.env.SIDEBAR_UPDATE_WORDS ?? /could not.*update.*issue/i);
++    await expect(alert.getByRole("button", { name: "Retry" })).toBeEnabled();
++  });
++}
+ 
+ test("the Code sidebar shows the whole repository label on both readers @phone", async ({ page }, info) => {
+   await createProject({ key: "SID", name: "Sidebars" });
+@@ -311,12 +317,18 @@ test("the Code sidebar shows the whole repository label on both readers @phone",
+       const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+       await expect(help).toBeVisible();
+       const shortcut = help.locator("li").filter({ hasText: "Open or close issue properties" });
+-      await expect(help.locator('li[data-enabled="true"]').filter({ hasText: "Open or close issue properties" })).toHaveCount(folds ? 1 : 0);
+-      if (folds) await expect(shortcut).toContainText(/Shift.*M/i);
++      const enabled = help.locator('li[data-enabled="true"]').filter({ hasText: "Open or close issue properties" });
++      await expect(enabled).toHaveCount(width < 1280 ? 1 : 0);
++      if (width < 1280) await expect(shortcut).toContainText(/Shift.*M/i);
+       await page.keyboard.press("Escape");
+       await expect(help).toHaveCount(0);
+       if (folds) await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "false");
+       await page.keyboard.press("Shift+M");
++      if (width <= 760) {
++        await expect(code).toBeHidden();
++        await expect(page.getByRole("dialog", { name: "Details" })).toHaveCount(0);
++        await page.keyboard.press("Shift+M");
++      }
+       await expect(issueSidebarFold(page)).toHaveCount(folds ? 1 : 0);
+       if (folds) await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "true");
+       await expect(code).toBeVisible();
+@@ -333,7 +345,7 @@ test("the Code sidebar shows the whole repository label on both readers @phone",
+       if ([390, 1024, 1440].includes(width)) {
+         await page.screenshot({ fullPage: true, path: info.outputPath(`${reader}-${width}.png`) });
+       }
+-      await page.keyboard.press("Shift+M");
++      if (width > 760) await page.keyboard.press("Shift+M");
+       if (folds) {
+         await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "false");
+         await expect(code).toBeHidden();
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+index acd2f17fe37418d9b415aee7ff821516c3e9900e..c5acd152bc3891ed8207e0e6c0ba47391544911e 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+@@ -11,19 +11,17 @@ import { placeInView } from "../doc/readers-place";
+ import { IssueReferencedBy } from "../issue/IssueReferencedBy";
+ import {
+   CODE_GROUP_ID,
+-  SIDEBAR_DESKTOP_QUERY,
+   SIDEBAR_GROUPS,
+   SidebarFold,
+   sidebarRowSelector,
++  useIssueSidebar,
+   useRowRefusals,
+ } from "../issue/IssueSidebar";
+ import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
+-import { useKeymap, useKeymapScope } from "../shell/keymap";
++import { useKeymapScope } from "../shell/keymap";
+ import { NotFoundPage } from "../shell/NotFoundPage";
+-import { useMediaQuery } from "../shell/useDialog";
+ import { useDocumentTitle } from "../shell/useDocumentTitle";
+ import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
+-import { HEADER_SCROLLS_QUERY } from "./identity-block";
+ import { IssueLoadError } from "./IssueLoadError";
+ import { useIssuePageDrawn } from "./issue-page-drawn";
+ import { FollowingReaderActsProvider } from "./reader-acts";
+@@ -72,24 +70,20 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+   const [body, setBody] = useState<HTMLDivElement | null>(null);
+   const contentsWidth = useContentsPaneWidth(body);
+   const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
+-  const [sidebarOpen, setSidebarOpen] = useState(false);
+-  const revealSidebar = useCallback(() => setSidebarOpen(true), []);
++  const { revealSidebar, setSidebarOpen, sidebarAfter, sidebarFolds, sidebarOpen } = useIssueSidebar();
+   const [parentEditing, setParentEditing] = useState(false);
+   const pendingRow = useRef<string | null>(null);
+-  const sidebarBeside = useMediaQuery(SIDEBAR_DESKTOP_QUERY);
+-  const sidebarAfter = useMediaQuery(HEADER_SCROLLS_QUERY);
+-  const sidebarFolds = !sidebarBeside && !sidebarAfter;
+-  const folded = sidebarFolds && !sidebarOpen;
++  const folded = !sidebarOpen;
+   const refusals = useRowRefusals();
+   const openParent = useCallback(() => {
+     pendingRow.current = sidebarRowSelector("Parent");
+-    setSidebarOpen(true);
++    revealSidebar();
+     setParentEditing(true);
+-  }, []);
++  }, [revealSidebar]);
+   const openCode = useCallback(() => {
+     pendingRow.current = `#${CODE_GROUP_ID}`;
+-    setSidebarOpen(true);
+-  }, []);
++    revealSidebar();
++  }, [revealSidebar]);
+   useLayoutEffect(() => {
+     if (folded || pendingRow.current === null) return;
+     const target = sidebarBox?.querySelector<HTMLElement>(pendingRow.current);
+@@ -98,16 +92,6 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+     placeInView(target, { block: "nearest" });
+   }, [folded, parentEditing, sidebarBox]);
+   useKeymapScope(issue.isPending ? "issue" : null);
+-  useKeymap("issue", [
+-    {
+-      effect: "moves nothing",
+-      id: "sidebar",
+-      keys: "Shift+M",
+-      label: "Open or close issue properties",
+-      run: () => setSidebarOpen((open) => !open),
+-      when: () => sidebarFolds,
+-    },
+-  ]);
+ 
+   // The title bar holds no markup, so an issue's key and title go in as the characters they
+   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
+@@ -177,6 +161,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+             aria-label="Issue properties"
+             className={`w-full min-w-0 border-t pt-4 [overflow-anchor:none] xl:sticky xl:top-[var(--issue-identity-height,0px)] xl:max-h-[calc(100dvh-var(--issue-identity-height,0px))] xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-t-0 xl:border-l ${PAGE_INSET} ${pageLineBorder}`}
+             data-issue-sidebar-slot=""
++            hidden={folded}
+             ref={setSidebarBox}
+           />
+         )}
+diff --git a/packages/dispatch/web/src/features/issue/IssueHeader.tsx b/packages/dispatch/web/src/features/issue/IssueHeader.tsx
+index 8b99c23944abb1189b97f283cc6e827e353b8b24..ce4f12d9b341489236594ea623cbe7ad158edd84 100644
+--- a/packages/dispatch/web/src/features/issue/IssueHeader.tsx
++++ b/packages/dispatch/web/src/features/issue/IssueHeader.tsx
+@@ -48,6 +48,7 @@ import {
+ } from "../../theme/shell-classes";
+ import { placeInView } from "../doc/readers-place";
+ import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
++import { STATE_LINES } from "../issue-page/page-words";
+ import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
+ import { useCachedAgentText } from "../refs/AgentName";
+ import { buildIssuePath } from "../refs/page-routes";
+@@ -833,7 +834,7 @@ export function IssueHeader({
+       {updateState.isError ? (
+         <QueryError
+           message={
+-            stoppedNote(updateState, "the pin status", "saved") ?? "Could not save pin status."
++            stoppedNote(updateState, "the pin status", "saved") ?? STATE_LINES.header_pin_failed
+           }
+           onRetry={() => pinGuard.retryLast(updateState)}
+           retrying={updateState.isPending}
+@@ -885,7 +886,7 @@ export function IssueHeader({
+                 ? stoppedWriteNote("this change to the issue", "saved", {
+                     anew: "Retry sends what the field holds now as a new write.",
+                   })
+-                : "Could not update this issue."
++                : STATE_LINES.header_update_failed
+             }
+             onRetry={drafts.retry}
+             retrying={updateIssue.isPending}
+diff --git a/packages/dispatch/web/src/features/issue/IssuePage.tsx b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+index 67a845b488605716bf0d631fd05178d400a26b41..567d597195f0a826a2d21c079b2852897d463bec 100644
+--- a/packages/dispatch/web/src/features/issue/IssuePage.tsx
++++ b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+@@ -35,7 +35,6 @@ import { type ConversationIssue, ConversationTab } from "../conversation/Convers
+ import type { DocumentToolbar } from "../doc/ProofDocument";
+ import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+ import { outsideAskCard } from "../inbox/ask-card";
+-import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+ import { IssueLoadError } from "../issue-page/IssueLoadError";
+ import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
+ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
+@@ -51,14 +50,13 @@ import { usePageReadsPending } from "../refs/reference-reads-together";
+ import { buildReferencePath, documentRoute } from "../refs/routes";
+ import { useKeymap, useKeymapScope } from "../shell/keymap";
+ import { NotFoundPage } from "../shell/NotFoundPage";
+-import { useMediaQuery } from "../shell/useDialog";
+ import { useDocumentTitle } from "../shell/useDocumentTitle";
+ import { useSelectionBarKeys } from "../threads/quote-reply";
+ import { VerificationTab } from "../verification/VerificationTab";
+ import { ChildrenTab } from "./ChildrenTab";
+ import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
+ import { IssueReferencedBy } from "./IssueReferencedBy";
+-import { ISSUE_SIDEBAR_SELECTOR, SIDEBAR_DESKTOP_QUERY, SidebarFold } from "./IssueSidebar";
++import { ISSUE_SIDEBAR_SELECTOR, SidebarFold, useIssueSidebar } from "./IssueSidebar";
+ import { IssueTabs } from "./IssueTabs";
+ import { ItemMatchList } from "./ItemMatchList";
+ import { issuePriority } from "./issue-priority";
+@@ -341,11 +339,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
+   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
+   const page = useRef<HTMLElement>(null);
+   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+-  const [sidebarOpen, setSidebarOpen] = useState(false);
+-  const sidebarBeside = useMediaQuery(SIDEBAR_DESKTOP_QUERY);
+-  const sidebarAfter = useMediaQuery(HEADER_SCROLLS_QUERY);
+-  const sidebarFolds = !sidebarBeside && !sidebarAfter;
+-  const revealSidebar = useCallback(() => setSidebarOpen(true), []);
++  const { revealSidebar, setSidebarOpen, sidebarFolds, sidebarOpen } = useIssueSidebar();
+   const theBoxThatScrollsIt = useCallback(
+     () => (page.current === null ? null : whatScrolls(page.current)),
+     []
+@@ -381,14 +375,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
+   useKeymapScope("issue");
+   useSelectionBarKeys("issue");
+   useKeymap("issue", [
+-    {
+-      effect: "moves nothing",
+-      id: "sidebar",
+-      keys: "Shift+M",
+-      label: "Open or close issue properties",
+-      run: () => setSidebarOpen((open) => !open),
+-      when: () => sidebarFolds,
+-    },
+     {
+       effect: "moves the reader",
+       id: "status",
+@@ -567,7 +553,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
+         onRevealSidebar={revealSidebar}
+         priorityWrite={priorityWrite}
+         sidebar={sidebar}
+-        sidebarFolded={sidebarFolds && !sidebarOpen}
++        sidebarFolded={!sidebarOpen}
+         state={issueState}
+       />
+       {sidebarFolds ? (
+@@ -780,6 +766,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
+           aria-label="Issue properties"
+           className={`min-w-0 border-t pt-4 [overflow-anchor:none] xl:col-start-2 xl:row-start-1 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-4 ${borderDefault}`}
+           data-issue-sidebar-slot=""
++          hidden={!sidebarOpen}
+           ref={setSidebar}
+         />
+       )}
+diff --git a/packages/dispatch/web/src/features/issue/IssueSidebar.tsx b/packages/dispatch/web/src/features/issue/IssueSidebar.tsx
+index 9b4109b81b4e9703e50d13f4aa6d593de49bada2..3b0595e8f94ca7a8ecff93827c7244cc1b8724de 100644
+--- a/packages/dispatch/web/src/features/issue/IssueSidebar.tsx
++++ b/packages/dispatch/web/src/features/issue/IssueSidebar.tsx
+@@ -12,10 +12,35 @@ import {
+ import { ChevronIcon } from "../../components/DisclosureToggle";
+ import { textPrimaryOnSurface } from "../../theme/classes";
+ import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
++import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
++import { useKeymap } from "../shell/keymap";
++import { useMediaQuery } from "../shell/useDialog";
+ import { issueControlStart } from "./issue-control-look";
+ 
+ export const SIDEBAR_DESKTOP_QUERY = "(min-width: 1280px)";
+ 
++export function useIssueSidebar() {
++  const beside = useMediaQuery(SIDEBAR_DESKTOP_QUERY);
++  const sidebarAfter = useMediaQuery(HEADER_SCROLLS_QUERY);
++  const sidebarFolds = !beside && !sidebarAfter;
++  const [phoneOpen, setPhoneOpen] = useState(true);
++  const [foldOpen, setFoldOpen] = useState(false);
++  const sidebarOpen = beside || (sidebarAfter ? phoneOpen : foldOpen);
++  const setSidebarOpen = sidebarAfter ? setPhoneOpen : setFoldOpen;
++  const revealSidebar = useCallback(() => setSidebarOpen(true), [setSidebarOpen]);
++  useKeymap("issue", [
++    {
++      effect: "moves nothing",
++      id: "sidebar",
++      keys: "Shift+M",
++      label: "Open or close issue properties",
++      run: () => setSidebarOpen((open) => !open),
++      when: () => !beside,
++    },
++  ]);
++  return { revealSidebar, setSidebarOpen, sidebarAfter, sidebarFolds, sidebarOpen };
++}
++
+ export function useSidebarMount(host: HTMLElement | null): HTMLElement {
+   const [mount] = useState(() => document.createElement("div"));
+   useLayoutEffect(() => {

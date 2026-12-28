@@ -1,0 +1,199 @@
+diff --git a/packages/dispatch/e2e/issue-contents-width.e2e.ts b/packages/dispatch/e2e/issue-contents-width.e2e.ts
+index c571c5c1dbada7346b30e19f033225ba74c7fd45..f87ea471f2fbe5184ae82f488a52879978f3f68e 100644
+--- a/packages/dispatch/e2e/issue-contents-width.e2e.ts
++++ b/packages/dispatch/e2e/issue-contents-width.e2e.ts
+@@ -73,6 +73,8 @@ test("Contents stays within the visible body and reaches its last entry", async
+           expect(box.height).toBeGreaterThan(size.height - 64);
+         }
+         expect(scroll.client).toBeGreaterThanOrEqual(384);
++        await entries.first().scrollIntoViewIfNeeded();
++        await expect(entries.first()).toBeInViewport();
+         expect(scroll.height).toBeGreaterThan(scroll.client);
+         const last = entries.last();
+         const id = await last.getAttribute("data-contents-entry");
+@@ -150,23 +152,91 @@ test("Contents stays within the visible body and reaches its last entry", async
+           await expect(review).toBeFocused();
+           await expect(comment).toHaveValue(draft);
+           await comment.click();
+-          await comment.press("Home");
+-          const caret = () => comment.evaluate((node) =>
+-            node instanceof HTMLTextAreaElement ? [node.selectionStart, node.selectionEnd] : null
+-          );
+-          const selected = await caret();
+-          expect(selected, "the draft composer is an editable textarea").not.toBeNull();
++          const position = draft.indexOf("\n") + 3;
++          await comment.evaluate((node, start) => {
++            if (!(node instanceof HTMLTextAreaElement)) throw new Error("Comment is not a textarea");
++            node.setSelectionRange(start, start);
++          }, position);
++          const expectDraftAndCaret = async () => {
++            await expect(comment).toHaveValue(draft);
++            await expect(comment).toBeFocused();
++            await expect
++              .poll(() => comment.evaluate((node) =>
++                node instanceof HTMLTextAreaElement
++                  ? [node.selectionStart, node.selectionEnd]
++                  : null
++              ))
++              .toEqual([position, position]);
++          };
+           await page.setViewportSize({ height: size.height, width: 1023 });
+           await expect(pane).toHaveCount(0);
+           await expect.poll(async () => (await panel.boundingBox())?.x).toBe(0);
++          await expectDraftAndCaret();
+           await page.setViewportSize({ height: size.height, width: 1024 });
+           await expect.poll(besideContents).toBeLessThanOrEqual(1);
+-          await expect(comment).toHaveValue(draft);
+-          await expect(comment).toBeFocused();
+-          expect(await caret()).toEqual(selected);
++          await expectDraftAndCaret();
+           expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
+         }
+       });
+     }
+   });
+ });
++
++// SLOW(>=2s): load both readers at three widths and open Review from both scroll ends.
++// WebKit covers native textarea value and focus when the Review dialog closes.
++test("Review keeps the reading position and comment draft on both issue readers @phone @webkit", async ({
++  page,
++}, info) => {
++  await createProject({ key: "REVIEW", name: "Review positions" });
++  const issue = await createIssue({ project: "REVIEW", title: "A conversation with a long review margin" });
++  for (let index = 1; index <= 24; index++) {
++    await createAsk(issue.key, { question: `Which mirror verifies the review window ${index}?` });
++  }
++
++  const readingPosition = () => page.evaluate(() => window.scrollY);
++  for (const reader of ["tabs", "outline"] as const) {
++    for (const width of [390, 1024, 1180]) {
++      await test.step(`${reader} at ${width} px`, async () => {
++        await page.setViewportSize({ height: 844, width });
++        const path = `/issues/${issue.key}/conversation${reader === "outline" ? "?issue_page=new" : ""}`;
++        await page.goto(path);
++        await expect(page.locator("[data-issue-page]")).toHaveCount(reader === "outline" ? 1 : 0);
++        const composer = reader === "outline"
++          ? page.getByTestId("issue-composer")
++          : page.getByRole("form", { exact: true, name: "Comment composer" });
++        const comment = composer.getByRole("textbox", { exact: true, name: "Comment" });
++        const review = page.getByRole("button", { name: /^Open review panel/ });
++        const dialog = page.getByRole("dialog", { exact: true, name: "Review panel" });
++        const draft = `${reader} at ${width}\nKeep the draft after Review closes.`;
++        await expect(review).toBeVisible();
++        await comment.fill(draft);
++        for (const atFoot of [false, true]) {
++          await page.evaluate((foot) => {
++            window.scrollTo(0, foot ? document.documentElement.scrollHeight : 0);
++          }, atFoot);
++          await nextFrames(page);
++          const before = await readingPosition();
++          if (atFoot) expect(before, "the seeded conversation scrolls").toBeGreaterThan(0);
++          else expect(before, "the reader starts at the top").toBe(0);
++          if (info.project.use.hasTouch) await review.tap();
++          else await review.click();
++          await expect(dialog).toBeVisible();
++          await nextFrames(page);
++          const opened = await readingPosition();
++          await page.keyboard.press("Escape");
++          await expect(dialog).toBeHidden();
++          await nextFrames(page);
++          const closed = await readingPosition();
++          const startingPlace = atFoot ? "foot" : "top";
++          console.log("REVIEW_SCROLL", { reader, width, startingPlace, before, opened, closed });
++          expect(Math.abs(opened - before), `opening Review keeps the reader at the ${startingPlace}`)
++            .toBeLessThanOrEqual(1);
++          expect(Math.abs(closed - before), `closing Review keeps the reader at the ${startingPlace}`)
++            .toBeLessThanOrEqual(1);
++          await expect(review).toBeFocused();
++          await expect(comment).toHaveValue(draft);
++        }
++      });
++    }
++  }
++});
+diff --git a/packages/dispatch/e2e/issue-header-sidebar.e2e.ts b/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
+index dd8232f259d9ea39076ed4af279b42874719f971..738da283d18177b76d2d897981ba8cbf8c622b2d 100644
+--- a/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
++++ b/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
+@@ -451,6 +451,7 @@ test("Retry returns to the same subscriber until the write removes it @webkit",
+ });
+ 
+ // SLOW(>=2s): check both readers and re-read the title after the real save.
++// WebKit covers native title textarea focus and cancel/save keyboard handling.
+ test("the title is the only edit target and returns focus on cancel and save @phone @webkit", async ({
+   page,
+ }, info) => {
+@@ -529,6 +530,7 @@ test("the title is the only edit target and returns focus on cancel and save @ph
+ });
+ 
+ // SLOW(>=2s): edit every line of the rendered title on both readers and three widths.
++// WebKit covers focus in a native textarea opened from a wrapped title.
+ test("each line of a wrapped title opens the editor and shares its focus ring @phone @webkit", async ({
+   page,
+ }, info) => {
+@@ -592,6 +594,7 @@ test("each line of a wrapped title opens the editor and shares its focus ring @p
+       });
+       expect(lines.hits.length, "the fixture wraps the title").toBeGreaterThanOrEqual(2);
+       expect(lines.hits.length).toBeLessThanOrEqual(4);
++      if (info.project.use.hasTouch) await expectFieldRow(edit);
+       expect(lines.hits[0]?.hit, "the first painted line opens the title editor").toBe(true);
+       expect(lines.hits.filter(({ hit }) => hit)).toHaveLength(lines.hits.length);
+       expect(lines.focus, "keyboard focus is visible around the title").not.toBe("none");
+diff --git a/packages/dispatch/web/src/features/margin/MarginSheet.test.tsx b/packages/dispatch/web/src/features/margin/MarginSheet.test.tsx
+index 8565f5328b71d6f5841486cccf584f3c1a4831e5..384153aa4ee4687d2f10dc9a79bc921426113459 100644
+--- a/packages/dispatch/web/src/features/margin/MarginSheet.test.tsx
++++ b/packages/dispatch/web/src/features/margin/MarginSheet.test.tsx
+@@ -41,7 +41,9 @@ const specArtifact: Artifact = {
+   versions: [],
+ };
+ 
+-test("an issue margin offers Comments and Pinned, Comments first", () => {
++test("an issue opens Comments first and lets the reader switch to Pinned", async () => {
++  const user = userEvent.setup();
++  const selectTab = spyOn({ set: (_tab: "comments" | "pinned") => {} }, "set");
+   const view = renderWithQueries(
+     <MarginSheet
+       model={{
+@@ -118,7 +120,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
+         },
+         filter: { blockId: undefined, clear: () => {} },
+         tab: {
+-          set: () => {},
++          set: selectTab,
+           value: "comments",
+         },
+       }}
+@@ -128,12 +130,12 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
+ 
+   try {
+     expect(screen.getByRole("button", { name: "Open review panel (3 open asks)" })).not.toBeNull();
+-    expect(screen.getByRole("tab", { name: "Comments" })).toHaveAttribute("aria-selected", "true");
+-    expect(
+-      within(view.container)
+-        .getAllByRole("tab")
+-        .map((tab) => tab.textContent)
+-    ).toEqual(["Comments", "Pinned"]);
++    const comments = screen.getByRole("tab", { name: "Comments", selected: true });
++    const tabs = within(view.container).getAllByRole("tab");
++    expect(tabs).toHaveLength(2);
++    expect(tabs[0]).toBe(comments);
++    await user.click(screen.getByRole("tab", { name: "Pinned", selected: false }));
++    expect(selectTab).toHaveBeenCalledWith("pinned");
+     expect(
+       within(view.container).queryByRole("tab", { name: "Artifacts" })
+     ).not.toBeInTheDocument();
+@@ -242,11 +244,8 @@ test("a document owner shows the Comments tab and comment composer only", () =>
+   );
+ 
+   try {
+-    expect(
+-      within(view.container)
+-        .getAllByRole("tab")
+-        .map((tab) => tab.textContent)
+-    ).toEqual(["Comments"]);
++    expect(screen.getByRole("tab", { name: "Comments", selected: true })).toBeInTheDocument();
++    expect(within(view.container).getAllByRole("tab")).toHaveLength(1);
+     expect(screen.getByRole("form", { name: "Comment composer" })).toBeTruthy();
+   } finally {
+     view.unmount();

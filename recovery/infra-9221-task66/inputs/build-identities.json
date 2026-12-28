@@ -1,0 +1,148 @@
+{
+  "exact_frozen_worker_base": "74add55017c7fc4c4ccfd0375b2b00552d33bb89",
+  "shared_overlay_sha256": "099dd54d85468a996564a769e27e27d2b472d3368823693992387bcd4c5c56ac",
+  "workers": {
+    "initial-failed-setup.sh": {
+      "published_sha256": "48385f019e05d12a58e6cbdf8aa7ce4cbfbee4dd08b7429119349439615313df",
+      "original_sha256": "48385f019e05d12a58e6cbdf8aa7ce4cbfbee4dd08b7429119349439615313df"
+    },
+    "header-router-repair.sh": {
+      "published_sha256": "d3c3d133cef6a2fe67212ae07583acd5d8bd7d0b91e665191b3ae0fb5da2dada",
+      "original_sha256": "d3c3d133cef6a2fe67212ae07583acd5d8bd7d0b91e665191b3ae0fb5da2dada"
+    },
+    "plan-first-attempt.sh": {
+      "published_sha256": "0f56efee05455fc2c68d04617acc049c654dfb01cb9f41df12259268b7edd403",
+      "original_sha256": "0f56efee05455fc2c68d04617acc049c654dfb01cb9f41df12259268b7edd403"
+    },
+    "plan-second-attempt.sh": {
+      "published_sha256": "1f2a5829890b6135b2d252fa94d66088635e7bd104f35f7780feb1fb193991f6",
+      "original_sha256": "1f2a5829890b6135b2d252fa94d66088635e7bd104f35f7780feb1fb193991f6"
+    },
+    "plan-third-attempt.sh": {
+      "published_sha256": "38b337eb44d2bedc3dd8192fd24432a44fa1981ff6248f3d2816a4bc8ef05a5d",
+      "original_sha256": "38b337eb44d2bedc3dd8192fd24432a44fa1981ff6248f3d2816a4bc8ef05a5d"
+    },
+    "pinned-main.sh": {
+      "published_sha256": "a8fa7d74817c0698716d611e817231bbb45e70544e4042d995cb115c0a3c9fef",
+      "original_sha256": "a8fa7d74817c0698716d611e817231bbb45e70544e4042d995cb115c0a3c9fef"
+    },
+    "earlier-word-list-controls.sh": {
+      "published_sha256": "c91266b837c69f682beaf7030ce43b13e697f7fd954ab4e4876c475dcea16f43",
+      "original_sha256": "ada4f485da78d5e8af793c8fa8a4de8ef58ffe3f97d6142a1e376d684f394a61"
+    }
+  },
+  "commit_mapping": {
+    "main-automatic-port": {
+      "head": "fa950b0259a4843febc8b1cc2290a7e4c02bc581",
+      "parent": "9cfd531a9788ef5fe31202c9890291a51169d6d4",
+      "tree": "168f9671eedd63c6e1e8874e6cb86dcffd3d8133",
+      "original_tree": "168f9671eedd63c6e1e8874e6cb86dcffd3d8133",
+      "subject": "Recover the automatic issue header port",
+      "patch_sha256": "69283c8e6ea11dce018dc9a80f087448775e969bf00da16aba8705e947bbbd73"
+    },
+    "main-resolved-port": {
+      "head": "a58ca5266b8e56f119a48b7dcd6f5739304432d6",
+      "parent": "fa950b0259a4843febc8b1cc2290a7e4c02bc581",
+      "tree": "89f07990c71274db40694a0d04ef9720f721a6c4",
+      "original_tree": "89f07990c71274db40694a0d04ef9720f721a6c4",
+      "subject": "Reconstruct both issue headers and their properties sidebar",
+      "patch_sha256": "5be2a6d54bbabe1367b00dd759d5a37bc64bbbdbe0e902c6cfb8165d0c2015b6"
+    },
+    "main-browser-inputs": {
+      "head": "bd80ea8ac00dbe4e5f04f7d7a6e639930e6e9f18",
+      "parent": "a58ca5266b8e56f119a48b7dcd6f5739304432d6",
+      "tree": "99a2dd40633e1fe8c157d844809b0f545901ced1",
+      "original_tree": "99a2dd40633e1fe8c157d844809b0f545901ced1",
+      "subject": "Restore the original issue header browser cases",
+      "patch_sha256": "48cbb8f33084f5c880e484895f17c9b137b288694e46d12df172edad0a00d18b"
+    },
+    "frozen-context": {
+      "head": "831d2e06184430debc97a46e2572b286e6a9e84b",
+      "parent": "753bf8f78e82aea06df62d3bb36d668f50e4de4f",
+      "tree": "d3c9a86da2d56c2d446059831e9e140a42d30b70",
+      "original_tree": "844de9482c9988d07e7e30dad791bd1b4a034e9e",
+      "subject": "Recover the frozen issue header file context",
+      "patch_sha256": "b8c3caaf2b19cfe298b031a9d3ae1bab0f2911b87b6283a0aa1142462d86f9d8"
+    },
+    "frozen-measured": {
+      "head": "8c07ee3730ccf22d719b4554ab53c3a30361cc28",
+      "parent": "831d2e06184430debc97a46e2572b286e6a9e84b",
+      "tree": "76dd4df107af60d2e4d716411d0d3f8be239fb2e",
+      "original_tree": "05c94e9b6fe81876f9f5c472a067ec6d80d91929",
+      "subject": "Recover the original measured issue header and Contents height",
+      "patch_sha256": "c2e2cfdf724e7f2fd6ae74efab1b11906ff60b3ebb00b468e5c45a40298b6511"
+    },
+    "frozen-router-control": {
+      "head": "5b1dd56375f86bf021ecc4c817013289d5becb4b",
+      "parent": "8c07ee3730ccf22d719b4554ab53c3a30361cc28",
+      "tree": "4d3c9db0474c218b0e550ff9ce75d92a86fea50a",
+      "original_tree": "d8ebb87fa417bfd37d0f41a83055394938641e34",
+      "subject": "Recover the issue header and router control input",
+      "patch_sha256": "5dc5d6fb069299df6b22557fbd4a8622422a5ebe76a0d04931e8f57c5eb209d9"
+    },
+    "frozen-sidebar-repair": {
+      "head": "505ebf3cad64f71495d4a40e13f0c6607a3cf194",
+      "parent": "5b1dd56375f86bf021ecc4c817013289d5becb4b",
+      "tree": "f8c9594ba5d15af517fd2dc7621d7648192d8127",
+      "original_tree": "d3cbf6c57213d1f8687ff3bb2f2b27761a88c6a0",
+      "subject": "Restore router fixtures and keep Review space during reading",
+      "patch_sha256": "e652a5a095f82a884c0b297efea21079cc4acbc5e5fe23c82f66739c75c38035"
+    },
+    "frozen-review-tests": {
+      "head": "35111852f70a90daec27cb533b1b3561cc93ed28",
+      "parent": "505ebf3cad64f71495d4a40e13f0c6607a3cf194",
+      "tree": "29a5a7e6d7b4a3604cd354c37334b61bf0567af8",
+      "original_tree": "d78cdaefcd911719ace8380e546257b501db9206",
+      "subject": "Recover the stronger title, Contents and Review cases",
+      "patch_sha256": "b7747f7c26be314520b986422e0174bc346a805793bfdb41fed75996b4d28ac1"
+    },
+    "frozen-plan-control-1": {
+      "head": "fe624a61ed5efdcec552dd8298a6285386994750",
+      "parent": "35111852f70a90daec27cb533b1b3561cc93ed28",
+      "tree": "d9678c1054db8673052207377e5ae7dafa2b31e5",
+      "original_tree": "f4213bf8619c06b0b9fc6d25ffc1bf54a6a30bf9",
+      "subject": "Preserve Plan overlap control attempt 1",
+      "patch_sha256": "37c2e067081bf3b6ee515db6fbcf6062663a5501cbcd691105b60d18ce34bf63"
+    },
+    "frozen-plan-repair-1": {
+      "head": "a1213d5710b6b5b8756403dd087b90a091c0149c",
+      "parent": "fe624a61ed5efdcec552dd8298a6285386994750",
+      "tree": "9e78c49eb5913897983299d8b5922a60676c6398",
+      "original_tree": "49a512ebad701a7def678a651b11c82e49a816be",
+      "subject": "Preserve measured Plan and title attempt 1",
+      "patch_sha256": "9dcf96ffbd4b6a31cbb57953cf3fe8f6e24b60f6ed6739a3ad2ef4fa36916400"
+    },
+    "frozen-plan-control-2": {
+      "head": "df84dc5a5a3b76830a58eedcfc241449abbea1b6",
+      "parent": "35111852f70a90daec27cb533b1b3561cc93ed28",
+      "tree": "9cdcc8e959e5e4dc6d85f020fbb90310a78b1451",
+      "original_tree": "c42446ea51965238305bdb6440b65210353c96d8",
+      "subject": "Preserve Plan overlap control attempt 2",
+      "patch_sha256": "c16dd06ce58c9eedfcc7cb76b6747afd9927f9fdb65c435d23482fcb8cbb0e68"
+    },
+    "frozen-plan-repair-2": {
+      "head": "918562b63639bf1f0331cc49aa9d10611290b60c",
+      "parent": "df84dc5a5a3b76830a58eedcfc241449abbea1b6",
+      "tree": "b0431be393b39abbc7657ba3f871d5ebd408886b",
+      "original_tree": "66f3491827640516af559dfb373155fb7faa0f36",
+      "subject": "Preserve measured Plan and title attempt 2",
+      "patch_sha256": "9dcf96ffbd4b6a31cbb57953cf3fe8f6e24b60f6ed6739a3ad2ef4fa36916400"
+    },
+    "frozen-plan-control-3": {
+      "head": "734da75d515432c089633e16e0cc43071e5873d4",
+      "parent": "35111852f70a90daec27cb533b1b3561cc93ed28",
+      "tree": "3c6a18d0e1c1aea08b1ce7443c274652a3bfdcfd",
+      "original_tree": "d0bb927ef08a3dbb13a0081d834a08c8fe2a19cf",
+      "subject": "Preserve Plan overlap control attempt 3",
+      "patch_sha256": "bb4761cfe2e4c28e9ac26a35ffcbe343dbab9e25a3811ad73d739c2faf6b8e02"
+    },
+    "frozen-plan-repair-3": {
+      "head": "df3748e7c4f6b0f8603841ee6a2d6f3020271803",
+      "parent": "734da75d515432c089633e16e0cc43071e5873d4",
+      "tree": "c799561da59bbeac5689a93d2d038addc7d67b78",
+      "original_tree": "d84a6f59b54bb732a3f0f911944974c7535ff479",
+      "subject": "Preserve measured Plan and title attempt 3",
+      "patch_sha256": "4e994f01ae39ee43d3f49f30f271c7102d20a54c6fbd17804385cb35b630f8d6"
+    }
+  }
+}

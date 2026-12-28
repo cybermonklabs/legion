@@ -1,0 +1,153 @@
+diff --git a/packages/dispatch/e2e/issue-header-plan-overlap.e2e.ts b/packages/dispatch/e2e/issue-header-plan-overlap.e2e.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..62b3f922aabaf6b5e9e7e66583a33037a79c64b1
+--- /dev/null
++++ b/packages/dispatch/e2e/issue-header-plan-overlap.e2e.ts
+@@ -0,0 +1,66 @@
++/** @stack real the Plan chart and reply target use the issue's saved plan, step and comment records. */
++import { createComment } from "./api";
++import { nextFrames } from "./frames";
++import { presetChooser, presetMenuItem } from "./issue-page";
++import { seedTimedPlan } from "./issue-page-plan-chart";
++import { expect, test } from "./test";
++
++// SLOW(>=2s): seed a plan, start a live reply, and scroll a chart label under its composer.
++test("a Plan chart label never covers the issue reply composer", async ({ page }, info) => {
++  const seeded = await seedTimedPlan();
++  const parent = "A reply that stays open while its Plan is read.";
++  await createComment(seeded.key, { body: parent });
++  await page.setViewportSize({ width: 1180, height: 440 });
++  await page.goto(`/issues/${seeded.key}/conversation?issue_page=new`);
++  const row = page.locator("[data-node-row]").filter({ hasText: parent });
++  await expect(row).toHaveCount(1);
++  await row.focus();
++  await expect(row).toBeFocused();
++  await page.keyboard.press("r");
++  const composer = page.getByTestId("issue-composer");
++  const field = composer.getByRole("textbox", { name: "Comment", exact: true });
++  const draft = "The plan should remain readable.\nThe writing box still takes my input.";
++  await expect(field).toBeFocused();
++  await field.fill(draft);
++  await presetChooser(page).click();
++  await presetMenuItem(page, "plan").click();
++  await expect(field).toHaveValue(draft);
++  const label = page.locator("[data-plan-chart] [data-plan-track-reason] > span").last();
++  await expect(label).toBeVisible();
++  const initialLabel = await label.boundingBox();
++  const initialField = await field.boundingBox();
++  if (initialLabel === null || initialField === null) throw new Error("Plan label or reply box is missing");
++  const distance = initialLabel.y + initialLabel.height / 2 - initialField.y - initialField.height / 2;
++  expect(distance, "the label starts below the reply field's center").toBeGreaterThan(0);
++  const before = await page.evaluate((distance) => {
++    const start = window.scrollY;
++    window.scrollBy({ behavior: "instant", top: distance });
++    return start;
++  }, distance);
++  await nextFrames(page);
++  expect(await page.evaluate(() => window.scrollY), "the Plan was scrolled under the sticky field").toBeGreaterThan(before);
++  const paint = await label.evaluate((mark) => {
++    const input = document.querySelector('[data-testid="issue-composer"] textarea');
++    if (input === null) throw new Error("The reply box vanished after scrolling");
++    const a = mark.getBoundingClientRect();
++    const b = input.getBoundingClientRect();
++    const left = Math.max(a.left, b.left);
++    const right = Math.min(a.right, b.right);
++    const top = Math.max(a.top, b.top);
++    const bottom = Math.min(a.bottom, b.bottom);
++    const x = (left + right) / 2;
++    const y = (top + bottom) / 2;
++    const stack = document.elementsFromPoint(x, y);
++    return { width: right - left, height: bottom - top, x, y, label: stack.indexOf(mark), field: stack.indexOf(input) };
++  });
++  console.log("PLAN_OVERLAP", paint);
++  await page.screenshot({ path: info.outputPath("plan-composer-overlap.png") });
++  expect(paint.width, "the Plan label crosses the reply box horizontally").toBeGreaterThan(0);
++  expect(paint.height, "the Plan label crosses the reply box vertically").toBeGreaterThan(0);
++  expect(paint.label, "the actual chart label participates in hit testing").toBeGreaterThanOrEqual(0);
++  expect(paint.field, "the actual reply field participates in hit testing").toBeGreaterThanOrEqual(0);
++  expect(paint.field, "the reply box paints above the overlapping Plan label").toBeLessThan(paint.label);
++  await page.mouse.click(paint.x, paint.y);
++  await expect(field).toBeFocused();
++  await expect(field).toHaveValue(draft);
++});
+diff --git a/packages/dispatch/e2e/issue-header-sidebar.e2e.ts b/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
+index 738da283d18177b76d2d897981ba8cbf8c622b2d..93f7bb834f2cc7f907563dc1d280f4375cf5a6c8 100644
+--- a/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
++++ b/packages/dispatch/e2e/issue-header-sidebar.e2e.ts
+@@ -548,19 +548,24 @@ test("each line of a wrapped title opens the editor and shares its focus ring @p
+       await page.setViewportSize({ width, height: 900 });
+       await page.evaluate(() => document.fonts.ready);
+       const title = await heading.evaluate((node) => {
+-        const style = getComputedStyle(node);
+-        const measure = document.createElement("canvas").getContext("2d");
+-        if (!measure) throw new Error("No title measurement");
+-        measure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+-        const available = node.clientWidth - 8;
+-        const sample = "Verify the release window and preserve the selected discussion during a change of reader. ";
+-        const words = sample.repeat(12).split(" ");
+-        let text = "";
+-        for (const word of words) {
+-          text = `${text} ${word}`.trim();
+-          if (measure.measureText(text).width >= available * 2.25) break;
++        const label = node.querySelector("span");
++        if (label === null) throw new Error("The title has no painted label");
++        const previous = label.textContent;
++        const range = document.createRange();
++        const words = "Verify the release window and preserve the selected discussion during a change of reader. ".repeat(12).trim().split(" ");
++        try {
++          let text = "";
++          for (const word of words) {
++            text = text === "" ? word : `${text} ${word}`;
++            label.textContent = text;
++            range.selectNodeContents(label);
++            const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
++            if (lines.size === 3) return text;
++          }
++          throw new Error("The seed could not produce a three-line title");
++        } finally {
++          label.textContent = previous;
+         }
+-        return text;
+       });
+       await patchIssue(issue.key, { title });
+       await page.goto(address);
+@@ -580,7 +585,13 @@ test("each line of a wrapped title opens the editor and shares its focus ring @p
+         const range = document.createRange();
+         range.selectNodeContents(span);
+         const ring = getComputedStyle(button, "::after");
+-        const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0);
++        const widestByLine = new Map<number, DOMRect>();
++        for (const rect of range.getClientRects()) {
++          if (rect.width > (widestByLine.get(rect.top)?.width ?? 0)) {
++            widestByLine.set(rect.top, rect);
++          }
++        }
++        const rects = [...widestByLine.values()].sort((a, b) => a.top - b.top);
+         return {
+           focus: ring.boxShadow,
+           height: Number.parseFloat(ring.height),
+diff --git a/packages/dispatch/e2e/issue-page-d.e2e.ts b/packages/dispatch/e2e/issue-page-d.e2e.ts
+index f2761763bc10eb0612759aa9b73c2514fd3c01d0..34b0704ddb84392ab57ea4604d7c85ba7a3f5440 100644
+--- a/packages/dispatch/e2e/issue-page-d.e2e.ts
++++ b/packages/dispatch/e2e/issue-page-d.e2e.ts
+@@ -1376,7 +1376,6 @@ test("switching readers leaves an offscreen linked card where the reader put it
+     await page.mouse.wheel(0, 960);
+     await expect.poll(() => margin.evaluate((el) => el.scrollTop)).toBeGreaterThan(650);
+     await nextFrames(page);
+-    const top = await margin.evaluate((el) => el.scrollTop);
+     await expect(linkedCard).not.toBeInViewport();
+     const locations = await page.evaluateHandle(() => {
+       const moves: { before: number; after: number }[] = [];
+@@ -1389,7 +1388,11 @@ test("switching readers leaves an offscreen linked card where the reader put it
+       return moves;
+     });
+     // Drive the same native method once, then clear the control before changing readers.
+-    await margin.evaluate((el) => el.scrollTo({ top: el.scrollTop - 10 }));
++    const top = await margin.evaluate((el) => {
++      const before = el.scrollTop;
++      el.scrollTo({ top: before - 10 });
++      return before;
++    });
+     expect(await locations.jsonValue()).toEqual([{ before: top, after: top - 10 }]);
+     await margin.evaluate((el, value) => { el.scrollTop = value; }, top);
+     await nextFrames(page);

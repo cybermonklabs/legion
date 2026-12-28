@@ -1,0 +1,39 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx b/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
+index 137d0e3d8853c01eba0ea0371924255513339946..ef5f3b219aa000f3ee83cb7f8a520d38027853dd 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
+@@ -98,7 +98,7 @@ export function IssueTitleRow({
+   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
+ 
+   return (
+-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
++    <div className="-mx-1 mt-px -mb-px grid min-w-0">
+       {/* biome-ignore lint/a11y/useKeyWithClickEvents: The title's native button handles keyboard activation. */}
+       <h1
+         aria-hidden={editing ? true : undefined}
+diff --git a/packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx b/packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx
+index 4a5d32770a836b510a0c8bcc80f52ea2efdba775..e56c82db9fa0024ad4419f68e3952303b7e0d535 100644
+--- a/packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx
++++ b/packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx
+@@ -111,7 +111,7 @@ export function ViewPlanSlot({
+   return (
+     <NoTooltips>
+       {}
+-      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
++      <div className="isolate mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+         <PlanFilterBody
+           {...(acts === undefined ? {} : { addressActs: acts })}
+           artifacts={artifacts}
+diff --git a/packages/dispatch/web/src/features/issue/TitleEditButton.tsx b/packages/dispatch/web/src/features/issue/TitleEditButton.tsx
+index 219be73f39a60032fec7b9f5f2ae720d45a02496..4fb653f77c65aec0867eaf774acc6753c652826c 100644
+--- a/packages/dispatch/web/src/features/issue/TitleEditButton.tsx
++++ b/packages/dispatch/web/src/features/issue/TitleEditButton.tsx
+@@ -17,7 +17,7 @@ export function TitleEditButton({
+     <button
+       aria-describedby={heading}
+       aria-label={CONTROL_LABELS.edit_title}
+-      className={`ds-control static! [grid-area:1/1] ${issueControlHeight} w-full cursor-text self-start outline-none after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-focus`}
++      className={`ds-control static! [grid-area:1/1] ${issueControlHeight} w-full cursor-text self-start outline-none after:absolute after:inset-0 after:rounded-md after:content-[''] any-pointer-coarse:after:-top-2 any-pointer-coarse:pointer-coarse:after:-top-1 focus-visible:after:ring-2 focus-visible:after:ring-focus`}
+       ref={ref}
+       type="button"
+     />

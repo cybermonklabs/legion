@@ -1,0 +1,25 @@
+{
+  "base": "9cfd531a9788ef5fe31202c9890291a51169d6d4",
+  "base_tree": "fcf71f64c9d1dc07695d0a750bfbcf015be05f46",
+  "production_tree": "89f07990c71274db40694a0d04ef9720f721a6c4",
+  "tree": "99a2dd40633e1fe8c157d844809b0f545901ced1",
+  "patch_sha256": "8726deb7d46e3ae62a360a14d4e6b979faa6dc7ed2adf81c7ea482950af075e9",
+  "browser_paths": [
+    "packages/dispatch/e2e/api.ts",
+    "packages/dispatch/e2e/control-floor.e2e.ts",
+    "packages/dispatch/e2e/filters.ts",
+    "packages/dispatch/e2e/header-ask-card-seed.ts",
+    "packages/dispatch/e2e/header-ask-card.e2e.ts",
+    "packages/dispatch/e2e/inbox-drawer.ts",
+    "packages/dispatch/e2e/inbox-filter-view.e2e.ts",
+    "packages/dispatch/e2e/inbox-filter.ts",
+    "packages/dispatch/e2e/inbox-layout-widths-shipping.ts",
+    "packages/dispatch/e2e/inbox-layout-widths.e2e.ts",
+    "packages/dispatch/e2e/inbox-pane.ts",
+    "packages/dispatch/e2e/issue-contents-width.e2e.ts",
+    "packages/dispatch/e2e/issue-details.ts",
+    "packages/dispatch/e2e/issue-header-plan-overlap.e2e.ts",
+    "packages/dispatch/e2e/issue-header-sidebar.e2e.ts",
+    "packages/dispatch/e2e/issue-page-d.e2e.ts"
+  ]
+}

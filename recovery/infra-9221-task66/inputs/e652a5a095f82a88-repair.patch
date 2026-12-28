@@ -1,0 +1,194 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx b/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
+index 0181b6fed57298992f8e4dc8639d110adc05a4bf..137d0e3d8853c01eba0ea0371924255513339946 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
+@@ -5,7 +5,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
+ import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
+ import { borderTransparent, pageInkText } from "../../theme/shell-classes";
+ import { useTextareaHistory } from "../conversation/textarea-history";
+-import { TitleEditButton } from "../issue/TitleEditButton";
++import { TitleEditButton, titleEditHover } from "../issue/TitleEditButton";
+ import type { IssueDrafts } from "../issue/useIssueDrafts";
+ import { authorText } from "./page-structure";
+ import { CONTROL_LABELS } from "./page-words";
+@@ -103,7 +103,7 @@ export function IssueTitleRow({
+       <h1
+         aria-hidden={editing ? true : undefined}
+         aria-labelledby={headingId}
+-        className={`${box} grid ${borderTransparent} ${editing ? "invisible" : isClosed ? "" : "cursor-text"}`}
++        className={`${box} relative grid ${borderTransparent} ${editing ? "invisible" : isClosed ? "" : titleEditHover}`}
+         onClick={isClosed ? undefined : openEdit}
+         ref={heading}
+         {...authorText}
+diff --git a/packages/dispatch/web/src/features/issue-page/slots/foot.tsx b/packages/dispatch/web/src/features/issue-page/slots/foot.tsx
+index add6d6cbc33458bb73d42624fbc23502928df204..e362fedc305dfffcb384e99f1231314819b37cd2 100644
+--- a/packages/dispatch/web/src/features/issue-page/slots/foot.tsx
++++ b/packages/dispatch/web/src/features/issue-page/slots/foot.tsx
+@@ -42,7 +42,7 @@ const FootContents = memo(function FootContents({
+       )}
+       {threads ? null : (
+         <div
+-          className="sticky bottom-[var(--review-panel-inset,0px)] z-[15] order-1 mx-auto mt-auto mb-[var(--review-panel-inset,0px)] w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
++          className="sticky bottom-[var(--review-panel-inset,0px)] order-1 mx-auto mt-auto mb-[var(--review-panel-inset,0px)] w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
+           ref={wrapper}
+         >
+           <IssueComposer
+diff --git a/packages/dispatch/web/src/features/issue/IssueHeader.tsx b/packages/dispatch/web/src/features/issue/IssueHeader.tsx
+index d3f01f82c4713fb0b36dbdff6fa0fc986cfccba3..987f6735a9ebe4ec999da2d3ea36cc6c8d898ed1 100644
+--- a/packages/dispatch/web/src/features/issue/IssueHeader.tsx
++++ b/packages/dispatch/web/src/features/issue/IssueHeader.tsx
+@@ -79,7 +79,7 @@ import {
+ import { SubscribedAgents } from "./SubscribedAgents";
+ import { IssueSidebarGroups } from "./sidebar/IssueSidebarGroups";
+ import { PARENT_ERROR_ID } from "./sidebar/WhereItSitsGroup";
+-import { TitleEditButton } from "./TitleEditButton";
++import { TitleEditButton, titleEditHover } from "./TitleEditButton";
+ import { useSidebarBlockedBy } from "./useIssueBlockedBy";
+ import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
+ import type { IssuePriorityWrite } from "./useIssuePriority";
+@@ -680,11 +680,7 @@ export function IssueHeader({
+               {/* biome-ignore lint/a11y/useKeyWithClickEvents: The title's native button handles keyboard activation. */}
+               <h1
+                 aria-labelledby={titleId}
+-                className={`grid min-w-0 flex-1 rounded-md px-1 text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface} ${
+-                  isClosed
+-                    ? ""
+-                    : "cursor-text hover:outline hover:outline-1 hover:outline-line-strong"
+-                }`}
++                className={`relative grid min-w-0 flex-1 rounded-md px-1 text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface} ${isClosed ? "" : titleEditHover}`}
+                 {...{ elementtiming: "issue-page-content" }}
+                 onClick={isClosed ? undefined : () => setEditingTitle(true)}
+               >
+@@ -696,7 +692,7 @@ export function IssueHeader({
+                     heading={titleId}
+                     ref={(node) => {
+                       if (node === null || !returningTitleFocus.current) return;
+-                      node.focus();
++                      node.focus({ preventScroll: true });
+                       returningTitleFocus.current = false;
+                     }}
+                   />
+diff --git a/packages/dispatch/web/src/features/issue/TitleEditButton.tsx b/packages/dispatch/web/src/features/issue/TitleEditButton.tsx
+index e920c79d78f07e6d883c1bc0d1dbef857b539494..219be73f39a60032fec7b9f5f2ae720d45a02496 100644
+--- a/packages/dispatch/web/src/features/issue/TitleEditButton.tsx
++++ b/packages/dispatch/web/src/features/issue/TitleEditButton.tsx
+@@ -1,9 +1,10 @@
+ import type { ReactNode, Ref } from "react";
+ 
+-import { focusVisibleRing } from "../../theme/shell-classes";
+ import { CONTROL_LABELS } from "../issue-page/page-words";
+ import { issueControlHeight } from "./issue-control-look";
+ 
++export const titleEditHover = "cursor-text hover:outline hover:outline-1 hover:outline-line-strong";
++
+ // The heading opens the editor on click. Activating its button sends the same click.
+ export function TitleEditButton({
+   heading,
+@@ -16,7 +17,7 @@ export function TitleEditButton({
+     <button
+       aria-describedby={heading}
+       aria-label={CONTROL_LABELS.edit_title}
+-      className={`ds-control relative [grid-area:1/1] ${issueControlHeight} w-full cursor-text self-start rounded-md outline-none focus-visible:ring-2 ${focusVisibleRing}`}
++      className={`ds-control static! [grid-area:1/1] ${issueControlHeight} w-full cursor-text self-start outline-none after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-focus`}
+       ref={ref}
+       type="button"
+     />
+diff --git a/packages/dispatch/web/src/features/margin/MarginSheet.test.tsx b/packages/dispatch/web/src/features/margin/MarginSheet.test.tsx
+index 8476c0f14e2ea60b0aad65b2856f95d79212d56a..8565f5328b71d6f5841486cccf584f3c1a4831e5 100644
+--- a/packages/dispatch/web/src/features/margin/MarginSheet.test.tsx
++++ b/packages/dispatch/web/src/features/margin/MarginSheet.test.tsx
+@@ -122,7 +122,8 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
+           value: "comments",
+         },
+       }}
+-    />
++    />,
++    { wrapper: MemoryRouter }
+   );
+ 
+   try {
+@@ -236,7 +237,8 @@ test("a document owner shows the Comments tab and comment composer only", () =>
+           tab: { set: () => {}, value: "comments" },
+         }}
+       />
+-    </QueryClientProvider>
++    </QueryClientProvider>,
++    { wrapper: MemoryRouter }
+   );
+ 
+   try {
+@@ -552,7 +554,8 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
+           }}
+         />
+       </KeymapProvider>
+-    </QueryClientProvider>
++    </QueryClientProvider>,
++    { wrapper: MemoryRouter }
+   );
+ 
+   try {
+diff --git a/packages/dispatch/web/src/features/margin/MarginSheet.tsx b/packages/dispatch/web/src/features/margin/MarginSheet.tsx
+index a8f8523a651bdbb724720beb07f8d9a81fc9daca..ec9467c9715d1246506b5a9ada21286a8181b82b 100644
+--- a/packages/dispatch/web/src/features/margin/MarginSheet.tsx
++++ b/packages/dispatch/web/src/features/margin/MarginSheet.tsx
+@@ -195,6 +195,7 @@ export function MarginSheet({
+   const drawerOpen = marginDrawer?.open === true;
+   const sheetDragOrigin = useRef<number | undefined>(undefined);
+   const sheetDragMoved = useRef(false);
++  const reviewToggle = useRef<HTMLButtonElement>(null);
+   const reviewOpen = sheet.expanded && compactSheet;
+   const restoreReview = useMarginDialogReturn(
+     reviewOpen,
+@@ -246,17 +247,27 @@ export function MarginSheet({
+     restoreFocusTo: restoreThread,
+   });
+   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
+-  useFootInset(
+-    dialog.containerRef,
+-    compactSheet && owner !== undefined && !sheet.expanded,
+-    "page",
+-    "--review-panel-inset"
+-  );
+-  const modalSheet = compactSheet && sheet.expanded;
++  const hasReviewBar = compactSheet && owner !== undefined;
++  useFootInset(dialog.containerRef, hasReviewBar && !reviewOpen, "page");
++  useLayoutEffect(() => {
++    const button = reviewToggle.current;
++    if (!hasReviewBar || button === null) return;
++    const root = document.documentElement;
++    const publish = () => {
++      root.style.setProperty("--review-panel-inset", `${button.offsetHeight}px`);
++    };
++    publish();
++    const sizes = new ResizeObserver(publish);
++    sizes.observe(button);
++    return () => {
++      sizes.disconnect();
++      root.style.removeProperty("--review-panel-inset");
++    };
++  }, [hasReviewBar]);
+   useLayoutEffect(() => {
+     const root = document.documentElement;
+     const element = dialog.containerRef.current;
+-    if (!modalSheet || element === null) return;
++    if (!reviewOpen || element === null) return;
+     const publish = () => {
+       const height = Math.round(element.getBoundingClientRect().height);
+       root.style.setProperty("--margin-sheet-height", `${height}px`);
+@@ -268,7 +279,7 @@ export function MarginSheet({
+       sizes.disconnect();
+       root.style.removeProperty("--margin-sheet-height");
+     };
+-  }, [dialog.containerRef, modalSheet]);
++  }, [dialog.containerRef, reviewOpen]);
+   useLayoutEffect(() => {
+     if (!sheet.expanded) return;
+     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
+@@ -350,6 +361,7 @@ export function MarginSheet({
+                 sheetDragMoved.current = true;
+                 sheet.toggle(event.clientY < origin);
+               }}
++              ref={reviewToggle}
+               type="button"
+             >
+               <span>Review ({openAskCount})</span>
