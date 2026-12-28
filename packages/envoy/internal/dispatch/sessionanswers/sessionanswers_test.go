@@ -71,47 +71,127 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 
 func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	t.Parallel()
-	f := newCommandAnswersFixture(t)
-	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
-	topic := agentTopic(answersReader)
-	at := f.now.Add(-time.Hour)
-	f.issue("AN-1", 1, "An issue from a seed", nil, nil)
-	issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
-	// The import keeps older post history; the document row itself has the import time.
-	document := f.document(nil, "imported", "Imported notes", answersReader)
-	doc := f.ask(document.owner(), alice, "What did the document import find?", at)
-	const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
-	f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
+		t.Run(topic, func(t *testing.T) {
+			f := newCommandAnswersFixture(t)
+			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+			at := f.now.Add(-time.Hour)
+			f.issue("AN-1", 1, "An issue from a seed", nil, nil)
+			issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
+			// The import keeps older post history; the document row itself has the import time.
+			document := f.document(nil, "imported", "Imported notes", answersReader)
+			doc := f.ask(document.owner(), alice, "What did the document import find?", at)
+			const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
+			f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, $2, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
-		fileID, answersReader)
-	conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What did the conversation import find?", at)
-	f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
-	f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
-	f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
-	f.send()
+				fileID, answersReader)
+			conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What did the conversation import find?", at)
+			f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
+			f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
+			f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
+			f.send()
 
-	cut := asof.CutAt(at.Add(2 * time.Second))
-	for _, tc := range []struct {
-		name   string
-		viewer model.Viewer
-		want   map[string]string
-	}{
-		{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
-			map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report."}},
-		{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
-			map[string]string{conversation.ID: "A conversation report."}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
-			if err != nil {
-				t.Fatal(err)
+			cut := asof.CutAt(at.Add(2 * time.Second))
+			for _, tc := range []struct {
+				name   string
+				viewer model.Viewer
+				want   map[string]string
+			}{
+				{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
+					map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report."}},
+				{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
+					map[string]string{conversation.ID: "A conversation report."}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := make(map[string]string, len(items))
+					for _, item := range items {
+						got[item.ID] = item.Text
+					}
+					if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
+						t.Fatalf("got answers %v, want %v", got, tc.want)
+					}
+				})
 			}
-			got := make(map[string]string, len(items))
-			for _, item := range items {
-				got[item.ID] = item.Text
+			f.exec(`update events set published_at = $1 where type = 'ask.answered' and payload->>'id' in ($2, $3)`,
+				cut.Time().Add(time.Second), issue.ID, doc.ID)
+			f.send()
+			for _, viewer := range []struct {
+				person string
+				sees   []string
+				want   error
+			}{
+				{"alice", []string{"AN"}, ErrPublicationAtCutUnknown},
+				{"bob", nil, nil},
+			} {
+				_, err := List(asof.WithCut(t.Context(), cut), f.database.Pool,
+					model.Viewer{Person: viewer.person, Open: true, AnyPrivate: true, Sees: viewer.sees},
+					answersReader, at.Add(-time.Minute), false)
+				if !errors.Is(err, viewer.want) {
+					t.Errorf("%s's publication check answered %v, want %v", viewer.person, err, viewer.want)
+				}
 			}
-			if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
-				t.Fatalf("got answers %v, want %v", got, tc.want)
+		})
+	}
+}
+
+// The read at the present shows the caller's viewer only the items it sees, whether they reached
+// the session on its topic or only on Dispatch's form of its copy: a member of the private project
+// lists the answers on its issue, on its document and on the session's conversation file, and the
+// message on its issue, and a viewer outside the project lists only the conversation file's
+// answer, which names no project.
+func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *testing.T) {
+	t.Parallel()
+	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
+		t.Run(topic, func(t *testing.T) {
+			t.Parallel()
+			f := newCommandAnswersFixture(t)
+			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+			at := f.now.Add(-time.Hour)
+			f.issue("AN-1", 1, "The queue's database", nil, nil)
+			issue := f.ask(issueOwner("AN-1"), alice, "Which database backs the queue?", at)
+			document := f.document(nil, "queue-notes", "Queue notes", answersReader)
+			doc := f.ask(document.owner(), alice, "Should the notes list each queue?", at)
+			const fileID = "8d0b5f0e-7c1a-4b8e-9f43-2a6d1c5e7b90"
+			f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, $2, 'queue-png', 'queue.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
+				fileID, answersReader)
+			conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What does the screenshot show?", at)
+			f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
+			f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
+			f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
+			message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "A private message.", at: at.Add(2 * time.Second)})
+			f.messageCreated(message, topic)
+			f.send()
+
+			for _, tc := range []struct {
+				name   string
+				viewer model.Viewer
+				want   map[string]string
+			}{
+				{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}, map[string]string{
+					issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report.",
+					message.ID: "A private message.",
+				}},
+				{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
+					map[string]string{conversation.ID: "A conversation report."}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := make(map[string]string, len(items))
+					for _, item := range items {
+						got[item.ID] = item.Text
+					}
+					if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
+						t.Fatalf("got answers %v, want %v", got, tc.want)
+					}
+				})
 			}
 		})
 	}
