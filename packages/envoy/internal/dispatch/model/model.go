@@ -1367,11 +1367,9 @@ func unanchored(pattern string) string {
 // PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
 // doc names share, over the events row named alias: a person's event of one of its types
 // (events_person_words_published also requires published_at is not null). It answers false,
-// never null, for an actor with no kind, since person_words is not null. Two writers of
-// event_recipients.person_words read it, the write's statement through
-// events.StaticRecipientsRules and the outbox's record of an older build's event, so their rows
-// agree. The third, store's catch-up pass (store.Store.CatchUpRecipients), spells the condition in
-// its own read, which says why.
+// never null, for an actor with no kind, since event_recipients.person_words is not null. A writer
+// of that column takes the condition from here, so the rows of every writer agree, except store's
+// catch-up pass (store.Store.CatchUpRecipients), which spells it in its own read and says why there.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
 }
