@@ -1,0 +1,159 @@
+diff --git a/packages/dispatch/e2e/file-views-html.e2e.ts b/packages/dispatch/e2e/file-views-html.e2e.ts
+index 213a9b993d..862bf1130e 100644
+--- a/packages/dispatch/e2e/file-views-html.e2e.ts
++++ b/packages/dispatch/e2e/file-views-html.e2e.ts
+@@ -198,6 +198,7 @@ async function unsignedProbeControl(
+ 
+ const probeUploadName = "probe-wrote.txt";
+ const probePagePolicy = "sandbox allow-scripts; frame-ancestors 'self'";
++const probeFrameControlHeader = "x-dispatch-test-frame-control";
+ const relaxedProbeSandbox = "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
+ 
+ // SLOW(>=2s): observes blocked presses, compares two uploaded frames and samples loopback UDP.
+@@ -300,37 +301,6 @@ probeTest("an HTML file's script cannot read Dispatch or act as the reader @fire
+         const sandboxAddress = `${versionBase}/1/page`;
+         const controlAddress = `${versionBase}/2/page`;
+         const viewer = `${baseUrl}${filePage(issue.key, artifact.slug)}?v=1`;
+-        await page.route(
+-          controlAddress,
+-          async (route) => {
+-            expect(route.request().isNavigationRequest()).toBe(true);
+-            // Playwright replays this request outside the browser's iframe fetch context.
+-            const requestHeaders = await route.request().allHeaders();
+-            const response = await route.fetch({
+-              headers: { ...requestHeaders, "sec-fetch-dest": "iframe" },
+-              maxRedirects: 0,
+-            });
+-            try {
+-              expect(response.url()).toBe(controlAddress);
+-              expect(response.status()).toBe(200);
+-              expect(await response.body()).toEqual(Buffer.from(probe.bytes));
+-              const headers = response.headers();
+-              expect(headers["content-disposition"]).toBe("inline");
+-              const directives = (headers["content-security-policy"] ?? "")
+-                .split(";")
+-                .map((directive) => directive.trim());
+-              const isSandbox = (directive: string) => directive.split(/\s+/, 1)[0] === "sandbox";
+-              expect(directives.filter(isSandbox)).toEqual(["sandbox allow-scripts"]);
+-              headers["content-security-policy"] = directives
+-                .filter((directive) => !isSandbox(directive))
+-                .join("; ");
+-              await route.fulfill({ response, headers });
+-            } finally {
+-              await response.dispose();
+-            }
+-          },
+-          { times: 1 }
+-        );
+         const frameVersion = new Map([[sandboxAddress, 1], [controlAddress, 2]]);
+         await page.route("**/*", async (route) => {
+           const request = route.request();
+@@ -476,6 +446,32 @@ probeTest("an HTML file's script cannot read Dispatch or act as the reader @fire
+         expect(second.artifact.id).toBe(artifact.id);
+         expect(second.version.number).toBe(2);
+         expect(second.version.sha256).toBe(version.sha256);
++        const guarded = await context.request.get(controlAddress, {
++          headers: {
++            "sec-fetch-dest": "iframe",
++            [probeFrameControlHeader]: "wrong-artifact",
++          },
++          maxRedirects: 0,
++        });
++        try {
++          expect(guarded.status()).toBe(200);
++          expect(guarded.headers()["content-disposition"]).toBe("inline");
++          expect(guarded.headers()["content-security-policy"]).toBe(probePagePolicy);
++          expect(await guarded.body()).toEqual(Buffer.from(probe.bytes));
++        } finally {
++          await guarded.dispose();
++        }
++        await page.route(
++          controlAddress,
++          async (route) => {
++            const request = route.request();
++            expect(request.isNavigationRequest()).toBe(true);
++            await route.fallback({
++              headers: { ...(await request.allHeaders()), [probeFrameControlHeader]: artifact.id },
++            });
++          },
++          { times: 1 }
++        );
+         const controlTitle = "probe version 2 control";
+         const controlResponse = page.waitForResponse((response) => response.url() === controlAddress);
+         await page.evaluate(
+@@ -491,8 +487,12 @@ probeTest("an HTML file's script cannot read Dispatch or act as the reader @fire
+         const control = page.frameLocator(`iframe[title="${controlTitle}"]`);
+         const answered = await controlResponse;
+         expect(answered.status()).toBe(200);
+-        expect(answered.headers()["content-security-policy"]).toContain("frame-ancestors 'self'");
+-        expect(answered.headers()["content-security-policy"]).not.toMatch(/\bsandbox\b/);
++        expect(answered.headers()["content-disposition"]).toBe("inline");
++        expect(answered.headers()["content-security-policy"]).toBe("frame-ancestors 'self'");
++        if (browser.browserType().name() === "chromium") {
++          expect((await answered.serverAddr())?.ipAddress).toBe("127.0.0.1");
++        }
++        expect(await answered.body()).toEqual(Buffer.from(probe.bytes));
+         await expect(page.locator(`iframe[title="${controlTitle}"]`)).toHaveAttribute(
+           "sandbox",
+           relaxedProbeSandbox
+diff --git a/packages/envoy/internal/dispatch/api/artifact_page.go b/packages/envoy/internal/dispatch/api/artifact_page.go
+index 2cb9392bec..ca50ebb758 100644
+--- a/packages/envoy/internal/dispatch/api/artifact_page.go
++++ b/packages/envoy/internal/dispatch/api/artifact_page.go
+@@ -80,6 +80,7 @@ func (s *server) getArtifactPageV2(w http.ResponseWriter, r *http.Request) {
+ 		w.Header().Set("Content-Disposition", disposition)
+ 		w.Header().Set("Cache-Control", downloadCacheControl)
+ 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
++		applyArtifactFrameControl(w, r, artifact.ID, artifact.Name, number)
+ 		w.WriteHeader(http.StatusOK)
+ 	})
+ }
+diff --git a/packages/envoy/internal/dispatch/api/artifact_page_notesthooks.go b/packages/envoy/internal/dispatch/api/artifact_page_notesthooks.go
+new file mode 100644
+index 0000000000..0a5988f31a
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/artifact_page_notesthooks.go
+@@ -0,0 +1,7 @@
++//go:build !testhooks
++
++package api
++
++import "net/http"
++
++func applyArtifactFrameControl(http.ResponseWriter, *http.Request, string, string, int) {}
+diff --git a/packages/envoy/internal/dispatch/api/artifact_page_testhooks.go b/packages/envoy/internal/dispatch/api/artifact_page_testhooks.go
+new file mode 100644
+index 0000000000..2cfd7cbaa7
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/artifact_page_testhooks.go
+@@ -0,0 +1,30 @@
++//go:build testhooks
++
++package api
++
++import (
++	"net"
++	"net/http"
++	"os"
++	"strings"
++)
++
++func applyArtifactFrameControl(w http.ResponseWriter, r *http.Request, id, name string, version int) {
++	if os.Getenv("DISPATCH_TEST_HOOKS") != "1" || r.Method != http.MethodGet || r.TLS != nil ||
++		version != 2 || name != "probe.html" || r.Header.Get("X-Dispatch-Test-Frame-Control") != id {
++		return
++	}
++	client, _, clientErr := net.SplitHostPort(r.RemoteAddr)
++	host, _, hostErr := net.SplitHostPort(r.Host)
++	if clientErr != nil || hostErr != nil || client != "127.0.0.1" || host != "127.0.0.1" {
++		return
++	}
++	headers := w.Header()
++	if headers.Get("Content-Disposition") != "inline" {
++		return
++	}
++	// Changing the header before it reaches Chromium preserves its network endpoint
++	// and makes the navigation parse the relaxed policy from the wire response.
++	policy := headers.Get("Content-Security-Policy")
++	headers.Set("Content-Security-Policy", strings.TrimPrefix(policy, "sandbox allow-scripts; "))
++}
