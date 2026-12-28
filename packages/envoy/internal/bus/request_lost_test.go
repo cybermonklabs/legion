@@ -867,6 +867,60 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 	}
 }
 
+func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer *nats.Msg
+		want   error
+	}{
+		{name: "answered", answer: &nats.Msg{Data: []byte("answer")}},
+		{name: "answered by no responder", answer: &nats.Msg{Header: nats.Header{"Status": []string{"503"}}}, want: nats.ErrNoResponders},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			subject := fmt.Sprintf("notifications.test.resend-fails.%d", len(row.answer.Data))
+			responder := testnats.Connect(t, testnats.URL(t))
+			t.Cleanup(responder.Close)
+			asked, err := responder.SubscribeSync(subject)
+			if err != nil {
+				t.Fatalf("subscribe the responder: %v", err)
+			}
+			flushConn(t, "the responder's subscription", responder)
+			client := sharedServerClient(t, WithStreamSubjectsRefresh(time.Hour))
+			type ownRequest struct{}
+			ctx, end := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
+			defer end()
+			sends := 0
+			before := func(requestCtx context.Context) {
+				if requestCtx.Value(ownRequest{}) == nil {
+					return
+				}
+				if sends++; sends != 2 {
+					return
+				}
+				first, err := asked.NextMsgWithContext(testnats.Context(t))
+				if err != nil {
+					t.Fatalf("take the first request: %v", err)
+				}
+				if err := first.RespondMsg(row.answer); err != nil {
+					t.Fatalf("answer the first request: %v", err)
+				}
+				flushConn(t, "the responder's answer", responder)
+				flushConn(t, "the client's connection once the answer came", client.Connection())
+				end()
+			}
+			client.beforeConfirmedPublish.Store(&before)
+			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
+
+			reply, err := client.requestRead(ctx, subject, nil, 10*time.Millisecond)
+			if !errors.Is(err, row.want) || (err == nil) != (row.want == nil) || (err == nil && string(reply.Data) != "answer") {
+				t.Fatalf("a read whose first request was %s before its second failed (%d sends) answered %v, want what the first request was answered (%v)", row.name, sends, err, row.want)
+			}
+		})
+	}
+}
+
 type confirmedRequestForm struct {
 	name    string
 	prefix  string

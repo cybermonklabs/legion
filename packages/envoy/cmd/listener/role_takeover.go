@@ -665,6 +665,14 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleframe.Fr
 	return roleframe.Frame{}, takenNone
 }
 
+func nextStoredThrough(ctx context.Context, client *bus.Client, subject string, next, last uint64) (bus.StoredMessage, error) {
+	stored, err := client.NextStoredMessage(ctx, subject, next)
+	if err == nil && last != 0 && stored.Sequence > last {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return stored, err
+}
+
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
 	frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
