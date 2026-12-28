@@ -245,7 +245,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			wideJS, err := jetstream.New(wideConn)
 			require.NoError(t, err)
 			broad, err := wideJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
-				Durable: privateDispatch, FilterSubject: peerFilter, AckPolicy: jetstream.AckExplicitPolicy,
+				Durable: privateDispatch, FilterSubject: peerFilter, AckPolicy: jetstream.AckExplicitPolicy, MemoryStorage: true,
 			})
 			require.NoError(t, err)
 			m, err = broad.Next(jetstream.FetchMaxWait(10 * time.Second))
