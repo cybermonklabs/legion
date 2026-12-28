@@ -4,12 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-const sjsJoined = "LEGION-536"
+const (
+	sjsJoined   = "LEGION-536"
+	sjsNoticed  = "LEGION-542"
+	sjsLater    = "LEGION-543"
+	sjsFinished = "LEGION-544"
+)
 
 // TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning is review round 3's same-tree case
 // (5): gcParent, the root of its own tree, is stopped in Dispatch by a person's backlog or by the
@@ -18,8 +29,14 @@ const sjsJoined = "LEGION-536"
 // flow run. Only then does the move reach the daemon's issue worker. Dispatch did not notify
 // sjsJoined, so the root's leave must leave it as it runs: no stop mark, no stop fence of gcParent,
 // its phase, its flow run and its claim kept, and no request that ends its session or suspends it,
-// also after the daemon's walk. gcSibling, a running member of the tree before the stop, is the
-// control: the stop marks it and ends its flow run and its session.
+// also after the daemon's walk and after the linger the root's leave began expires. gcSibling, a
+// running member of the tree before the stop, is the control: the stop marks it and ends its flow
+// run and its session. sjsNoticed, another member before the stop, takes the stop from its own
+// notice before the root's move arrives, so the root's leave finds its claim standing. It stays
+// stopped, and the linger's expiry closes it with gcParent and gcSibling. sjsFinished joins the tree
+// after the stop as sjsJoined does, and is done before the expiry, which closes it with the tree.
+// sjsLater is created beneath gcParent while the tree lingers: no work of it starts, so the expiry
+// ends none.
 func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []struct {
@@ -27,9 +44,10 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 		status  string
 		labeled bool
 		changed string
+		cause   record.StopCause
 	}{
-		{name: "person's backlog", status: "backlog", labeled: true, changed: "status"},
-		{name: "label removal", status: "in_progress", labeled: false, changed: "labels"},
+		{name: "person's backlog", status: "backlog", labeled: true, changed: "status", cause: record.StopBacklog},
+		{name: "label removal", status: "in_progress", labeled: false, changed: "labels", cause: record.StopLabelRemoved},
 	} {
 		for _, created := range []bool{false, true} {
 			join := "reparent"
@@ -41,10 +59,13 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 				r := newGCRig(t, gcLocal, gcShapes[0], gcParent, "")
 				r.queue.work.dispatch = sjsBoard{r.board}
 				r.runningMember(sjsJoined, gcParent, "Y9")
+				r.runningMember(sjsNoticed, gcParent, "Y8")
+				r.runningMember(sjsFinished, gcParent, "Y6")
 				r.board.mu.Lock()
 				r.board.issues[sjsJoined].parent = ""
+				r.board.issues[sjsFinished].parent = ""
 				r.board.mu.Unlock()
-				for _, key := range []string{gcSibling, sjsJoined} {
+				for _, key := range []string{gcSibling, sjsJoined, sjsNoticed, sjsFinished} {
 					if _, err := r.pool.Exec(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
 						values ('LEGION', $1, now(), 'admission')`, key); err != nil {
 						t.Fatalf("open the flow run of %s: %v", key, err)
@@ -63,15 +84,52 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 					payload["legion_label_change"] = "removed"
 				}
 				move := r.board.store(gcParent, "issue.updated", gcPerson, payload)
-				if created {
-					r.createAfterStop(sjsJoined, gcParent, false)
-				} else {
-					r.joinAfterStop(sjsJoined, gcParent, false)
+				for _, key := range []string{sjsJoined, sjsFinished} {
+					if created {
+						r.createAfterStop(key, gcParent, false)
+					} else {
+						r.joinAfterStop(key, gcParent, false)
+					}
 				}
+				r.readAll(r.notices(gcPerson, string(stop.cause), move.Revision, sjsNoticed))
 				r.readAll([]intake.IssueHint{move})
-				for _, stage := range []string{"after the root's stop, which reached the daemon after " + sjsJoined + " joined its tree", "after the daemon's walk"} {
-					if stage == "after the daemon's walk" {
+				for _, stage := range []string{"after the root's stop, which reached the daemon after " + sjsJoined + " joined its tree", "after the daemon's walk",
+					"after the linger's expiry"} {
+					switch stage {
+					case "after the daemon's walk":
 						r.walk()
+					case "after the linger's expiry":
+						r.board.put(sjsLater, "in_progress", gcParent, true)
+						r.readWithAdmission(r.board.store(sjsLater, "issue.created", gcPerson, map[string]any{"key": sjsLater, "title": sjsLater,
+							"status": "in_progress", "rank": "Y7", "labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "parent": gcParent}))
+						if claims, open := r.claimsOf(sjsLater), r.openFlowRuns(sjsLater); claims != 0 || open != 0 {
+							t.Errorf("%s: %s, created beneath %s while its tree lingers, holds %d claims and %d open flow runs; want no work started",
+								stage, sjsLater, gcParent, claims, open)
+						}
+						if _, err := r.pool.Exec(t.Context(), `update issues set status = 'done', dispatch_status = 'done' where key = $1`, sjsFinished); err != nil {
+							t.Fatalf("finish %s: %v", sjsFinished, err)
+						}
+						r.expireLinger(gcParent)
+						if removes := r.outbox(sjsFinished)[string(record.OutboxKindWorkspaceRemove)]; removes == 0 {
+							t.Errorf("%s: %s, which joined the tree after the stop and is done, has no workspace removal; want the linger's close of it", stage, sjsFinished)
+						}
+						for _, key := range []string{gcParent, gcSibling, sjsNoticed} {
+							if removes := r.outbox(key)[string(record.OutboxKindWorkspaceRemove)]; removes == 0 {
+								t.Errorf("%s: %s, in the tree when the stop committed, has no workspace removal; want the linger's close of it", stage, key)
+							}
+						}
+						if got := readIssue(t, r.pool, sjsNoticed); got == nil || got.StoppedBy != gcParent {
+							t.Errorf("%s: %s, which took the stop from its own notice, stands as %+v; want it stopped by %s", stage, sjsNoticed, got, gcParent)
+						}
+						if claims, open := r.claimsOf(sjsLater), r.openFlowRuns(sjsLater); claims != 0 || open != 0 {
+							t.Errorf("%s: %s holds %d claims and %d open flow runs; want none", stage, sjsLater, claims, open)
+						}
+						if closes, removes := r.treeCloses(sjsJoined), r.outbox(sjsJoined)[string(record.OutboxKindWorkspaceRemove)]; closes != 0 || removes != 0 {
+							t.Errorf("%s: %s, which joined the tree after the stop, has %d tree_close rows and %d workspace removals; want none", stage, sjsJoined, closes, removes)
+						}
+						if state := r.implementerState(sjsJoined); state != "working" {
+							t.Errorf("%s: the implementer claim of %s stands %q, want it working", stage, sjsJoined, state)
+						}
 					}
 					r.requireUntouched(stage, sjsJoined, "")
 					if ends := r.sessionEnds(sjsJoined, 0); ends != 0 {
@@ -96,6 +154,51 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 			})
 		}
 	}
+}
+
+func (r *gcRig) expireLinger(root string) {
+	r.t.Helper()
+	var row record.OutboxRow
+	var until time.Time
+	if err := r.pool.QueryRow(r.t.Context(), `select o.id, o.kind, o.issue, o.payload, i.linger_until from outbox o join issues i on i.key = o.issue
+		where o.issue = $1 and o.kind = $2 order by o.id desc limit 1`, root, string(record.OutboxKindLingerClose)).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &until); err != nil {
+		r.t.Fatalf("read the linger close of %s: %v", root, err)
+	}
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Clock: func() time.Time { return until.Add(time.Minute) }}, quietLogger(), workflowtest.Core)
+	engine.UseTaskSynchronize()
+	runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, handlers: []intake.Handler{engine}, engine: engine}
+	if err := runner.execute(r.t.Context(), row); err != nil {
+		r.t.Fatalf("run the linger close of %s past its deadline %s: %v", root, until, err)
+	}
+}
+
+func (r *gcRig) treeCloses(key string) int {
+	r.t.Helper()
+	var closes int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'op' = 'tree_close'`,
+		key, string(record.OutboxKindSupervise)).Scan(&closes); err != nil {
+		r.t.Fatalf("read the tree_close rows of %s: %v", key, err)
+	}
+	return closes
+}
+
+func (r *gcRig) claimsOf(key string) int {
+	r.t.Helper()
+	var claims int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from claims where issue = $1`, key).Scan(&claims); err != nil {
+		r.t.Fatalf("read the claims of %s: %v", key, err)
+	}
+	return claims
+}
+
+func (r *gcRig) implementerState(key string) string {
+	r.t.Helper()
+	var state string
+	if err := r.pool.QueryRow(r.t.Context(), `select state from claims where issue = $1 and role = $2`, key, string(claim.RoleImplementer)).Scan(&state); err != nil {
+		r.t.Fatalf("read the implementer claim of %s: %v", key, err)
+	}
+	return state
 }
 
 func (r *gcRig) openFlowRuns(key string) int {
