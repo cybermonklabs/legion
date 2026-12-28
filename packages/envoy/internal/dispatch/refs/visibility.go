@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -31,7 +32,8 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 //     {load: loadIssueNodes} compiles, and its predicate is the zero value nobody chose
 //     rather than none at all, so the kind would run on a rule no one wrote. The process does
 //     not start instead, naming the kind. A compiler cannot tell that literal from a stated
-//     predicate; this can.
+//     predicate; this can. It refuses as well an entry that resolves with no access rule
+//     (registryRefusal).
 //   - TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds
 //     the store itself resolves. A kind the store resolves that the registry never heard of is
 //     in no literal and in no call, so neither of the other two lines can see it.
@@ -39,6 +41,9 @@ type nodeKind struct {
 	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
 	// (unresolvedKind), and such a kind is no key of nodeKinds.
 	load nodeLoader
+	// access is the kind's rule on who may read a node of it by its project, its conversation or its
+	// owner (sourceReadable). Every kind that has a loader states one (registryRefusal).
+	access sourceAccessRule
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
 	authorOnly bool
@@ -99,6 +104,8 @@ var nodeRegistry map[string]nodeKind
 // these.
 var nodeKinds []string
 
+var registeredKinds []string
+
 // credentialComparedKinds is every node kind of nodeRegistry whose predicate compares the whole
 // credential (comparesCredential), sorted: what a predicate over a node whose kind is a column
 // reads to pick the comparison of each node's own kind (authorIsOfRow).
@@ -126,14 +133,8 @@ var _ = declareNodeKind("attribute", unresolvedKind())
 
 func init() {
 	nodeRegistry = declaredNodeKinds
-	for _, kind := range slices.Sorted(maps.Keys(nodeRegistry)) {
-		if !nodeRegistry[kind].stated {
-			// Nothing of this build runs rather than one read of this kind answering under a
-			// rule nobody wrote: the entry was written as a literal instead of through one of
-			// the constructors, and took the zero predicate by default.
-			panic("refs: the node kind " + kind + " is registered with no visibility predicate: " +
-				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
-		}
+	if err := registryRefusal(nodeRegistry); err != nil {
+		panic(err.Error())
 	}
 	deriveRegistryLists()
 	// The store takes a node reserved for its author of the kinds flagged here and of no other,
@@ -141,10 +142,34 @@ func init() {
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
-// deriveRegistryLists sets what is read off nodeRegistry once it is built: the kinds it resolves
-// (nodeKinds), the kinds whose predicate compares the whole credential (credentialComparedKinds),
-// and the SQL rendered from them (registrySQL).
+// registryRefusal is why init refuses registry, nil where it refuses nothing: an entry written as
+// a literal instead of through one of the constructors, which took the zero predicate by default
+// (nodeKind.stated), or an entry that resolves with no access rule, whose nodes would reach every
+// reader (nodeKind.access).
+func registryRefusal(registry map[string]nodeKind) error {
+	for _, kind := range slices.Sorted(maps.Keys(registry)) {
+		switch entry := registry[kind]; {
+		case !entry.stated:
+			return errors.New("refs: the node kind " + kind + " is registered with no visibility predicate: " +
+				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
+		case entry.load != nil && entry.access == nil:
+			return errors.New("refs: the node kind " + kind + " resolves with no access rule: " +
+				"every entry of nodeRegistry that has a loader names its kind's rule (withAccess)")
+		}
+	}
+	return nil
+}
+
+func registeredKind(kind string) string {
+	index := slices.Index(registeredKinds, kind)
+	if index < 0 {
+		return ""
+	}
+	return registeredKinds[index]
+}
+
 func deriveRegistryLists() {
+	registeredKinds = VisibilityKinds()
 	nodeKinds = registryKinds(func(entry nodeKind) bool { return entry.load != nil })
 	credentialComparedKinds = registryKinds(func(entry nodeKind) bool { return entry.visibility.compares == comparesCredential })
 	var rewrites strings.Builder
@@ -227,6 +252,11 @@ type nodeVisibility struct {
 // the store's row under that kind, at the id the kind is addressed by.
 func (k nodeKind) storedAsBlock() nodeKind {
 	k.visibility.storedKind = BlockNodeKind
+	return k
+}
+
+func (k nodeKind) withAccess(rule sourceAccessRule) nodeKind {
+	k.access = rule
 	return k
 }
 

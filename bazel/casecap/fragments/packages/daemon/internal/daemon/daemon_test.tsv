@@ -60,7 +60,6 @@
 ["TestABootWithNoPaneUserStopsWhereItsGateRefuses"]	120
 ["TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork"]	120
 ["TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt"]	120
-["TestABreakingDriftOpensARoundAtOnce"]	120
 ["TestABurstOfLaunchWordsIsQueuedInFull"]	120
 ["TestABusyRecordedClaimIsNotBackstopped"]	120
 ["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay"]	120
@@ -131,7 +130,6 @@
 ["TestACrashBeforeSettlementKeepsOneMerge"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
 ["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
-["TestACreateWritingItsPromptHoldsNoOtherClaim"]	120
 ["TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite"]	120
 ["TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt"]	120
 ["TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch"]	120
@@ -706,7 +704,6 @@
 ["TestAWaitingReviewerTakesNoPacedWake"]	120
 ["TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
-["TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded"]	120
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
 ["TestAWholeMergeAnswerRecordsTheMergeAndStopsTheReader"]	120
 ["TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued"]	120
@@ -1049,7 +1046,6 @@
 ["TestPollHoldReleaseAppliesNoPositionShortOfTheTarget"]	120
 ["TestPollHoldReleaseRetriesAFailedClosingPass"]	120
 ["TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound"]	120
-["TestPostMessageSendsTheRowsKeyOnEveryTry"]	120
 ["TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot"]	120
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
 ["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120
@@ -1173,7 +1169,6 @@
 ["TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted"]	120
 ["TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead"]	120
 ["TestSandboxOptionsCarryTheAgentSecretsBlock"]	120
-["TestSandboxOptionsCarryTheProjectsSlackChannels"]	120
 ["TestSandboxOptionsReadProjectRulesRetirementOptIn"]	120
 ["TestSiblingTestersAtTheirOwnCommitsFinish"]	120
 ["TestSiblingTestersOfDifferentNeedsFinish"]	120
@@ -1264,7 +1259,6 @@
 ["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]	120
 ["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]	120
 ["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
-["TestTheControllersLaunchNamesTheProjectsSlackChannels"]	120
 ["TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo"]	120
 ["TestTheControllersRoleFileIsItsProjectsDefaultRepositorys"]	120
 ["TestTheCopyHoldsLabelsAndRank"]	120
@@ -1365,7 +1359,6 @@
 ["TestThePeriodicTurnUsesTheBlockerEvidenceSnapshot"]	120
 ["TestThePeriodicTurnUsesTheSameProjectBlockerEvidenceSnapshot"]	120
 ["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120
-["TestThePlansSlotDriftOpensARoundThroughTheSweep"]	120
 ["TestThePodWentMessageStatesTheRestatedTerms"]	120
 ["TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore"]	120
 ["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120

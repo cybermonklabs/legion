@@ -221,6 +221,7 @@ the commit tag. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
+Restoring a backup taken before the retired one-time fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking; check [the upgrade preconditions](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) before leaving it enabled.
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
@@ -315,8 +316,11 @@ out-of-order migration only through the max. The first deploy under a new tag
 records the set.
 
 The deployer's database clients (`pg_dump` for the backup, `psql` for the schema
-version) run in the `pg_dump` image under `docker run --init`, so the bound
-`timeout` puts on the schema read also ends a hung connection. Each gets
+version) run in the `PG_DUMP_IMAGE` image, `postgres:18.7-alpine` unless it is
+set, under `docker run --init`, so the bound `timeout` puts on the schema read
+also ends a hung connection. `pg_dump` reads a server of its own major or an older
+one and refuses a newer one, so only a server newer than PostgreSQL 18 needs
+`PG_DUMP_IMAGE` set. Each gets
 `DATABASE_URL` with its password removed as its argument, and the password as
 `PGPASSWORD`; docker reads both from the deployer's environment by name. So no
 process's arguments carry the password, the containers' included, which are host
@@ -435,7 +439,7 @@ A Dispatch that connects as one writes no bucket and logs `dispatch: the private
 
 | Var | Required | Notes |
 | --- | --- | --- |
-| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata, and the name of the listener's durable consumer (`listener-<machine id>`). A space in the id is a hyphen in that name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable, and with an id whose durable name is over NATS's 255-byte limit. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is `listener-<machine id>~` and 22 characters, so the start refuses an id whose fresh name is over that limit, a plain id over 223 bytes, naming the mode. |
+| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata, and the name of the listener's durable consumer (`listener-<machine id>`). A space in the id is a hyphen in that name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable, whose durable is the reserved `listener-ci-repairs`, or whose durable name is over NATS's 255-byte limit. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is `listener-<machine id>~` and 22 characters, so the start refuses an id whose fresh name is over that limit, a plain id over 223 bytes, naming the mode. |
 | `NATS_URLS` | yes | Comma-separated NATS URLs. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`; otherwise the start refuses the list, naming the URL by its position. |
 | `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach a NATS that is not this host's own. The listener owns the `ENVOY_NOTIFICATIONS` stream, so every start reconciles it; without this the start refuses a non-loopback `NATS_URLS`, naming the URL by its position (`NATS server URL 1 of 2 names another machine`). `compose/listener.compose.yml` sets it. |
 | `NATS_NKEY_SEED_FILE` | no | A file holding the NATS nkey user seed this process connects as (trimmed); wins over `NATS_NKEY_SEED`. A set but empty, missing, unreadable, blank or non-user-seed value refuses startup naming the variable; a file that could not be read is named by the variable and the system's reason, never its path, and one that was read by its path too. Neither set connects without a credential. A NATS server that refuses the seed's user at start, as a hub does until its servers reload a new nkey, or whose grant refuses the `ENVOY_NOTIFICATIONS` stream's reconcile, is waited out for up to 180 seconds from the start's first try (each wait doubling from 1 to 10 seconds), at the main connect and at the role lane's and the session consumers' connects that follow it, while `/healthz` answers `503` naming the refusal and `/livez` `204`, until that connect gets in. A try in progress at 180 seconds may still succeed, and none begins after it on a refusal; when the last try begun by then is refused, the listener exits `1`, its last line naming the user's public key and the last refusal. A dial that fails for another reason still gets ten tries a second apart, however near the 180 seconds it starts. A reconcile that fails for another reason, or a step after a connect that got in, ends the start at once, and its last line names the step, and the user only when a server refused it. An edge listener (`ENVOY_EDGE_PROJECTS`) only reads the stream: it waits out a refused user, and a grant that refuses that read, the same way, and a stream the server does not hold, a read that times out or any other failure of the read ends its start at once. |
@@ -653,6 +657,12 @@ while no listener runs for that machine. A listener that reads the durable betwe
 the add, at its start or in its self-health rebuild, creates it again at deliver policy `new`
 before the add can recreate it at its cursor.
 
+For a `listener`, `webhook-listener` or `edge-listener` machine, use that machine's own listener credential.
+It keeps the create and delete of its own durable; another machine's credential and the operator's credential are denied both.
+For an edge machine, pass `--inbox-prefix` to every `nats` command with the value returned by `natsgrant.EdgeInboxPrefix(<machine id>)`: `_INBOX_envoy_edge_` followed by the machine id in the listener's spelling, including `%2E` for each dot.
+The listener beside Dispatch cannot use this procedure yet: its Dispatch credential holds no delete of its durable, and no other grant authorizes that delete.
+That delete is refused until a later release gives Dispatch's grant the delete of its own listener's durable.
+
 ```bash
 d='listener-<machine id>'
 nats consumer info ENVOY_NOTIFICATIONS "$d" --json > "$d.json"
@@ -824,6 +834,11 @@ listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL
 Set `DISPATCH_NATS_TOKEN_DIR` in `compose/.env` when Dispatch's hub admits its clients through the auth service.
 Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
 An issuer that the hub's auth service trusts writes the token, and the broker's `BROKER_NATS_SERVICES` names Dispatch's principal.
+
+For a remote hub, use `tls://` or a link already encrypted end-to-end, such as the tailnet described above.
+Dispatch sends the identity token as the NATS password.
+`ENVOY_ALLOW_REMOTE_NATS=1` permits a remote connection; it does not encrypt it.
+A user name or password in any `NATS_URLS` entry overrides the file credential, so leave credentials out of those URLs.
 
 - `DISPATCH_NATS_TOKEN_DIR` is the host directory that holds the token, as the file `token`.
   Compose binds the directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`.

@@ -6,9 +6,8 @@ import { createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { realTimeDeadline } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { settled, timeLeft } from "@legion/test-fixtures/wait"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -118,7 +117,10 @@ function polled(answer: Answer): readonly ModRequest[] {
 async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
   const read: ModEvent[] = []
   while (read.length < count) {
-    const next = await link.events.next()
+    const next = await settled(
+      `event ${read.length + 1} of ${count} from the mod`,
+      link.events.next(),
+    )
     if (next.done === true) break
     read.push(next.value)
   }
@@ -126,7 +128,7 @@ async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
 }
 
 async function untilPolled(link: ModLink): Promise<void> {
-  while (!link.connected()) await Bun.sleep(5)
+  await until("the link to hold the mod's poll", () => link.connected())
 }
 
 async function staleSocket(path: string): Promise<void> {
@@ -194,20 +196,8 @@ function unwrap<T>(result: Outcome<T>): T {
   return result.value
 }
 
-async function beforeTheRowsDeadline<T>(
-  what: string,
-  link: ModLink,
-  pending: Promise<T>,
-): Promise<T> {
-  const deadline = realTimeDeadline(what)
-  const came = await Promise.race([
-    pending.then((value) => ({ value })),
-    deadline.reached.then(() => undefined),
-  ])
-  if (came !== undefined) return came.value
-  throw new Error(
-    `${what} had not happened by the row's deadline, ${deadline.source}, with the fake clock held; the link's connected() is ${link.connected()}`,
-  )
+function connection(link: ModLink): () => string {
+  return () => `the link's connected() is ${link.connected()}`
 }
 
 async function onHeldPoll<T>(
@@ -223,10 +213,10 @@ async function onHeldPoll<T>(
   jest.useFakeTimers({ now: epoch })
   try {
     const poll = outcome(call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
-    const early = await beforeTheRowsDeadline(
+    const early = await settledInRealTime(
       "the link to hear the mod's first poll",
-      link,
       Promise.race([heard.promise.then(() => undefined), poll]),
+      connection(link),
     )
     if (early !== undefined)
       throw new Error(
@@ -408,7 +398,7 @@ test("a poll with nothing to do answers an empty list once the hold is up, rathe
   const link = await start(dir, "s7")
   await onHeldPoll(link, async (poll) => {
     jest.advanceTimersByTime(MOD_POLL_HOLD_MS)
-    const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    const answer = unwrap(await settledInRealTime("the held poll's answer", poll, connection(link)))
     expect(answer).toEqual({ status: 200, body: { requests: [] } })
   })
 })
@@ -423,7 +413,7 @@ test("a link whose environment names a shorter hold answers an empty poll once t
   links.push(link)
   await onHeldPoll(link, async (poll) => {
     jest.advanceTimersByTime(250)
-    const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    const answer = unwrap(await settledInRealTime("the held poll's answer", poll, connection(link)))
     expect(answer).toEqual({ status: 200, body: { requests: [] } })
   })
 })
@@ -439,7 +429,7 @@ test("a link whose environment names a shorter hold still counts the mod as conn
   const window = MOD_POLL_HOLD_MS * 2
   await onHeldPoll(link, async (poll) => {
     jest.advanceTimersByTime(250)
-    unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    unwrap(await settledInRealTime("the held poll's answer", poll, connection(link)))
     jest.advanceTimersByTime(window - 100 - 250)
     expect(link.connected(), `${window - 100} ms after the mod's last poll`).toBe(true)
     jest.advanceTimersByTime(200)

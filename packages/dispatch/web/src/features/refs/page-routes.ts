@@ -55,14 +55,8 @@ export type ProjectRoute =
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
 
-export const PROJECT_TABS = [
-  "architecture",
-  "issues",
-  "documents",
-  "delivery",
-  "pipeline",
-  "access",
-] as const;
+export const PROJECT_TABS = ["architecture", "issues", "documents", "access"] as const;
+const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "pipeline"];
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 
@@ -303,6 +297,15 @@ export function routeProjectOf(pathname: string): string | undefined {
     parseProjectPath(pathname)?.project ??
     (issueKey === undefined ? undefined : issueProject(issueKey))
   );
+}
+
+export function retiredProjectTabRedirect(pathname: string): string | undefined {
+  const match = pathname.match(projectPathPattern);
+  const project = match?.[1];
+  if (project === undefined || !RETIRED_PROJECT_TABS.includes(match?.[2] ?? "")) {
+    return undefined;
+  }
+  return buildProjectPath({ kind: "issues", project });
 }
 
 export function buildIssuePath(route: IssueRoute): string {
