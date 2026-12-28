@@ -25,7 +25,8 @@ export const title = "Controls";
 
 const ICON_ROWS = [
   ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4)],
+  ["icons-more", ICON_NAMES.slice(4, 9)],
+  ["icons-solid", ICON_NAMES.slice(9)],
 ] as const;
 
 const LONG_CHOICE =
