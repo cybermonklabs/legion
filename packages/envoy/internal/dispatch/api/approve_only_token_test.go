@@ -192,18 +192,25 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
 	const room = "/ws/doc/00000000-0000-0000-0000-000000000001"
-	api := rig.send(t, rig.approveOnly, http.MethodGet, room, nil)
-	if !refusedAsApproveOnly(api) || gateRefusalOf(api).Error == "" {
-		t.Fatalf("the API refuses the approve-only token %d %s; want 403 %s with its explanation", api.Code, api.Body.String(), contracts.DispatchApproveOnlyToken)
-	}
+	const readOnly = "a-read-only-token"
+	rig.broker.Says(readOnly, readOnlyToken(rig.caller.jkt))
 	deps := rig.deps
 	deps.ProcessRoles = roles.Of(roles.Rooms)
 	mux := http.NewServeMux()
-	register(mux, t.Context(), deps)
-	answer := httptest.NewRecorder()
-	mux.ServeHTTP(answer, rig.caller.presenting(t, http.MethodGet, room, rig.approveOnly, nil))
-	if !refusedAsApproveOnly(answer) || gateRefusalOf(answer) != gateRefusalOf(api) {
-		t.Fatalf("a rooms process refuses the approve-only token %d %s; want the API's %s", answer.Code, answer.Body.String(), api.Body.String())
+	rooms := register(mux, t.Context(), deps)
+	for token, code := range map[string]string{rig.approveOnly: contracts.DispatchApproveOnlyToken, readOnly: contracts.DispatchReadOnlyToken} {
+		api := rig.send(t, token, http.MethodGet, room, nil)
+		if refusal := gateRefusalOf(api); api.Code != http.StatusForbidden || refusal.Code != code || refusal.Error == "" {
+			t.Fatalf("the API refuses %s %d %s; want 403 %s with its explanation", token, api.Code, api.Body.String(), code)
+		}
+		answer := httptest.NewRecorder()
+		mux.ServeHTTP(answer, rig.caller.presenting(t, http.MethodGet, room, token, nil))
+		if answer.Code != http.StatusForbidden || gateRefusalOf(answer) != gateRefusalOf(api) {
+			t.Errorf("a rooms process refuses %s %d %s; want the API's %s", token, answer.Code, answer.Body.String(), api.Body.String())
+		}
+	}
+	if got, want := rooms.limitedTokenMessages(), rig.served.limitedTokenMessages(); got != want {
+		t.Errorf("a rooms process refuses limited tokens in the words %+v; want the API's %+v", got, want)
 	}
 }
 
