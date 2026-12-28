@@ -1650,6 +1650,9 @@ server that takes over after another dies starts from what is left.
   closed after this run waits for the next start of a server whose roles include `worker` or the
   next `migrate` run.
 
+An upgrade can remove or rename a table or column.
+Saved SQL, your own database tools and a secrets broker that uses Dispatch's tables are not checked and can break.
+
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
 lasts ([Running more than one copy](#running-more-than-one-copy)). A change that cannot be

@@ -171,6 +171,7 @@ type Runtime struct {
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
 	pool                     *warmPool
+	guestBoots               guestBoots
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
@@ -342,8 +343,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		}
 	}
 	issueRoles := slices.Clone(claim.Roles)
+	blockWork := opts.Sandbox.MicroVM != nil && opts.Sandbox.MicroVM.BlockWork != nil
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker), blockWork); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {
@@ -760,7 +762,7 @@ func (r *Runtime) configuredImageDrift(p *corev1.Pod) *workerImageMismatch {
 	cfg := r.blockWorkForLabel(p.Labels[labelIssue])
 	if cfg != nil {
 		for _, c := range p.Spec.InitContainers {
-			if c.Name == workDiskHelper && c.Image != cfg.Image {
+			if (c.Name == workDiskMounter || c.Name == workDiskFill) && c.Image != cfg.Image {
 				return &workerImageMismatch{container: c.Name, image: c.Image, expected: cfg.Image}
 			}
 		}
@@ -1245,7 +1247,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	}
 	if mismatch := r.configuredImageDrift(pod); mismatch != nil {
 		release := "its agents call this daemon as the older release, and "
-		if mismatch.container == initContainer || mismatch.container == workDiskSeed || mismatch.container == workDiskHelper {
+		if slices.Contains([]string{initContainer, workDiskSeed, workDiskMounter, workDiskFill}, mismatch.container) {
 			release = ""
 		}
 		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; %s%s",
@@ -1323,10 +1325,21 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if live {
 		return nil
 	}
-	if home, err := r.store.IssueSandboxHome(ctx, r.project, issue); err != nil {
+	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
-	} else if home == tree {
+	}
+	if home == tree {
 		return nil
+	}
+	if storedOwnsScopedVolume(u) {
+		kept, err := r.liveOtherSandboxHome(ctx, tree, home)
+		if err != nil {
+			return fmt.Errorf("reconcile orphans: %w", err)
+		}
+		if kept {
+			return nil
+		}
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {

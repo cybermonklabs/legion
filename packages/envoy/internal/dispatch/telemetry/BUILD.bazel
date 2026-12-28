@@ -377,6 +377,13 @@ _PART_BUDGETS = {
 
 _MEDIUM_BUDGET = ("medium", 300)
 
+_RUNS_ALONE = [
+    "telemetry_containers_10_test",
+    "telemetry_containers_ci_receipts_test",
+    "telemetry_containers_ci_wait_volume_test",
+    "telemetry_containers_timeline_volume_test",
+]
+
 _TIMEOUT_FOR_SIZE = {
     "small": "short",
     "medium": "moderate",
@@ -644,7 +651,10 @@ _PART_CASE_CAPS = {
         ],
         tags = [
             "resources:memory:%d" % clickhouse[1],
-        ],
+        ] + ([
+            "cpu:16",
+            "exclusive-if-local",
+        ] if name in _RUNS_ALONE else []),
     )
     for name, cases in CONTAINER_PARTS.items()
     for github_use_volume in [name == "telemetry_containers_github_use_volume_test"]
