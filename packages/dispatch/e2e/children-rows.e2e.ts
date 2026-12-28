@@ -498,7 +498,9 @@ for (const newPage of [false, true]) {
       title: "Child leaving a parent whose ancestors are hidden",
     });
     expect(
-      await sql("update projects set owner = 'alice', visibility = 'private' where key = 'VAULT' returning key")
+      await sql(
+        "update projects set owner = 'alice', visibility = 'private' where key = 'VAULT' returning key"
+      )
     ).toBe("VAULT");
     await signIn(page.context(), "bob");
     expect((await page.request.get(`/api/v2/issues/${privateRoot.key}`)).status()).toBe(404);
@@ -523,24 +525,35 @@ for (const newPage of [false, true]) {
           };
         };
         if (frame.type === "events_start") started = true;
-        if (frame.type === "event" && frame.event?.type === "child.removed" && frame.event.issue_key) {
+        if (
+          frame.type === "event" &&
+          frame.event?.type === "child.removed" &&
+          frame.event.issue_key
+        ) {
           removals.set(frame.event.issue_key, frame.event.payload);
         }
       });
     });
 
     const { reads, traffic } = await watchBranches(page, root.key, newPage);
-    await page.getByRole("button", { name: `Show the children of ${branch.key}`, exact: true }).click();
+    await page
+      .getByRole("button", { name: `Show the children of ${branch.key}`, exact: true })
+      .click();
     const leafLink = page.locator(address(leaf.key));
     await expectNothingLater(page, traffic, () => expect(leafLink).toBeVisible());
     await expect.poll(() => started).toBe(true);
 
     const readsByParent = [];
-    for (const [parent, child] of [[outside, rootChild], [visibleParent, hiddenChild]] as const) {
+    for (const [parent, child] of [
+      [outside, rootChild],
+      [visibleParent, hiddenChild],
+    ] as const) {
       traffic.reset();
       await patchIssue(child.key, { parent: null });
       await expect
-        .poll(() => removals.get(parent.key)?.child_key, { message: "signed removal reaches the viewer" })
+        .poll(() => removals.get(parent.key)?.child_key, {
+          message: "signed removal reaches the viewer",
+        })
         .toBe(child.key);
       await expectNothingLater(page, traffic, () => expect(leafLink).toBeVisible());
       const issueReads = traffic.requests
