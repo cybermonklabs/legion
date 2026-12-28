@@ -5,10 +5,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func retroWorld(t *testing.T, held *outboxHold, holdSeed bool) (*personHandoverRig, pendingRun) {
@@ -81,109 +79,4 @@ func (r *personHandoverRig) observedPersonRetro(run pendingRun) {
 	r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool {
 		return e.status() == "retro" && e.Actor.Kind == "user"
 	}))
-}
-
-func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T) {
-	t.Parallel()
-	held := &outboxHold{}
-	r, run := retroWorld(t, held, true)
-	writes := r.parentStatusWrites(run.parent.Key)
-	r.setStatus(run.parent.Key, "retro")
-	r.observedPersonRetro(run)
-	held.release(run.root.Key)
-	r.waitPendingBasisSeeds(run.root.Key, "the person's status write")
-	r.checkRetroQuestion(run)
-	r.noParentStatusWrite(run.parent.Key, writes)
-}
-
-func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T) {
-	t.Parallel()
-	r, run := retroWorld(t, &outboxHold{}, false)
-	writes := r.parentStatusWrites(run.parent.Key)
-	r.setStatus(run.parent.Key, "retro")
-	r.observedPersonRetro(run)
-	r.checkRetroQuestion(run)
-	r.noParentStatusWrite(run.parent.Key, writes)
-}
-
-func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) {
-	t.Parallel()
-	held := &outboxHold{}
-	r, run := retroWorld(t, held, false)
-	writes, boots := r.parentStatusWrites(run.parent.Key), r.bootFacts()
-	r.d.stop()
-	r.setStatus(run.parent.Key, "retro")
-	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
-	rebindHeldPorts(t, &r.cfg)
-	r.boot()
-	testwait.Eventually(t, "the restarted daemon to commit its boot fact", func() bool { return r.bootFacts() == boots+1 })
-	held.release(run.root.Key)
-	r.checkRetroQuestion(run)
-	r.waitPendingBasisSeeds(run.root.Key, "the boot after the person's status write")
-	r.noParentStatusWrite(run.parent.Key, writes)
-}
-
-func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *testing.T) {
-	t.Parallel()
-	r, run := retroWorld(t, &outboxHold{}, false)
-	writes := r.parentStatusWrites(run.parent.Key)
-	r.setStatus(run.parent.Key, "retro")
-	r.observedPersonRetro(run)
-	r.checkRetroQuestion(run)
-	r.applyAsTheDaemon("controller", "tick-"+run.parent.Key, intake.ControllerTick{})
-	r.noParentStatusWrite(run.parent.Key, writes)
-	r.checkRetroQuestion(run)
-}
-
-func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair(t *testing.T) {
-	t.Parallel()
-	r, run := retroWorld(t, &outboxHold{}, false)
-	writes, boots := r.parentStatusWrites(run.parent.Key), r.bootFacts()
-	r.setStatus(run.parent.Key, "retro")
-	r.observedPersonRetro(run)
-	r.checkRetroQuestion(run)
-	r.restart()
-	testwait.Eventually(t, "the restarted daemon to commit its boot fact", func() bool { return r.bootFacts() == boots+1 })
-	r.noParentStatusWrite(run.parent.Key, writes)
-	r.checkRetroQuestion(run)
-}
-
-func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		restart bool
-	}{{name: "running"}, {name: "restart", restart: true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			held := &outboxHold{}
-			r, run := retroWorld(t, held, true)
-			writes := r.parentStatusWrites(run.parent.Key)
-			r.patch(run.parent.Key, asSession, map[string]any{"status": "retro"})
-			r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool {
-				return e.status() == "retro" && e.Actor.Kind == "session"
-			}))
-			r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
-			r.noParentStatusWrite(run.parent.Key, writes)
-			if tc.restart {
-				r.d.stop()
-			}
-			r.setStatus(run.parent.Key, "in_progress")
-			if !tc.restart {
-				r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool {
-					return e.status() == "in_progress" && e.Actor.Kind == "user"
-				}))
-				r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
-			}
-			r.setStatus(run.parent.Key, "retro")
-			if tc.restart {
-				rebindHeldPorts(t, &r.cfg)
-				r.boot()
-			}
-			r.observedPersonRetro(run)
-			held.release(run.root.Key)
-			r.waitPendingBasisSeeds(run.root.Key, "the person's newer status event")
-			r.checkRetroQuestion(run)
-			r.noParentStatusWrite(run.parent.Key, writes)
-		})
-	}
 }

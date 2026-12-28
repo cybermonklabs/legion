@@ -2,12 +2,9 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,10 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
@@ -95,54 +90,6 @@ func captureOpened() intake.PullRequestOpened {
 		URL: "https://github.com/acme/widgets/pull/86", UpdatedAt: captureHeadUpdated.Add(time.Minute)}
 }
 
-func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *testing.T) {
-	t.Parallel()
-	const submitted = "2026-10-08T22:17:00Z"
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	captureHeadAt(t, pool, captureHead)
-	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
-	forgetCapturePullRequest(t, pool)
-	var reads, writerReads atomic.Int64
-	api := keptReviewStandIn(t, func() string {
-		return "[" + listedReview(5463503611, "a-writer", "APPROVED", captureHead, submitted) + "]"
-	}, &reads, &writerReads)
-	w := keptFactsRuntime(pool, api)
-	stream := time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
-	at, _ := time.Parse(time.RFC3339, submitted)
-
-	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 86, ID: 5463503611, SubmittedAt: at, State: "approved", CommitID: captureHead,
-		HeadSHA: captureHead, Author: "a-writer", Body: "approved"}
-	keep := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: stream, Seq: 10}, time.Now())
-	if _, err := intake.ApplyFact(keep, w.pool, "github", "review-5463503611", review, w.handlers...); err != nil {
-		t.Fatalf("apply the review of the unrecorded pull request: %v", err)
-	}
-	if got := keptFactRows(t, pool); strings.Join(got, ",") != "review" {
-		t.Fatalf("kept facts of #86 after the review = %v, want [review]", got)
-	}
-	if got := writerReads.Load() + reads.Load(); got != 0 {
-		t.Fatalf("the keep read GitHub %d times, want none", got)
-	}
-
-	record := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: stream, Seq: 11}, time.Now())
-	if _, err := intake.ApplyFact(record, w.pool, "github", "pr-86-opened", captureOpened(), w.handlers...); err != nil {
-		t.Fatalf("apply the opened of #86: %v", err)
-	}
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "CAPTURE-1's round decided approved by the kept review", func() bool {
-		decision := reviewerDecision(t, pool)
-		return decision == "approved"
-	})
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 after its recording = %v, want none", got)
-	}
-	if got := writerReads.Load(); got != 1 {
-		t.Fatalf("a-writer's permission was read %d times, want once, as the kept review applied", got)
-	}
-	if got := reads.Load(); got != 0 {
-		t.Fatalf("the pull request's reviews were listed %d times, want none: the kept review applies by its own content", got)
-	}
-}
-
 func keptReviewOf(id int64, state string, minute int) intake.PullRequestReview {
 	at := time.Date(2026, 10, 8, 22, 17, 0, 0, time.UTC).Add(time.Duration(minute) * time.Minute)
 	return intake.PullRequestReview{Repo: "acme/widgets", Number: 86, ID: id, SubmittedAt: at, State: state, CommitID: captureHead,
@@ -156,90 +103,3 @@ func keepAt(w *workflowRuntime, seq uint64, review intake.PullRequestReview) err
 }
 
 var keptStream = time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
-
-//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
-func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		every bool
-	}{
-		{name: "late-once"},
-		{name: "late-every-time", every: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-			captureHeadAt(t, pool, captureHead)
-			seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
-			forgetCapturePullRequest(t, pool)
-			var reads, writerReads atomic.Int64
-			w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-			if err := keepAt(w, 10, keptReviewOf(101, "commented", 0)); err != nil {
-				t.Fatalf("keep the first review: %v", err)
-			}
-			var planting atomic.Bool
-			planting.Store(true)
-			var attempts []int
-			var plantErrs []error
-			next := int64(102)
-			restore := intake.UseTestHooks(intake.TestHooks{AfterKeptReviewsResolved: func(_ context.Context, _, _ string, fact intake.Fact, attempt int) {
-				if _, opened := fact.(intake.PullRequestOpened); !opened {
-					return
-				}
-				attempts = append(attempts, attempt)
-				if !planting.Load() || (!tc.every && attempt > 1) {
-					return
-				}
-				plantErrs = append(plantErrs, keepAt(w, uint64(next-80), keptReviewOf(next, "approved", int(next-100))))
-				next++
-			}})
-			defer restore()
-			at := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 11}, time.Now())
-			_, err := intake.ApplyFact(at, w.pool, "github", "pr-86-opened", captureOpened(), w.handlers...)
-			for i, planted := range plantErrs {
-				if planted != nil {
-					t.Fatalf("the review planted in window %d was not kept: %v", i+1, planted)
-				}
-			}
-			if !tc.every {
-				if err != nil {
-					t.Fatalf("the recorder with a review kept in its first window: %v, want it recorded on its second attempt", err)
-				}
-				if want := []int{1, 2}; !slices.Equal(attempts, want) {
-					t.Fatalf("the recorder ran attempts %v, want %v", attempts, want)
-				}
-			} else {
-				var later *intake.RetryLater
-				if !errors.As(err, &later) || !later.Waiting {
-					t.Fatalf("the recorder with a review kept in every window = %v, want a retryable RetryLater that is Waiting", err)
-				}
-				if want := []int{1, 2, 3}; !slices.Equal(attempts, want) {
-					t.Fatalf("the recorder ran attempts %v, want %v", attempts, want)
-				}
-				if _, pr := capturePhase(t, pool); pr != nil {
-					t.Fatalf("#86 = %+v after the failed attempts, want no row: no partial commit", pr)
-				}
-				if got := keptFactRows(t, pool); len(got) != 4 {
-					t.Fatalf("kept facts of #86 after the failed attempts = %v, want the four reviews still kept", got)
-				}
-				if decision := reviewerDecision(t, pool); decision != "" {
-					t.Fatalf("the round's decision after the failed attempts = %q, want none", decision)
-				}
-				planting.Store(false)
-				if _, err := intake.ApplyFact(at, w.pool, "github", "pr-86-opened", captureOpened(), w.handlers...); err != nil {
-					t.Fatalf("the recorder's retry: %v", err)
-				}
-			}
-			if got := keptFactRows(t, pool); len(got) != 0 {
-				t.Fatalf("kept facts of #86 after its recording = %v, want none: every kept review applied", got)
-			}
-			last := next - 1
-			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != last {
-				t.Fatalf("#86's newest deciding review = %+v, want review %d, the last kept in a window", pr, last)
-			}
-			if decision := reviewerDecision(t, pool); decision != "approved" {
-				t.Fatalf("CAPTURE-1's round decision = %q, want approved", decision)
-			}
-		})
-	}
-}

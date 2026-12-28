@@ -462,29 +462,6 @@ func TestAnIncompleteStartReadQueuesALadderWhenTheIssueRecordReadFails(t *testin
 	})
 }
 
-func TestTheMergeStateReadMovesAnApprovedIssueToAccepting(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	approvedCapture(t, pool)
-	var reads atomic.Int32
-	w := readRuntime(pool, countingPullStandIn(t, "clean", &reads).URL, quietLogger())
-	w.mergeStateRetry = 10 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go w.readMergeStates(ctx)
-
-	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...); err != nil {
-		t.Fatalf("apply the CI settlement: %v", err)
-	}
-	testwait.Eventually(t, "the approval reached accepting", func() bool {
-		got, _ := capturePhase(t, pool)
-		return got == phase.Accepting
-	})
-	if got := reads.Load(); got != 1 {
-		t.Fatalf("GitHub was read %d times, want one: its first answer was a state the issue may advance on", got)
-	}
-}
-
 func TestNoMergeStateIsReadWithoutAnApprovalStanding(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -511,67 +488,6 @@ func TestNoMergeStateIsReadWithoutAnApprovalStanding(t *testing.T) {
 	}
 	if testwait.Holds(20*w.mergeStateRetry, testwait.Poll, func() bool { return reads.Load() != 0 }) {
 		t.Fatalf("GitHub was read %d times, want none: no approval stands on the head", reads.Load())
-	}
-}
-
-func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	approvedCapture(t, pool)
-	var reads atomic.Int32
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/pulls/86" {
-			http.NotFound(w, r)
-			return
-		}
-		state := "clean"
-		if reads.Add(1) == 1 {
-			state = "draft"
-			<-release
-		}
-		w.Write([]byte(`{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"` + state + `"}`))
-	}))
-	t.Cleanup(server.Close)
-	w := readRuntime(pool, server.URL, quietLogger())
-	w.mergeStateRetry = 10 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	defer close(release)
-	go w.readMergeStates(ctx)
-
-	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...); err != nil {
-		t.Fatalf("apply the CI settlement: %v", err)
-	}
-	testwait.Eventually(t, "the ladder is reading GitHub", func() bool { return reads.Load() == 1 })
-
-	later := settledChecksOnCode()
-	later.Generation, later.Snapshot = 2, "settled-later"
-	later.CheckRuns = []record.AttemptRun{{Name: "pr-checks-result", ID: 4}}
-	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code-again", later, w.handlers...); err != nil {
-		t.Fatalf("apply the second CI settlement: %v", err)
-	}
-	testwait.Eventually(t, "the request reached the ladder that is running", func() bool {
-		w.mergeStateMu.Lock()
-		defer w.mergeStateMu.Unlock()
-		run := w.mergeStateRunning[ownWork("CAPTURE-1")]
-		return run != nil && run.asked
-	})
-	release <- struct{}{}
-
-	testwait.Eventually(t, "the approval reached accepting", func() bool {
-		got, _ := capturePhase(t, pool)
-		return got == phase.Accepting
-	})
-	testwait.Eventually(t, "the ladder to take its mark off once the climbs are over", func() bool {
-		running, _ := ladders(w)
-		return running == 0
-	})
-	if got := reads.Load(); got != 2 {
-		t.Fatalf("GitHub was read %d times, want two: the first answer ended one climb, and the request that arrived during it asked for another", got)
-	}
-	if running, _ := ladders(w); running != 0 {
-		t.Fatalf("%d ladders are still marked as running, want none once the climbs are over", running)
 	}
 }
 

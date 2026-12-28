@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,12 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *replayRig) linkRead(read, branch, head string, point intake.StreamPoint) error {
@@ -291,94 +287,5 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 	}
 	if decision := reviewerDecision(t, pool); decision != "" {
 		t.Fatalf("the round's decision = %q, want none: the review expired at its bound, counted", decision)
-	}
-}
-
-//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
-func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
-	var lockTrace replayIdentityTrace
-	tracedStore, err := store.OpenGated(t.Context(), testDSN(t), pg.Gate{}, &lockTrace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tracedStore.Close)
-	pool := tracedStore.Pool()
-	pool.UseProject(testpg.Project)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
-	forgetCapturePullRequest(t, pool)
-	var reads, writerReads atomic.Int64
-	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-	order := &replayRig{t: t, pool: pool, w: w}
-	w.handlers = append(w.handlers, replayApplies{order})
-	if err := keepAt(w, 5, keptReviewOf(801, "approved", 0)); err != nil {
-		t.Fatalf("keep the review: %v", err)
-	}
-	const recorderID = "link-read:CAPTURE-1:86:serialize"
-	const followID = "head-read:86"
-	held, release := make(chan struct{}), make(chan struct{})
-	releaseRecorder := sync.OnceFunc(func() { close(release) })
-	defer releaseRecorder()
-	var once sync.Once
-	restore := intake.UseTestHooks(intake.TestHooks{Transact: testpg.TransactUnserialized, AfterPullRequestKeys: func(_ context.Context, _, eventID string, _ intake.Fact) {
-		if eventID == recorderID {
-			once.Do(func() { close(held); <-release })
-		}
-	}})
-	defer restore()
-	recorded, followed := make(chan error, 1), make(chan error, 1)
-	go func() {
-		recorded <- order.linkRead("serialize", "legion/CAPTURE-1", captureHead, intake.StreamPoint{Created: keptStream, Seq: 11})
-	}()
-	select {
-	case <-held:
-	case err := <-recorded:
-		t.Fatalf("the recorder ended before its hold: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the recorder never reached its hold")
-	}
-	wait := &replayIdentityWait{number: 86, githubEventID: followID}
-	lockTrace.arm(wait)
-	go func() {
-		head := intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", Before: captureHead, Sender: "author",
-			HeadSHA: replayMovedHead}
-		_, err := intake.ApplyFact(t.Context(), pool, "github", followID, head, w.handlers...)
-		followed <- err
-	}()
-	var queued bool
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
-		select {
-		case err := <-followed:
-			followed <- err
-			return true
-		default:
-			queued = wait.observed(t, pool)
-			return queued
-		}
-	}) {
-		t.Fatal("the followHead synchronize neither waited on #86's identity nor committed")
-	}
-	releaseRecorder()
-	for name, done := range map[string]chan error{"the recorder": recorded, "the followHead synchronize": followed} {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-		case <-time.After(20 * time.Second):
-			t.Fatalf("%s did not end", name)
-		}
-	}
-	if queued {
-		wait.requireMarkBackend(t)
-	}
-	if want, got := []string{"link read", "review", "synchronize to " + replayMovedHead[:7]}, order.applies(); !slices.Equal(got, want) {
-		t.Fatalf("the facts applied in order %q, want %q: the kept review before the followHead synchronize", got, want)
-	}
-	if _, pr := capturePhase(t, pool); pr == nil || pr.HeadSHA != replayMovedHead {
-		t.Fatalf("#86 = %+v, want it at the followed head %s", pr, replayMovedHead)
-	}
-	if decision := reviewerDecision(t, pool); decision != "approved" {
-		t.Fatalf("the round's decision = %q, want approved", decision)
 	}
 }

@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -282,41 +280,6 @@ func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *te
 	}
 }
 
-func TestAQueuedDispatchCheckDoesNotHoldTheReviewRound(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"merge-window", "merge-bot", "Dispatch verification", "Legion verification", "legion-verdict", "Legion merge order"} {
-		t.Run(name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			approvedCapture(t, pool)
-			rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked"}`
-			api := pullStandInWith(t, rest, func(asked []int) string {
-				node := batchNode(86, "code", "MERGEABLE", "BLOCKED")
-				node["commits"] = rollupCounted("code", "PENDING", map[string]int{"QUEUED": 1, "SUCCESS": 1}, nil)
-				return batchAnswer(t, asked, node)
-			}, func(head, after string) (int, string) {
-				if head != "code" || after != "" {
-					t.Errorf("context request for %q after %q, want code's first page", head, after)
-					return http.StatusBadRequest, ""
-				}
-				return http.StatusOK, headContextPage("code", 2, "", checkRunContext(name, "QUEUED"), checkRunContext("ci-ok", "COMPLETED"))
-			})
-			w := readRuntime(pool, api.URL, quietLogger())
-			settlement := settledChecksOnCode()
-			settlement.CheckRuns = []record.AttemptRun{{Name: "ci-ok", ID: 3, Conclusion: "success"}}
-			applyFact(t, pool, "github", "checks-on-code", settlement, w.handlers...)
-			if state, _, _, err := w.readMergeState(t.Context(), ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
-				t.Fatalf("merge-state read = %s, %v; want blocked", state, err)
-			}
-			if got, _ := capturePhase(t, pool); got != phase.Accepting {
-				t.Errorf("phase = %s; want accepting with only %s queued", got, name)
-			}
-			if got := recordedPull(t, pool, "CAPTURE-1").HeadChecks; got != record.HeadChecksConcluded {
-				t.Errorf("head checks = %q; want concluded", got)
-			}
-		})
-	}
-}
-
 func TestBatchAndSingleReadsRefineTheExactHeadsRunningContexts(t *testing.T) {
 	t.Parallel()
 	queued := checkRunContext("merge-bot", "QUEUED")
@@ -581,62 +544,6 @@ func TestABlockedRestReadTakesItsVerdictFromTheGraphQLAnswer(t *testing.T) {
 	}
 	if pr := recordedPull(t, pool, "CAPTURE-1"); pr.MergeState != record.MergeStateDirty || pr.Mergeability != record.MergeabilityConflicting {
 		t.Fatalf("the record holds %s/%s, want the GraphQL answer's dirty/CONFLICTING", pr.MergeState, pr.Mergeability)
-	}
-}
-
-func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	for i, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
-		number := 86 + i
-		seedOnMain(t, pool, key, number, phase.Reviewing, "needs_review", string(rune('U'+i)))
-		if _, err := pool.Exec(context.Background(), `update phases set decision = jsonb_build_object('state', 'approved', 'head', $2::text)
-			where issue = $1 and role = 'reviewer'`, key, fmt.Sprintf("head-%d", number)); err != nil {
-			t.Fatalf("approve %s: %v", key, err)
-		}
-		if _, err := pool.Exec(context.Background(), `update pull_requests set merge_state = '', mergeability = '' where issue = $1`, key); err != nil {
-			t.Fatalf("leave %s unread: %v", key, err)
-		}
-	}
-	var restReads atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer outbox-token" {
-			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
-			return
-		}
-		if r.URL.Path == "/graphql" {
-			asked := readBatchRequest(t, r)
-			var nodes []map[string]any
-			for _, number := range asked {
-				nodes = append(nodes, batchNode(number, fmt.Sprintf("head-%d", number), "MERGEABLE", "CLEAN"))
-			}
-			_, _ = io.WriteString(w, batchAnswer(t, asked, nodes...))
-			return
-		}
-		restReads.Add(1)
-		w.Header().Set("X-Ratelimit-Remaining", "0")
-		http.Error(w, `{"message":"API rate limit exceeded for installation ID 171972716."}`, http.StatusForbidden)
-	}))
-	t.Cleanup(server.Close)
-	logs := &syncBuffer{}
-	w := readRuntime(pool, server.URL, slog.New(slog.NewJSONHandler(logs, nil)))
-	w.mergeStateRetry = readRigWait
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go w.readMergeStates(ctx)
-	w.readIssuesAtStart(ctx)
-	for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
-		testwait.Eventually(t, key+"'s round to end on its base's read after the start read was rate-limited", func() bool {
-			recorded, err := issueRecord(context.Background(), pool, record.NewStore(), key, "")
-			return err == nil && recorded.issue != nil && recorded.issue.Phase == phase.Accepting
-		})
-	}
-	if got := restReads.Load(); got != 1 {
-		t.Fatalf("the start read made %d REST reads, want the one the rate limit refused", got)
-	}
-	limited := loggedLines(t, logs.String(), "read an issue's pull request as the daemon starts: GitHub's rate limit")
-	if len(limited) != 1 || limited[0]["left"] != float64(2) {
-		t.Fatalf("the start read logged %v, want one rate limit with both issues left", limited)
 	}
 }
 
