@@ -644,8 +644,8 @@ func searchBM25Fused(addIssues bool, window searchWindow) string {
    group by kind, id
 ),
 query_words as (
-  select tsvector_to_array(to_tsvector('english', regexp_replace(term, '[^[:alnum:]]+', ' ', 'g'))) as words
-    from q where not exists (select 1 from legs where own)
+  select tsvector_to_array(to_tsvector('english', regexp_replace($1::text, '[^[:alnum:]]+', ' ', 'g'))) as words
+   where not exists (select 1 from legs where own)
 ),
 issue_leads as (
   select id, row_number() over (order by score desc, updated_at desc, id) as place
