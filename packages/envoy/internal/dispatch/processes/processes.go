@@ -170,8 +170,8 @@ const selectLive = `
 // Legion observations from each daemon's state events (legion.Intake) and reads a daemon's state
 // whole only for a reason it logs. A row at 0, the column's default, is written by a build before
 // this one, whose sampler reads each daemon's state whole every minute and writes its rows at its
-// own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
-// rule of legion's startBlocked.
+// own clock. While such a row is in the fleet (EarlierLegionIntake) the intake takes no
+// starting point, because that sampler can write over events applied after it.
 const LegionStateIntake = 1
 
 // VersionForms is the highest version form this build reads, which admit registers in
