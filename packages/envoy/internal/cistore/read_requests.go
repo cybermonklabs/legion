@@ -662,7 +662,7 @@ func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, n
 		}
 		z.mu.Lock()
 		if ask, held := z.reads[read.key]; held && ask.dues != nil && ask.asks == read.asks && ask.lastAt == read.lastAt {
-			ask.served(askedAt)
+			ask.served(max(askedAt, now))
 			ask.nextAt = ask.next()
 			z.reads[read.key] = ask
 			if ask.nextAt != readNever {
