@@ -9,16 +9,33 @@ import (
 
 func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
 	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
-	named, unread, issue := privateFrameProjects(scope)
+	named, unread := privateFrameProjects(scope)
+	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
 	facts := session.ExpiryAccessFacts{
 		Projects: slices.Compact(slices.Sorted(slices.Values(named))), Unread: unread,
-		EdgeRules: edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic),
+		EdgeRules: slices.Concat(event, place),
 	}
-	if _, edgeUnread := scope.projection().references(); edgeUnread != "" {
-		facts.EdgeRules = append(facts.EdgeRules, session.ExpiryAccessRule{Reason: edgeUnread})
+	referenced, referencesUnread := scope.references()
+	if referencesUnread != "" {
+		facts.EdgeRules = append(facts.EdgeRules, session.ExpiryAccessRule{Reason: referencesUnread})
 	}
-	facts.Referenced, facts.ReferencesUnread = issue.references()
+	if unread == "" {
+		facts.Referenced, facts.ReferencesUnread = referenced, referencesUnread
+	}
 	return facts
+}
+
+func (s copyScope) references() (projects []string, unread string) {
+	if s.text.Owner == "" {
+		return nil, ""
+	}
+	if _, err := s.text.Cut(func(project string) bool {
+		projects = append(projects, project)
+		return true
+	}, func() bool { return true }); err != nil {
+		return nil, frameUnread(err).reason
+	}
+	return slices.Compact(slices.Sorted(slices.Values(projects))), ""
 }
 
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {

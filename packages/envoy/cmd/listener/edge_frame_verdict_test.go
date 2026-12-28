@@ -105,6 +105,46 @@ func TestADispatchEventsReferencesAreRecordedAsItsFrameIsJudged(t *testing.T) {
 	}
 }
 
+func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *testing.T) {
+	t.Parallel()
+	const session = "ses_unplaced"
+	rules := newRulesBothWays(t, session)
+	own := contracts.LegacyAgentSubject(session)
+	const form = "notifications.dispatch.agent.PRIV." + session
+	event := func(topic, fields string) []byte {
+		payload := `{"type":"comment.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","body":"one","Body":"two"}}`
+		return []byte(`{"topic":"` + topic + `","source":"dispatch",` + fields + `"payload":` + mustJSONString(t, payload) + `}`)
+	}
+	announcement := []byte(`{"topic":"` + dispatchStartedSubject + `","source":"dispatch","payload":` +
+		mustJSONString(t, `{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`) + `}`)
+	for _, row := range []struct {
+		name, subject string
+		data          []byte
+		private       string
+		edge, shared  frameVerdict
+	}{
+		{"a person's direct message to its own session", own, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), "PUB", framePasses(), framePasses()},
+		{"a person's direct message on its session's own form under a held project", form, marshalListenerEnvelope(t, personsMessage(t, session, "", form)), "PUB", framePasses(), framePasses()},
+		{"Dispatch's announcement of its start", dispatchStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
+		{"an event with an unreadable role, for a reader of every private project", own, event(own, `"role":"PRIV.a","Role":"PRIV.b",`), "PRIV",
+			frameDrops(withheldAmbiguousKey), framePasses()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if edge := rules.edge(t, nil, []string{"PRIV"}, row.subject, row.data); edge != row.edge {
+				t.Errorf("an edge listener judges the frame {action %d, reason %q}, want {action %d, reason %q}", edge.action, edge.reason, row.edge.action, row.edge.reason)
+			}
+			relays := &sessionRelays{sessions: rules.sessions, private: listedCopy(row.private)}
+			if shared := relays.privateWithholds(session, bus.SessionMessage{Subject: row.subject, Data: row.data}); shared != row.shared {
+				t.Errorf("a shared listener judges the frame {action %d, reason %q}, want {action %d, reason %q}", shared.action, shared.reason, row.shared.action, row.shared.reason)
+			}
+		})
+	}
+	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+	if verdict := edgeFrameVerdict(nil, []string{"PRIV"}, storedScope(session, otherIssue, event(otherIssue, ""))); verdict != frameDrops(withheldAmbiguousKey) {
+		t.Errorf("an event that cannot be cut, on the subject of a project its reader lacks, is judged {action %d, reason %q}, want reason %q", verdict.action, verdict.reason, withheldAmbiguousKey)
+	}
+}
+
 func TestEdgeFrameVerdict(t *testing.T) {
 	t.Parallel()
 	const session = "ses_v"

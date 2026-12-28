@@ -18,19 +18,21 @@ type edgeRules struct {
 	refused   bool
 }
 
-func edgeFrameRules(scope copyScope, canonical func(string) string) []session.ExpiryAccessRule {
+func edgeFrameRules(scope copyScope, canonical func(string) string) (event, place []session.ExpiryAccessRule) {
 	rules := edgeRules{scope: scope, canonical: canonical}
 	switch {
-	case scope.topicErr != nil:
-		rules.refuse(frameKeyWithheld(scope.topicErr).reason)
-	case bus.IsTaskSubagentAgentTopic(scope.subject) || bus.IsTaskSubagentAgentTopic(scope.topic):
+	case scope.text.TopicErr != nil:
+		rules.refuse(frameUnread(scope.text.TopicErr).reason)
+	case bus.IsTaskSubagentAgentTopic(scope.subject) || bus.IsTaskSubagentAgentTopic(scope.text.Topic):
 		rules.taskSubagent()
 	default:
 		rules.dispatch()
+		event, rules.list = rules.list, nil
 		rules.subject()
 		rules.origin()
+		return event, rules.list
 	}
-	return rules.list
+	return rules.list, nil
 }
 
 func (r *edgeRules) add(rule session.ExpiryAccessRule) {
@@ -57,14 +59,14 @@ func (r *edgeRules) repository(subject string) {
 		subject = r.canonical(subject)
 	}
 	rule := session.ExpiryAccessRule{ReadRepository: true}
-	owner, name, named, err := eventRepository(subject, r.scope.data)
+	owner, name, named, err := eventRepository(subject, r.scope.text.Data)
 	switch {
 	case err != nil:
-		rule.Reason = frameKeyWithheld(err).reason
+		rule.Reason = frameUnread(err).reason
 	case !named:
 		rule.Reason = withheldNotInProject
 	default:
-		rule.Repository = foldedKey(owner + "/" + name)
+		rule.Repository = roleframe.FoldedKey(owner + "/" + name)
 	}
 	r.add(rule)
 	r.refused = r.refused || rule.Reason != ""
@@ -73,7 +75,7 @@ func (r *edgeRules) repository(subject string) {
 func (r *edgeRules) taskSubagent() {
 	scope := r.scope
 	owner, ok := contracts.TaskSubagentTopicOwner(scope.subject)
-	if scope.topic != scope.subject || !ok || owner != scope.reader || !frameIsJSON(scope.data) {
+	if scope.text.Topic != scope.subject || !ok || owner != scope.reader || !frameIsJSON(scope.text.Data) {
 		r.refuse(withheldProjectNotHeld)
 		return
 	}
@@ -84,39 +86,31 @@ func (r *edgeRules) taskSubagent() {
 		r.need(project)
 	}
 	switch {
-	case scope.sourceErr != nil:
-		r.refuse(frameKeyWithheld(scope.sourceErr).reason)
-	case scope.roleErr != nil:
-		r.refuse(frameKeyWithheld(scope.roleErr).reason)
-	case scope.source != "agent" || scope.roleMark != "":
+	case scope.text.SourceErr != nil:
+		r.refuse(frameUnread(scope.text.SourceErr).reason)
+	case scope.text.RoleErr != nil:
+		r.refuse(frameUnread(scope.text.RoleErr).reason)
+	case scope.text.Source != "agent" || scope.text.RoleMark != "":
 		r.refuse(withheldProjectNotHeld)
 	}
 }
 
 func (r *edgeRules) dispatch() {
-	scope := r.scope
+	scope, text := r.scope, r.scope.text
 	switch {
-	case scope.sourceErr != nil:
-		r.refuse(frameKeyWithheld(scope.sourceErr).reason)
-	case scope.source != "dispatch":
-	case scope.eventErr != nil:
-		r.refuse(frameKeyWithheld(scope.eventErr).reason)
-	case scope.event == nil:
-		r.refuse(withheldDispatchProjectUnread)
-	case scope.projectsErr != nil:
-		r.refuse(frameKeyWithheld(scope.projectsErr).reason)
-	case scope.owner != "":
-		r.need(scope.owner)
-		if scope.child != "" {
-			r.need(scope.child)
-		}
-	case scope.directErr != nil:
-		r.refuse(frameKeyWithheld(scope.directErr).reason)
-	case !scope.direct || !scope.ownSubject():
-		r.refuse(withheldDispatchProjectUnread)
-	default:
+	case text.SourceErr != nil:
+		r.refuse(frameUnread(text.SourceErr).reason)
+	case text.Source != "dispatch":
+	case scope.direct && scope.ownSubject():
 		if project, scoped := scope.agentSubjectProject(); scoped {
 			r.add(session.ExpiryAccessRule{Project: project, Reason: withheldDispatchProjectUnread})
+		}
+	case text.EventErr != nil:
+		r.refuse(frameUnread(text.EventErr).reason)
+	default:
+		r.need(text.Owner)
+		if text.Child != "" {
+			r.need(text.Child)
 		}
 	}
 }
@@ -132,8 +126,8 @@ func (r *edgeRules) subject() {
 		r.form(scope.form.Kind, scope.subject)
 		r.ownSubject()
 	case strings.HasPrefix(scope.subject, contracts.GithubTopicPrefix):
-		if (scope.topicNamed && !strings.HasPrefix(scope.topic, contracts.GithubTopicPrefix)) ||
-			(contracts.IsGithubCIKindSubject(scope.subject) && scope.topic != scope.subject) {
+		if (scope.text.Topic != "" && !strings.HasPrefix(scope.text.Topic, contracts.GithubTopicPrefix)) ||
+			(contracts.IsGithubCIKindSubject(scope.subject) && scope.text.Topic != scope.subject) {
 			r.refuse(withheldProjectNotHeld)
 			return
 		}
@@ -166,14 +160,14 @@ func (r *edgeRules) form(kind contracts.PerSessionFormKind, subject string) {
 
 func (r *edgeRules) ownSubject() {
 	scope := r.scope
-	if scope.roleErr != nil {
-		r.refuse(frameKeyWithheld(scope.roleErr).reason)
+	if scope.text.RoleErr != nil {
+		r.refuse(frameUnread(scope.text.RoleErr).reason)
 		return
 	}
-	if scope.frameErr == nil && scope.frame.Role != "" && r.role(scope.frame) {
+	if scope.text.Frame.Role != "" && r.role(scope.text.Frame) {
 		return
 	}
-	if !scope.topicNamed || !frameIsJSON(scope.data) {
+	if scope.text.Topic == "" || !frameIsJSON(scope.text.Data) {
 		r.refuse(withheldProjectNotHeld)
 		return
 	}
@@ -183,11 +177,11 @@ func (r *edgeRules) ownSubject() {
 		}
 		return
 	}
-	if strings.HasPrefix(scope.topic, contracts.GithubTopicPrefix) || strings.HasPrefix(scope.topic, contracts.AgentTopicPrefix) {
+	if strings.HasPrefix(scope.text.Topic, contracts.GithubTopicPrefix) || strings.HasPrefix(scope.text.Topic, contracts.AgentTopicPrefix) {
 		r.refuse(withheldProjectNotHeld)
 		return
 	}
-	r.projectOf(scope.topic)
+	r.projectOf(scope.text.Topic)
 }
 
 func (r *edgeRules) role(frame roleframe.Frame) (judged bool) {
@@ -223,8 +217,8 @@ func (r *edgeRules) projectOf(subject string) {
 		return
 	}
 	r.need(project)
-	if r.scope.topicNamed {
-		if topicProject, _, ok := contracts.SubjectProject(r.scope.topic); !ok || topicProject != project {
+	if r.scope.text.Topic != "" {
+		if topicProject, _, ok := contracts.SubjectProject(r.scope.text.Topic); !ok || topicProject != project {
 			r.refuse(withheldProjectNotHeld)
 		}
 	}
