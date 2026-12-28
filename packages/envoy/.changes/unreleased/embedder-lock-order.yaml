@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The meaning search's embedder locks the rows that it writes by their key. Two of its writes, or one of them and another
+  write in that order, no longer end each other as a deadlock. The embedder had to compute the vectors again that such an
+  end cost it.
+time: 2026-12-28T20:30:00Z
