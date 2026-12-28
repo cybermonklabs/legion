@@ -1305,6 +1305,8 @@ A write presents as one identity.
 Dispatch keys
 a write per login, the person or the service and never the session (`requestKeyLogin`), so a repeat
 as another person or as the machine is a new key there and could run the write twice.
+A session's direct reply and its take of a direct post are the exception: their key belongs to the
+session that the token proves.
 The client's
 pin is stricter than that key on purpose: an identity is the session and the broker variables the
 client was made from as well as the sign-in it trades (`RequestCredential.identity`), since the

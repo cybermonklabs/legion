@@ -37,9 +37,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
 			"accepted": commentTakeInput{},
 		}},
-		Shape: routeShape{Status: http.StatusOK, Response: acceptedCommentDelivery{}},
-		Scope: scopeSession,
-		IDs:   v2CommentIDs(),
+		Shape:          routeShape{Status: http.StatusOK, Response: acceptedCommentDelivery{}},
+		Scope:          scopeSession,
+		IDs:            v2CommentIDs(),
+		SessionOwnsKey: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentMissingRefusal, deliveryMissingRefusal,
 			{Condition: apicode.WriteOfACommentNoSessionOwns, Code: apicode.CommentHasNoOwner},

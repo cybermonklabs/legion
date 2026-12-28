@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -281,6 +282,79 @@ func TestTheDirectReplyRouteTakesADelegatedTokenOnlyForItsSessionsAnswer(t *test
 		}
 	}
 }
+
+// TestNoSessionIsAnsweredFromAnotherSessionsKey: session S sends its answer to a direct post, or
+// its take of one, under an Idempotency-Key, and session T, whose token proves the same person,
+// sends that request under the same key. At each version T gets the refusal it gets with no key,
+// whether the body names S, T or no one, with neither the answer's text and id nor the post's
+// text. S's own repeat is answered from its key wherever the route takes one, so each row reaches
+// a key that holds an answer. A key that belongs to the tokens' person answers T with S's answer.
+func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	send := func(t *testing.T, session, method, path, key string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.caller.presenting(t, method, path, rig.sessionToken(session, false), body)
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		return response
+	}
+	for _, write := range []struct {
+		name, version, method, path string
+		body                        func(text string) map[string]any
+		stored                      int
+		keyed                       bool
+		forbidden                   string
+	}{
+		{"the answer", "v1", http.MethodPost, "direct-replies", directAnswerBody, http.StatusCreated, true, "REPLY_FORBIDDEN"},
+		{"the answer", "v2", http.MethodPost, "direct-replies", directAnswerBody, http.StatusCreated, true, "REPLY_FORBIDDEN"},
+		{"the take", "v1", http.MethodPut, "deliveries/1/state", directTakeBody, http.StatusOK, false, "ACCEPT_FORBIDDEN"},
+		{"the take", "v2", http.MethodPut, "deliveries/1/state", directTakeBody, http.StatusOK, true, "ACCEPT_FORBIDDEN"},
+	} {
+		for _, named := range []struct{ name, first, second, code string }{
+			{"naming S", directSession, directSession, "ACTOR_SESSION_MISMATCH"},
+			{"naming T", directSession, outsideSession, write.forbidden},
+			{"naming no one", "", "", write.forbidden},
+		} {
+			t.Run(write.version+" "+write.name+" "+named.name, func(t *testing.T) {
+				text, answer := directText("A direct post to S"), directText("S's answer")
+				path := "/api/" + write.version + "/comments/" + rig.post(t, "v1", directSession, text) + "/" + write.path
+				as := func(session string) map[string]any {
+					body := write.body(answer)
+					if session != "" {
+						body["actor"] = sessionActorOf(session)
+					}
+					return body
+				}
+				key := uuid.NewString()
+				first := send(t, directSession, write.method, path, key, as(named.first))
+				if first.Code != write.stored {
+					t.Fatalf("S's request: status=%d body=%s, want %d", first.Code, first.Body.String(), write.stored)
+				}
+				if again := send(t, directSession, write.method, path, key, as(named.first)); again.Code != write.stored || replayed(again) != write.keyed {
+					t.Fatalf("S's repeat: status=%d replayed=%t body=%s, want %d, replayed %t", again.Code, replayed(again), again.Body.String(), write.stored, write.keyed)
+				}
+				secrets := []string{text, answer}
+				if write.stored == http.StatusCreated {
+					secrets = append(secrets, decodeBody[struct {
+						ID string `json:"id"`
+					}](t, first).ID)
+				}
+				for _, secret := range secrets {
+					requireDirectRefusal(t, "T's request with no key", send(t, outsideSession, write.method, path, "", as(named.second)), http.StatusForbidden, named.code, secret)
+					requireDirectRefusal(t, "T's request under S's key", send(t, outsideSession, write.method, path, key, as(named.second)), http.StatusForbidden, named.code, secret)
+				}
+			})
+		}
+	}
+}
+
+func directAnswerBody(text string) map[string]any { return map[string]any{"attempt": 1, "body": text} }
+
+func directTakeBody(string) map[string]any { return map[string]any{"state": "accepted"} }
 
 // refusalMessage is a refusal's error text.
 func refusalMessage(response *httptest.ResponseRecorder) string {
