@@ -77,11 +77,15 @@ const (
 	referencesChangedTruncatedProjects = "references_changed_truncated_projects"
 )
 
+// StoredOnlyFields are the members of an event's payload that Dispatch stores for itself alone. No answer of Dispatch and no
+// message that it publishes has one.
+func StoredOnlyFields() []string { return []string{referencesChangedTruncatedProjects} }
+
 // WithoutReferenceProjects returns an event's payload without what it stores for the servers that
-// decide who reads it: the project of each references_changed entry, the count of each project's
-// items of a kind past the cap, and the ListenerFields. Every other byte stays.
+// decide who reads it: the project of each references_changed entry, the ListenerFields and the
+// StoredOnlyFields. Every other byte stays.
 func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) {
-	whole := append(ListenerFields(), referencesChangedTruncatedProjects)
+	whole := append(ListenerFields(), StoredOnlyFields()...)
 	holds := func(name string) bool { return bytes.Contains(payload, []byte(`"`+name+`"`)) }
 	if !holds(referencesChanged) && !slices.ContainsFunc(whole, holds) ||
 		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
