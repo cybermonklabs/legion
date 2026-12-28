@@ -181,6 +181,55 @@ _case_script = rule(
     },
 )
 
+_LINE535_RERUN = [
+    "//packages/dispatch:e2e_embedder",
+    "//packages/dispatch:e2e_full_shard_2186",
+    "//packages/dispatch:e2e_full_shard_2187",
+    "//packages/dispatch:e2e_full_shard_2188",
+    "//packages/dispatch:e2e_full_shard_2190",
+    "//packages/dispatch:e2e_full_shard_2191",
+    "//packages/dispatch:e2e_full_shard_2192",
+    "//packages/dispatch:e2e_full_shard_2193",
+    "//packages/dispatch:e2e_going_agent",
+    "//packages/dispatch:e2e_layout_shard_1",
+    "//packages/dispatch:e2e_layout_shard_10",
+    "//packages/dispatch:e2e_layout_shard_11",
+    "//packages/dispatch:e2e_layout_shard_12",
+    "//packages/dispatch:e2e_layout_shard_13",
+    "//packages/dispatch:e2e_layout_shard_15",
+    "//packages/dispatch:e2e_layout_shard_17",
+    "//packages/dispatch:e2e_layout_shard_18",
+    "//packages/dispatch:e2e_layout_shard_2",
+    "//packages/dispatch:e2e_layout_shard_20",
+    "//packages/dispatch:e2e_layout_shard_21",
+    "//packages/dispatch:e2e_layout_shard_22",
+    "//packages/dispatch:e2e_layout_shard_23",
+    "//packages/dispatch:e2e_layout_shard_24",
+    "//packages/dispatch:e2e_layout_shard_25",
+    "//packages/dispatch:e2e_layout_shard_26",
+    "//packages/dispatch:e2e_layout_shard_3",
+    "//packages/dispatch:e2e_layout_shard_4",
+    "//packages/dispatch:e2e_layout_shard_6",
+    "//packages/dispatch:e2e_layout_shard_7",
+    "//packages/dispatch:e2e_layout_shard_8",
+    "//packages/dispatch:e2e_layout_shard_9",
+    "//packages/dispatch:e2e_multiprocess_dashboard_21",
+    "//packages/dispatch:e2e_multiprocess_dashboard_7",
+    "//packages/dispatch:e2e_multiprocess_dashboard_8",
+    "//packages/dispatch:e2e_multiprocess_define_repeated_recovery",
+    "//packages/dispatch:e2e_multiprocess_two_builds_3_roll_to_a",
+    "//packages/dispatch:e2e_multiprocess_two_builds_3_roll_to_b",
+    "//scripts:dispatch_compose_credential_live_test",
+    "//scripts:dispatch_delivery_intents_broadcast_test",
+    "//scripts:dispatch_delivery_intents_killed_before_the_commit_test",
+    "//scripts:dispatch_delivery_intents_mention_role_test",
+    "//scripts:dispatch_delivery_intents_mention_session_killed_test",
+    "//scripts:dispatch_delivery_intents_mention_session_test",
+    "//scripts:dispatch_delivery_intents_message_direct_during_registration_test",
+    "//scripts:dispatch_delivery_intents_message_direct_killed_test",
+    "//scripts:dispatch_delivery_intents_message_direct_test",
+]
+
 def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, **kwargs):
     options = []
     run_directory = (directory if directory != None else native.package_name()) or "."
@@ -233,6 +282,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     for path in output_files:
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
+    if "//%s:%s" % (native.package_name(), name) in _LINE535_RERUN:
+        env["LINE535_RUN"] = "64 jobs, round 63"
 
     if not checkout and "tar" not in tools and (junit or store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
