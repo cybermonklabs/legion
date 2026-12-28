@@ -278,7 +278,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		defer timer.Stop()
 		select {
 		case <-p.Exited:
-			if p.Cmd.ProcessState.ExitCode() == 0 || !strings.Contains(p.Output.String(), "DISPATCH_ISSUE_CREATE_SCOPE") || strings.Contains(p.Output.String(), p.listeningLine()) {
+			if p.Cmd.ProcessState.ExitCode() == 0 || !strings.Contains(p.Output.String(), "DISPATCH_ISSUE_CREATE_SCOPE") || p.listening() {
 				t.Error("ASSERT yes-refuses-before-serving: want nonzero exit naming DISPATCH_ISSUE_CREATE_SCOPE and no listening line")
 			} else {
 				t.Log("ASSERT yes-refuses-before-serving PASS bound=15s")
