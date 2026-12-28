@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Each listener's NATS user, an edge listener's among them, may read, write and delete the sessions'
+  presence records in the bucket `envoy_presence`: `$JS.API.STREAM.INFO.KV_envoy_presence`,
+  `$JS.API.STREAM.MSG.GET.KV_envoy_presence` and `$KV.envoy_presence.*.*`. A key names a session and no
+  project, so an edge listener's right reaches the record of every session.
+  A clustered hub gives a static user the three by a reload, and a VM hub by its replacement. A listener
+  that signs in through the auth callout gets them when it connects again after the broker took this release.
+  The package `presence` removes one process's record (`End`), and reads and writes the record that the
+  read service keeps of itself (`LastServiceRecord`, `WriteServiceRecord`). `natscred.ExpiryOf` reads when
+  a service token ends, by its own claim.
+time: 2026-12-28T19:20:00Z
+custom:
+  Issue: INFRA-8632
