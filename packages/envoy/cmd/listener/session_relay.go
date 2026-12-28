@@ -2439,6 +2439,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 	if afterTakeover {
 		verdict = m.edgeWithholds(sessionID, msg)
 	}
+	verdict = verdict.withoutListenerFields(msg.Data)
 	if verdict.action == framePass {
 		judged := msg
 		judged.Data = verdict.data(msg.Data)

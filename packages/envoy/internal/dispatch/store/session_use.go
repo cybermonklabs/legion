@@ -61,6 +61,9 @@ func (use SessionUse) proves() bool { return use.Broker && !use.AtEdge }
 // one. A limited member's personal token gives it only while that member is the session's only user,
 // and after the first use only where dispatch_session_reader_person says so: the row can miss a use
 // from before it was made.
+// The row also keeps each person whose credential without a list used the session, and an empty text for a credential of
+// no person (used_without_list_by), since such a use sees whatever that person sees. A row that the key fill or an older
+// build made keeps null, for no recorded use, until such a use.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
@@ -152,10 +155,11 @@ const recordSessionUse = `
 				and not exists (select from public.events e where e.actor -> 'act' ->> 'session' = $1::text)
 			end as is_first
 	), written as (
-		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, placed_by_edge, target_project_keys)
+		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, placed_by_edge, target_project_keys, used_without_list_by)
 		select $1::text, case when first_use.is_first and not $6::boolean then c.person end, placed.project,
 			case when placed.project is not null and not $6::boolean then c.broker end, $6::boolean,
-			array(select distinct listed from unnest(c.projects) listed order by listed)
+			array(select distinct listed from unnest(c.projects) listed order by listed),
+			case when cardinality(c.projects) = 0 then array[coalesce(c.person, '')] else '{}' end
 		from credential c left join first_use on true
 		cross join lateral (select case when $7::boolean or (first_use.is_first and (c.broker or c.person is not null)) then c.project end as project) placed
 		on conflict (id) do update set
@@ -166,9 +170,13 @@ const recordSessionUse = `
 				else coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)) end,
 			placed_by_edge = held.placed_by_edge and not $7::boolean,
 			seen_before = held.seen_before or (held.placed_by_edge and not $5::boolean and not $6::boolean),
-			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed)
+			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed),
+			used_without_list_by = case when cardinality($4::text[]) = 0
+				then array(select distinct used from unnest(held.used_without_list_by || $2::text) used order by used)
+				else held.used_without_list_by end
 		where held.person <> $2::text
 			or not held.target_project_keys @> $4::text[]
+			or cardinality($4::text[]) = 0 and not coalesce(held.used_without_list_by @> array[$2::text], false)
 			or held.placed_by_edge and ($7::boolean or not ($5::boolean or $6::boolean or held.seen_before))
 			or not (held.placed_by_edge or $6::boolean) and held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
 		returning project_key, person, placed_by_edge

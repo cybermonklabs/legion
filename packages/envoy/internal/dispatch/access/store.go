@@ -328,6 +328,14 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 		if restrict == nil {
 			return model.ProjectAccess{}, model.Event{}, errors.New("making a project private requires a privacy answer guard")
 		}
+		if err := store.LockRestriction(ctx, tx); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		// The switch's row lock gives tx a transaction id, and the feed's horizon reads every lock of the server while
+		// an older id is open. So the wait for the project comes before it.
+		if err := lockProject(ctx, tx, key); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 		if err := store.RequireRowSecurity(ctx, tx); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}

@@ -106,7 +106,8 @@ type eventReader struct {
 	titles                 map[string]string
 	pullRequests           map[delivery.PullRequestKey]bool
 	posts                  map[string]bool
-	hides                  func(contracts.DispatchWorkflowActor) bool
+	resultRoles            map[string]string
+	agents                 agentJudge
 }
 
 func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count int, eventAt func(int) model.Event) (eventReader, error) {
@@ -122,7 +123,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	ctx = store.WithViewer(asof.WithoutCut(ctx), storeViewerOf(viewer))
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var listed, receivers, titled, posts []string
+	var listed, receivers, titled, posts, results []string
 	var agents []contracts.DispatchWorkflowActor
 	pullRequests := map[delivery.PullRequestKey]bool{}
 	for index := range count {
@@ -144,6 +145,11 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		for _, post := range namedPosts(raw) {
 			posts = append(posts, post.id)
 		}
+		deciding, err := storedResultsOfState(event)
+		if err != nil {
+			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
+		}
+		results = append(results, deciding...)
 		pulls, err := eventPullRequests(event)
 		if err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
@@ -155,11 +161,16 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		}
 	}
 	reader.people = people.byScope
-	if reader.hides, err = hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
+	if reader.agents, err = judgeAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
 		return eventReader{}, err
 	}
 	if len(pullRequests) > 0 {
 		if reader.pullRequests, err = s.visiblePullRequests(ctx, pullRequests); err != nil {
+			return eventReader{}, err
+		}
+	}
+	if len(results) > 0 {
+		if reader.resultRoles, err = s.readableResultRoles(ctx, results); err != nil {
 			return eventReader{}, err
 		}
 	}
@@ -198,6 +209,40 @@ func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Eve
 	}
 	named, err := contracts.FindDispatchAgents(payload)
 	return append(agents, named.Named()...), err
+}
+
+func storedResultsOfState(event model.Event) ([]string, error) {
+	raw, ok := event.Payload.(json.RawMessage)
+	if event.Type != model.CheckStateChangedEventType || !ok {
+		return nil, nil
+	}
+	var fields struct {
+		Results []string `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(fields.Results, func(id string) bool { return strings.HasPrefix(id, ciResultIDPrefix) }), nil
+}
+
+func (s *server) readableResultRoles(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `select id::text, role from check_results where id = any($1::uuid[])`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the results that decide a check's state: %w", err)
+	}
+	defer rows.Close()
+	roles := make(map[string]string, len(ids))
+	for rows.Next() {
+		var id, role string
+		if err := rows.Scan(&id, &role); err != nil {
+			return nil, fmt.Errorf("scan a result that decides a check's state: %w", err)
+		}
+		roles[id] = role
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the results that decide a check's state: %w", err)
+	}
+	return roles, nil
 }
 
 // eventPayloadFor returns the payload of event as receiver reads it, and whether that differs from the stored one. It
@@ -371,7 +416,7 @@ func (reader eventReader) sees(project string) bool {
 }
 
 func (reader eventReader) hidesActorOf(event *model.Event) bool {
-	if reader.hides(workflowActor(event.Actor)) {
+	if reader.agents.hides(workflowActor(event.Actor)) {
 		return true
 	}
 	// Who accepts a message is the session that got it, so its name leaves with session_id.
@@ -404,7 +449,7 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if reader.hidesActorOf(event) {
 		event.Actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 		changed = true
-	} else if shown, hidden := withoutHiddenAct(event.Actor, reader.hides); hidden {
+	} else if shown, changedActor := reader.agents.shown(event.Actor); changedActor {
 		event.Actor, changed = shown, true
 	}
 	payload, ok := event.Payload.(json.RawMessage)
@@ -425,7 +470,7 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
-	redacted, hidden := agents.Hide(reader.hides)
+	redacted, hidden := agents.HideAndUntitle(reader.agents.hides, reader.agents.untitled)
 	unclaimed, holderHidden := contracts.HideDispatchClaimHolders(redacted, eventClaimHolders(event.Type, redacted),
 		func(session string) bool { return !reader.receivers[session] })
 	event.Payload = json.RawMessage(unclaimed)
@@ -517,6 +562,17 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		}
 	}
 	if checkState {
+		left, err := contracts.KeepDispatchCheckResults(fields, func(_ int, id string) (string, bool) {
+			if strings.HasPrefix(id, ciResultIDPrefix) {
+				return ciResultRole, true
+			}
+			role, readable := reader.resultRoles[id]
+			return role, readable
+		})
+		if err != nil {
+			return nil, err
+		}
+		changed = changed || left
 		pulls, err := eventPullRequests(*event)
 		if err != nil {
 			return nil, err
@@ -562,7 +618,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		return nil, err
 	}
 	changed = changed || blanked
-	projected, err := projection.Judged(payload, fields, reader.hides, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
+	projected, err := projection.Judged(payload, fields, reader.agents.hides, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
 	if err != nil || projected != nil || !changed {
 		return projected, err
 	}

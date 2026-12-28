@@ -258,7 +258,7 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.server.readEventRows(ctx, model.Actor{}, selection+`
+	rows, err := d.server.readEventRows(ctx, socketReaderActor(ctx), selection+`
 		where e.id = any($1::bigint[]) and `+seen+` order by e.id asc
 	`, arguments...)
 	if err != nil {
@@ -371,7 +371,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 		if selection, seen, arguments, err = d.server.eventsInSight(ctx, socketReaderActor(ctx), arguments); err != nil {
 			return nil, err
 		}
-		rows, err = d.server.readEventRows(ctx, model.Actor{}, selection+`
+		rows, err = d.server.readEventRows(ctx, socketReaderActor(ctx), selection+`
 			where e.id = any($1::bigint[]) and `+seen+` order by e.id asc
 		`, arguments...)
 	} else {

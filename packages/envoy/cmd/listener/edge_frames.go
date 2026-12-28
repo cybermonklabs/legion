@@ -69,6 +69,24 @@ func (verdict frameVerdict) data(data []byte) []byte {
 	return data
 }
 
+// withoutListenerFields takes out of a frame that passes what its event stores for the listener alone (contracts.ListenerFields),
+// whoever the session is.
+func (verdict frameVerdict) withoutListenerFields(data []byte) frameVerdict {
+	if verdict.action != framePass {
+		return verdict
+	}
+	shown := verdict.data(data)
+	without, err := frameprojects.WithoutListenerFields(shown)
+	if err != nil {
+		return frameUnread(err)
+	}
+	if !bytes.Equal(without, shown) {
+		projected := json.RawMessage(without)
+		verdict.projected = &projected
+	}
+	return verdict
+}
+
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
 func frameEnds(reason string) frameVerdict  { return frameVerdict{action: frameEnd, reason: reason} }
@@ -224,15 +242,20 @@ func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bo
 		return frameDrops(withheldProjectNotHeld), false
 	}
 	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
+	placed := func(project string) bool { return held(project) || project == "" && scope.dispatchJudges }
 	switch {
 	case scope.direct && (scope.agentSubjectIsOwn(projects) || scope.ownDispatchForm()):
 		text.EventErr = nil
 	case text.EventErr != nil:
 		return frameUnread(text.EventErr), true
-	case !held(text.Owner) || (text.Second != "" && !held(text.Second)):
+	case !held(text.Owner) || (text.Second != "" && !held(text.Second)) ||
+		slices.ContainsFunc(text.Undelivered, func(project string) bool { return !placed(project) }):
 		return frameDrops(withheldProjectNotHeld), true
 	}
-	cut := cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: held, SeesUnknownQuote: func() bool { return scope.dispatchJudges }})
+	cut := cutFrame(text, frameprojects.Reader{
+		Session: scope.reader, Sees: held, SeesUnknownQuote: func() bool { return scope.dispatchJudges },
+		SeesResult: placed, KeepsUnsourced: true,
+	})
 	return cut, cut.action != framePass
 }
 

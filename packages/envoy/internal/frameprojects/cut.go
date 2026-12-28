@@ -20,6 +20,11 @@ type Reader struct {
 	// SeesUnplaced answers for a session or a referenced item whose project the event does not name,
 	// and SeesUnknownQuote for such a quoted reply. Nil is no.
 	SeesUnplaced, SeesUnknownQuote func() bool
+	// SeesResult answers for the project that recorded a check's result. An empty name asks for a
+	// result whose project the event does not say, unless KeepsUnsourced leaves such an event whole.
+	// Nil answers as Sees does, and leaves it whole.
+	SeesResult     func(project string) bool
+	KeepsUnsourced bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
@@ -82,7 +87,17 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 		event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
 		actorHidden = true
 	}
-	if followersChanged || recipientsChanged {
+	resultsChanged := false
+	if kind == CheckStateEventType {
+		sees, keepsUnsourced := reader.SeesResult, reader.KeepsUnsourced
+		if sees == nil {
+			sees, keepsUnsourced = reader.Sees, true
+		}
+		if resultsChanged, err = contracts.HideDispatchCheckResults(payload, sees, keepsUnsourced); err != nil {
+			return nil, ErrDispatchProjectUnread
+		}
+	}
+	if followersChanged || recipientsChanged || resultsChanged {
 		if projected, err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
 			return nil, ErrDispatchProjectUnread
 		}
@@ -98,6 +113,61 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 		return t.Data, nil
 	}
 	event["payload"] = redacted
+	return t.encode(event, func(envelope map[string]json.RawMessage) {
+		if actorHidden {
+			delete(envelope, "source_session")
+		}
+		if body := payload["body"]; followerEvent || !bytes.Equal(body, originalBody) {
+			owner := roleframe.JSONText(event["issue_key"])
+			if slug := roleframe.JSONText(payload["artifact_slug"]); slug != "" {
+				owner = source + "/" + slug
+			}
+			detail := roleframe.JSONText(body)
+			if followerEvent && kind != subscriptionRemoveRequested {
+				detail = roleframe.JSONText(payload["session_id"])
+			}
+			envelope["payload_summary"], _ = json.Marshal(contracts.DispatchPayloadSummary(owner, kind, detail))
+		}
+	})
+}
+
+// WithoutListenerFields returns a message without what its Dispatch event stores for the listener
+// alone (contracts.ListenerFields), and the message itself where there is none of it.
+//
+// On an error the message is not to be shown: it can hold what no session may read.
+func WithoutListenerFields(data []byte) ([]byte, error) {
+	fields := contracts.ListenerFields()
+	if !slices.ContainsFunc(fields, func(field string) bool { return bytes.Contains(data, []byte(field)) }) {
+		return data, nil
+	}
+	if source, _, err := roleframe.Field(data, "source"); err == nil && source != "dispatch" {
+		return data, nil
+	}
+	event, delivery, err := dispatchFrameEvent(data)
+	if err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return data, nil
+	}
+	payload, err := roleframe.JSONObject(event["payload"])
+	if err != nil {
+		return nil, err
+	}
+	held := len(payload)
+	maps.DeleteFunc(payload, func(name string, _ json.RawMessage) bool { return slices.Contains(fields, name) })
+	if len(payload) == held {
+		return data, nil
+	}
+	if event["payload"], err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
+		return nil, ErrDispatchProjectUnread
+	}
+	return Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
+}
+
+// encode returns the message with event in the place of its own, and with what alter changes in its
+// envelope.
+func (t Text) encode(event map[string]json.RawMessage, alter func(envelope map[string]json.RawMessage)) ([]byte, error) {
 	document := roleframe.TrimBOM(t.Data)
 	envelope, err := roleframe.JSONObject(document)
 	if err != nil {
@@ -109,25 +179,12 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 	if envelope["payload"], err = t.encodePayload([]byte(roleframe.JSONText(envelope["payload"])), event); err != nil {
 		return nil, err
 	}
-	if actorHidden {
-		delete(envelope, "source_session")
-	}
-	if body := payload["body"]; followerEvent || !bytes.Equal(body, originalBody) {
-		owner := roleframe.JSONText(event["issue_key"])
-		if slug := roleframe.JSONText(payload["artifact_slug"]); slug != "" {
-			owner = source + "/" + slug
-		}
-		detail := roleframe.JSONText(body)
-		if followerEvent && kind != subscriptionRemoveRequested {
-			detail = roleframe.JSONText(payload["session_id"])
-		}
-		envelope["payload_summary"], _ = json.Marshal(contracts.DispatchPayloadSummary(owner, kind, detail))
-	}
-	cut, err := contracts.EncodeInStoredOrder(document, envelope)
+	alter(envelope)
+	encoded, err := contracts.EncodeInStoredOrder(document, envelope)
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	return cut, nil
+	return encoded, nil
 }
 
 func (t Text) encodePayload(stored []byte, event map[string]json.RawMessage) (json.RawMessage, error) {
