@@ -63,8 +63,9 @@ const readerAgentName = `(^|_)sessions?(_id)?$|^actor_id$|^target$`
 // with its project's.
 const readerKeyName = `(^|_)(projects?|issues?)(_keys?)?$|(^|_)(parent|root|target|from|to)_key$|(^|_)(branch|commit|only|title|trailer)_keys$`
 
-// readerKeyColumns are the plain columns under other names in which the key of another issue can stand. The role of an
-// issue's agent has the issue's key in its name, and anybody can write to a role.
+// readerKeyColumns are the plain columns under other names in which the key of another issue or project can stand. The
+// role of an issue's agent has the issue's key in its name, and anybody can write to a role. A CI run that Dispatch
+// refuses to read can be of a repository of many projects, and the reason names each.
 var readerKeyColumns = []string{
 	"core_outage_effects.last_error",
 	"core_outage_effects.subject",
@@ -75,6 +76,7 @@ var readerKeyColumns = []string{
 	"messages.undelivered_role",
 	"outbox_role_copy_expiries.role",
 	"outbox_role_undelivered_notes.role",
+	"spec_check_run_reads.reason",
 }
 
 // readerWordColumns are the columns that hold words of a comment or a message and do not say of which one, so that no rule
