@@ -199,7 +199,8 @@ func (s *passScope) freshFirst(recs []Record) []Record {
 func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, resolve RepositoryResolver, rec Record) {
 	ctx, cancel := context.WithTimeout(ctx, ClaimWait-5*time.Second)
 	defer cancel()
-	current, taken, err := takeRecord(b, rec.PullRequest, r.now())
+	current, taken, err := rec, rec.Due(r.now()), error(nil)
+	current.Take(r.now())
 	if err != nil {
 		r.log().Warn("merge state could not claim a topic", "repo", rec.Owner+"/"+rec.Repo, "error", err)
 	}
@@ -399,9 +400,6 @@ func fail(b Bucket, p PullRequest, claim Claim, held bool, now time.Time, readEr
 
 func settleTopic(b Bucket, p PullRequest, claim Claim, held bool, now time.Time, resolveErr error) error {
 	_, _, err := update(b, p, false, func(r *Record) error {
-		if !r.holds(claim) {
-			return ErrUnchanged
-		}
 		if held {
 			r.heldFreshToken(claim)
 		}
