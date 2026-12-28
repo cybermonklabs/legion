@@ -133,6 +133,7 @@ var Anchors = []Anchor{
 	{"G25", "envoy/internal/dispatch/api/workflow_tasks.go", "type issueWorkflowRead struct {"},
 	{"G25", "envoy/internal/dispatch/api/workflow_people.go", "type workflowPeopleRead struct {"},
 	{"G25", "envoy/internal/dispatch/api/workflow_people.go", "type workflowApprovalRead struct {"},
+	{"G25", "envoy/internal/dispatch/api/workflow_people.go", "func newWorkflowPeopleRead("},
 	{"G26", "envoy/internal/dispatch/api/task_take_authority.go", "func readTaskApprovalBasis("},
 	{"G26", "envoy/internal/dispatch/api/task_take_authority.go", "func readExactTaskApprovalBasis("},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},

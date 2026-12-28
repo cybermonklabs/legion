@@ -179,6 +179,8 @@ export const PlanRecordSchema = /* @__PURE__ */ lazySchema("PlanRecordSchema", (
         attesters: z
           .array(z.object({ task: z.string(), place: z.number().int().positive() }))
           .nullable(),
+        guidance: z.object({ skills: z.string(), docs: z.string() }).optional(),
+        role_prompt: z.string().nullable().optional(),
       })
     ),
   })

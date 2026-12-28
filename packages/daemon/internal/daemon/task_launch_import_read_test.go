@@ -27,7 +27,7 @@ func TestTaskLaunchReadsTheImportThroughTheBootStore(t *testing.T) {
 	queued := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
 	t.Run("imported queued start", func(t *testing.T) {
 		t.Parallel()
-		st, launch, _ := launchOnTheBootStoreAlone(t, queued, true)
+		st, launch := launchOnTheBootStoreAlone(t, queued, true)
 		if launch.Claim != queued {
 			t.Fatalf("the launch was reserved for claim %s, want %s, whose start the imported task workflow queued", launch.Claim, queued)
 		}
@@ -37,9 +37,10 @@ func TestTaskLaunchReadsTheImportThroughTheBootStore(t *testing.T) {
 	})
 	t.Run("no import", func(t *testing.T) {
 		t.Parallel()
-		st, launch, snapshot := launchOnTheBootStoreAlone(t, queued, false)
-		agent := taskAgentKey(snapshot, snapshot.Attempts[0])
-		sum := sha256.Sum256([]byte(agent))
+		st, launch := launchOnTheBootStoreAlone(t, queued, false)
+		// The attempt names no agent, so the task agent is "task-" and the first 12 bytes of the
+		// SHA-256 of the task key in hex. That name is a valid role name, so the claim uses it as is.
+		sum := sha256.Sum256([]byte("build"))
 		want, err := claim.AgentToken("legion", custodyTestIssue, claim.Agent(fmt.Sprintf("task-%x", sum[:12])))
 		if err != nil {
 			t.Fatal(err)
@@ -53,7 +54,7 @@ func TestTaskLaunchReadsTheImportThroughTheBootStore(t *testing.T) {
 	})
 }
 
-func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) (*store.Store, store.SavedTaskLaunch, dispatch.WorkflowSnapshot) {
+func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) (*store.Store, store.SavedTaskLaunch) {
 	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -96,7 +97,7 @@ func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) 
 	if err != nil || !found || admitted.Token != launch.Claim || admitted.Issue != custodyTestIssue || admitted.Role != claim.RoleImplementer {
 		t.Fatalf("the admitted claim of the launch = %+v, found %t, %v; want %s of %s as the implementer", admitted, found, err, launch.Claim, custodyTestIssue)
 	}
-	return st, launch, snapshot
+	return st, launch
 }
 
 func recordImportedQueuedStart(t *testing.T, st *store.Store, queued claim.Token, team string) {

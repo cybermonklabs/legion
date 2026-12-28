@@ -337,7 +337,17 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			}
 		}
 	}
+	verifies := false
+	if len(ended) != 0 && issue.OwnState == record.IssueVerifying {
+		var err error
+		if verifies, err = e.coreEvents.TaskVerifies(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+	}
 	for _, end := range ended {
+		if verifies {
+			continue
+		}
 		now, err := e.store.Issue(ctx, tx, issue.Key)
 		if err != nil {
 			return err

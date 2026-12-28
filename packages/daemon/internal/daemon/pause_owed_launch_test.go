@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,7 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func newPauseScopeRig(t *testing.T) *pauseDaemonRig {
@@ -164,4 +168,112 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 			r.resumeAgainLaunchesNothing(worker.Token, want)
 		})
 	}
+}
+
+type recordAfterTheResume struct {
+	*projectPause
+	appear func()
+}
+
+func (e recordAfterTheResume) Resumed(ctx context.Context, ended store.Pause, owed []store.PauseLaunch) {
+	e.appear()
+	e.projectPause.Resumed(ctx, ended, owed)
+}
+
+func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTransaction(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-301"
+	r := newPauseRig(t)
+	records := record.NewStore()
+	later := podIssueRecord()
+	later.Key, later.Tree = issue, issue
+	effects := recordAfterTheResume{projectPause: r.pauses, appear: func() { putOutboxIssue(t, r.pool, records, later) }}
+	var err error
+	if r.pauses.service, err = pause.New(pause.Options{Store: r.st, Records: records, Project: "LEGION", Effects: effects, Log: quietLogger()}); err != nil {
+		t.Fatal(err)
+	}
+	sup, rt := r.supervisor()
+	r.pauses.supervisor = sup
+	worker := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleImplementer), Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-implementer"}
+	if _, err := r.st.PutClaim(r.ctx, worker); err != nil {
+		t.Fatalf("seed the worker's claim: %v", err)
+	}
+	if _, _, err := createPinnedForTest(t, sup, r.ctx, worker); err != nil {
+		t.Fatalf("create the worker's machine: %v", err)
+	}
+	held := r.pauseLegion()
+	if err := r.pauses.launchOwed(r.ctx, worker, held.ID, func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("record that pause %d owes the worker its launch: %v", held.ID, err)
+	}
+
+	r.resume()
+
+	starts := func() int { return len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")) }
+	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
+		"the launch the pause owes the worker whose issue had no record when the resume committed", func() bool { return starts() > 0 })
+	if got := r.count(`select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, issue); got != 0 || starts() != 1 {
+		t.Fatalf("the resume queued %d start rows of %s and the runtime started the worker %d times, want no row and one start: the resume's own read had no record of the issue",
+			got, issue, starts())
+	}
+}
+
+func TestAPauseStopWhoseEndCannotWriteTheClaimLeavesNoStopOwingALaunchOverALiveClaim(t *testing.T) {
+	t.Parallel()
+	r := newPauseScopeRig(t)
+	issue := r.issue(1)
+	worker := r.unfinished(issue, claim.RoleImplementer)
+	r.seed(r.root(issue, phase.Implementing), worker)
+	r.boot()
+	r.eventually(fmt.Sprintf("%s to record a process", worker.Token), func() bool { return r.claim(worker.Token).Locator != nil })
+	if _, err := r.pool.Exec(r.ctx, `create sequence end_writes_refused;
+		create function refuse_the_end() returns trigger language plpgsql as $$
+		begin
+			if new.token = '`+string(worker.Token)+`' and new.state = 'queued' then
+				perform nextval('end_writes_refused');
+				raise exception 'the store cannot take the end of this claim now' using errcode = '40001';
+			end if;
+			return new;
+		end $$;
+		create trigger refuse_the_end before insert or update on claims for each row execute function refuse_the_end()`); err != nil {
+		t.Fatalf("plant the refusal of the end's claim write: %v", err)
+	}
+	pause := r.pauseProject().ID
+	refused := func() int {
+		return r.count(`select case when is_called then last_value::int else 0 end from end_writes_refused`)
+	}
+	r.eventually("the end's claim write to be refused", func() bool { return refused() >= 1 })
+	again := func() {
+		r.t.Helper()
+		before := refused()
+		if err := r.machine(worker.Token).Handle(r.ctx, supervise.ResumePause{Claim: worker.Token, Pause: pause}); err != nil {
+			t.Logf("the event that asks the machine to write its owed end answered %v", err)
+		}
+		t.Logf("the machine's next event wrote its owed end: refused writes %d -> %d", before, refused())
+	}
+	again()
+	owingOverALiveClaim := `select count(*) from project_pause_stops s join claims c on c.token = s.claim
+		where s.pause_id = $1 and s.claim = $2 and s.ended_as = 'stopped' and s.launch_owed and c.state <> 'queued'`
+	if n := r.count(owingOverALiveClaim, pause, string(worker.Token)); n != 0 {
+		t.Fatalf("after %d refused writes of the end, pause %d holds %d stops of %s that read stopped and owing while the stored claim is %q; want none: the record of the owed launch commits with the end or not at all",
+			refused(), pause, n, worker.Token, r.storedState(worker.Token))
+	}
+
+	if _, err := r.pool.Exec(r.ctx, `drop trigger refuse_the_end on claims`); err != nil {
+		t.Fatalf("lift the refusal: %v", err)
+	}
+	again()
+	r.eventually(fmt.Sprintf("the end of %s and the launch pause %d owes it to commit", worker.Token, pause), func() bool {
+		return r.count(`select count(*) from project_pause_stops s join claims c on c.token = s.claim
+			where s.pause_id = $1 and s.claim = $2 and s.ended_as = 'stopped' and s.launch_owed and c.state = 'queued'`, pause, string(worker.Token)) == 1
+	})
+}
+
+func (r *pauseDaemonRig) storedState(token claim.Token) string {
+	r.t.Helper()
+	var state string
+	if err := r.pool.QueryRow(r.ctx, `select state from claims where token = $1`, string(token)).Scan(&state); err != nil {
+		r.t.Fatalf("read the stored state of %s: %v", token, err)
+	}
+	return state
 }

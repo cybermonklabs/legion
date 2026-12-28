@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const liveRepo = "acme/widgets"
@@ -70,6 +71,8 @@ type liveDispatch struct {
 	replyHolds        map[string]*liveStatusReplyHold
 	workflows         map[string]dispatch.WorkflowSnapshot
 	taskPlans         map[string][]dispatch.TaskPlanWrite
+	runLaunches       map[string]map[string][]liveRunLaunch
+	refusesWorkflow   map[string]bool
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -530,8 +533,16 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.refusingWorkflow(key):
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.showsWorkflow(key):
 		b.serveWorkflow(key, req, w)
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow":
+		b.answerWorkflow(key, req, w)
+	case req.Method == http.MethodPut && key != "" && isRunLaunchPath(path, key):
+		b.bindRunLaunch(key, path, req, w)
+	case req.Method == http.MethodDelete && key != "" && isRunLaunchPath(path, key):
+		b.retireRunLaunch(key, path, req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && b.showsWorkflow(key):
 		b.takeTaskPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
 	default:
@@ -1489,4 +1500,509 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return false
 	}
+}
+
+// refuseWorkflowReads makes the board answer each GET /api/v2/issues/{key}/workflow of key with 503, as a Dispatch
+// that cannot read the workflow does, until it is called again with refuse false.
+func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.refusesWorkflow == nil {
+		b.refusesWorkflow = map[string]bool{}
+	}
+	b.refusesWorkflow[key] = refuse
+}
+
+func (b *liveDispatch) refusingWorkflow(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.refusesWorkflow[key]
+}
+
+// liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
+// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/workflow_reports.go, bindReportLaunch); a
+// DELETE of the same path retires it.
+type liveRunLaunch struct {
+	number    uint64
+	session   string
+	start     int64
+	bindingID string
+	retired   bool
+}
+
+// liveWorkflowPlanning is envoy workflowstore.PlanningTaskKey, the key of the planning slot each workflow answers.
+const liveWorkflowPlanning = "@plan"
+
+// liveInFlight is envoy model.IssueStatusesInFlight, the statuses work runs in.
+var liveInFlight = []string{"in_progress", "testing", "needs_review", "retro"}
+
+// runLaunchOf names the run and the launch number of the path /api/v2/issues/{key}/runs/{run}/launches/{number}.
+// A longer path, such as a launch's execution, is not a launch.
+func runLaunchOf(path, key string) (run, number string, ok bool) {
+	rest, found := strings.CutPrefix(path, "/api/v2/issues/"+key+"/runs/")
+	parts := strings.Split(rest, "/")
+	if !found || len(parts) != 3 || parts[0] == "" || parts[1] != "launches" || parts[2] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[2], true
+}
+
+func isRunLaunchPath(path, key string) bool {
+	_, _, ok := runLaunchOf(path, key)
+	return ok
+}
+
+func liveUUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+	for i, r := range value {
+		switch {
+		case i == 8 || i == 13 || i == 18 || i == 23:
+			if r != '-' {
+				return false
+			}
+		case !strings.ContainsRune("0123456789abcdefABCDEF", r):
+			return false
+		}
+	}
+	return true
+}
+
+// bindRunLaunch answers the daemon's binding of a launch of a step run as Dispatch does: 200 and an empty
+// report.Confirmation (workflow_reports.go:190), the same answer to the same binding again, 409 RUN_REPORT_CONFLICT
+// to another binding of a number already bound, 409 ISSUE_CLOSED for a closed issue, and 400 RUN_REPORT_INPUT for
+// a binding Dispatch refuses (bindReportLaunch: a binding_id that is no UUID, no session, a start below 1). The
+// board holds no task attempt, so a task launch (team_run) answers 404 RUN_REPORT_NOT_FOUND, as Dispatch does for
+// a run with no attempt. The board binds a launch of any run: the daemon writes the step record before it binds.
+func (b *liveDispatch) bindRunLaunch(key, path string, req *http.Request, w http.ResponseWriter) {
+	run, number, _ := runLaunchOf(path, key)
+	var write struct {
+		Session   string `json:"session"`
+		Start     int64  `json:"start"`
+		BindingID string `json:"binding_id"`
+		TeamRun   string `json:"team_run"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "the launch binding is no JSON object: "+err.Error())
+		return
+	}
+	n, err := strconv.ParseUint(number, 10, 64)
+	switch {
+	case err != nil || n == 0:
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "the launch number must be a positive integer")
+		return
+	case !liveUUID(write.BindingID):
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "binding_id must be a UUID")
+		return
+	case write.TeamRun != "":
+		answerRefusal(w, http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "this issue and run hold no matching launch or report receipt")
+		return
+	case write.Start < 1 || write.Session == "":
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "a launch requires a session ID and a positive start ordinal")
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	switch {
+	case !held:
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
+		return
+	case issue.status == record.DoneStatus:
+		answerRefusal(w, http.StatusConflict, "ISSUE_CLOSED", "issue "+key+" is closed")
+		return
+	}
+	if b.runLaunches == nil {
+		b.runLaunches = map[string]map[string][]liveRunLaunch{}
+	}
+	if b.runLaunches[key] == nil {
+		b.runLaunches[key] = map[string][]liveRunLaunch{}
+	}
+	bound := b.runLaunches[key][run]
+	for _, held := range bound {
+		if held.number != n {
+			continue
+		}
+		if held.session != write.Session || held.bindingID != write.BindingID || held.start != write.Start {
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
+			return
+		}
+		_, _ = io.WriteString(w, "{}\n")
+		return
+	}
+	b.runLaunches[key][run] = append(bound, liveRunLaunch{number: n, session: write.Session, start: write.Start, bindingID: write.BindingID})
+	_, _ = io.WriteString(w, "{}\n")
+}
+
+// retireRunLaunch answers the daemon's retirement (and its cancel=true form) of a launch as Dispatch's
+// retireReportLaunch does for an ordinary retirement: a report.Retirement that retired it. A test seeds launches
+// into the daemon's store that the board never saw bound, so the board retires a launch it does not hold too.
+func (b *liveDispatch) retireRunLaunch(key, path string, req *http.Request, w http.ResponseWriter) {
+	run, number, _ := runLaunchOf(path, key)
+	for name := range req.URL.Query() {
+		if name != "cancel" {
+			b.t.Errorf("Dispatch request = %s %s, a launch retirement this board does not model", req.Method, req.URL)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	n, err := strconv.ParseUint(number, 10, 64)
+	if err != nil || n == 0 {
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "the launch number must be a positive integer")
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, held := b.issues[key]; !held {
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
+		return
+	}
+	bound := b.runLaunches[key][run]
+	for i := range bound {
+		if bound[i].number == n {
+			bound[i].retired = true
+		}
+	}
+	_, _ = io.WriteString(w, `{"retired":true}`+"\n")
+}
+
+// runLaunchesOf names the launches the board holds bound for one run of an issue.
+func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.runLaunches[key][run])
+}
+
+// answerWorkflow answers GET /api/v2/issues/{key}/workflow of an issue no test showed a workflow for, as Dispatch's
+// getIssueWorkflow answers a project daemon (envoy api/workflow_tasks.go), from what the board holds:
+//
+//   - 404 ISSUE_NOT_FOUND for an issue the board does not hold.
+//   - issue, project, repository, open and revision from the issue: open is a status other than done; the revision,
+//     Dispatch's issues.last_seq, is the greatest of the board's own sequence of the issue (lastSeq) and the
+//     sequence of each event it holds of the issue.
+//   - status, labeled, admission, parent and children as readWorkflowIssueFacts (workflow_snapshot_facts.go:17):
+//     labeled is the Legion label (handed); admission.rank is the board's rank; admission.blocked_by lists the
+//     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is workflowAdmissionEligible;
+//     parent and children come only from a task's child_issue in a plan with roles (readWorkflowChildren).
+//   - plan as workflowstore.NewestPlan and planRecord shape it: the plan of the greatest generation the daemon
+//     published (PUT /api/v1/issues/{key}/plans/{id}).
+//     Derived: where the daemon published none for an issue the board holds handed and in flight, the plan is the
+//     positional default plan the engine publishes for it (workflow/plan.go, planNode): id workflow.PlanID(key,
+//     generation), source default, one task "default" without a role, at the greatest generation of the issue's
+//     step records, else 1. A test seeds such an issue into the daemon's store past planning (seedWorkflowTreeIn,
+//     seedRoot) and does not publish its plan; Dispatch would hold that plan.
+//   - plan_task as the planning slot each workflow holds (workflowstore.PlanCustody: "@plan", planner, readiness 1,
+//     ready while the issue is open), and tasks empty: the board holds no task slot.
+//   - attempts as readTaskWorkflowFacts answers a plan without roles (task_snapshot.go:212): one per step record
+//     the daemon wrote, in the order it wrote them, each with the record and the launches the daemon bound to that
+//     run (readEvidence).
+//   - approval as readWorkflowApproval: no gate line on the board names a step, so it is not required, approved,
+//     cites nothing, at the issue's revision.
+//   - people as readWorkflowPeopleFor: the status at the issue's revision and the event that set it, where the board
+//     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
+func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
+	b.mu.Lock()
+	snapshot, held := b.workflowLocked(key)
+	b.mu.Unlock()
+	if !held {
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
+		return
+	}
+	if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the Dispatch workflow of %s: %v", key, err)
+	}
+}
+
+type liveEventHeader struct {
+	ID        int64          `json:"id"`
+	Seq       int64          `json:"seq"`
+	Type      string         `json:"type"`
+	Actor     map[string]any `json:"actor"`
+	CreatedAt string         `json:"created_at"`
+	Payload   struct {
+		Status *string `json:"status"`
+	} `json:"payload"`
+}
+
+// heldEventsLocked lists the events the board holds of an issue, in each log it keeps.
+func (b *liveDispatch) heldEventsLocked(key string) []liveEventHeader {
+	var raws []json.RawMessage
+	for _, raw := range b.events[key] {
+		raws = append(raws, raw)
+	}
+	for _, kept := range b.retained[key] {
+		raws = append(raws, kept.raw)
+	}
+	raws = append(raws, b.logs[key]...)
+	headers := make([]liveEventHeader, 0, len(raws))
+	for _, raw := range raws {
+		var header liveEventHeader
+		if err := json.Unmarshal(raw, &header); err == nil {
+			headers = append(headers, header)
+		}
+	}
+	return headers
+}
+
+// statusSourceOf names the event that set the issue's current status, where the board holds it.
+func statusSourceOf(events []liveEventHeader, status string) any {
+	var source *liveEventHeader
+	for i, event := range events {
+		kind, _ := event.Actor["kind"].(string)
+		id, _ := event.Actor["id"].(string)
+		if event.Payload.Status == nil || *event.Payload.Status != status || event.ID <= 0 || event.Seq <= 0 ||
+			event.Type != "issue.updated" && event.Type != "issue.created" || kind == "" || id == "" {
+			continue
+		}
+		if _, err := time.Parse(time.RFC3339Nano, event.CreatedAt); err != nil {
+			continue
+		}
+		if source == nil || event.Seq > source.Seq {
+			source = &events[i]
+		}
+	}
+	if source == nil {
+		return nil
+	}
+	return map[string]any{"event_id": source.ID, "sequence": source.Seq, "at": source.CreatedAt,
+		"actor": map[string]any{"kind": source.Actor["kind"], "id": source.Actor["id"]}}
+}
+
+func liveNumber(value any) int64 {
+	switch v := value.(type) {
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case uint64:
+		return int64(v)
+	case json.Number:
+		n, _ := v.Int64()
+		return n
+	}
+	return 0
+}
+
+func liveTasksOf(plan map[string]any) []map[string]any {
+	held, _ := plan["tasks"].([]any)
+	tasks := make([]map[string]any, 0, len(held))
+	for _, task := range held {
+		if named, ok := task.(map[string]any); ok {
+			tasks = append(tasks, named)
+		}
+	}
+	return tasks
+}
+
+// liveTaskForm reports whether a plan names a role for a task, as workflowstore's TaskForm does.
+func liveTaskForm(plan map[string]any) bool {
+	return slices.ContainsFunc(liveTasksOf(plan), func(task map[string]any) bool {
+		role, _ := task["role"].(string)
+		return role != ""
+	})
+}
+
+// liveTaskKey is workflowstore's TaskKey of a plan task: its block, else "default/" and its id.
+func liveTaskKey(task map[string]any) string {
+	if block, _ := task["block_id"].(string); block != "" {
+		return block
+	}
+	id, _ := task["id"].(string)
+	return "default/" + id
+}
+
+// newestPlanLocked is the newest plan the daemon published for an issue: the one of the greatest generation.
+func (b *liveDispatch) newestPlanLocked(key string) map[string]any {
+	var newest map[string]any
+	for _, id := range slices.Sorted(maps.Keys(b.plans)) {
+		plan := b.plans[id]
+		if plan["issue"] == key && (newest == nil || liveNumber(plan["generation"]) >= liveNumber(newest["generation"])) {
+			newest = plan
+		}
+	}
+	return newest
+}
+
+// livePlanTaskFields are the fields of PlanTask (dispatchwire/report/workflow_records.go) a plan's task may carry.
+var livePlanTaskFields = []string{"block_id", "steps", "role", "type", "agent", "model", "attests", "workspace", "merges", "repository",
+	"pull_request", "child_issue", "qualified_needs", "dependency_inputs", "fixes_defect", "text"}
+
+// workflowPlanLocked answers the issue's plan as planRecord shapes it, or the derived positional default plan.
+func (b *liveDispatch) workflowPlanLocked(key string, issue liveDispatchIssue) map[string]any {
+	stored := b.newestPlanLocked(key)
+	if stored == nil && issue.handed && slices.Contains(liveInFlight, issue.status) {
+		generation := int64(1)
+		for _, step := range b.steps {
+			if step["issue"] == key {
+				generation = max(generation, liveNumber(step["generation"]))
+			}
+		}
+		stored = map[string]any{"id": workflow.PlanID(key, uint64(generation)), "issue": key, "generation": generation,
+			"source": "default", "tasks": []any{map[string]any{"id": "default"}}}
+	}
+	if stored == nil {
+		return nil
+	}
+	var artifact, version any
+	if document, ok := stored["plan_document"].(map[string]any); ok {
+		artifact, version = document["artifact_id"], document["version"]
+	}
+	source, _ := stored["source"].(string)
+	plan := map[string]any{"id": stored["id"], "issue": key, "generation": liveNumber(stored["generation"]),
+		"source": cmp.Or(source, "default"), "artifact_id": artifact, "version": version}
+	tasks := make([]any, 0)
+	for _, task := range liveTasksOf(stored) {
+		answered := map[string]any{"id": task["id"], "needs": task["needs"], "attesters": task["attesters"],
+			"guidance": map[string]any{"skills": "", "docs": ""}, "role_prompt": nil}
+		for _, field := range livePlanTaskFields {
+			if value, named := task[field]; named && value != nil {
+				answered[field] = value
+			}
+		}
+		tasks = append(tasks, answered)
+	}
+	plan["tasks"] = tasks
+	return plan
+}
+
+// boundParentLocked is the parent task that binds the issue as its child_issue in the parent's newest plan with roles.
+func (b *liveDispatch) boundParentLocked(key string, issue liveDispatchIssue) any {
+	if issue.parent == "" {
+		return nil
+	}
+	plan := b.newestPlanLocked(issue.parent)
+	if plan == nil || !liveTaskForm(plan) {
+		return nil
+	}
+	for _, task := range liveTasksOf(plan) {
+		if task["child_issue"] == key {
+			return map[string]any{"issue": issue.parent, "task_key": liveTaskKey(task)}
+		}
+	}
+	return nil
+}
+
+// boundChildrenLocked lists the children the issue's own plan with roles binds by child_issue.
+func (b *liveDispatch) boundChildrenLocked(key string) []any {
+	children := []any{}
+	plan := b.newestPlanLocked(key)
+	if plan == nil || !liveTaskForm(plan) {
+		return children
+	}
+	for _, task := range liveTasksOf(plan) {
+		child, _ := task["child_issue"].(string)
+		held, found := b.issues[child]
+		if child == "" || !found || held.parent != key {
+			continue
+		}
+		children = append(children, map[string]any{"issue": child, "status": held.status, "open": held.status != record.DoneStatus,
+			"task_key": liveTaskKey(task), "labeled": held.handed})
+	}
+	return children
+}
+
+// stepAttemptsLocked answers the attempts of a plan without roles: one per step record of the issue, in the order
+// the daemon wrote them, each with its record and the launches the daemon bound to its run.
+func (b *liveDispatch) stepAttemptsLocked(key string) []any {
+	attempts := []any{}
+	for _, id := range b.stepOrder {
+		step := b.steps[id]
+		if step == nil || step["issue"] != key {
+			continue
+		}
+		run := b.stepRecordLocked(id, step)
+		definition := map[string]any{"id": run["task"], "guidance": map[string]any{"skills": "", "docs": ""}, "role_prompt": nil}
+		for _, field := range []string{"role", "type"} {
+			if value, _ := run[field].(string); value != "" {
+				definition[field] = value
+			}
+		}
+		launches := []any{}
+		for _, launch := range b.runLaunches[key][id] {
+			launches = append(launches, map[string]any{"number": launch.number, "session": launch.session, "retired": launch.retired,
+				"execution_model": nil, "ended_at": nil})
+		}
+		attempt := map[string]any{"id": id, "task": run["task"], "task_key": "", "definition": definition, "inputs": []any{},
+			"launches": launches, "current": false, "pass_stands": false, "delivered": false, "independent_for": []any{},
+			"findings": []any{}, "step": run}
+		if started, _ := step["started_at"].(string); started != "" {
+			attempt["started_at"] = started
+		}
+		attempts = append(attempts, attempt)
+	}
+	return attempts
+}
+
+// stepRecordLocked answers a step record as StepRead.Record does (workflowstore/read.go:64): each text the daemon
+// left unwritten is empty, each other field it left unwritten null, and attempt counts the records of its place.
+func (b *liveDispatch) stepRecordLocked(id string, step map[string]any) map[string]any {
+	attempt := 0
+	for _, other := range b.stepOrder {
+		held := b.steps[other]
+		if held["task"] == step["task"] && held["kind"] == step["kind"] && held["step"] == step["step"] {
+			attempt++
+		}
+		if other == id {
+			break
+		}
+	}
+	answer := map[string]any{"id": id, "issue": step["issue"], "step": liveNumber(step["step"]), "generation": liveNumber(step["generation"]),
+		"attempt": attempt, "plan_document": nil}
+	for _, field := range []string{"task", "kind", "role", "type", "agent", "session", "model", "set_model", "result"} {
+		text, _ := step[field].(string)
+		answer[field] = text
+	}
+	for _, field := range []string{"answers", "profile", "started_at", "ended_at", "returned_to", "report", "rating", "rating_reason",
+		"experiment", "variant", "start_commit", "end_commit", "fix_check", "repo", "pull_request"} {
+		answer[field] = step[field]
+	}
+	return answer
+}
+
+func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
+	issue, held := b.issues[key]
+	if !held {
+		return nil, false
+	}
+	events := b.heldEventsLocked(key)
+	revision := b.lastSeq(key)
+	for _, event := range events {
+		revision = max(revision, event.Seq)
+	}
+	open := issue.status != record.DoneStatus
+	blockedBy := []string{}
+	for _, blocker := range issue.blockedBy {
+		if held, found := b.issues[blocker]; !found || held.status != record.DoneStatus {
+			blockedBy = append(blockedBy, blocker)
+		}
+	}
+	var rank any
+	if shown, _ := issue.boardRank(); shown != "" {
+		rank = shown
+	}
+	eligible := open && issue.handed && len(blockedBy) == 0 && (issue.status == "todo" || slices.Contains(liveInFlight, issue.status))
+	var plan any
+	if answered := b.workflowPlanLocked(key, issue); answered != nil {
+		plan = answered
+	}
+	return map[string]any{
+		"issue": key, "project": b.project, "revision": revision, "repository": liveRepo, "open": open,
+		"status": issue.status, "labeled": issue.handed, "parent": b.boundParentLocked(key, issue), "children": b.boundChildrenLocked(key),
+		"admission": map[string]any{"eligible": eligible, "rank": rank, "blocked_by": blockedBy},
+		"plan":      plan,
+		"plan_task": map[string]any{"id": liveWorkflowPlanning, "key": liveWorkflowPlanning, "role": "planner", "serves": nil,
+			"merge_occurrence": nil, "readiness_revision": 1, "cancelled": false, "cancel_reason": nil, "ready": open,
+			"launch_ready": false, "child": nil},
+		"tasks": []any{}, "attempts": b.stepAttemptsLocked(key), "failure_rounds": []any{}, "checks": []any{},
+		"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
+		"approval": map[string]any{"required": false, "approved": true, "cited": []any{}, "revision": revision},
+		"people": map[string]any{
+			"status":    map[string]any{"value": issue.status, "issue_revision": revision, "changed": statusSourceOf(events, issue.status)},
+			"approvals": []any{}, "asks": []any{}, "waits": []any{}, "notices": []any{},
+		},
+		"asks": []any{}, "opening_pull_request": nil,
+	}, true
 }

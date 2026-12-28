@@ -560,6 +560,7 @@ func TestOnlyThePullRequestsActiveNativeMergerOfTheCurrentGenerationIsTold(t *te
 func TestAMergeReasonDequeueOfANativeMergersPullRequestReadsNothingAndAppliesAReportedMerge(t *testing.T) {
 	t.Parallel()
 	f := newNativeMergerWake(t, true)
+	recordOutboxWrites(t, f.out.pool)
 	engine := workflow.New(f.out.records, nativeWakeEngineConfig(f.out.project), quietLogger(), workflowtest.Core)
 	engine.UseTaskSynchronize()
 	dequeued := func(id, reason string, merge *intake.PullRequestMerged) {

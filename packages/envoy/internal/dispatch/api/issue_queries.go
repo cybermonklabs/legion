@@ -1485,7 +1485,7 @@ type issueSummaryRow struct {
 	issue      displaymodel.IssueSummary
 	createdBy  []byte
 	movedBy    []byte
-	unmet      []string
+	unmet      []*string
 	advances   advancesScan
 	claim      claimScan
 	progress   progressScan
@@ -1506,10 +1506,26 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
 }
 
+// summaryEligibility answers whether any blocker holds the issue, and the unmet blockers its
+// reader sees: a null among them is an unmet blocker the reader does not see
+// (issueKeyedSummaryJoins), which holds the issue and is named to nobody.
+func summaryEligibility(unmet []*string) model.IssueEligibility {
+	seen := make([]string, 0, len(unmet))
+	for _, key := range unmet {
+		if key != nil {
+			seen = append(seen, *key)
+		}
+	}
+	eligibility := model.NewIssueEligibility(seen)
+	eligible := len(unmet) == 0
+	eligibility.Eligible = &eligible
+	return eligibility
+}
+
 func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.IssueSummary, error) {
 	issue := r.issue
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
-	issue.IssueEligibility = model.NewIssueEligibility(r.unmet)
+	issue.IssueEligibility = summaryEligibility(r.unmet)
 	var err error
 	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
 		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
@@ -1856,6 +1872,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
+	if err := hideUnseenIssueKeys(ctx, s.deps.Store.Pool, []*[]string{&read.issue.UnmetBlockers}); err != nil {
+		return issueRead{}, err
+	}
 
 	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts); err != nil {
 		return issueRead{}, err

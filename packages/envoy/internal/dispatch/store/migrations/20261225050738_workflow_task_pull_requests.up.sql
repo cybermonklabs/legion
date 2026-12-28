@@ -12,9 +12,3 @@ create table workflow_task_pull_requests (
 );
 
 create index workflow_task_pull_requests_issue on workflow_task_pull_requests (issue_key);
-
-alter table pull_request_heads
-    add column verified_head_repository text,
-    add column verified_repository_head_sha text,
-    add column verified_repository_event_at timestamptz,
-    add column pull_request_author text;

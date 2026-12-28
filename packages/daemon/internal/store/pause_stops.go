@@ -177,17 +177,6 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseLaunch
 	return owed, nil
 }
 
-// PauseLaunches reads the launches the ended pause owes its workers.
-func (s *Store) PauseLaunches(ctx context.Context, pause int64) ([]PauseLaunch, error) {
-	var owed []PauseLaunch
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		owed, err = pauseLaunchesTx(ctx, tx, pause)
-		return err
-	})
-	return owed, err
-}
-
 func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
 	if !claim.IsIssueKey(issue) {
 		return refusedRow(supervise.RulePauseStop, "lock %q for its pause stop: not an issue key", issue)

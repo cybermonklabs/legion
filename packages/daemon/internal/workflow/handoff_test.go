@@ -487,6 +487,34 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 	assertPhase(t, pool, phase.Testing)
 }
 
+// TestAnImplementerHandoffAfterAHeadlessMergeMovesTheIssueToTesting: a merge event that names no
+// final head keeps the recorded head, unconfirmed, so the implementer's completion at that head
+// still moves the issue. A cleared head refused it as "merged at head , not at this commit".
+func TestAnImplementerHandoffAfterAHeadlessMergeMovesTheIssueToTesting(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	ctx := context.Background()
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, engine, admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact merged: %v", err)
+	}
+	if merged := recordedPR(t, pool, "LEGION-208"); merged.HeadSHA != headOne || merged.HeadConfirmed {
+		t.Fatalf("after a merge that names no head the record is at head %q (confirmed %t), want %s unconfirmed", merged.HeadSHA, merged.HeadConfirmed, headOne)
+	}
+	assertPhase(t, pool, phase.Implementing)
+
+	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: headOne, HandoffRecord: "implement-record-0", HandoffVersion: 1}, completion(pool, engine, "implement-0"), engine, admissionStub{})
+	if err != nil {
+		t.Fatalf("ApplyFact handoff: %v", err)
+	}
+	if result.Refusal != nil {
+		t.Fatalf("handoff refused: %+v", *result.Refusal)
+	}
+	assertPhase(t, pool, phase.Testing)
+}
+
 func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

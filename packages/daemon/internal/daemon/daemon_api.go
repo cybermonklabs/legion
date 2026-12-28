@@ -257,6 +257,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		stopRates = workflow.startRateEvents(pg.Worker(serving, pg.ClassSupervise), func() time.Time { return s.stopBy })
 		group.Go(func() error { return workflow.run(pg.Worker(serving, pg.ClassSupervise)) })
+		group.Go(func() error {
+			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
+			return nil
+		})
 	}
 	if keeper != nil {
 		group.Go(func() error {

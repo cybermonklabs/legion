@@ -448,6 +448,9 @@ var rebuildFields = map[string]string{
 	"admitted":              built,
 	"stale":                 built,
 	"endRetires":            built,
+	"pauseOwed":             built + ": the pause's end that armed it asks again, and arms it again, until the end is written",
+	"cutShortEnd":           built + ": a daemon start holds no failed end of a start it cut short; the rebuilt machine reads the claim as the store holds it",
+	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
 }
 
 func fieldValue(v reflect.Value, i int) any {

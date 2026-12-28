@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -128,18 +129,21 @@ func (r joinedInputRig) mergeCarries(t *testing.T, number int, head, merge strin
 // the earlier daemon (closeOtherTaskPullRequests) took: the merge event, then the close of every
 // input's own pull request, then a forward-merge read that never answers. The joined delivery is
 // not credited before a read proves its inputs (R51: unknown evidence is not delivery). The
-// check-state settlement the merge wakes then reads each input's passed commit against the merged
-// head, with no forward-merge read. When the merged head contains every input, the merged pull
-// request carries each input's receipt, the joined task is delivered and verified close succeeds.
-// When the merged head lacks input b, nothing is carried, the joined task stays undelivered and
-// verified close names it.
+// check-state settlement the merge wakes then reads each input's passed commit against the
+// protected merge commit, the tree that landed, with no forward-merge read. When the landed tree
+// holds every input, the merged pull request carries each input's receipt, the joined task is
+// delivered and verified close succeeds. When the merged head lacks input b, or the head holds b but
+// the protected merge lands a tree without it, nothing is carried, the joined task stays undelivered
+// and verified close names it.
 func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		joinsB bool
+		landsB bool
 	}{
-		{name: "the merged head contains every input", joinsB: true},
-		{name: "the merged head lacks input b", joinsB: false},
+		{name: "the merged head contains every input", joinsB: true, landsB: true},
+		{name: "the merged head lacks input b", joinsB: false, landsB: false},
+		{name: "the head holds input b but the landed tree drops it", joinsB: true, landsB: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newJoinedInputRig(t)
@@ -169,7 +173,15 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 
 			// The merge event: GitHub merged the joined pull request into main outside the gate.
 			tree := r.git(t, "merge-tree", "--write-tree", r.base, joinedHead)
+			if tc.joinsB && !tc.landsB {
+				// The landed tree is a's alone. The joined head stays a parent of the merge, so b stays an
+				// ancestor of the merge where the joined head joins it, but b's file does not land.
+				tree = r.git(t, "rev-parse", aHead+"^{tree}")
+			}
 			merge := r.git(t, "commit-tree", tree, "-p", r.base, "-p", joinedHead, "-m", "Merge the joined pull request outside the gate")
+			if lands := r.git(t, "ls-tree", "--name-only", merge, "b.txt") == "b.txt"; lands != tc.landsB || r.contains(t, merge, bHead) != tc.joinsB {
+				t.Fatalf("protected merge %s: lands b.txt=%t and contains b=%t, want %t and %t", merge, lands, r.contains(t, merge, bHead), tc.landsB, tc.joinsB)
+			}
 			r.writeFact(t, joinedPull, "joined", joinedHead, "merged", merge)
 			// The closure consumer: each input's own pull request closes after the merge.
 			r.writeFact(t, aPull, "input-a", aHead, "closed", "")
@@ -215,12 +227,12 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			after := r.workflow(t)
 			got := taskAttemptIn(t, after, joined.Run)
 			carried := r.mergeCarries(t, joinedPull, joinedHead, merge)
-			if !tc.joinsB {
+			if !tc.landsB {
 				if got.Delivered || len(carried) != 0 {
-					t.Fatalf("a merged head that lacks input b at %s: delivered=%t carried=%v, want no delivery and no carry", bHead, got.Delivered, carried)
+					t.Fatalf("a protected merge %s whose tree lacks input b at %s: delivered=%t carried=%v, want no delivery and no carry", merge, bHead, got.Delivered, carried)
 				}
 				if input := taskAttemptIn(t, after, b.Run); input.Delivered || !input.PassStands {
-					t.Fatalf("input b, absent from the merged head, must stay unsettled: %+v", input)
+					t.Fatalf("input b, absent from the landed tree, must stay unsettled: %+v", input)
 				}
 				wantCloseRefused(t, closer.close(t, closer.daemon, uuid.NewString(), closer.revision(t)), apicode.CloseDeliveryMissing, "joined")
 				if state := closer.closeState(t, closer.daemon); state.State != "open" || closer.events(t, "issue.closed") != 0 {
@@ -309,6 +321,114 @@ func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness(t *testing.T) {
 				t.Fatal(err)
 			}
 			acceptanceReady("with GitHub readiness read for the repository", tc.joinedHolds)
+		})
+	}
+}
+
+// TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest follows a review of a joined input that
+// passed on the input's own pull request while CI still ran at the reviewed head, so the review
+// waits on its checks. Before that CI ends, the input's pull request takes a forward merge of main,
+// or closes: it never merges, because the joined pull request carries the input. When the joined
+// pull request holds the review's report, the review reads its checks there, and the end of the CI
+// settles the review's pass. When no joined pull request holds the report, the review keeps reading
+// the input's pull request, which no longer stands at the reviewed head, and keeps waiting.
+func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		forward     bool
+		joinedHolds bool
+	}{
+		{name: "a forward merge moved the input pull request", forward: true, joinedHolds: true},
+		{name: "the input pull request closed before the joined merge", joinedHolds: true},
+		{name: "no joined pull request holds the review", joinedHolds: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newJoinedInputRig(t)
+			const joinedPull, aPull = 70, 71
+			const ciRun, ciSuite = int64(9101), int64(9100)
+			aHead := r.commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+			r.open(t, aPull, "input-a", aHead)
+			r.setPlan(t, map[string]any{"id": "a", "role": "implementer"},
+				map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
+				map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a"}, "merges": true})
+			r.run(t, "a", "session-a", aHead, aPull, "{}")
+			ci := cieventstest.New(t, r.database.Pool)
+			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: aHead, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Status: "in_progress"})
+			review := r.run(t, "a-review", "session-a-review", aHead, aPull, "{}")
+			reviewIs := func(stage string, decision report.TaskDecision, number int, reason string, checks ...string) {
+				t.Helper()
+				got := taskAttemptIn(t, r.workflow(t), review.Run)
+				if got.Report == nil || got.Report.ID != review.ID || got.Report.Commit != aHead || got.Decision != decision ||
+					got.PassStands != (decision == report.TaskPass) {
+					t.Fatalf("%s: the review is %+v, want report %s at %s decided %s", stage, got, review.ID, aHead, decision)
+				}
+				if len(got.ReviewChecks) != 1 || got.ReviewChecks[0].Number != number ||
+					!strings.EqualFold(got.ReviewChecks[0].Repository, mergewindowtest.Repo) || got.ReviewChecks[0].Head != aHead ||
+					got.ReviewChecks[0].Reason != reason || !slices.Equal(got.ReviewChecks[0].Checks, checks) {
+					t.Fatalf("%s: the review reads its checks as %+v, want #%d at %s: %s %v", stage, got.ReviewChecks, number, aHead, reason, checks)
+				}
+			}
+			reviewIs("CI still runs at the reviewed head", report.TaskWaiting, aPull, "checks_pending", "ci-ok")
+
+			if tc.forward {
+				advanced := r.commit(t, r.base, "Advance main", map[string]string{"main.txt": "main\n"})
+				r.git(t, "checkout", "--quiet", "--detach", aHead)
+				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
+				moved := r.git(t, "rev-parse", "HEAD")
+				if moved == aHead || !r.contains(t, moved, aHead) || !r.contains(t, moved, advanced) {
+					t.Fatalf("forward merge %s must contain the reviewed head %s and main %s", moved, aHead, advanced)
+				}
+				r.git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
+				r.h.Push(aPull, moved)
+				verifyFixturePullRepository(t, r.database, mergewindowtest.Repo, aPull)
+			} else {
+				r.writeFact(t, aPull, "input-a", aHead, "closed", "")
+			}
+			joinedHead := aHead
+			if !tc.joinedHolds {
+				joinedHead = r.commit(t, aHead, "Join a", map[string]string{"joined.txt": "joined\n"})
+			}
+			r.open(t, joinedPull, "joined", joinedHead)
+			r.run(t, "joined", "session-joined", joinedHead, joinedPull, "")
+			current := r.workflow(t)
+			input := current.Pull(mergewindowtest.Repo, aPull)
+			if input == nil || tc.forward && (input.State != "open" || input.Head == aHead) || !tc.forward && input.State != "closed" {
+				t.Fatalf("the input pull request is %+v, want it moved by the forward merge (%t) or closed", input, tc.forward)
+			}
+			if tc.joinedHolds {
+				reviewIs("the joined pull request holds the review while CI runs", report.TaskWaiting, joinedPull, "checks_pending", "ci-ok")
+			} else {
+				reviewIs("no joined pull request holds the review while CI runs", report.TaskWaiting, aPull, "pull_not_current")
+			}
+
+			// The CI at the reviewed head ends. That owes this review a read of its checks, and the
+			// check-state settlement runs.
+			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: aHead, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Conclusion: "success"})
+			var owed []string
+			if err := r.database.Pool.QueryRow(t.Context(), `
+				select coalesce(array_agg(receipt::text order by receipt::text), '{}')
+				from workflow_review_checks_owed where issue_key = $1`, r.issue.Key).Scan(&owed); err != nil ||
+				!slices.Equal(owed, []string{review.ID}) {
+				t.Fatalf("the end of the CI owes the review checks of %v, want the review %s: %v", owed, review.ID, err)
+			}
+			settler := newCheckStatesSettler(r.deps, nil, checkStatesTestSchedule, checkStatesHooks{})
+			for round := 1; ; round++ {
+				more, err := settler.settleRound(t.Context(), r.issue.Key)
+				if err != nil {
+					t.Fatalf("settle round %d after the CI ended: %v", round, err)
+				}
+				if !more {
+					break
+				}
+				if round == 5 {
+					t.Fatal("the settlement after the CI ended still owed work after five rounds")
+				}
+			}
+			if tc.joinedHolds {
+				reviewIs("the CI ended", report.TaskPass, joinedPull, "checks_complete")
+			} else {
+				reviewIs("the CI ended", report.TaskWaiting, aPull, "pull_not_current")
+			}
 		})
 	}
 }

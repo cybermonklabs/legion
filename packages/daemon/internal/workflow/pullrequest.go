@@ -792,13 +792,15 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, nil
 }
 
+// markMerged confirms only a final head that the merge event names. An event that names
+// no head keeps Legion's last recorded head for the walk, unconfirmed: a close read
+// counts only a head that GitHub confirmed.
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
-	pr.HeadSHA = fact.HeadSHA
-	pr.HeadConfirmed = validMergeHead(fact.HeadSHA)
-	if pr.HeadSHA == "" {
-		pr.Run = nil
+	if fact.HeadSHA != "" {
+		pr.HeadSHA = fact.HeadSHA
 	}
+	pr.HeadConfirmed = validMergeHead(fact.HeadSHA)
 	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }
 

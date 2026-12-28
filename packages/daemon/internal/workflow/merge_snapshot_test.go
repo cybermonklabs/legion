@@ -101,17 +101,20 @@ func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 		PassStands: dispatch.PassStands{Answer: answer, Reason: reason, Subjects: []dispatch.PassStandsSubject{subject}}}
 }
 
-func TestAMergeOnlyRecordsAHeadConfirmedAtTheMerge(t *testing.T) {
+// TestAMergeConfirmsOnlyTheFinalHeadItNames: a merge event that names a valid final head confirms it.
+// One that names no head keeps Legion's last recorded head, unconfirmed, also after a late check
+// settlement at that head, so the walk still knows the head and a close read never counts it.
+func TestAMergeConfirmsOnlyTheFinalHeadItNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, readHead, wantHead, settledHead string
 		wantConfirmed                         bool
 	}{
-		{name: "missing final head"},
+		{name: "missing final head", wantHead: headOne},
 		{name: "confirmed final head", readHead: headTwo, wantHead: headTwo, wantConfirmed: true},
 		{name: "invalid final head", readHead: "not-a-commit", wantHead: "not-a-commit"},
 		{name: "zero final head", readHead: "0000000000000000000000000000000000000000", wantHead: "0000000000000000000000000000000000000000"},
-		{name: "late settlement after a merge without a final head", settledHead: headTwo},
+		{name: "late settlement after a merge without a final head", settledHead: headTwo, wantHead: headTwo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -89,8 +89,8 @@ func TestTaskTakeReplaysTheSavedDependencyEvidenceAfterLosingItsReply(t *testing
 	}
 	t.Cleanup(reopened.Close)
 	pending, found, err := reopened.PendingTaskTake(ctx, custodyTestIssue, "build")
-	if err != nil || !found || pending.RequestID != firstTakes[0].RequestID || pending.ReadinessRevision != 7 {
-		t.Fatalf("take after restarting = %+v, %t, %v, want the first request at revision 7", pending, found, err)
+	if err != nil || !found || pending.RequestID != firstTakes[0].RequestID || pending.ReadinessRevision != 7 || pending.TakeBasis == "" {
+		t.Fatalf("take after restarting = %+v, %t, %v, want the first request at revision 7 with its dependency evidence", pending, found, err)
 	}
 	fresh, err := readClient.WorkflowSnapshot(ctx, custodyTestIssue)
 	if err != nil || len(fresh.Tasks) != 1 || fresh.Tasks[0].ReadinessRevision != 8 {
@@ -100,8 +100,9 @@ func TestTaskTakeReplaysTheSavedDependencyEvidenceAfterLosingItsReply(t *testing
 	if err := restarted.launchSelectedTask(ctx, fresh, fresh.Tasks[0]); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := reopened.ReserveTaskTake(ctx, custodyTestIssue, "build", 7)
-	if err != nil || saved.Attempt != custodyTestAttempt || saved.RequestID != pending.RequestID {
+	// An answered take is reused only for its exact readiness revision and input basis.
+	saved, err := reopened.ReserveTaskTakeWithBasis(ctx, custodyTestIssue, "build", 7, pending.TakeBasis)
+	if err != nil || saved.Attempt != custodyTestAttempt || saved.RequestID != pending.RequestID || saved.TakeBasis != pending.TakeBasis {
 		t.Fatalf("replayed take = %+v, %v, want the original grant for request %s", saved, err, pending.RequestID)
 	}
 	mu.Lock()

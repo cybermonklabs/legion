@@ -286,21 +286,24 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	}
 	w.taskIssues = queue
 	hint := intake.IssueHint{Issue: custodyTestIssue, Reload: true}
-	check := func(wantSlot bool) {
+	// Spec R58: one slot serves one issue, including during waits. The team keeps its slot through its
+	// wait while Dispatch holds the outside take, and still after Dispatch releases that take.
+	check := func(when string) {
 		t.Helper()
 		if err := queue.reconcile(ctx, hint); err != nil {
 			t.Fatal(err)
 		}
 		var slotted, marked bool
 		if err := st.Pool().QueryRow(ctx, `select exists (select 1 from slots where issue = i.key), i.released_for_wait_at is not null
-			from issues i where key = $1`, custodyTestIssue).Scan(&slotted, &marked); err != nil || slotted != wantSlot || marked == wantSlot {
-			t.Fatalf("after the team's wait: admitted slot = %t, released-for-wait = %t, error = %v, want %t/%t", slotted, marked, err, wantSlot, !wantSlot)
+			from issues i where key = $1`, custodyTestIssue).Scan(&slotted, &marked); err != nil || !slotted || marked {
+			t.Fatalf("%s, after the team's wait: admitted slot = %t, released-for-wait = %t, error = %v, want true/false",
+				when, slotted, marked, err)
 		}
 		assertOutsideBeforeReservation(t, st, take)
 	}
-	check(true)
+	check("while Dispatch holds the outside take")
 	released.Store(true)
-	check(false)
+	check("after Dispatch released the outside take")
 }
 
 func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {

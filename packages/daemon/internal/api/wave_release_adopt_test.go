@@ -779,8 +779,8 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 	}
 
 	got := a.record(member)
-	if got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 3 || got.Phase != phase.Planning {
-		t.Fatalf("%s after the release = %#v, want its next change 3 planning in the tree of %s", member, got, adoptionTree)
+	if got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 3 || got.Phase != phase.Admitted || got.Status != "todo" {
+		t.Fatalf("%s after the release = %#v, want its next change 3 admitted and todo until its task-admission read, in the tree of %s", member, got, adoptionTree)
 	}
 	keepsMerge("after the release", got)
 	if got.NextChangeFollows != mergedPR || got.NextChangeFollowsRepo != merge.Repo {
@@ -802,8 +802,8 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		t.Fatalf("%s's open request = %+v, want the architect's release request, carried by change 3", member, request)
 	}
 
-	if got := a.record(sibling); got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 0 || got.Merge.Number != 0 || got.Phase != phase.Planning {
-		t.Fatalf("%s after the release = %#v, want it rerun as today at generation 3, planning, with no next change and no merge", sibling, got)
+	if got := a.record(sibling); got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 0 || got.Merge.Number != 0 || got.Phase != phase.Admitted || got.Status != "todo" {
+		t.Fatalf("%s after the release = %#v, want it rerun as today at generation 3, admitted and todo until its task-admission read, with no next change and no merge", sibling, got)
 	}
 	if n := pullRows(sibling); n != 0 {
 		t.Fatalf("%s holds %d pull request rows after the release, want none: no pull request was ever its own", sibling, n)
@@ -822,8 +822,8 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 	if stopped := stopTask(a.harness, a.architect.grant(t), member, plan.DefaultTask); stopped.Code != http.StatusOK {
 		t.Fatalf("stop the first task of %s = %d %s, want 200", member, stopped.Code, stopped.Body)
 	}
-	if got := a.record(member); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Planning {
-		t.Fatalf("%s after its task's stop = %#v, want it held from planning", member, got)
+	if got := a.record(member); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted {
+		t.Fatalf("%s after its task's stop = %#v, want it held from admitted, where admission left it", member, got)
 	}
 	withdrawn := withdrawDefectAs(a.harness, a.architect.grant(t), member, strconv.FormatInt(request.ID, 10),
 		fmt.Sprintf("The release asked for no new work: #%d, merged, holds the whole change.", mergedPR))

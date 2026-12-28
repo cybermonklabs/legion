@@ -2,34 +2,59 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type owedLaunches struct {
 	mu     sync.Mutex
 	pauses []int64
 	refuse error
-	ended  func()
+	asked  int
+	onAsk  func(asked int)
 }
 
-func (o *owedLaunches) deps(d *Deps) { d.PauseLaunchOwed = o.record }
+func (o *owedLaunches) deps(d *Deps) { d.PauseStands, d.PauseLaunchOwed = o.stands, o.record }
 
-func (o *owedLaunches) record(_ context.Context, _ Claim, pause int64) error {
+func (o *owedLaunches) stands(_ context.Context, _ int64) error {
+	o.mu.Lock()
+	o.asked++
+	asked, refuse, onAsk := o.asked, o.refuse, o.onAsk
+	o.mu.Unlock()
+	if onAsk != nil {
+		onAsk(asked)
+	}
+	return refuse
+}
+
+func (o *owedLaunches) record(ctx context.Context, _ Claim, pause int64, write func(context.Context) error) error {
+	o.mu.Lock()
+	refuse := o.refuse
+	o.mu.Unlock()
+	if refuse != nil {
+		return refuse
+	}
+	if err := write(ctx); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	o.pauses = append(o.pauses, pause)
+	o.mu.Unlock()
+	return nil
+}
+
+func (o *owedLaunches) askedTimes() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.refuse != nil {
-		if o.ended != nil {
-			o.ended()
-		}
-		return o.refuse
-	}
-	o.pauses = append(o.pauses, pause)
-	return nil
+	return o.asked
 }
 
 func (o *owedLaunches) refuseWith(err error) {
@@ -78,17 +103,124 @@ func TestTheGatesEndOfAWorkersHeldLaunchRecordsTheLaunchItsPauseOwes(t *testing.
 		h.wantStarts(h.token, 0)
 		owed.want(t, pause, false)
 	})
-	t.Run("a pause that ended before the record lets the launch out", func(t *testing.T) {
-		t.Parallel()
-		owed := &owedLaunches{refuse: fmt.Errorf("pause %d: %w", pause, ErrPauseEnded)}
-		h, flag := pauseHarness(t, queuedClaim(), owed.deps)
-		owed.ended = func() { flag.set(0) }
-		flag.set(pause)
-		h.must(RequestSpawn{Claim: h.token})
+	for _, follow := range []struct {
+		name string
+		by   func(h *harness)
+	}{
+		{name: "the resume's event reaches the machine", by: func(h *harness) { h.must(ResumePause{Claim: h.token, Pause: pause}) }},
+		{name: "its next probe after a refresh cleared the flag", by: func(h *harness) { h.advance(h.deps.Timeouts.Probe) }},
+	} {
+		t.Run("a pause the store ended while the flag still holds it keeps the launch held until "+follow.name, func(t *testing.T) {
+			t.Parallel()
+			const spin = 100
+			owed := &owedLaunches{refuse: fmt.Errorf("pause %d: %w", pause, ErrPauseEnded)}
+			h, flag := pauseHarness(t, queuedClaim(), owed.deps)
+			owed.onAsk = func(asked int) {
+				if asked == spin {
+					flag.set(0)
+				}
+			}
+			flag.set(pause)
+			h.must(RequestSpawn{Claim: h.token})
+			before := h.generation()
 
-		h.advance(0)
+			h.advance(0)
 
-		h.wantStarts(h.token, 1)
-		owed.want(t, pause, false)
-	})
+			if asked, after, starts := owed.askedTimes(), h.generation(), h.starts(h.token); asked != 1 || after != before || starts != 0 {
+				t.Fatalf("while the flag lagged the store's resume the gate asked the store %d times, raised the claim's generation %d -> %d and started it %d times; want one ask, no raise and no start",
+					asked, before, after, starts)
+			}
+			flag.set(0)
+			follow.by(h)
+			h.wantStarts(h.token, 1)
+			owed.want(t, pause, false)
+		})
+	}
+}
+
+type spawnUntilCut struct {
+	*fake.Runtime
+	entered chan struct{}
+}
+
+func (s *spawnUntilCut) Spawn(ctx context.Context, _ runtime.SpawnSpec) (runtime.Locator, error) {
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	return runtime.Locator{}, ctx.Err()
+}
+
+func TestAPausesEndThatCutAStartShortAndFailedEndsTheStartAgainAtTheProbe(t *testing.T) {
+	const pause = int64(7)
+	readFault := errors.New("planted: the store cannot be reached")
+	for _, tc := range []struct {
+		name      string
+		readFails bool
+		resumed   bool
+		owed      bool
+	}{
+		{name: "the pause's read fails and the pause stays open", readFails: true, owed: true},
+		{name: "the pause's read fails and the resume lands before the probe", readFails: true, resumed: true},
+		{name: "the end's claim write fails and the pause stays open", owed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			flag := &pauseFlag{}
+			owed := &owedLaunches{}
+			var mu sync.Mutex
+			failing := true
+			faulted := func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return failing
+			}
+			gated := &spawnUntilCut{Runtime: h.rt, entered: make(chan struct{}, 1)}
+			h.deps.Runtime = gated
+			h.deps.Paused, h.deps.PausedController = flag.Paused, flag.ControllerPaused
+			h.deps.PauseStands = func(ctx context.Context, p int64) error {
+				if tc.readFails && faulted() {
+					return readFault
+				}
+				return owed.stands(ctx, p)
+			}
+			h.deps.PauseLaunchOwed = func(ctx context.Context, c Claim, p int64, write func(context.Context) error) error {
+				if !tc.readFails && faulted() {
+					return brokenConnection()
+				}
+				return owed.record(ctx, c, p, write)
+			}
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queuedClaim())
+			launched := make(chan error, 1)
+			go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: testToken}) }()
+			testwait.Receive(t, "the launch reaching the runtime", gated.entered)
+			flag.set(pause)
+			ended := make(chan error, 1)
+			go func() { ended <- h.m.Handle(h.ctx, pauseEnd(testToken, pause)) }()
+			testwait.Receive(t, "the cut-short launch's answer", launched)
+			endErr := testwait.Receive(t, "the end's answer", ended)
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+			if endErr == nil {
+				t.Fatalf("premise: the end over the planted fault answered nil")
+			}
+			first := h.store.load(testToken)
+			mu.Lock()
+			failing = false
+			mu.Unlock()
+			if tc.resumed {
+				flag.set(0)
+			}
+
+			h.advance(h.deps.Timeouts.Probe)
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+
+			c, stored := h.claim(), h.store.load(testToken)
+			if c.State != StateQueued || stored.State != StateQueued || c.Locator != nil || h.starts(testToken) != 0 {
+				t.Fatalf("the end answered %v and left the claim stored %s; one probe interval after the fault cleared the claim is %s, stored %s, process %v, starts %d; want the start ended again, queued with no process",
+					endErr, first.State, c.State, stored.State, c.Locator, h.starts(testToken))
+			}
+			owed.want(t, pause, tc.owed)
+		})
+	}
 }

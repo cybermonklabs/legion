@@ -280,20 +280,23 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 
 // settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
 // pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs). It reads each
-// input's passed commit against the merged head, from the review base of that input's launch, with
-// the joined read the gate uses (joinedHeadContains), so it needs no forward-merge read. Only when
-// the merged head contains every one of them does it record their carry at the merge, under the
-// locks of the decision's owners, and the delivery stands. An input the merged head lacks leaves the
-// delivery held and records nothing.
+// input's passed commit against the protected merge commit, the tree that landed, from the review
+// base of that input's launch, with the joined read the gate uses (joinedHeadContains), so it needs
+// no forward-merge read. The pull request's head is not enough: the landed tree can drop a file the
+// head still holds. Only when the merge commit preserves every one of them does it record their
+// carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
+// input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
+// held and records nothing.
 func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
 	source := prior.MergeProducer(pull.Repository, pull.Number)
 	proofs := prior.UnheldJoinedInputs(source, pull)
 	if len(proofs) == 0 {
 		return nil
 	}
+	landed := pull.Merge
 	receipts := make([]string, len(proofs))
 	for i, proof := range proofs {
-		holds, err := g.joinedHeadContains(ctx, pull.Repository, proof.Base, pull.Head, proof.Commit)
+		holds, err := g.joinedHeadContains(ctx, pull.Repository, proof.Base, landed, proof.Commit)
 		if err != nil || !holds {
 			return err
 		}
@@ -309,6 +312,9 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 		return err
 	}
 	current := held.Pull(pull.Repository, pull.Number)
+	if current == nil || current.Head != pull.Head || current.Merge != landed {
+		return errReportStale
+	}
 	if again := held.UnheldJoinedInputs(held.MergeProducer(pull.Repository, pull.Number), current); !slices.Equal(again, proofs) {
 		return errReportStale
 	}
@@ -334,7 +340,7 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 			returning receipt_id
 		)
 		select (select count(*) from eligible), (select count(*) from recorded)`,
-		held.Issue, receipts, current.Repository, current.Number, current.Base, current.Head, current.Merge).Scan(&eligible, &recorded)
+		held.Issue, receipts, current.Repository, current.Number, current.Base, current.Head, landed).Scan(&eligible, &recorded)
 	if err != nil {
 		return err
 	}
