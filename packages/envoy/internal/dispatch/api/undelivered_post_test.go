@@ -21,6 +21,7 @@ import (
 
 const (
 	servedRole     = "legion-test-planner"
+	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
@@ -39,13 +40,8 @@ func holds(session string, capabilities ...string) http.HandlerFunc {
 	}
 }
 
-func nobodyHolds(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = w.Write([]byte(`{"error":"no holder for role ` + servedRole + `","reason":"unclaimed"}`))
-}
-
-// postRig relays posts to a role that nobody holds. Its listener keeps each one, and runs during
-// before it answers.
+// postRig relays posts to a role whose listener keeps each one for the role's next holder: the session
+// that it still names as the holder has just stopped. The listener runs during before it answers.
 type postRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -59,7 +55,7 @@ func newPostRig(t *testing.T) *postRig {
 	rig := &postRig{}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			nobodyHolds(w, r)
+			holds(roleHolder, "steer")(w, r)
 			return
 		}
 		if rig.during != nil {
@@ -67,7 +63,7 @@ func newPostRig(t *testing.T) *postRig {
 		}
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"event_id": keptEnvelope, "recipient": "role:" + servedRole, "kept": true, "kept_until": readAsBeforeLastSeen,
+			"event_id": keptEnvelope, "recipient": roleHolder, "kept": true, "kept_until": readAsBeforeLastSeen,
 		})
 	}))
 	testcleanup.Add(t, listener.Close)
@@ -349,7 +345,6 @@ func TestAPostsEndAndItsCommentCommitTogether(t *testing.T) {
 
 func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 	t.Parallel()
-	const holder = "s-role-holder"
 	for _, row := range []struct {
 		name string
 		end  func(t *testing.T, database *store.Store, refuses *atomic.Bool, post string)
@@ -368,10 +363,10 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 				listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case r.Method == http.MethodGet:
-						holds(holder, "steer")(w, r)
+						holds(roleHolder, "steer")(w, r)
 					case refuses.Load():
 						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(`{"error":"session ` + holder + ` (Holder) does not advertise steer"}`))
+						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` (Holder) does not advertise steer"}`))
 					default:
 						_, _ = io.Copy(io.Discard, r.Body)
 						<-r.Context().Done()
@@ -389,7 +384,7 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 				for intentOfPost(t, database, post.ID).State == model.IntentPending {
 					requireRelayed(t, s, post.ID)
 				}
-				want := recordedAttempt{state: "failed", session: holder, failure: receiptTimeout}
+				want := recordedAttempt{state: "failed", session: roleHolder, failure: receiptTimeout}
 				if got := attemptOfPost(t, database, post, 1); got != want {
 					t.Errorf("the attempt is\n%+v, want\n%+v", got, want)
 				}
