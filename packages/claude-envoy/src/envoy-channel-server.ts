@@ -1731,9 +1731,27 @@ function installChannelSetup<Host extends object, Mod>(
   const dedupe = createDeliveryDedupe()
   let ledgerBound: string | undefined
 
-  const gapConfirm: { pending: boolean; turnId: string | undefined } = {
+  const gapConfirm: {
+    pending: boolean
+    turnId: string | undefined
+    notice: ConsumerGapNotice | undefined
+    acked: boolean
+    stepped: boolean
+  } = {
     pending: false,
     turnId: undefined,
+    notice: undefined,
+    acked: false,
+    stepped: false,
+  }
+
+  const gapReceipt = (): void => {
+    if (gapConfirm.acked && gapConfirm.stepped) {
+      vars.relay?.delivery.gapDisplayed()
+      gapConfirm.turnId = undefined
+      gapConfirm.acked = false
+      gapConfirm.stepped = false
+    }
   }
 
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
@@ -1741,13 +1759,13 @@ function installChannelSetup<Host extends object, Mod>(
       notice.kind === "retention_gap"
         ? showStatus(gapNoticeText(notice))
         : showNotice(gapNoticeText(notice))
-    shown.then(
-      () => {
-        gapConfirm.pending = true
-        gapConfirm.turnId = undefined
-      },
-      () => {},
-    )
+    if (notice.kind === "retention_gap") {
+      gapConfirm.notice = notice
+      gapConfirm.pending = true
+      gapConfirm.turnId = undefined
+      gapConfirm.acked = false
+      gapConfirm.stepped = false
+    }
     return shown.catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
@@ -1814,6 +1832,7 @@ function installChannelSetup<Host extends object, Mod>(
     deregister,
     dedupe,
     gapConfirm,
+    gapReceipt,
     tellGapNotice,
     ledger,
     restoreDelivery,
@@ -2804,7 +2823,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     serialized,
     shutdownSettleMs,
     deregister,
+    showNotice,
     gapConfirm,
+    gapReceipt,
     ledger,
     restoreDelivery,
     restoreTurns,
@@ -3145,6 +3166,21 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     observe(event) {
       observeTurnEvent({ vars, event })
       if (event.kind === "turn-start") {
+        if (gapConfirm.notice) {
+          const notice = gapConfirm.notice
+          gapConfirm.notice = undefined
+          showNotice(gapNoticeText(notice)).then(
+            () => {
+              gapConfirm.acked = true
+              gapReceipt()
+            },
+            (error: unknown) => {
+              sessionStderr(
+                `envoy-channel: ${notice.message} (the gap notice could not be shown — ${messageFor(error)})\n`,
+              )
+            },
+          )
+        }
         if (gapConfirm.pending || gapConfirm.turnId !== undefined) {
           gapConfirm.turnId = event.turnId
           gapConfirm.pending = false
@@ -3154,8 +3190,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         gapConfirm.turnId !== undefined &&
         event.turnId === gapConfirm.turnId
       ) {
-        vars.relay?.delivery.gapDisplayed()
-        gapConfirm.turnId = undefined
+        gapConfirm.stepped = true
+        gapReceipt()
       }
     },
     gapDisplayed() {
