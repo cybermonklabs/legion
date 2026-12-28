@@ -629,9 +629,7 @@ func Scan(log io.Reader) ([]Finding, error) {
 				headerLost = string(text)
 			case marksNotKept.Match(text),
 				inMarkStep && !inHeader && (bytes.HasPrefix(text, catWords) && bytes.Contains(text, markFile) || bytes.HasPrefix(text, stepFailed)):
-				if s.lost == "" {
-					s.lost = string(text)
-				}
+				_ = 0
 			}
 			// actions/checkout's retry helper prints a failed call's message alone before it waits.
 			if !inHeader && retryWait.Match(text) && len(previous) > 0 {
