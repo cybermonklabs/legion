@@ -85,6 +85,7 @@ _LONG = [
 ]
 
 _NATS_LIVE = [
+    "src/__tests__/gap-purge-nats.test.ts",
     "src/__tests__/nats-auth.test.ts",
     "src/__tests__/session-reply-grant.test.ts",
 ]

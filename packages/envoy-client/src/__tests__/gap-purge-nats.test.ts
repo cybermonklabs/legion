@@ -7,13 +7,14 @@
  * real JetStream-derived values, not mocks.
  *
  * Run conditions:
- *   TESTNATS_SERVER_2_10_29  — path to a native nats-server ≥ 2.10
- *   or docker available on PATH
+ *   LEGION_E2E=1 (set by the bun_test_nats_auth Bazel target, which
+ *   provides the pinned nats-server tool via nats_servers)
  *
- * The test is skipped when neither is available.
+ * The test is skipped when LEGION_E2E is not set.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { connect, type JetStreamManager, type NatsConnection } from "nats";
+import { type JetStreamManager, jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { connect, type NatsConnection } from "@nats-io/transport-node";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -31,16 +32,14 @@ const SUBJECT = "gap.purge.>";
 const directory = useNatsServerDirectory();
 const server = natsServer(directory);
 
-const canRun = !!process.env.TESTNATS_SERVER_2_10_29 || !!Bun.which("docker");
-
-describe.skipIf(!canRun)("retention gap after real JetStream purge", () => {
+describe.skipIf(process.env.LEGION_E2E !== "1")("retention gap after real JetStream purge", () => {
   let nc: NatsConnection;
   let jsm: JetStreamManager;
 
   beforeAll(async () => {
     await server.start(natsHookDeadline(NATS_START_HOOK_MS));
     nc = await connect({ servers: [server.url], name: "gap-purge-test" });
-    jsm = await nc.jetstreamManager();
+    jsm = await jetstreamManager(nc);
     await jsm.streams.add({
       name: STREAM,
       subjects: [SUBJECT],
@@ -55,7 +54,7 @@ describe.skipIf(!canRun)("retention gap after real JetStream purge", () => {
   }, NATS_STOP_HOOK_MS);
 
   test("purge sets first_seq above resume — gap told, restart retells until gapDisplayed", async () => {
-    const js = nc.jetstream();
+    const js = jetstream(nc);
     for (let i = 0; i < 10; i++) {
       await js.publish("gap.purge.msg", new TextEncoder().encode(`msg-${i}`));
     }
@@ -199,7 +198,7 @@ describe.skipIf(!canRun)("retention gap after real JetStream purge", () => {
       storage: "memory" as never,
     });
 
-    const js = nc.jetstream();
+    const js = jetstream(nc);
     for (let i = 0; i < 5; i++) {
       await js.publish("gap.full.msg", new TextEncoder().encode(`msg-${i}`));
     }
@@ -256,7 +255,7 @@ describe.skipIf(!canRun)("retention gap after real JetStream purge", () => {
       storage: "memory" as never,
     });
 
-    const js = nc.jetstream();
+    const js = jetstream(nc);
     for (let i = 0; i < 5; i++) {
       await js.publish("gap.nogap.msg", new TextEncoder().encode(`msg-${i}`));
     }
