@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,26 @@ const (
 
 const LegionObservationsPageQuery = legionObservationsPage + legionObservationsOrder
 
+const legionObservationForm = `case
+	when field in ('` + legion.FieldPhase + `', '` + legion.FieldStepRole + `') or starts_with(field, '` + legion.ClaimFieldPrefix + `') then 'string'
+	when field in ('` + legion.FieldSlot + `', '` + legion.FieldGeneration + `') then 'number'
+	when starts_with(field, '` + legion.InTurnFieldPrefix + `') then 'boolean'
+	when field = '` + legion.FieldSettings + `' then 'object'
+end`
+
+const legionObservationsBefore = `
+select held.id, held.issue_key, held.field, held.value, earlier.value
+  from (select id, project, issue_key, field, value, observed_at` + legionObservationsFrom + `
+           and issue_key = any($8::text[])
+           and jsonb_typeof(value) is distinct from ` + legionObservationForm + `) held
+ cross join lateral (
+       select o.value
+         from legion_observations o
+        where o.project = held.project and o.issue_key = held.issue_key and o.field = held.field
+          and o.observed_at < held.observed_at
+        order by o.observed_at desc
+        limit 1) earlier`
+
 func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -82,9 +103,14 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		counted, paged = append(slices.Clone(window), seen), append(paged, seen)
-		count += ` and issue_key = any($8::text[])`
-		page = legionObservationsPage + ` and issue_key = any($10::text[])` + legionObservationsOrder
+		repeated, err := repeatedObservations(r.Context(), pool, append(slices.Clone(window), seen))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		counted, paged = append(slices.Clone(window), seen, repeated), append(paged, seen, repeated)
+		count += ` and issue_key = any($8::text[]) and id <> all($9::bigint[])`
+		page = legionObservationsPage + ` and issue_key = any($10::text[]) and id <> all($11::bigint[])` + legionObservationsOrder
 	}
 	var total int
 	if err := pool.QueryRow(r.Context(), count, counted...).Scan(&total); err != nil {
@@ -113,8 +139,6 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
 }
 
-// seenObservedIssues are the issues of the window that the caller sees, and the project itself: a daemon also reports the
-// issues of other projects that stand under its own.
 func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct issue_key`+legionObservationsFrom, window...)
 	if err != nil {
@@ -128,8 +152,38 @@ func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]s
 	return append(seen, legion.AdmissionKey), err
 }
 
-// holdObservationsToSight takes out of each value what the board and an issue's view take out. A value that is not of its
-// field's known form becomes null, and a member that Dispatch does not know goes, because either could name anything.
+func repeatedObservations(ctx context.Context, q store.Queryer, window []any) ([]int64, error) {
+	rows, err := q.Query(ctx, legionObservationsBefore, window...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	var pairs []legionObservationItem
+	for rows.Next() {
+		var id int64
+		var held, earlier legionObservationItem
+		if err := rows.Scan(&id, &held.Issue, &held.Field, &held.Value, &earlier.Value); err != nil {
+			return nil, err
+		}
+		earlier.Issue, earlier.Field = held.Issue, held.Field
+		ids, pairs = append(ids, id), append(pairs, held, earlier)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := holdObservationsToSight(ctx, q, pairs); err != nil {
+		return nil, err
+	}
+	repeated := make([]int64, 0, len(ids))
+	for index, id := range ids {
+		if bytes.Equal(pairs[2*index].Value, pairs[2*index+1].Value) {
+			repeated = append(repeated, id)
+		}
+	}
+	return repeated, nil
+}
+
 func holdObservationsToSight(ctx context.Context, q store.Queryer, items []legionObservationItem) error {
 	if !viewerHidesRows(ctx) {
 		return nil
@@ -174,8 +228,6 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, items []legio
 		case field == legion.FieldAdmission:
 			filterLegionAdmission(admissions[index], seenKeys)
 			if admissions[index] != nil {
-				// The daemon counted these by the priorities of that time, which nothing here keeps, so no reader who may not see
-				// every project gets the number: one that is left out only beside a hidden holder would tell of it.
 				admissions[index].P0Holders = nil
 			}
 			item.Value, shown = legion.AdmissionValue(admissions[index]), true

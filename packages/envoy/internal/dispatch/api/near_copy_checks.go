@@ -320,16 +320,18 @@ func (s *server) projectNearCopyChecks(ctx context.Context, q store.Queryer, che
 	if err := projectNearCopyParents(ctx, q, checks); err != nil {
 		return err
 	}
-	actors := make([]model.Actor, len(checks))
-	for index, check := range checks {
-		actors[index] = model.Actor{Kind: check.ActorKind, ID: check.ActorID}
+	var sessions []string
+	for _, check := range checks {
+		if check.ActorKind == "session" {
+			sessions = append(sessions, check.ActorID)
+		}
 	}
-	hides, err := hiddenActorsOf(ctx, q, actors...)
+	shown, err := s.shownSessions(ctx, sessions)
 	if err != nil {
 		return err
 	}
 	for i := range checks {
-		if check := &checks[i]; hides(actors[i]) {
+		if check := &checks[i]; check.ActorKind == "session" && !shown(check.ActorID) {
 			check.ActorKind, check.ActorID = "system", contracts.DispatchHiddenWorkflowActorID
 		}
 	}
