@@ -2,17 +2,20 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -21,9 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
 // c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
@@ -221,16 +223,16 @@ func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) stor
 			owner,
 			{
 				name: "the comment's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the comment's row", order: projectionStep, names: "the comment's node",
-				hold: holdTableWrites("comments"), at: commentInsertStatement,
+				hold: holdTableWrites(r, "comments"), at: commentInsertStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 			authorNodeStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -254,16 +256,16 @@ func (r *storeWriterRig) mentionReply() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the reply's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the reply's row", order: projectionStep, names: "the reply's node",
-				hold: holdTableWrites("comments"), at: commentInsertStatement,
+				hold: holdTableWrites(r, "comments"), at: commentInsertStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 			authorNodeStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -363,17 +365,17 @@ func (r *storeWriterRig) goingRecord() storeWriter {
 		steps: []storeStep{
 			{
 				name: "the run's interaction node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the run's tuples", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: tupleAppendStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
 				name: "the run's row", order: projectionStep, names: "the run's interaction node",
-				hold: holdTableWrites("going_requests"), at: goingRequestInsertStatement,
+				hold: holdTableWrites(r, "going_requests"), at: goingRequestInsertStatement,
 				takes: []tableLock{{"going_requests", rowExclusiveMode}},
 			},
 		},
@@ -413,12 +415,12 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 			},
 			{
 				name: "the frame's value", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: frameValueStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: frameValueStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
 				name: "the frame's row", order: projectionStep, names: "the run's interaction node",
-				hold: holdTableWrites("going_events"), at: goingEventInsertStatement,
+				hold: holdTableWrites(r, "going_events"), at: goingEventInsertStatement,
 				takes: []tableLock{{"going_events", rowExclusiveMode}},
 			},
 		},
@@ -462,17 +464,17 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 			},
 			{
 				name: "the run's interaction node and its author's", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the run's tuples", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: tupleAppendStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
 				name: "the frame's row", order: projectionStep, names: "the run's interaction node and its author's",
-				hold: holdTableWrites("going_events"), at: goingEventInsertStatement,
+				hold: holdTableWrites(r, "going_events"), at: goingEventInsertStatement,
 				takes: []tableLock{{"going_events", rowExclusiveMode}},
 			},
 		},
@@ -519,12 +521,12 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 			},
 			{
 				name: "the run's interaction node, written gone", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the node's state tuple", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: keptCauseMoveStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: keptCauseMoveStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			{
@@ -574,7 +576,7 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 }
 
 func (r *storeWriterRig) issuePatchForRun() storeWriter {
-	event := eventAppendStep()
+	event := r.eventAppendStep()
 	event.takes = append(event.takes, tableLock{"projects", rowShareMode})
 	return storeWriter{
 		name: "patchIssue under a run",
@@ -582,16 +584,16 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the issue's row", order: projectionStep,
-				hold: holdTableWrites("issues"), at: patchRowStatement,
+				hold: holdTableWrites(r, "issues"), at: patchRowStatement,
 				takes: []tableLock{{"issues", rowExclusiveMode}},
 			},
 			{
 				name: "the issue's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			event,
-			tupleAppendStep(),
+			r.tupleAppendStep(),
 		},
 		projectKeyShare: true,
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
@@ -620,16 +622,16 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the ask's words", order: projectionStep,
-				hold: holdTableWrites("asks"), at: askWordsStatement,
+				hold: holdTableWrites(r, "asks"), at: askWordsStatement,
 				takes: []tableLock{{"asks", rowExclusiveMode}},
 			},
 			{
 				name: "the ask's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			ask := createIssueAsk(t, r.handler, r.issue, r.fresh("Which words do the lock steps hold"))
@@ -658,16 +660,16 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the comment's words", order: projectionStep,
-				hold: holdTableWrites("comments"), at: commentWordsStatement,
+				hold: holdTableWrites(r, "comments"), at: commentWordsStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
 			{
 				name: "the comment's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockcommenter")
@@ -701,16 +703,16 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the message's words", order: projectionStep,
-				hold: holdTableWrites("messages"), at: messageWordsStatement,
+				hold: holdTableWrites(r, "messages"), at: messageWordsStatement,
 				takes: []tableLock{{"messages", rowExclusiveMode}},
 			},
 			{
 				name: "the message's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockmessager")
@@ -739,16 +741,16 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the comment's clear", order: projectionStep,
-				hold: holdTableWrites("comments"), at: commentClearStatement,
+				hold: holdTableWrites(r, "comments"), at: commentClearStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
 			{
 				name: "the comment's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockdeleter")
@@ -780,16 +782,16 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the message's clear", order: projectionStep,
-				hold: holdTableWrites("messages"), at: messageClearStatement,
+				hold: holdTableWrites(r, "messages"), at: messageClearStatement,
 				takes: []tableLock{{"messages", rowExclusiveMode}},
 			},
 			{
 				name: "the message's node", order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockunsender")
@@ -815,8 +817,8 @@ func (r *storeWriterRig) askFollow() storeWriter {
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			followNodeStep("the follower's node"),
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-follower")
@@ -842,8 +844,8 @@ func (r *storeWriterRig) askCreate() storeWriter {
 				hold: holdNewNode, at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-asker")
@@ -866,8 +868,8 @@ func (r *storeWriterRig) approvalRetry() storeWriter {
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			followNodeStep("the requester's node"),
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-requester")
@@ -890,7 +892,7 @@ func (r *storeWriterRig) approvalFollowerRetry() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
 				name: "the tuple append", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: tupleAppendStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 		},
@@ -917,7 +919,7 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 		name: "renewApprovalAsk handing the request back",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
-			eventAppendStep(),
+			r.eventAppendStep(),
 			{
 				name: "the requester's node", order: nodeStep, caused: true,
 				hold: holdNewNode, at: followStatement,
@@ -947,12 +949,12 @@ func (r *storeWriterRig) documentUpload() storeWriter {
 	return storeWriter{
 		name: "storeArtifact creating a document", projectKeyShare: true,
 		steps: append(append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
-			newFenceStep(),
-			heldBlockNodesStep(),
-			blockRowsStep(),
-			eventAppendStep(),
-			blockTuplesStep(),
+			r.objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
+			r.newFenceStep(),
+			r.heldBlockNodesStep(),
+			r.blockRowsStep(),
+			r.eventAppendStep(),
+			r.blockTuplesStep(),
 		),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			name := r.fresh("Lock steps upload")
@@ -981,10 +983,10 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 				at:    versionStatement,
 				takes: []tableLock{{"document_block_versions", rowExclusiveMode}},
 			},
-			blockNodesStep(),
-			blockRowsStep(),
-			eventAppendStep(),
-			blockTuplesStep(),
+			r.blockNodesStep(),
+			r.blockRowsStep(),
+			r.eventAppendStep(),
+			r.blockTuplesStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			paragraph := r.fresh("A paragraph the lock steps edit adds, number")
@@ -1005,24 +1007,24 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 			ownerLockStep(store.ProjectOwner(r.project)),
 			{
 				name: nodes, order: nodeStep,
-				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the issue's row", order: projectionStep, names: nodes,
-				hold: holdTableWrites("issues"), at: "insert into issues (",
+				hold: holdTableWrites(r, "issues"), at: "insert into issues (",
 				takes: []tableLock{{"issues", rowExclusiveMode}},
 			},
 			{
 				name: "the spec's row", order: projectionStep, names: nodes,
-				hold: holdTableWrites("artifacts"), at: "insert into artifacts (",
+				hold: holdTableWrites(r, "artifacts"), at: "insert into artifacts (",
 				takes: []tableLock{{"artifacts", rowExclusiveMode}},
 			},
-			newFenceStep(),
-			heldBlockNodesStep(),
-			blockRowsStep(),
-			eventAppendStep(),
-			blockTuplesStep(),
+			r.newFenceStep(),
+			r.heldBlockNodesStep(),
+			r.blockRowsStep(),
+			r.eventAppendStep(),
+			r.blockTuplesStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			title := r.fresh("The lock steps of a created issue")
@@ -1046,7 +1048,7 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 func (r *storeWriterRig) settleSteps() []storeStep {
 	return []storeStep{
 		ownerLockStep(store.IssueOwner(r.issue)),
-		eventAppendStep(),
+		r.eventAppendStep(),
 		{
 			name: "the session's node", order: nodeStep, caused: true,
 			hold: holdNewNode, at: armsStatement,
@@ -1068,18 +1070,18 @@ func ownerLockStep(owner store.Owner) storeStep {
 	}
 }
 
-func eventAppendStep() storeStep {
+func (r *storeWriterRig) eventAppendStep() storeStep {
 	return storeStep{
 		name: "the event", order: eventStep,
-		hold: holdTableWrites("events"), at: eventAppendStatement,
+		hold: holdTableWrites(r, "events"), at: eventAppendStatement,
 		takes: []tableLock{{"events", rowExclusiveMode}},
 	}
 }
 
-func tupleAppendStep() storeStep {
+func (r *storeWriterRig) tupleAppendStep() storeStep {
 	return storeStep{
 		name: "the tuple append", order: tupleStep, caused: true,
-		hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+		hold: holdTableWrites(r, "graph_tuples"), at: tupleAppendStatement,
 		takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 	}
 }
@@ -1100,24 +1102,24 @@ func followNodeStep(name string) storeStep {
 	}
 }
 
-func newFenceStep() storeStep {
+func (r *storeWriterRig) newFenceStep() storeStep {
 	return storeStep{
 		name: "the revision fence", order: fenceStep,
-		hold: holdTableWrites("document_block_versions"), at: versionStatement,
+		hold: holdTableWrites(r, "document_block_versions"), at: versionStatement,
 		takes: []tableLock{{"document_block_versions", rowExclusiveMode}},
 	}
 }
 
-func blockNodesStep() storeStep {
+func (r *storeWriterRig) blockNodesStep() storeStep {
 	return storeStep{
 		name: "the block nodes", order: nodeStep, fenced: true,
-		hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+		hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 		takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 	}
 }
 
-func heldBlockNodesStep() storeStep {
-	step := blockNodesStep()
+func (r *storeWriterRig) heldBlockNodesStep() storeStep {
+	step := r.blockNodesStep()
 	step.hold = holdNewNode
 	return step
 }
@@ -1136,16 +1138,16 @@ func (r *storeWriterRig) heldBlockNode(refKey string) graphstore.Node {
 	}
 }
 
-func blockRowsStep() storeStep {
+func (r *storeWriterRig) blockRowsStep() storeStep {
 	return storeStep{
 		name: "the block rows", order: projectionStep, names: "the block nodes", fenced: true,
-		hold: holdTableWrites("document_blocks"), at: blockRowStatement,
+		hold: holdTableWrites(r, "document_blocks"), at: blockRowStatement,
 		takes: []tableLock{{"document_blocks", rowExclusiveMode}},
 	}
 }
 
-func blockTuplesStep() storeStep {
-	step := tupleAppendStep()
+func (r *storeWriterRig) blockTuplesStep() storeStep {
+	step := r.tupleAppendStep()
 	step.name = "the block index's tuple append"
 	step.fenced = true
 	return step
@@ -1162,10 +1164,27 @@ func holdRow(t *testing.T, ctx context.Context, holder pgx.Tx, statement string,
 	}
 }
 
-func holdTableWrites(table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
+const gateFunction = `
+	create or replace function lock_steps_gate() returns trigger language plpgsql as $$
+	begin
+		perform pg_advisory_xact_lock_shared(tg_argv[0]::bigint);
+		return new;
+	end $$`
+
+var gateKeys atomic.Int64
+
+func holdTableWrites(r *storeWriterRig, table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 		t.Helper()
-		if _, err := holder.Exec(ctx, "lock table "+table+" in share mode"); err != nil {
+		key := 1_150_000_000 + gateKeys.Add(1)
+		trigger := fmt.Sprintf(`create trigger lock_steps_gate_%d before insert or update or delete on %s for each statement execute function lock_steps_gate('%d')`,
+			key, table, key)
+		for _, statement := range []string{gateFunction, trigger} {
+			if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("make the gate of the writes of %s: %v", table, err)
+			}
+		}
+		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
 			t.Fatalf("hold the writes of %s: %v", table, err)
 		}
 	}
@@ -1223,9 +1242,12 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		backend := rig.callBackend(t, ctx)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
-		rig.waitQueued(t, ctx, holder, backend, done, writer.name+" held at "+step.name)
+		rig.waitQueued(t, holder, backend, done, writer.name+" held at "+step.name)
 
-		running := rig.runningStatement(t, ctx, backend)
+		running, err := rig.runningStatement(ctx, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
 		held := rig.locksHeld(t, ctx, backend)
 		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
 		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
@@ -1261,13 +1283,8 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 			}
 		}
 		release()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
-			}
-		case <-time.After(storeStepWait):
-			t.Fatalf("%s did not commit within %s of being let go at %s", writer.name, storeStepWait, step.name)
+		if err := testwait.Receive(t, fmt.Sprintf("%s to commit once let go at %s", writer.name, step.name), done); err != nil {
+			t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}
@@ -1337,6 +1354,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
+		issueSettleBudget: testwait.UntilGiveUp(t), shutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
@@ -1407,26 +1425,36 @@ func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx,
 	return holder, release
 }
 
-func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, what string) {
+func (r *storeWriterRig) waitQueued(t *testing.T, holder pgx.Tx, backend uint32, done <-chan error, what string) {
 	t.Helper()
-	deadline := time.Now().Add(storeStepWait)
-	for {
+	var answer error
+	answered := false
+	ctx := testwait.ReadingContext(t)
+	testwait.Until(t, what+" to queue behind the hold", func() (string, bool) {
 		select {
-		case err := <-done:
-			t.Fatalf("%s finished without waiting there: %v", what, err)
+		case answer = <-done:
+			answered = true
+			return "answered", true
 		default:
 		}
 		queued, err := storetest.QueuedBehind(ctx, holder, backend)
 		if err != nil {
-			t.Fatalf("%s: %v", what, err)
+			return err.Error(), false
 		}
 		if queued {
-			return
+			return "queued", true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never queued there within %s; it runs %q", what, storeStepWait, r.runningStatement(t, ctx, backend))
+		running, err := r.runningStatement(ctx, backend)
+		if errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("%s: %v", what, err)
 		}
-		time.Sleep(2 * time.Millisecond)
+		if err != nil {
+			return err.Error(), false
+		}
+		return "it runs " + running, false
+	})
+	if answered {
+		t.Fatalf("%s finished without waiting there: %v", what, answer)
 	}
 }
 
@@ -1436,14 +1464,13 @@ func normalizedStatement(statement string) string {
 	return strings.TrimSpace(statementSpace.ReplaceAllString(strings.ToLower(statement), " "))
 }
 
-func (r *storeWriterRig) runningStatement(t *testing.T, ctx context.Context, backend uint32) string {
-	t.Helper()
+func (r *storeWriterRig) runningStatement(ctx context.Context, backend uint32) (string, error) {
 	var query string
 	if err := r.database.Pool.QueryRow(ctx,
 		`select query from pg_stat_activity where pid = $1`, backend).Scan(&query); err != nil {
-		t.Fatalf("read the statement backend %d runs: %v", backend, err)
+		return "", fmt.Errorf("read the statement backend %d runs: %w", backend, err)
 	}
-	return normalizedStatement(query)
+	return normalizedStatement(query), nil
 }
 
 func (r *storeWriterRig) locksHeld(t *testing.T, ctx context.Context, backend uint32) []tableLock {

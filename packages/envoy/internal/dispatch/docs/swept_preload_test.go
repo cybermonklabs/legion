@@ -56,6 +56,7 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	})
 	testcleanup.Add(t, func() {
 		letLoad()
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
