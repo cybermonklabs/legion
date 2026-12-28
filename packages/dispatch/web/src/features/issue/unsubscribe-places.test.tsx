@@ -399,6 +399,8 @@ function buttonIn({ container }: OpenPlace, title: string): HTMLElement {
   return within(row).getByRole("button");
 }
 
+const isHeld = (button: HTMLElement) => button.getAttribute("aria-disabled") === "true";
+
 async function unsubscribeAgent(page: OpenPlace, title: string): Promise<void> {
   const user = userEvent.setup();
   await user.click(buttonIn(page, title));
@@ -428,13 +430,17 @@ function press(button: HTMLElement): Promise<void> {
   return act(async () => button.click());
 }
 
-async function retryInPending({ client }: OpenPlace): Promise<void> {
+async function retryInPending({ client }: OpenPlace, title = "Planner"): Promise<void> {
   const pending = render(
     <QueryClientProvider client={client}>
       <PendingWritesIndicator />
     </QueryClientProvider>
   );
-  await press(within(pending.container).getByRole("button", { name: "Retry" }));
+  const row = within(pending.container)
+    .getAllByRole("listitem")
+    .find((item) => item.textContent.includes(` for ${title} from `));
+  if (row === undefined) throw new Error(`Pending changes has no row for ${title}`);
+  await press(within(row).getByRole("button", { name: "Retry" }));
   pending.unmount();
 }
 
@@ -1061,6 +1067,46 @@ test.each(LISTS)(
       await waitFor(() =>
         expect(buttonIn(page, "Planner")).not.toHaveAttribute("aria-disabled", "true")
       );
+      expect(alertText(page)).toBeNull();
+      expect(pendingRows(page)).toEqual([notSaved(place)]);
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name draws no refusal older than a press it has seen taken, whichever of three Retries is answered last",
+  async (place) => {
+    const reviewer: Subscriber = { ...PLANNER, session_id: "00112233445566ff", title: "Reviewer" };
+    listed = [TESTER, PLANNER, reviewer];
+    answer = refusedWith("NOT_REMOVABLE", 409);
+    const page = await place.open();
+    try {
+      for (const { title } of listed) {
+        await unsubscribeAgent(page, title);
+        await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+        await waitFor(() => expect(isHeld(buttonIn(page, "Planner"))).toBe(false));
+      }
+      const answers = new Map<string, ReturnType<typeof Promise.withResolvers<Response>>>();
+      answer = () => {
+        const held = Promise.withResolvers<Response>();
+        answers.set(sent.at(-1)?.path.split("/").at(-1) ?? "", held);
+        return held.promise;
+      };
+      const settle = async (agent: Subscriber, response: Promise<Response>) => {
+        await act(async () => answers.get(agent.session_id)?.resolve(await response));
+      };
+      for (const { title } of listed) await retryInPending(page, title);
+      expect([...answers.keys()]).toEqual(listed.map((agent) => agent.session_id));
+
+      await settle(
+        PLANNER,
+        Promise.resolve(Response.json({ code: "NOT_REMOVABLE", error: "refused" }, { status: 409 }))
+      );
+      await settle(reviewer, taken());
+      await settle(TESTER, taken());
+      await waitFor(() => expect(isHeld(buttonIn(page, "Planner"))).toBe(false));
       expect(alertText(page)).toBeNull();
       expect(pendingRows(page)).toEqual([notSaved(place)]);
     } finally {

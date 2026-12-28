@@ -1,7 +1,6 @@
 import { type MouseEventHandler, type ReactNode, useId } from "react";
 
-import { sessionRemoveButtonClassName } from "../features/refs/SessionChip";
-import { pagePaperBg, pageSend, primaryButton } from "../theme/classes";
+import { chipRemoveButton, pagePaperBg, pageSend, primaryButton } from "../theme/classes";
 import {
   pageInkFill,
   pageLineBorder,
@@ -13,7 +12,7 @@ import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 const LOOKS = {
-  "chip-remove": sessionRemoveButtonClassName,
+  "chip-remove": chipRemoveButton,
   "page-send": pageSend,
   primary: primaryButton,
   secondary: secondaryButton,

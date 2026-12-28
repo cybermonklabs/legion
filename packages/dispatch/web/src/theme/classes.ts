@@ -10,6 +10,7 @@ import {
   pageInkText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
+  secondaryButtonText,
 } from "./shell-classes";
 
 export type ColorPair = Readonly<Record<"light" | "dark", Swatch>>;
@@ -207,6 +208,8 @@ export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
 export const successHoverText = "hover:text-success-hover";
 export const hoverToDangerText = "hover:text-danger";
+
+export const chipRemoveButton = `font-medium ${secondaryButtonText} ${hoverToDangerText} refused:cursor-not-allowed refused:opacity-50`;
 
 registerText("link on surface", LINK, SURFACE);
 registerText("link hover on surface", LINK_HOVER, SURFACE);

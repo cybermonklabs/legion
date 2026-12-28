@@ -8,6 +8,7 @@ import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { chipRemoveButton } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { requestedFirst } from "../issue/SubscribedAgents";
@@ -30,7 +31,7 @@ import {
 } from "../issue/useUnsubscribe";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
+import { sessionChipClassName } from "../refs/SessionChip";
 import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
 import { useListedWrite } from "../writes/useListedWrite";
 import { unfollowWrite } from "./unfollow-write";
@@ -282,7 +283,7 @@ export function AskRecipients({
                 <AgentName sessionId={follower.session_id} storedTitle={undefined} />
               </span>
               <button
-                className={sessionRemoveButtonClassName}
+                className={chipRemoveButton}
                 {...heldPress(unfollowHeld, () =>
                   setConfirming({ askId, kind: "follower", sessionId: follower.session_id })
                 )}
@@ -340,7 +341,7 @@ export function AskRecipients({
                   <span className="text-xs italic">{UNSUBSCRIBE_REQUESTED}</span>
                 ) : subscriber.removable ? (
                   <button
-                    className={sessionRemoveButtonClassName}
+                    className={chipRemoveButton}
                     {...heldPress(unsubscribeHeld, () =>
                       setConfirming({
                         askId,

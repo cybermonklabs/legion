@@ -467,10 +467,16 @@ test.each([
 });
 
 const LATE_READS = [
-  { ending: "was taken", read: "fails", seconds: 120 },
-  { ending: "was taken", read: "takes 45 seconds", seconds: 45 },
-  { ending: "got no answer and whose repeat was refused", read: "fails", seconds: 120 },
+  { beforeKey: false, ending: "was taken", read: "fails", seconds: 120 },
+  { beforeKey: false, ending: "was taken", read: "takes 45 seconds", seconds: 45 },
   {
+    beforeKey: false,
+    ending: "got no answer and whose repeat was refused",
+    read: "fails",
+    seconds: 120,
+  },
+  {
+    beforeKey: true,
     ending: "got no answer and whose repeat was refused before its key",
     read: "fails",
     seconds: 120,
@@ -483,7 +489,7 @@ test.each(
   )
 )(
   "$action that $ending hands the focus on where the read after it $read, once a read takes the button away",
-  async ({ action, ending, read, seconds }) => {
+  async ({ action, beforeKey, ending, read, seconds }) => {
     const late = Promise.withResolvers<void>();
     const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -505,7 +511,7 @@ test.each(
               { code: "SESSION_SCOPE", error: "refused" },
               undefined,
               undefined,
-              ending.endsWith("before its key")
+              beforeKey
             ),
           ];
     const remove = async (id: string, sessionId: string, bounds: WriteBounds) => {

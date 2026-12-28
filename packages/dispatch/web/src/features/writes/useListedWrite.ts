@@ -2,8 +2,8 @@ import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import type { WriteBounds, WriteRequest } from "../../api/client";
-import { invalidateWaitingForPaused, untilAnswered } from "../../api/query-client";
-import { readWithinBound } from "../../api/read-bound";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { endAfterRead, readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
 import { isLive, useWriteSelection, useWrites, type Write } from "./write-store";
@@ -81,12 +81,7 @@ export function useListedWrite<TList, D = null, K = D>({
     }
     const key = readOf(list);
     const read = readBack ?? invalidateWaitingForPaused(client, key);
-    if (end !== undefined) {
-      void read
-        .catch(() => undefined)
-        .then(() => untilAnswered(client, hashKey(key)))
-        .then(end);
-    }
+    if (end !== undefined) endAfterRead(client, hashKey(key), read, end);
     return holdThrough(read);
   };
   const latestReadThrough = useRef(readThrough);
@@ -100,7 +95,12 @@ export function useListedWrite<TList, D = null, K = D>({
     };
     const stop = writes.onOutcome((outcome) => {
       if (subject === undefined || outcome.write.subject !== subject) return;
-      if (outcome.kind === "landed") setLanded({ joined: outcome.write.joined, of: subject });
+      if (outcome.kind === "landed") {
+        const { joined } = outcome.write;
+        setLanded((last) =>
+          last?.of === subject && last.joined > joined ? last : { joined, of: subject }
+        );
+      }
       const end = endPress();
       if (outcome.kind === "discarded") return end?.();
       const reread = latestReadThrough.current(outcome.readBack, end);
