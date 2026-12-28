@@ -276,19 +276,8 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
 	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{closeChecks: true})
-	if reader != nil && len(reader.wholeReads()) > 0 {
-		flushErr := func() error {
-			tx, beginErr := pool.Begin(ctx)
-			if beginErr != nil {
-				return beginErr
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if execErr := delivery.RequestCIWholeReads(ctx, tx, reader.wholeReads()); execErr != nil {
-				return execErr
-			}
-			return tx.Commit(ctx)
-		}()
-		if flushErr != nil {
+	if reader != nil {
+		if flushErr := reader.live().requestOf(ctx).flushWholeReads(ctx, pool); flushErr != nil {
 			read.refusal = flushErr
 			return read, nil
 		}
@@ -320,6 +309,9 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 	if err := s.prepareCloseRun(ctx, pool, key, read); err != nil {
 		return nil, err
 	}
+	if flushErr := read.run.live.requestOf(ctx).flushWholeReads(ctx, pool); flushErr != nil {
+		read.refusal, read.run = flushErr, nil
+	}
 	return read, nil
 }
 
@@ -345,13 +337,9 @@ func closeCopiesOf(reader *comparisonReader) closeCopies {
 		holds:    maps.Clone(reader.holdAnswers),
 		defaults: maps.Clone(reader.defaults),
 		deploys:  make(map[string]currentDeploysAnswer, len(reader.deploys)),
+		request:  reader.live().request,
 	}
 	maps.Copy(copies.deploys, reader.deploys)
-	trace := reader.live().trace
-	if trace.ci == nil {
-		trace.ci = map[string][]ciCopy{}
-	}
-	copies.ci = trace.ci
 	return copies
 }
 
@@ -395,7 +383,7 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 		for {
 			var misses closeMisses
 			for _, view := range views {
-				decided, err := s.decideFromStorage(ctx, key, read, view, asked)
+				decided, err := s.decideFromStorage(ctx, q, key, read, view, asked)
 				if err != nil {
 					return err
 				}
@@ -440,18 +428,10 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 			filled = true
 		}
 	}
-	if len(misses.ci) > 0 && live.fillCI(ctx, key, misses.ci) {
+	if len(misses.ci) > 0 && live.readMissedCI(ctx, key, misses.ci) {
 		filled = true
 	}
 	return filled
-}
-
-func ciCopyCount(copies map[string][]ciCopy) int {
-	count := 0
-	for _, copied := range copies {
-		count += len(copied)
-	}
-	return count
 }
 
 type storedDecision struct {
@@ -472,10 +452,11 @@ func (d storedDecision) passes() bool {
 	return true
 }
 
-func (s *server) decideFromStorage(ctx context.Context, key string, read *closeCheckRead, view delivery.CloseFacts, asked closeKeySet) (storedDecision, error) {
+func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, read *closeCheckRead, view delivery.CloseFacts, asked closeKeySet) (storedDecision, error) {
 	run := read.run
 	facts := newStoredFacts(key, view, asked, &read.copies, s.resultsNow())
 	facts.discovers, facts.learned, facts.carry = run.discovers, run.stores, run.carry
+	facts.server, facts.q = s, q
 	reader := newReader(s, noCommitNamed, facts, map[string]repositoryAnswer{})
 	reader.words = run.words
 	blocks := cloneCheckBlocks(run.blocks)
@@ -489,11 +470,11 @@ func (s *server) decideFromStorage(ctx context.Context, key string, read *closeC
 	return storedDecision{answers: answers, wanted: facts.wanted, misses: facts.misses}, nil
 }
 
-func (s *server) decideCloseAgain(ctx context.Context, key string, read *closeCheckRead, snapshot delivery.CloseSnapshot) error {
+func (s *server) decideCloseAgain(ctx context.Context, q queryer, key string, read *closeCheckRead, snapshot delivery.CloseSnapshot) error {
 	if !snapshot.Found {
 		return errStaleCloseChecks
 	}
-	stored, err := s.decideFromStorage(ctx, key, read, snapshot.Stored, read.run.keys)
+	stored, err := s.decideFromStorage(ctx, q, key, read, snapshot.Stored, read.run.keys)
 	if err != nil {
 		return err
 	}
@@ -503,7 +484,7 @@ func (s *server) decideCloseAgain(ctx context.Context, key string, read *closeCh
 	if snapshot.Proposed == nil || !hasMergedCloseHead(snapshot.Proposed.Heads) {
 		return nil
 	}
-	proposed, err := s.decideFromStorage(ctx, key, read, *snapshot.Proposed, read.run.keys)
+	proposed, err := s.decideFromStorage(ctx, q, key, read, *snapshot.Proposed, read.run.keys)
 	if err != nil {
 		return err
 	}
@@ -548,7 +529,7 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		return false, errStaleCloseChecks
 	}
 	if read.run != nil && read.inputs.artifact != "" {
-		if err := s.decideCloseAgain(ctx, key, read, snapshot); err != nil {
+		if err := s.decideCloseAgain(ctx, q, key, read, snapshot); err != nil {
 			return false, err
 		}
 	}

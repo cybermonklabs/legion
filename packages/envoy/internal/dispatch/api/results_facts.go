@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -133,39 +132,8 @@ func (k closeKeySet) queries(edit *delivery.CloseBasisEdit) delivery.CloseFactQu
 
 type factTrace struct {
 	keys   closeKeySet
-	ci     map[string][]ciCopy
 	stores delivery.HeadAnswers
 	blocks []displaymodel.CheckBlock
-}
-
-type ciCopy struct {
-	heads     []delivery.NewestHead
-	pulls     string
-	reason    string
-	unordered bool
-	ci        *model.CheckCI
-	results   []displaymodel.CheckResult
-	atHead    map[ciHeadKey]*model.CheckCI
-}
-
-func (held ciCopy) answers(p provedCI, pulls string) bool {
-	return held.reason == p.reason && held.unordered == p.unordered && held.pulls == pulls && slices.Equal(held.heads, p.heads)
-}
-
-func ciPullsKey(heads []delivery.NewestHead, attributed []delivery.AttributedHead) string {
-	var key strings.Builder
-	for _, head := range heads {
-		at := ciHeadKeyOf(head.Repo, head.HeadSHA)
-		var rows []string
-		for _, row := range attributed {
-			if ciHeadKeyOf(row.Repo, row.HeadSHA) == at {
-				rows = append(rows, fmt.Sprintf("%s#%d:%t", strings.ToLower(row.RowRepo()), row.Number, row.Open))
-			}
-		}
-		slices.Sort(rows)
-		fmt.Fprintf(&key, "%s@%s[%s]", at.repo, at.commit, strings.Join(rows, ","))
-	}
-	return key.String()
 }
 
 func cloneCheckBlocks(blocks []displaymodel.CheckBlock) []displaymodel.CheckBlock {
@@ -190,8 +158,7 @@ type liveFacts struct {
 	eventsArrive      *bool
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	fetched           map[[2]string]commitPullRead
-	wholeReads        []delivery.CIWholeRead
-	ciRuns            map[ciHeadKey]ciRunsRead
+	request           *closeRequest
 	gateHeads         *gateOpenHeads
 }
 
@@ -200,6 +167,13 @@ func (f *liveFacts) keys() *closeKeySet {
 		return nil
 	}
 	return &f.trace.keys
+}
+
+func (f *liveFacts) requestOf(ctx context.Context) *closeRequest {
+	if f.request == nil {
+		f.request = closeRequestOf(ctx)
+	}
+	return f.request
 }
 
 func (f *liveFacts) branchCarry() *delivery.BranchCarry {
@@ -370,7 +344,7 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 			}
 			f.trace.stores.Add(pulls)
 		}
-	} else {
+	} else if f.requestOf(ctx).firstRefresh(mergeRowOf(repo, number)) {
 		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, &f.messages, repo, number, now)
 	}
 	if refreshErr != nil {
@@ -386,8 +360,13 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 
 func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
 	f.keys().hold(repo, commit, merge)
+	request := f.requestOf(ctx)
+	key := [3]string{strings.ToLower(repo), commit, merge}
+	if answer, held := request.holds[key]; held {
+		return answer
+	}
 	s := f.server
-	return s.branches.CommitHolds(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), repo, commit, merge, s.resultsNow(), f.readOnly)
+	return keepAnswer(&request.holds, key, s.branches.CommitHolds(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), repo, commit, merge, s.resultsNow(), f.readOnly))
 }
 
 func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
@@ -395,56 +374,38 @@ func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, del
 	if f.readOnly {
 		return s.branches.ReadDefaultBranchOf(ctx, s.deps.resultsGitHub(), &f.carried, repo, s.resultsNow())
 	}
-	return s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), repo, s.resultsNow())
+	request := f.requestOf(ctx)
+	key := strings.ToLower(repo)
+	if answer, held := request.defaults[key]; held {
+		return answer.branch, answer.read
+	}
+	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), repo, s.resultsNow())
+	keepAnswer(&request.defaults, key, defaultBranchAnswer{spelled: repo, branch: branch, read: read})
+	return branch, read
 }
 
 func (f *liveFacts) CI(ctx context.Context, issue string, proved []provedCI, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
-	if f.trace == nil {
-		return f.server.answerCI(ctx, f, func(ctx context.Context) ([]delivery.AttributedHead, error) {
-			return f.reader.attributedHeads(ctx, issue)
-		}, issue, proved, gate)
-	}
-	attributed, err := f.reader.attributedHeads(ctx, issue)
-	if err != nil {
-		return nil, err
-	}
-	return f.copyCI(ctx, issue, attributed, proved, gate)
-}
-
-func (f *liveFacts) copyCI(ctx context.Context, issue string, attributed []delivery.AttributedHead, proved []provedCI, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
-	asked := make([]ciCopy, len(proved))
-	for index, p := range proved {
-		asked[index] = ciCopy{heads: slices.Clone(p.heads), pulls: ciPullsKey(p.heads, attributed), reason: p.reason, unordered: p.unordered}
-	}
-	answers, err := f.server.answerCI(ctx, f, func(context.Context) ([]delivery.AttributedHead, error) {
-		return attributed, nil
+	return f.server.answerCI(ctx, f.liveCI(ctx), f.reader.at, func(ctx context.Context) ([]delivery.AttributedHead, error) {
+		return f.reader.attributedHeads(ctx, issue)
 	}, issue, proved, gate)
-	if err != nil {
-		return answers, err
-	}
-	if f.trace.ci == nil {
-		f.trace.ci = map[string][]ciCopy{}
-	}
-	for index, p := range proved {
-		held := asked[index]
-		held.ci, held.results, held.atHead = p.check.CI, slices.Clone(p.check.Results), answers[p.check.BlockID]
-		f.trace.ci[p.check.BlockID] = append(f.trace.ci[p.check.BlockID], held)
-	}
-	return answers, nil
 }
 
-func (f *liveFacts) fillCI(ctx context.Context, issue string, misses []ciMiss) bool {
-	before := ciCopyCount(f.trace.ci)
+func (f *liveFacts) liveCI(ctx context.Context) *ciSource {
+	source := f.server.ciSourceOf(f.server.deps.Store.Pool, f.requestOf(ctx))
+	source.requests = !f.readOnly
+	return source
+}
+
+func (f *liveFacts) readMissedCI(ctx context.Context, issue string, misses []missedCI) bool {
+	before := f.requestOf(ctx).ciAnswers()
 	for _, miss := range misses {
-		pulls := ciPullsKey(miss.proved.heads, miss.attributed)
-		if slices.ContainsFunc(f.trace.ci[miss.proved.check.BlockID], func(held ciCopy) bool { return held.answers(miss.proved, pulls) }) {
-			continue
-		}
-		if _, err := f.copyCI(ctx, issue, miss.attributed, []provedCI{miss.proved}, nil); err != nil {
-			slog.Warn("dispatch: derive the CI of a check over the close's stored view", "issue", issue, "check", miss.proved.check.BlockID, "error", err)
+		if _, err := f.server.answerCI(ctx, f.liveCI(ctx), noCommitNamed, func(context.Context) ([]delivery.AttributedHead, error) {
+			return miss.attributed, nil
+		}, issue, miss.proved, nil); err != nil {
+			slog.Warn("dispatch: read the CI the close's stored view reads", "issue", issue, "error", err)
 		}
 	}
-	return ciCopyCount(f.trace.ci) > before
+	return f.requestOf(ctx).ciAnswers() > before
 }
 
 func (f *liveFacts) Deploys(ctx context.Context, repo string) currentDeploysAnswer {
@@ -554,12 +515,27 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 	if len(reads) == 0 {
 		return nil
 	}
-	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
+	request := f.requestOf(ctx)
+	var fetch []int
+	for index := range reads {
 		read := &reads[index]
+		if held, answered := request.pulls[[2]string{read.repo, read.sha}]; answered {
+			read.pulls, read.err, read.fetched, read.whole = held.pulls, held.err, true, true
+			continue
+		}
+		fetch = append(fetch, index)
+	}
+	fetchSideBySide(ctx, len(fetch), func(fetchCtx context.Context, at int) {
+		read := &reads[fetch[at]]
 		read.pulls, read.err = s.deps.Attributor.ReadCommitPulls(
 			fetchCtx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, read.repo, read.sha, s.resultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
+	for _, index := range fetch {
+		if read := reads[index]; read.whole {
+			keepAnswer(&request.pulls, [2]string{read.repo, read.sha}, commitPullsAnswer{pulls: read.pulls, err: read.err})
+		}
+	}
 	fetched := make(map[[2]string]commitPullRead, len(reads))
 	for _, read := range reads {
 		if read.fetched {
@@ -630,9 +606,15 @@ func (f *liveFacts) discover(ctx context.Context, repo, sha, issue string, read 
 
 func (f *liveFacts) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
 	if !read.fetched {
-		s := f.server
-		return s.deps.Attributor.ReadCommitPulls(
-			ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, repo, sha, now)
+		request := f.requestOf(ctx)
+		held, answered := request.pulls[[2]string{repo, sha}]
+		if !answered {
+			s := f.server
+			held.pulls, held.err = s.deps.Attributor.ReadCommitPulls(
+				ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, repo, sha, now)
+			keepAnswer(&request.pulls, [2]string{repo, sha}, held)
+		}
+		read.pulls, read.err = held.pulls, held.err
 	}
 	for index := range read.pulls.Heads {
 		if read.pulls.Heads[index].CheckedAt != nil {
@@ -780,7 +762,7 @@ type closeCopies struct {
 	holds    map[[3]string]delivery.HoldAnswer
 	defaults map[string]defaultBranchAnswer
 	deploys  map[string]currentDeploysAnswer
-	ci       map[string][]ciCopy
+	request  *closeRequest
 }
 
 type closeMisses struct {
@@ -788,12 +770,12 @@ type closeMisses struct {
 	holds    []delivery.CloseHoldQuery
 	defaults []string
 	deploys  []string
-	ci       []ciMiss
+	ci       []missedCI
 	other    bool
 }
 
-type ciMiss struct {
-	proved     provedCI
+type missedCI struct {
+	proved     []provedCI
 	attributed []delivery.AttributedHead
 }
 
@@ -817,6 +799,8 @@ type storedFacts struct {
 	facts      delivery.CloseFacts
 	asked      closeKeySet
 	copies     *closeCopies
+	server     *server
+	q          queryer
 	learned    delivery.HeadAnswers
 	carry      *delivery.BranchCarry
 	predicates map[delivery.CloseHeadQuery]delivery.CloseHeadFact
@@ -1015,30 +999,23 @@ func (f *storedFacts) DefaultBranch(_ context.Context, repo string) (string, del
 	return noDefaultBranchNamed, delivery.RepositoryReadFailed
 }
 
-func (f *storedFacts) CI(_ context.Context, _ string, proved []provedCI, _ *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
-	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
-	for index := range proved {
-		p := &proved[index]
-		copies := f.copies.ci[p.check.BlockID]
-		pulls := ciPullsKey(p.heads, f.facts.Heads)
-		at := slices.IndexFunc(copies, func(held ciCopy) bool { return held.answers(*p, pulls) })
-		if at < 0 {
-			missed := *p
-			block := cloneCheckBlocks([]displaymodel.CheckBlock{*p.check})[0]
-			missed.check = &block
-			f.misses.ci = append(f.misses.ci, ciMiss{proved: missed, attributed: f.facts.Heads})
-			continue
-		}
-		held := copies[at]
-		p.check.CI = nil
-		if held.ci != nil {
-			ci := *held.ci
-			p.check.CI = &ci
-		}
-		p.check.Results = slices.Clone(held.results)
-		answers[p.check.BlockID] = held.atHead
+func (f *storedFacts) CI(ctx context.Context, issue string, proved []provedCI, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
+	source := f.server.ciSourceOf(f.q, f.copies.request)
+	source.stored = true
+	missed := missedCI{proved: slices.Clone(proved), attributed: f.facts.Heads}
+	blocks := make([]displaymodel.CheckBlock, len(proved))
+	for index, p := range proved {
+		blocks[index] = *p.check
+		blocks[index].Results = slices.Clone(p.check.Results)
+		missed.proved[index].check = &blocks[index]
 	}
-	return answers, nil
+	answers, err := f.server.answerCI(ctx, source, noCommitNamed, func(ctx context.Context) ([]delivery.AttributedHead, error) {
+		return f.Heads(ctx, issue)
+	}, issue, proved, gate)
+	if source.missed {
+		f.misses.ci = append(f.misses.ci, missed)
+	}
+	return answers, err
 }
 
 func (f *storedFacts) Deploys(_ context.Context, repo string) currentDeploysAnswer {

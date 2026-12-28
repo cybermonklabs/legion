@@ -31,9 +31,8 @@ func TestTheSecondCheckRunReadOfAnUnchangedHeadIsANotModified(t *testing.T) {
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: checkRuns})
 
-	names := map[string]struct{}{"go-checks": {}}
 	for i := range 2 {
-		read := served.readCIRuns(t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head}, names)
+		read := served.readCIRuns(t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head})
 		if read.err != nil {
 			t.Fatalf("check-run read %d: %v", i+1, read.err)
 		}

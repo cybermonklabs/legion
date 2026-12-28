@@ -18,6 +18,7 @@ const rankMoveAttempts = 3
 const closeCheckAttempts = 3
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	ctx = withCloseRequest(ctx)
 	for range closeCheckAttempts {
 		written, err := s.writeIssueWithRank(ctx, call)
 		if !errors.Is(err, errStaleCloseChecks) {
