@@ -204,8 +204,8 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case missed:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	case err == nil && spec.isScopedDelivery() && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
-		// The next refresh of the reader moves it to another view, or finds no body here and asks for one.
 		view.body, view.bodyEpoch, view.expiry = nil, nil, time.Time{}
+		g.readCallerAgainLocked(*spec.reader)
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
 		// The reader of this read may not stay on the view. The next one is made for a reader who does (runDue).
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)

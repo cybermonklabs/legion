@@ -621,7 +621,7 @@ The three share one module, which pins their dependency versions, and one image;
   The frame writer refuses an access epoch that has ended, and the path of an all-public deployment adds no read for projection.
   Readers who see every row share a view, and any other view belongs to one credential, since two credentials of one person can see the same now and differ after the next grant.
   Each view is read with the present access of one of its readers, and a body that was read with other access than the view's key goes to nobody.
-  The next refresh of its reader, which comes with the notice of the change or with the timed one, gives that reader another view or has this one read again.
+  The hub then reads each page of that credential again at once, as after a notice, and gives it another view or has this one read again.
   While nothing is restricted nobody can see less than another, so the hub reads a shared view with the access that it holds and sends no statement for it.
   Each change of access costs a view at most one recompute, beside the one that it falls in: the hub reads its readers again before it takes another view, and answers a frame that a socket refused from the body that it has already made for the present access.
   A refresh of access at which nothing changed costs no recompute: the hub keeps with each body the inputs that it was made from, read in the snapshot of its rows, and one read for every view must find them the same before a body serves the present access.

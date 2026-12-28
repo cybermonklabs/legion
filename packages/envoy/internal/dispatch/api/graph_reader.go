@@ -68,32 +68,6 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	return true
 }
 
-func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return r, false
-	}
-	project, _, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
-		return r, false
-	}
-	if project == "" {
-		return r, true
-	}
-	r = requestWithViewer(r, caller)
-	viewer, err := s.requestViewer(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return r, false
-	}
-	if !viewerReads(viewer, project) {
-		hidden(w, r)
-		return r, false
-	}
-	return r, true
-}
-
 func viewerReads(viewer model.Viewer, project string) bool {
 	return viewer.All || slices.Contains(viewer.Sees, project)
 }

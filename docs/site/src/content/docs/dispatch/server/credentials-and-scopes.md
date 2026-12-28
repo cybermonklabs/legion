@@ -570,21 +570,6 @@ A project counts as private from the start of its change to private: while its n
   Each member of a batch read runs its own route's gate.
   An upload into an agent's conversation checks the session in front of the handler: a limited member who may not see it gets `404 NOT_FOUND`, as for a session that does not exist, before the file is read.
 
-- `sightUntilPrivate`: the route's answer can hold something that is not yet held to the projects its caller sees, such as the priorities, the lenses, the deploys, the merge window's decisions and an agent's live stream.
-  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`.
-  What the route's own reads hold they still hold.
-  `GET /ws/doc/{room}` applies the same rule when the socket opens and refuses a restricted member there.
-  `GET /ws/live` instead applies full-member admission to its `timeline`, `measures` and `pipeline` subscriptions: they answer `RESTRICTED_MEMBER` to a restricted member and end with that error if their reader becomes restricted.
-  Event, agent, board and issue subscriptions keep their own admission rules.
-  After that, the live socket's heartbeat re-checks the credential;
-  the document socket's heartbeat re-checks its credential (`documentSocketStillResolves`) and whether that credential still reads the room's document project (`documentSocketStillReadsRoom`).
-  An access-change notification expires the live socket's cached viewer.
-  The event feed discards queued frames from the old read and catches up from the last event sent;
-  a replay whose log was reset ends with `behind` rather than using the replacement log's rows.
-  Scoped delivery reads and agent replay retries use the renewed viewer.
-  Document admission also renews its viewer if access changes during the room check.
-  Each query of the feed returns only the events that the renewed viewer sees.
-
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
   So do the creates whose path names no row: an issue and a project.
@@ -596,6 +581,19 @@ A project counts as private from the start of its change to private: while its n
   A restricted member gets `403 RESTRICTED_MEMBER` before any other check of the route, through a sign-in or a personal agent token, for any project that the path names or the token lists, and nothing is written.
 
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
+
+The two sockets are held by their own reads, and both admit a restricted member:
+
+- `GET /ws/doc/{room}` opens for a caller that reads the room's document, and answers any other as it answers a document that does not exist.
+  Its admission renews the viewer if access changes during the room check.
+  Its heartbeat re-checks its credential (`documentSocketStillResolves`) and whether that credential still reads the room's document project (`documentSocketStillReadsRoom`).
+
+- `GET /ws/live` sends each event, board, issue and agent subscription only what its reader sees.
+  Its `timeline`, `measures` and `pipeline` subscriptions answer `RESTRICTED_MEMBER` to a restricted member, and end with that error if their reader becomes restricted.
+  Its heartbeat re-checks the credential, and an access-change notification expires its cached viewer.
+  The event feed discards queued frames from the old read and catches up from the last event sent;
+  a replay whose log was reset ends with `behind` rather than using the replacement log's rows.
+  Scoped delivery reads and agent replay retries use the renewed viewer.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
 Where an agent that the caller may not see acted, an answer gives `{"kind":"system","id":"dispatch"}` as its actor.

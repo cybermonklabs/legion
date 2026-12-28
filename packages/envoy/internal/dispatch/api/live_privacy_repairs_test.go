@@ -812,6 +812,7 @@ func readBesideHiddenRows(t *testing.T, t0 time.Time, withHidden bool, logins ..
 		claimed, silentAgent, t0.Add(-time.Hour))
 	use(openAgent, "OPEN")
 	seedHubSettings(t, database)
+	openHubRepository(t, database)
 	mergedPR(1, routed, true)
 	mergedPR(2, routed, false, openAgent)
 	mergedPR(3, routed, false, ifHidden(vaultAgent)...)

@@ -291,7 +291,6 @@ func TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails(t *testing.T) {
 		login text, replied_at timestamptz, dismissed_at timestamptz, thread_id text,
 		project_key text, issue_key text, artifact_id text);
 		create table legion_current (value jsonb, field text);
-		create table outbox_role_undelivered_notes (message_id uuid, event_id bigint, role text);
 		create table events (payload jsonb, type text)`); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +313,6 @@ func TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails(t *testing.T) {
 		name    string
 		version int64
 	}{
-		{"outbox_role_undelivered_notes_message", 20261225233022},
 		{"events_message_copy", 20261225233023},
 		{"events_undelivered_copy", 20261225233024},
 	} {

@@ -27,6 +27,10 @@ const OwnerReadsGitHubFactIntegrity OwnerRule = "read complete integrity metadat
 // that session, and answers it nothing of the message but the words it was sent. An address alone admits nobody.
 const OwnerAnswersReceivedMessage OwnerRule = "answer a message that the caller's session received"
 
+// OwnerFindsThreadRoot walks from a message that the caller reads to the root of its conversation, also past a message
+// that the caller may not see. The write takes the root's target and people, and answers nothing of the messages between.
+const OwnerFindsThreadRoot OwnerRule = "find the root of the conversation that a visible message is in"
+
 // OwnerReadsMergeBatches reads the batches and the queue reads of the merge bot. One such row lists many pull requests,
 // and one pull request stands in thousands of rows, so the rows store no keys and no request may read them. The read
 // gives the caller the rows whose every pull request it may read (PullRequestSight), and no trace of another row.

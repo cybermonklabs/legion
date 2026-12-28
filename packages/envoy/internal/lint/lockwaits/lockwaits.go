@@ -496,7 +496,7 @@ var Exemptions = map[string]map[string][]exemption{
 // that waits. The list is sorted, and api's TestTheLockFunctionsAreTheLockWaitsAnalyzersList
 // (internal/dispatch/api/lock_wait_functions_test.go) holds it to the migrations, since nogo gives
 // an analyzer no file but its package's Go files.
-var LockFunctions = []string{"dispatch_lock_going_inputs", "dispatch_lock_graph_inputs", "priority_members_lock"}
+var LockFunctions = []string{"priority_members_lock"}
 
 var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}
 

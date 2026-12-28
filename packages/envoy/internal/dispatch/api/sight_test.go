@@ -47,8 +47,6 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 			return hiddenPrivate || login == sightRestricted
 		}
 		return login != sightControl && (hiddenPrivate || login == sightRestricted)
-	case sightUntilPrivate:
-		return login == sightRestricted
 	case sightOpenOnly:
 		return login == sightRestricted
 	}
@@ -171,14 +169,6 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					case refusedByTheGate(route, response):
 						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
 							name, route.Sight, path, login, response.Code, response.Body.String())
-					case hiddenPrivate && login == sightOutsider && route.Sight == sightUntilPrivate &&
-						documentPathOf(route) == projectPathArtifact && !strings.Contains(route.Pattern, "{kind}"):
-						// route the gate does not hold (withinSeenDocument) answers a document it
-						byID := readsDocumentByID(route, documentRowOf(route))
-						if byID && (runs != 1 || !marked) || !byID && (runs != 0 || response.Code != http.StatusNotFound) {
-							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the document check's answer of a missing document",
-								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
-						}
 					case route.Method == http.MethodGet && (runs != 1 || !short && addressed && handed != hiddenValue):
 						t.Errorf("%s (%s) at %s as %s: ran %d times handed %q, answered %d %s; want once, handed %q",
 							name, route.Sight, path, login, runs, handed, response.Code, response.Body.String(), hiddenValue)
@@ -534,15 +524,13 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		says          string
 	}{
 		{"a row states a class", row(http.MethodGet, "/widgets", callerSignedIn, "", sightUnset),
-			row(http.MethodGet, "/widgets", callerSignedIn, "", sightUntilPrivate), "no sight class"},
+			row(http.MethodGet, "/widgets", callerSignedIn, "", sightFiltered), "no sight class"},
 		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", callerSignedIn, "", sightPath),
 			row(http.MethodGet, "/issues/{key}/widgets", callerSignedIn, "", sightPath), "names no row"},
 		{"a public row reads no project's row", row(http.MethodGet, "/widgets", callerNone, "", sightOwn),
 			row(http.MethodGet, "/widgets", callerNone, "", sightDeployment), "a public route"},
 		{"a project's write holds its row", row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightFiltered),
 			row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightPath), "a project's write"},
-		{"a project's write is held by no until-private class", row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightUntilPrivate),
-			row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightPath), "a project's write states sightUntilPrivate"},
 		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightOwn),
 			row(http.MethodGet, "/me/widgets", callerSignedIn, "", sightOwn), "its path names a project's row"},
 		{"an open-only row names no row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightOpenOnly),
@@ -649,7 +637,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 			refusedBy[route.Sight]++
 		}
 	}
-	for _, class := range []sightClass{sightPath, sightFiltered, sightOpenOnly, sightUntilPrivate} {
+	for _, class := range []sightClass{sightPath, sightFiltered, sightOpenOnly} {
 		if refusedBy[class] == 0 {
 			t.Errorf("no %s row answered the lookup's 503 SIGNIN_UNAVAILABLE, so the walk shows nothing of that arm: %v", class, refusedBy)
 		}
@@ -710,7 +698,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())
 		}
 	}
-	for _, class := range []sightClass{sightPath, sightFiltered, sightOpenOnly, sightUntilPrivate} {
+	for _, class := range []sightClass{sightPath, sightFiltered, sightOpenOnly} {
 		if classes[class] == 0 {
 			t.Errorf("no %s row answered the gate's 401 NO_IDENTITY, so the walk shows nothing of that arm: %v", class, classes)
 		}

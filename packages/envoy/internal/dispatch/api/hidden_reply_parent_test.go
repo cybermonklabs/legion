@@ -49,7 +49,7 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 	createdEvent := func(t *testing.T, client *socketClient) string {
 		t.Helper()
 		for {
-			if _, event := eventOfType(t, client, "events", "message.created"); strings.Contains(string(event.Payload), `"id":"`+reply+`"`) {
+			if _, event := eventOfType(t, client, "events", "message.answered"); strings.Contains(string(event.Payload), `"id":"`+reply+`"`) {
 				return string(event.Payload)
 			}
 		}
@@ -74,7 +74,7 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 			item := contracts.Envelope{Source: "dispatch", EventID: "dispatch-1", InReplyTo: parent}
 			if err := rig.database.Pool.QueryRow(t.Context(), `
 				select jsonb_build_object('id', id, 'type', type, 'issue_key', issue_key, 'project', '', 'actor', actor, 'payload', payload)::text
-				from events where type = 'message.created' and payload->>'id' = $1
+				from events where type = 'message.answered' and payload->>'id' = $1
 			`, reply).Scan(&item.Payload); err != nil {
 				t.Fatal(err)
 			}

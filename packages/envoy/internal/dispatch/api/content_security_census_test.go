@@ -373,7 +373,7 @@ func TestEveryContentRouteHasAnOwnerAndBehavioralCase(t *testing.T) {
 			continue
 		}
 		owned = append(owned, route)
-		if route.Sight == sightUnset || route.Sight == sightUntilPrivate {
+		if route.Sight == sightUnset {
 			t.Errorf("%s (%s) has no enforced viewer boundary", name, owners[0])
 		}
 		if route.Method == http.MethodGet {

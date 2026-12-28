@@ -68,6 +68,20 @@ func (h *deliveryHub) missedAccessChange(ctx context.Context, view *deliveryView
 	return false, nil
 }
 
+// readCallerAgainLocked has the worker read each subscriber of caller again, as after a notice of an access change. A view
+// that was read for caller found such a change before its notice, and each of these subscribers has it too.
+func (g *hubGeneration) readCallerAgainLocked(caller model.Actor) {
+	key := access.CallerKey(caller)
+	for _, subs := range g.conns {
+		for _, sub := range subs {
+			if sub.caller.Credential != nil && access.CallerKey(sub.caller) == key {
+				sub.readerEpoch = endedEpoch
+			}
+		}
+	}
+	signal(g.wakeWork)
+}
+
 func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliverySub]struct{}) {
 	epoch := h.server.socketAccess.Epoch()
 	now := h.clock.Now()

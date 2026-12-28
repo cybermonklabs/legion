@@ -284,10 +284,10 @@ func planMessageNode(
 	case inReplyTo != nil:
 		var rootAuthor []byte
 		var rootTarget *string
-		if err := tx.QueryRow(ctx, messageThreadCTE+`
+		if err := walkThread(ctx, tx, *inReplyTo, `
 			select m.author, m.target from messages m join thread t on t.id = m.id
 			where t.in_reply_to is null
-		`, *inReplyTo).Scan(&rootAuthor, &rootTarget); err != nil {
+		`, &rootAuthor, &rootTarget); err != nil {
 			return graphstore.Uncaused{}, fmt.Errorf("read the thread root of a reply to message %s: %w", *inReplyTo, err)
 		}
 		var root model.Actor
@@ -318,7 +318,7 @@ func (s *server) prepareMessageRecipient(
 			return ctx, err
 		}
 	}
-	parent, err := loadMessageReplyParent(ctx, pool, issueKey, input.Target, input.InReplyTo)
+	parent, err := loadMessageReplyParent(ctx, pool, issueKey, input.Target, input.InReplyTo, false)
 	if err != nil {
 		return ctx, err
 	}
@@ -362,7 +362,7 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
-	parent, err := loadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
+	parent, err := loadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo, false)
 	if err != nil {
 		return model.Message{}, nil, err
 	}
@@ -709,8 +709,10 @@ func messageReplyParentOf(message model.Message) messageReplyParent {
 	}
 }
 
+// loadMessageReplyParent reads the message that a reply answers. shown says that the caller reads the reply itself, whose
+// parent may be hidden from them; a caller who only names the parent must see it.
 func loadMessageReplyParent(
-	ctx context.Context, q store.Queryer, issueKey, target, inReplyTo *string,
+	ctx context.Context, q store.Queryer, issueKey, target, inReplyTo *string, shown bool,
 ) (messageReplyParent, error) {
 	if inReplyTo == nil {
 		return messageReplyParent{}, nil
@@ -725,18 +727,26 @@ func loadMessageReplyParent(
 	if _, err := uuid.Parse(*inReplyTo); err != nil {
 		return messageReplyParent{}, invalid
 	}
-	var parent messageReplyParent
-	var parentBody string
-	var err error
-	if issueKey != nil {
-		err = q.QueryRow(ctx, `
-			select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
-		`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
-	} else {
-		if target == nil {
+	if issueKey == nil && target == nil {
+		return messageReplyParent{}, invalid
+	}
+	if !shown && viewerHidesRows(ctx) {
+		if err := q.QueryRow(ctx, `select exists (select from messages where id = $1)`, *inReplyTo).Scan(&shown); err != nil {
+			return messageReplyParent{}, err
+		}
+		if !shown {
 			return messageReplyParent{}, invalid
 		}
-		err = q.QueryRow(ctx, `
+	}
+	var parent messageReplyParent
+	var parentBody string
+	err := asThreadWalker(ctx, q, func(q store.Queryer) error {
+		if issueKey != nil {
+			return q.QueryRow(ctx, `
+				select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
+			`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
+		}
+		return q.QueryRow(ctx, `
 			with recursive thread as (
 				select id, body, issue_key, target, in_reply_to, deleted_at, 0 as depth from messages where id = $1
 				union all
@@ -753,7 +763,7 @@ func loadMessageReplyParent(
 			where in_reply_to is null and issue_key is null and target = $2
 			  and not exists (select 1 from thread where issue_key is not null)
 		`, *inReplyTo, *target).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted, &parent.RootID)
-	}
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return messageReplyParent{}, invalid
@@ -785,7 +795,7 @@ func (t messageReplyThread) payload(
 }
 
 func loadMessageReplyThread(ctx context.Context, tx pgx.Tx, message model.Message) (messageReplyThread, error) {
-	parent, err := loadMessageReplyParent(ctx, tx, message.IssueKey, message.Target, message.InReplyTo)
+	parent, err := loadMessageReplyParent(ctx, tx, message.IssueKey, message.Target, message.InReplyTo, true)
 	if err != nil {
 		return messageReplyThread{}, err
 	}
@@ -805,15 +815,30 @@ const messageThreadCTE = `
 			select m.id, m.target, m.in_reply_to from messages m join thread t on m.id = t.in_reply_to
 		)`
 
+// asThreadWalker runs fn where it reads each message above one that the caller sees.
+func asThreadWalker(ctx context.Context, q store.Queryer, fn func(store.Queryer) error) error {
+	if !viewerHidesRows(ctx) {
+		return fn(q)
+	}
+	return store.AsOwnerIn(ctx, q, store.OwnerFindsThreadRoot, fn)
+}
+
+// walkThread reads the conversation above the message id, which the caller must have been shown already.
+func walkThread(ctx context.Context, q store.Queryer, id, query string, into ...any) error {
+	return asThreadWalker(ctx, q, func(q store.Queryer) error {
+		return q.QueryRow(ctx, messageThreadCTE+query, id).Scan(into...)
+	})
+}
+
 func threadRootDelivery(ctx context.Context, tx store.Queryer, inReplyTo string) (*string, string, error) {
 	var target *string
 	var delivery *string
-	err := tx.QueryRow(ctx, messageThreadCTE+`
+	err := walkThread(ctx, tx, inReplyTo, `
 		select
 			(select target from thread where in_reply_to is null),
 			(select d.delivery from message_deliveries d join thread t on d.message_id = t.id
 			 order by d.created_at desc, d.attempt desc limit 1)
-	`, inReplyTo).Scan(&target, &delivery)
+	`, &target, &delivery)
 	if err != nil {
 		return nil, "", err
 	}
@@ -831,9 +856,9 @@ func replyThreadTarget(ctx context.Context, tx pgx.Tx, parent messageReplyParent
 		return messageTarget(parent.Target), nil
 	}
 	var rootTarget *string
-	if err := tx.QueryRow(ctx, messageThreadCTE+`
+	if err := walkThread(ctx, tx, parent.ID, `
 		select (select target from thread where in_reply_to is null)
-	`, parent.ID).Scan(&rootTarget); err != nil {
+	`, &rootTarget); err != nil {
 		return "", err
 	}
 	return messageTarget(rootTarget), nil

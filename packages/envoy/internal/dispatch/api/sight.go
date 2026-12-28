@@ -27,7 +27,6 @@ const (
 	sightUnset sightClass = iota
 	sightPath
 	sightFiltered
-	sightUntilPrivate
 	sightOpenOnly
 	sightOwn
 	sightDeployment
@@ -42,8 +41,6 @@ func (class sightClass) String() string {
 		return "sightPath"
 	case sightFiltered:
 		return "sightFiltered"
-	case sightUntilPrivate:
-		return "sightUntilPrivate"
 	case sightOpenOnly:
 		return "sightOpenOnly"
 	case sightOwn:
@@ -456,8 +453,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		return next
 	case sightFiltered:
 		return s.carryViewer(next)
-	case sightUntilPrivate:
-		return s.holdUntilPrivate(name, s.requestViewerOf, s.writeAuthenticationError, next)
 	case sightOpenOnly:
 		return s.holdOpenViewer(name+" is served to no restricted member", next)
 	case sightPath, sightProjectSettings:
@@ -527,7 +522,18 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 }
 
 func (s *server) holdOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
-	return holdForFullMembers(message, s.requestViewerOf, s.writeAuthenticationError, next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, viewer, resolved, err := s.requestViewerOf(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if resolved && viewer.Restricted {
+			writeError(w, r, apicode.RestrictedMember, message)
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
@@ -535,28 +541,6 @@ func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
 		r, _, _, err := s.requestViewerOf(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		next(w, r)
-	}
-}
-
-func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
-	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
-	return holdForFullMembers(what+" does not yet hold what it answers to the projects its caller sees, "+
-		"so it answers no restricted member", viewerOf, refuse, next)
-}
-
-func holdForFullMembers(message string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
-	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		r, viewer, resolved, err := viewerOf(r)
-		if err != nil {
-			refuse(w, r, err)
-			return
-		}
-		if resolved && viewer.Restricted {
-			writeError(w, r, apicode.RestrictedMember, message)
 			return
 		}
 		next(w, r)

@@ -814,7 +814,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	case sightPath:
 		notFound, _ := sightNotFound(route)
 		codes = append(codes, notFound)
-	case sightUntilPrivate, sightOpenOnly:
+	case sightOpenOnly:
 		codes = append(codes, apicode.RestrictedMember)
 	}
 	tooLarge := route.bodyLimit().TooLarge

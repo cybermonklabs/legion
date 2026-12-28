@@ -50,9 +50,6 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 	for _, route := range routes {
 		name := relationshipRouteName(route)
 		t.Run(name, func(t *testing.T) {
-			if route.Sight == sightUntilPrivate {
-				t.Errorf("domain route %s is not held to the viewer", name)
-			}
 			if fields := sightKnownLeaks[name]; len(fields) != 0 {
 				t.Fatalf("domain route %s retains known leaking fields %v", name, fields)
 			}

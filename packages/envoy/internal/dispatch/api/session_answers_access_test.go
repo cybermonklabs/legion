@@ -31,7 +31,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 		"question": "Is the private handbook current?",
 	}, answersSession)
 	declined := f.ask(t, answersSession, "Should the private queue move?")
-	appendProjectlessEvent(t, f)
+	appendEventEveryoneSees(t, f)
 	cursors := map[string]string{}
 	for _, login := range []string{"alice", "bob"} {
 		cursors[login] = answersCursor(t, answersSession, browserReads(f, login))
@@ -96,10 +96,7 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	f := newAnswersFixture(t)
 	seedMember(t, f.database, f.deps, "alice", "full", "")
 	read := tokenReads(f, mintPersonalToken(t, f.handler, "alice", "answers-reader", nil).Token)
-	awaitBackgroundWrites(t, f.served)
-	// The cursor names the newest event, and a reader who may no longer see that one reads the whole list again.
-	createInteractionIssue(t, f.handler, "OPEN", "Read by every member", "The issue's spec.")
-	awaitBackgroundWrites(t, f.served)
+	appendEventEveryoneSees(t, f)
 	cursor := answersCursor(t, answersSession, read)
 	const words = "Review the transfer with me."
 	message := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages",
@@ -365,20 +362,6 @@ func requireAnswersPosition(t *testing.T, what, cursor string, want sessionanswe
 	}
 }
 
-func appendProjectlessEvent(t *testing.T, f *answersFixture) sessionanswers.Position {
-	t.Helper()
-	awaitBackgroundWrites(t, f.served)
-	var event sessionanswers.Position
-	if err := f.database.Pool.QueryRow(t.Context(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, now())
-		returning id, created_at
-	`).Scan(&event.ID, &event.CreatedAt); err != nil {
-		t.Fatalf("append an event of no project: %v", err)
-	}
-	return event
-}
-
 func holdCommentPublication(t *testing.T, f *answersFixture, comment string) sessionanswers.Position {
 	t.Helper()
 	var event sessionanswers.Position
@@ -390,6 +373,15 @@ func holdCommentPublication(t *testing.T, f *answersFixture, comment string) ses
 		t.Fatalf("hold the publication of comment %s: %v", comment, err)
 	}
 	return event
+}
+
+// appendEventEveryoneSees makes the newest event one of a public project. A cursor names the newest event, and a reader
+// who may no longer see that one reads the whole list again.
+func appendEventEveryoneSees(t *testing.T, f *answersFixture) {
+	t.Helper()
+	awaitBackgroundWrites(t, f.served)
+	createInteractionIssue(t, f.handler, "OPEN", "Read by every member", "The issue's spec.")
+	awaitBackgroundWrites(t, f.served)
 }
 
 func makeAnswersProjectPrivate(t *testing.T, f *answersFixture) {

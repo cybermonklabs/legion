@@ -1737,7 +1737,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
+	handler := s.routeOwnHandler(route)
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}

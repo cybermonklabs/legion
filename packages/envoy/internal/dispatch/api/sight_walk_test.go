@@ -491,12 +491,7 @@ func requireKnownGlobalSightPositive(t *testing.T, route apiRoute) bool {
 //     refuses it, its answer is its answer at the values of rows nobody holds (sightMissing), byte for
 //     byte once each value is a placeholder (sightNormalized), and where another class refuses it the
 //     answer is 403 RESTRICTED_MEMBER;
-//   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row but
-//     a sightUntilPrivate one. There the gate admits every full member, since no statement holds
-//     those rows to a viewer yet, so the walk holds such a row to admitting it and counts it
-//     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
-//     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
-//     their caller sees. The restricted member is refused there, and that refusal is checked;
+//   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row;
 //   - on a row where a person at a browser meets its caller rule's own refusal whatever row its
 //     path names (answersEveryBrowserItsRule), both are answered that refusal: by the caller gate
 //     in front of the sight gate, or by its late part behind a sight gate that passes a browser
@@ -509,8 +504,7 @@ func requireKnownGlobalSightPositive(t *testing.T, route apiRoute) bool {
 //     which a count does; a call that names no row of either project, the same call at both, reads
 //     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
 //     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
-//     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
-//     member's answer there for a leak, so reading HIDDEN would prove nothing of it. Each marker of
+//     of it. Each marker of
 //     walkReads has to be in one of these answers, since a stored row that no route reads proves
 //     nothing either.
 //
@@ -580,7 +574,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	walked, hooks, blind := 0, 0, 0
-	unheld, found := map[string]bool{}, map[string]bool{}
+	found := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
 		scanned, scanCall, err := relationshipOwnMarkScan(route, call, response.Code, response.Body.Bytes(), f.hiddenSession)
@@ -647,14 +641,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				response := f.serve(route, call, login)
-				if route.Sight == sightUntilPrivate && !refused {
-					if refusedByTheGate(route, response) {
-						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
-							call.target, login, response.Code, response.Body.String())
-					}
-					unheld[name] = true
-					continue
-				}
 				checkLeaks(route, call, login, response)
 				switch {
 				case !refused, call.short:
@@ -760,9 +746,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		for _, of := range []projectFixture{f.seen, waiting, child} {
 			for _, call := range f.calls(route, of) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
-					if route.Sight == sightUntilPrivate && login == sightOutsider {
-						continue
-					}
 					checkLeaks(route, call, login, f.serve(route, call, login))
 				}
 			}
@@ -779,6 +762,5 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	if walked == 0 || walked+hooks != mounted {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
 	}
-	t.Logf("walked %d rows, left out %d test hooks; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
-		walked, hooks, blind, len(unheld))
+	t.Logf("walked %d rows, left out %d test hooks; %d blind", walked, hooks, blind)
 }
