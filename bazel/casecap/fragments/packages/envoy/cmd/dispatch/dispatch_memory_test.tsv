@@ -7,6 +7,5 @@
 ["TestConcurrentColdReadsStayWithinTheMemoryBound"]	300
 ["TestEveryQuoteAtTheCapStaysWithinTheMemoryBound"]	300
 ["TestEveryUploadAtTheCapStaysWithinTheMemoryBound"]	300
-["TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound"]	300
 ["TestTheMarginStaysWithinTheMemoryBound"]	300
 ["TestTwoUploadsAtOnceStayWithinTheMemoryBound"]	300

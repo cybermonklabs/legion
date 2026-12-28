@@ -906,6 +906,19 @@ _MEMORY_WRITE_LIMIT_PARTS = {
 }
 
 # keep
+_MEMORY_STORED_PARTS = {
+    "dispatch_memory_stored_empty_footnotes_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyFootnoteDefinitions",
+    "dispatch_memory_stored_empty_quotes_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyQuotes",
+    "dispatch_memory_stored_list_items_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForListItems",
+    "dispatch_memory_stored_headings_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHeadings",
+    "dispatch_memory_stored_empty_list_items_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyListItems",
+    "dispatch_memory_stored_tables_links_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForTablesAndAutolinks",
+    "dispatch_memory_stored_breaks_images_spans_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans",
+    "dispatch_memory_stored_delimiters_footnotes_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForDelimiterRunsAndFootnoteReferences",
+    "dispatch_memory_stored_escapes_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEscapedShapes",
+}
+
+# keep
 go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
@@ -913,7 +926,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _FULL_MARGIN_MEMORY_HEAVIEST_PARTS.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS + _MEMORY_WRITE_LIMIT_PARTS.values()),
+        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _FULL_MARGIN_MEMORY_HEAVIEST_PARTS.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS + _MEMORY_WRITE_LIMIT_PARTS.values() + _MEMORY_STORED_PARTS.values()),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -1002,6 +1015,7 @@ go_test_part(
     for parts, service in [
         (_FULL_MARGIN_MEMORY_HEAVIEST_PARTS, "postgres_large"),
         (_MEMORY_WRITE_LIMIT_PARTS, "postgres"),
+        (_MEMORY_STORED_PARTS, "postgres_large"),
     ]
     for name, case in parts.items()
 ]
