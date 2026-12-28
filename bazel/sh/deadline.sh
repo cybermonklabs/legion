@@ -14,10 +14,30 @@ if ! [[ $seconds =~ ^[1-9][0-9]*$ ]]; then
 fi
 lead=5
 budget=$((seconds > lead ? seconds - lead : 1))
+now=$(date +%s)
+started=$now
+if [ -r /proc/stat ] && { read -r stat </proc/self/stat; } 2>/dev/null; then
+  read -ra fields <<<"${stat##*) }"
+  btime=
+  while read -r key value _; do
+    if [ "$key" = btime ]; then btime=$value; break; fi
+  done </proc/stat
+  hz=$(getconf CLK_TCK 2>/dev/null) || hz=100
+  if [[ $btime =~ ^[0-9]+$ && ${fields[19]:-} =~ ^[0-9]+$ && $hz =~ ^[1-9][0-9]*$ ]]; then
+    started=$((btime + fields[19] / hz))
+    ((started <= now)) || started=$now
+  fi
+fi
+end=$((started + budget))
+if [ -n "${TEST_TIMEOUT:-}" ]; then
+  [[ $TEST_TIMEOUT =~ ^(0|[1-9][0-9]*)$ ]] ||
+    { printf 'deadline.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
+  outer=$((started + (TEST_TIMEOUT > lead ? TEST_TIMEOUT - lead : 1)))
+  ((outer >= end)) || end=$outer
+fi
 export TEST_TIMEOUT=$budget
-LEGION_DEADLINE_END=$(($(date +%s) + budget))
-export LEGION_DEADLINE_END
-export LEGION_DEADLINE_BUDGET=$((seconds > lead ? seconds - lead : 1))
+export LEGION_DEADLINE_END=$end
+export LEGION_DEADLINE_BUDGET=$budget
 
 start=$SECONDS
 timeout --signal=TERM --kill-after=30s "$seconds" "$@" <&0 &
