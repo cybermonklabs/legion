@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A pod role sends GraphQL calls one at a time, in scripts and parallel tool calls too, and its prompt says that `gh api graphql` and `gh pr` commands send them.
+  It looks up git objects and commits with `git cat-file` in its clone after one `git fetch`, never through GitHub's API.
+  Toward the 200-call threshold of a batch, it counts each aliased field and each `nodes(ids:)` ID of a GraphQL query as one call, and it runs at most 3 of a batch's REST calls in parallel.
+  After GitHub answers 403 or 429 with a `Retry-After` header or the words `secondary rate limit`, it makes no GitHub call for the `Retry-After` seconds, or for 60 s when the answer has none.
+time: 2026-12-28T16:49:57Z
+custom:
+    Issue: INFRA-3663

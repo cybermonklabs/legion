@@ -59,7 +59,13 @@
   If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.
   Without the copy (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with the reason (that error, the error file's text, or the timeout), and do not download it.
   Leave the copy, the claim and its error in place.
-  Before a batch of more than 200 GitHub calls, counting its pages and its subagents' calls together, write its count and reason in the task's Dispatch thread, and run at most 3 of its calls in parallel; a subagent reports them to its caller before it starts.
+  Send GraphQL calls one at a time, in scripts and parallel tool calls too: start each only after the previous one returns.
+  `gh api graphql` and `gh pr` commands send GraphQL calls.
+  Look up git objects and commits with `git cat-file` in the clone after one `git fetch`, never through GitHub's API.
+  Before a batch of more than 200 GitHub calls, write its count and reason in the task's Dispatch thread, and run at most 3 of its REST calls in parallel; a subagent reports them to its caller before it starts.
+  Count the batch's pages and its subagents' calls, and each aliased field or `nodes(ids:)` ID in a GraphQL query, as one call each.
+  When GitHub answers 403 or 429 with a `Retry-After` header or the words `secondary rate limit`, make no GitHub call until the wait passes.
+  The wait is the `Retry-After` seconds, or 60 s if the answer has none.
   Tell GitHub-reading subagents these rules and the GitHub App budget.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
