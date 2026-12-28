@@ -491,14 +491,22 @@ func Relay(w http.ResponseWriter, status int, body []byte) {
 
 // NoteBodyCode names the code body carries on the access-log line of the request w answers, as a
 // writer of this package notes the code it writes (accesslog.NoteRefusal), for an answer sent to w
-// from bytes another writer made, as Relay sends. The code is the top-level code string of body; a
-// body with no code string, or none that decodes, is noted as no refusal.
+// from bytes another writer made, as Relay sends. The code is body's one top-level member named
+// exactly code, read as every reader of this package reads it (refusalMembers), when it is a string
+// that is not empty; a body that is no JSON object or that refusalMembers refuses, or whose code is
+// no string or is empty, is noted as no refusal.
 func NoteBodyCode(w http.ResponseWriter, body []byte) {
-	var stored struct {
-		Code string `json:"code"`
+	members, err := ObjectMembers(body)
+	if err != nil {
+		return
 	}
-	if json.Unmarshal(body, &stored) == nil && stored.Code != "" {
-		accesslog.NoteRefusal(w, stored.Code)
+	code, _, err := refusalMembers(members)
+	if err != nil {
+		return
+	}
+	var name string
+	if json.Unmarshal(code, &name) == nil && name != "" {
+		accesslog.NoteRefusal(w, name)
 	}
 }
 
