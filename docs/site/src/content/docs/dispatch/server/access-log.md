@@ -60,20 +60,22 @@ For a whole answer, `write_ms` measures milliseconds from header commitment to t
 The line is written after recovery and final flushing, so a failed final flush appears on that same line.
 The deadline does not reach the next request on a reused connection.
 When a handler leaves all or part of a request body unread, net/http reads and discards the rest as the header goes out; that read ends at the answer's own deadline.
+A request whose handler aborts or panics, or whose answer fails a write, stops that read at once, and its connection closes.
 A cut request still has one access-log line, its own.
 
 ## Handler panics
 
 Every mount has recovery for unexpected panics on its request's handler goroutine.
-Before the header reaches net/http, recovery discards stale headers and sends one 500 with this fixed JSON body:
+Before the header reaches net/http, recovery discards stale headers, keeping a `Connection: close` the server set, and sends one 500 with this fixed JSON body:
 
 ```json
 {"code":"INTERNAL","error":"internal server error"}
 ```
 
-An existing access-log line records `status=500` and `aborted=true`.
+An existing access-log line records `status=500`, `aborted=true` and the fixed body's bytes.
 After header commitment or a socket upgrade, recovery closes the connection without sending another status.
 The existing line keeps the sent status and records `aborted=true`.
+An unexpected panic outranks a client close: the line keeps the status sent and `aborted=true`, never `499`, even if the handler had marked its client's close.
 Recovery adds no access-log line to a mount that writes none.
 
 Each unexpected panic writes one ERROR line, `dispatch: a handler panicked`, with the method, route, clipped panic text and stack.

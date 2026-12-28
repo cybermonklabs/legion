@@ -310,20 +310,70 @@ type observedAnswer struct {
 
 func (o observedAnswer) AnswerObservation() *AnswerObservation { return o.answer }
 
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
 func TestADeadlineCutAfterAClientCloseMarkIsLoggedAbortedAndCut(t *testing.T) {
 	logged := capture(t)
+	rig := newObservedRig()
 	closed, closeClient := context.WithCancel(context.Background())
 	closeClient()
 	answer := &AnswerObservation{Whole: true}
-	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	rig.serve(observedAnswer{httptest.NewRecorder(), answer}, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed), "/r", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if !MarkClosedByClient(w) {
 			t.Error("MarkClosedByClient = false for a request its client closed")
 		}
 		answer.Status, answer.Aborted, answer.WriteDeadline = http.StatusOK, true, true
-	}), nil).ServeHTTP(observedAnswer{httptest.NewRecorder(), answer}, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed))
+	})
 	answer.Complete()
 	carries(t, line(t, logged), " status=200 ", " cut=write_deadline", " aborted=true")
+	requireObserved(t, rig.registry, http.MethodGet, "/r", "5xx", 0)
+	if _, found := requestSeries(t, rig.registry, http.MethodGet, "/r", "4xx"); found {
+		t.Fatalf("the deadline cut was observed as the client's close:\n%s", rig.registry.Text(RequestDurationMetric))
+	}
+}
+
+// TestAPanicAfterAClientCloseMarkIsLoggedByItsOwnOutcome holds which outcome a request's line
+// names once its handler marked a client close and then panicked: an unexpected panic that the
+// answer boundary recovered keeps the status sent, 500 before the header, with aborted=true, and
+// is observed as a 5xx, while an abort panic stays the client's close, 499 with no aborted.
+//
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
+func TestAPanicAfterAClientCloseMarkIsLoggedByItsOwnOutcome(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		panicked bool
+		status   int
+		want     []string
+		code     string
+	}{
+		{"an unexpected panic the boundary answered with its 500", true, http.StatusInternalServerError, []string{" status=500 ", " aborted=true"}, "5xx"},
+		{"an abort panic", false, 0, []string{" status=499 "}, "4xx"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			rig := newObservedRig()
+			closed, closeClient := context.WithCancel(context.Background())
+			closeClient()
+			answer := &AnswerObservation{Whole: true}
+			func() {
+				defer func() { _ = recover() }()
+				rig.serve(observedAnswer{httptest.NewRecorder(), answer}, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed), "/r", func(w http.ResponseWriter, _ *http.Request) {
+					if !MarkClosedByClient(w) {
+						t.Error("MarkClosedByClient = false for a request its client closed")
+					}
+					answer.Status, answer.Aborted, answer.Panicked = row.status, true, row.panicked
+					panic(http.ErrAbortHandler)
+				})
+			}()
+			answer.Complete()
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			if !row.panicked && strings.Contains(got, "aborted") {
+				t.Errorf("the client's close after an abort panic reads aborted: %s", got)
+			}
+			requireObserved(t, rig.registry, http.MethodGet, "/r", row.code, 0)
+		})
+	}
 }
 
 func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {

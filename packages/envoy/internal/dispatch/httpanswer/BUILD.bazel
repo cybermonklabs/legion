@@ -21,5 +21,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
     ],
 )

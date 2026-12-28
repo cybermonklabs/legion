@@ -82,19 +82,22 @@ The three share one module, which pins their dependency versions, and one image;
   A download's budget is for each write, with no total duration bound.
   A download is copied through a buffer, so each write's budget starts after its source read, and only a write or flush to the client counts as a cut.
   Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each frame shares one budget across its writes and flush, with no total stream duration bound.
-  The boundary clears the connection's write deadline once a frame's flush succeeds, since HTTP/2 does not extend a deadline that has passed, so a pause between frames cuts nothing.
+  The boundary clears the connection's write deadline once a frame's flush succeeds, and once each write or flush of a download returns, since HTTP/2 does not extend a deadline that has passed, so a pause between frames or in a download's source cuts nothing.
   The unpaged issue listing ends every write at one absolute end, counted from the listing's start.
   It declares that end at its first write, so an error it answers before then is a whole answer.
   Upgrades have no HTTP write deadline: each socket keeps its own protocol's per-write bound.
   A deadline ends with its answer and does not reach the next request on the connection.
   A write-deadline cut closes the connection, so a blocked answer cannot hold HTTP drain past its own bound.
   An answer to a request whose body its handler did not read to its end carries a read deadline equal to its own from its header on, so net/http's discard of the rest of that body ends with the answer.
+  A layer beneath the boundary that set a read deadline of its own and has not lifted it keeps it: the API's drain before its answer (`drainBeforeAnswer`) reads each body within its own 60 s.
+  An answer that aborts, by a panic or a failed write, sets a read deadline of the moment it aborts on such a body, since net/http reads up to 256 KiB more of the body as it closes it, before it closes the connection.
   No route reads its request body after its header, so that deadline cuts no handler's own read.
   A request with no body gets none, since a passed read deadline on net/http's background read would cancel the request's context.
 
-- Recovery before transport commitment discards stale headers and returns the fixed JSON 500.
+- Recovery before transport commitment discards stale headers, keeping a `Connection: close` that the server or a layer set, and returns the fixed JSON 500.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
   The answer boundary completes the request's own access-log row after recovery and final flushing, so a cut or a failed final flush shows on that row.
+  A write-deadline cut and an unexpected panic outrank a client-close mark there: the row keeps the status sent and reads `aborted=true`.
   `docs/site/src/content/docs/dispatch/server/access-log.md` gives each bound and describes the deadline and panic fields.
 
 - The API package starts no bare goroutine: each runs on a counted owner (`duty.Work`), and shutdown joins them before the pools close.

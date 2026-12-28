@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -98,45 +97,9 @@ func TestWholeAnswerCutsBlockedReader(t *testing.T) {
 		}
 		blocked.ServeHTTP(w, r)
 	})
-	raw, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener := &answerTestListener{TCPListener: raw, accepted: make(chan *answerTestConn, 8)}
-	server := newHTTPServer(handler, nil, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: wholeBound}})
-	server.ConnState = func(conn net.Conn, state http.ConnState) {
-		if state == http.StateClosed {
-			close(conn.(*answerTestConn).closed)
-		}
-	}
-	serveDone := make(chan error, 1)
-	go func() { serveDone <- server.Serve(listener) }()
-	t.Cleanup(func() {
-		_ = server.Close()
-		if err := <-serveDone; err != http.ErrServerClosed {
-			t.Errorf("Serve: %v", err)
-		}
-	})
-	client, err := net.DialTCP("tcp", nil, raw.Addr().(*net.TCPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
-	if err := client.SetReadBuffer(4096); err != nil {
-		t.Fatal(err)
-	}
-	accepted := <-listener.accepted
+	_, listener := startAnswerServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: wholeBound}})
+	_, _, response, accepted := openAnswerConnection(t, listener, "/api/v1/blocked", nil)
 	closed := accepted.closed
-	if _, err := fmt.Fprint(client, "GET /api/v1/blocked HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.ReadResponse(bufio.NewReader(client), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if response.StatusCode != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202", response.StatusCode)
 	}
@@ -160,7 +123,7 @@ func TestWholeAnswerCutsBlockedReader(t *testing.T) {
 		t.Fatal("no response header reached the socket before its body blocked")
 	}
 	health := &http.Client{Timeout: time.Second}
-	healthResponse, err := health.Get("http://" + raw.Addr().String() + "/healthz")
+	healthResponse, err := health.Get("http://" + listener.Addr().String() + "/healthz")
 	if err != nil {
 		t.Fatalf("another connection could not get health: %v", err)
 	}

@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -109,9 +111,48 @@ func requireAnswerRow(t *testing.T, logged *logtest.Buffer, status int, cut bool
 	}
 }
 
-func TestHTTPAnswerFinalBufferAndConnectionReuse(t *testing.T) {
+func TestHTTPAnswerSendsAShortFinalBufferWhole(t *testing.T) {
 	t.Parallel()
 	const whole = 200 * time.Millisecond
+	const answer = "small final buffered response"
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	logged := &logtest.Buffer{}
+	logger := slog.New(slog.NewTextHandler(logged, nil))
+	handler := accesslog.HandlerOn("/short", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(200)
+		close(entered)
+		<-release
+		_, _ = io.WriteString(w, answer)
+	}), nil, logger, nil)
+	_, listener := startAnswerServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: whole}})
+	client, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _ = fmt.Fprint(client, "GET /short HTTP/1.1\r\nHost: localhost\r\n\r\n")
+	<-entered
+	almost := time.NewTimer(3 * whole / 4)
+	defer almost.Stop()
+	<-almost.C
+	close(release)
+	response, err := http.ReadResponse(bufio.NewReader(client), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != 200 || string(body) != answer || response.ContentLength != int64(len(answer)) {
+		t.Fatalf("final-buffered response = %d %q (Content-Length %d) %v, want 200 %q with its length", response.StatusCode, body, response.ContentLength, err, answer)
+	}
+	requireAnswerRow(t, logged, 200, false)
+}
+
+func TestHTTPAnswerServesTheNextRequestOnAConnectionWhoseAnswerUsedMostOfItsBound(t *testing.T) {
+	t.Parallel()
+	const whole = 400 * time.Millisecond
 	committed := make(chan struct{})
 	release := make(chan struct{})
 	logged := &logtest.Buffer{}
@@ -119,9 +160,14 @@ func TestHTTPAnswerFinalBufferAndConnectionReuse(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/first", accesslog.HandlerOn("/first", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
+		err := http.NewResponseController(w).Flush()
 		close(committed)
+		if err != nil {
+			t.Errorf("flush the first answer's header: %v", err)
+			return
+		}
 		<-release
-		_, _ = io.WriteString(w, "small final buffered response")
+		_, _ = io.WriteString(w, "used most of its bound")
 	}), nil, logger, nil))
 	mux.HandleFunc("/next", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "next") })
 	_, listener := startAnswerServer(t, mux, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: whole}})
@@ -130,40 +176,46 @@ func TestHTTPAnswerFinalBufferAndConnectionReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
 	_, _ = fmt.Fprint(client, "GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n")
 	<-committed
+	committedBy := time.Now()
+	reader := bufio.NewReader(client)
+	response, err := http.ReadResponse(reader, nil)
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("the first answer's flushed header = %v %v", response, err)
+	}
 	almost := time.NewTimer(3 * whole / 4)
 	defer almost.Stop()
 	<-almost.C
 	close(release)
-	reader := bufio.NewReader(client)
-	response, err := http.ReadResponse(reader, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	if err != nil || response.StatusCode != 200 || string(body) != "small final buffered response" {
-		t.Fatalf("final-buffered response = %d %q %v", response.StatusCode, body, err)
+	if err != nil || string(body) != "used most of its bound" {
+		t.Fatalf("the first answer's body = %q %v", body, err)
 	}
-	oldDeadline := time.NewTimer(whole / 2)
-	defer oldDeadline.Stop()
-	<-oldDeadline.C
+	pastDeadline := time.NewTimer(time.Until(committedBy.Add(whole + whole/4)))
+	defer pastDeadline.Stop()
+	<-pastDeadline.C
 	_, _ = fmt.Fprint(client, "GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n")
 	response, err = http.ReadResponse(reader, nil)
 	if err != nil {
-		t.Fatalf("second request inherited the old deadline: %v", err)
+		t.Fatalf("the request sent after the first answer's deadline, on its connection: %v", err)
 	}
 	body, err = io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	if err != nil || response.StatusCode != 200 || string(body) != "next" {
 		t.Fatalf("same-connection next response = %d %q %v", response.StatusCode, body, err)
 	}
-	if !strings.Contains(logged.String(), "write_ms=") {
-		t.Fatalf("whole answer has no write_ms: %s", logged.String())
-	}
 	requireAnswerRow(t, logged, 200, false)
+	row := waitAnswerRows(t, logged)[0]
+	match := regexp.MustCompile(`\bwrite_ms=(\d+)`).FindStringSubmatch(row)
+	if match == nil || strings.Contains(row, "cut=") {
+		t.Fatalf("the first answer's row = %s, want write_ms and no cut", row)
+	}
+	if writeMS, _ := strconv.ParseInt(match[1], 10, 64); writeMS < (3*whole/4).Milliseconds() || writeMS >= whole.Milliseconds() {
+		t.Fatalf("the first answer's write_ms = %d, want most of its %s bound: from %d ms up to it", writeMS, whole, (3 * whole / 4).Milliseconds())
+	}
 }
 
 func TestHTTPAnswerVoidFlushCutIsLogged(t *testing.T) {

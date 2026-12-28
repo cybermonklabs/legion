@@ -12,9 +12,16 @@ type AnswerObservation struct {
 	Whole         bool
 	Aborted       bool
 	WriteDeadline bool
-	CommittedAt   time.Time
-	ReturnedAt    time.Time
-	complete      *answerLine
+	// Panicked marks an unexpected handler panic that the boundary recovered. Like a write-deadline
+	// cut, it outranks a client-close mark: the row keeps the status sent and reads aborted=true.
+	Panicked bool
+	// FixedBody is the length of the fixed body that the boundary sent in place of the handler's
+	// unsent answer, which the row counts in place of the bytes the handler wrote; zero where it
+	// sent none.
+	FixedBody   int64
+	CommittedAt time.Time
+	ReturnedAt  time.Time
+	complete    *answerLine
 }
 
 type answerLine struct {
@@ -27,8 +34,7 @@ type answerLine struct {
 	shares   *Shares
 }
 
-// ObserveAnswer returns the canonical transport observation, or nil outside its boundary.
-func ObserveAnswer(w http.ResponseWriter) *AnswerObservation {
+func observeAnswer(w http.ResponseWriter) *AnswerObservation {
 	for w != nil {
 		if answer, ok := w.(interface{ AnswerObservation() *AnswerObservation }); ok {
 			return answer.AnswerObservation()

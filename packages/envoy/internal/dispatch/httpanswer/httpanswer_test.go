@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type transportWrite struct {
@@ -249,7 +251,7 @@ func TestDownloadsAndEventStreamsOutliveWholeAnswers(t *testing.T) {
 
 func TestEventFrameSharesWritesAndFlushBudget(t *testing.T) {
 	t.Parallel()
-	const bound = 120 * time.Millisecond
+	const bound = time.Second
 	first := make(chan struct{})
 	release := make(chan struct{})
 	logged := &logtest.Buffer{}
@@ -281,12 +283,12 @@ func TestEventFrameSharesWritesAndFlushBudget(t *testing.T) {
 	<-elapsed.C
 	began := time.Now()
 	close(release)
-	expired := time.NewTimer(bound/2 + 100*time.Millisecond)
+	expired := time.NewTimer(bound / 2)
 	defer expired.Stop()
 	select {
 	case <-(<-connected).closed:
 	case <-expired.C:
-		t.Fatalf("later frame write received a fresh budget after %s", time.Since(began))
+		t.Fatalf("a later write of the frame, released with a quarter of its %s budget left, was not cut %s later: it received a fresh budget", bound, time.Since(began))
 	}
 	if !strings.Contains(logged.String(), "cut=write_deadline") {
 		t.Fatalf("frame cut missing: %s", logged.String())
@@ -353,21 +355,30 @@ func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
 	deadline := []time.Time{start.Add(time.Minute)}
+	inner := start.Add(2 * time.Minute)
 	for _, row := range []struct {
 		name  string
 		body  io.Reader
+		inner []time.Time
 		read  int
 		toEnd bool
 		want  []time.Time
 	}{
-		{"no body", nil, 0, false, nil},
-		{"body nothing read", strings.NewReader("abcde"), 0, false, deadline},
-		{"body partly read by an inner layer", strings.NewReader("abcde"), 2, false, deadline},
-		{"every byte read and its end not yet seen", strings.NewReader("abcde"), 5, false, deadline},
-		{"body read to its end", strings.NewReader("abcde"), 0, true, nil},
+		{"no body", nil, nil, 0, false, nil},
+		{"body nothing read", strings.NewReader("abcde"), nil, 0, false, deadline},
+		{"body partly read by an inner layer", strings.NewReader("abcde"), nil, 2, false, deadline},
+		{"every byte read and its end not yet seen", strings.NewReader("abcde"), nil, 5, false, deadline},
+		{"body read to its end", strings.NewReader("abcde"), nil, 0, true, nil},
+		{"body partly read under an inner layer's own read deadline", strings.NewReader("abcde"), []time.Time{inner}, 2, false, []time.Time{inner}},
+		{"body partly read after an inner layer lifted its read deadline", strings.NewReader("abcde"), []time.Time{inner, {}}, 2, false, []time.Time{inner, {}, start.Add(time.Minute)}},
 	} {
 		recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 		handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for _, at := range row.inner {
+				if err := http.NewResponseController(w).SetReadDeadline(at); err != nil {
+					t.Errorf("%s: set the inner layer's read deadline: %v", row.name, err)
+				}
+			}
 			switch {
 			case row.toEnd:
 				_, _ = io.Copy(io.Discard, r.Body)
@@ -379,6 +390,117 @@ func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/answer", row.body))
 		if !slices.EqualFunc(recorder.readDeadlines, row.want, time.Time.Equal) {
 			t.Errorf("%s: read deadlines = %v, want %v", row.name, recorder.readDeadlines, row.want)
+		}
+	}
+}
+
+type failingWrites struct{ *deadlineRecorder }
+
+func (failingWrites) Write([]byte) (int, error) { return 0, errors.New("the client went away") }
+
+type hijackingRecorder struct{ *deadlineRecorder }
+
+func (hijackingRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	server, client := net.Pipe()
+	_ = client.Close()
+	return server, bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server)), nil
+}
+
+func TestAnAbortSetsAReadDeadlineOfNowOnABodyNotReadToItsEnd(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	committed := start.Add(time.Minute)
+	for _, row := range []struct {
+		name   string
+		body   io.Reader
+		writer func(*deadlineRecorder) http.ResponseWriter
+		handle func(http.ResponseWriter, *http.Request)
+		want   []time.Time
+	}{
+		{"an abort before the header, the body partly read", strings.NewReader("abcde"), nil, func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadFull(r.Body, make([]byte, 2))
+			panic(http.ErrAbortHandler)
+		}, []time.Time{start}},
+		{"an abort under an inner layer's own read deadline", strings.NewReader("abcde"), nil, func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).SetReadDeadline(committed.Add(time.Minute))
+			_, _ = io.ReadFull(r.Body, make([]byte, 2))
+			panic(http.ErrAbortHandler)
+		}, []time.Time{committed.Add(time.Minute), start}},
+		{"an unexpected panic after the header", strings.NewReader("abcde"), nil, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+			_ = http.NewResponseController(w).Flush()
+			panic("after the header")
+		}, []time.Time{committed, start}},
+		{"a failed write", strings.NewReader("abcde"), func(r *deadlineRecorder) http.ResponseWriter { return failingWrites{r} }, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(bytes.Repeat([]byte("x"), 2*accesslog.BufferBeforeChunkingSize))
+		}, []time.Time{committed, start}},
+		{"an abort with no body", nil, nil, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, nil},
+		{"an abort after the body ended", strings.NewReader("abcde"), nil, func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			panic(http.ErrAbortHandler)
+		}, nil},
+		{"an abort after a hijack", strings.NewReader("abcde"), func(r *deadlineRecorder) http.ResponseWriter { return hijackingRecorder{r} }, func(w http.ResponseWriter, _ *http.Request) {
+			if _, _, err := http.NewResponseController(w).Hijack(); err != nil {
+				t.Errorf("hijack: %v", err)
+			}
+			panic(http.ErrAbortHandler)
+		}, nil},
+	} {
+		recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		var w http.ResponseWriter = recorder
+		if row.writer != nil {
+			w = row.writer(recorder)
+		}
+		handler := Wrap(http.HandlerFunc(row.handle), Options{Clock: clocktest.New(start), Bounds: Bounds{Whole: time.Minute}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		func() {
+			defer func() {
+				if recovered := recover(); recovered != http.ErrAbortHandler {
+					t.Errorf("%s: the panic reaching net/http = %v, want http.ErrAbortHandler", row.name, recovered)
+				}
+			}()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/answer", row.body))
+		}()
+		if !slices.EqualFunc(recorder.readDeadlines, row.want, time.Time.Equal) {
+			t.Errorf("%s: read deadlines = %v, want %v", row.name, recorder.readDeadlines, row.want)
+		}
+	}
+}
+
+func TestAnAbortBeforeItsHeaderEndsTheDiscardOfABodyHeldBack(t *testing.T) {
+	t.Parallel()
+	returned := make(chan struct{})
+	handler := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		defer close(returned)
+		_, _ = io.ReadFull(r.Body, make([]byte, 2))
+		panic(http.ErrAbortHandler)
+	})
+	_, listener := startTransport(t, handler, Options{Bounds: Bounds{Whole: time.Minute}})
+	client, served := dialTransport(t, listener)
+	if _, err := fmt.Fprint(client, "POST /abort HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nabcd"); err != nil {
+		t.Fatal(err)
+	}
+	<-returned
+	awaitClosed(t, served, time.Second, "an abort before its header, with the last byte of its body held back")
+}
+
+func TestADownloadClearsItsWriteDeadlineOnceEachWriteReturns(t *testing.T) {
+	t.Parallel()
+	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	var afterWrites [][]time.Time
+	handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		Declare(w, Download)
+		chunk := bytes.Repeat([]byte("x"), accesslog.BufferBeforeChunkingSize+1)
+		for range 2 {
+			if _, err := w.Write(chunk); err != nil {
+				t.Errorf("write a chunk of the download: %v", err)
+			}
+			afterWrites = append(afterWrites, slices.Clone(recorder.deadlines))
+		}
+	}), Options{Bounds: Bounds{Download: time.Minute}})
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/download", nil))
+	for index, deadlines := range afterWrites {
+		if len(deadlines) < 2 || deadlines[len(deadlines)-2].IsZero() || !deadlines[len(deadlines)-1].IsZero() {
+			t.Errorf("the write deadlines through write %d of the download = %v, want the write's deadline, then none", index+1, deadlines)
 		}
 	}
 }
@@ -423,20 +545,6 @@ func TestInvalidAnswerKindReturnsFixedInternalError(t *testing.T) {
 	body, err := io.ReadAll(response.Body)
 	if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
 		t.Fatalf("invalid kind = %d %q %v", response.StatusCode, body, err)
-	}
-}
-
-func TestPlainDeclareRefusesTheFixedEndKind(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { Declare(w, fixedEnd) }), Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}))
-	defer server.Close()
-	response, err := server.Client().Get(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("Declare(fixedEnd) answered %d, want 500: a fixed end needs DeclareUntil's end", response.StatusCode)
 	}
 }
 
@@ -530,16 +638,83 @@ func awaitClosed(t *testing.T, served *transportConn, within time.Duration, what
 
 func TestAPanicBehindAHeldHeaderAnswersTheFixed500(t *testing.T) {
 	t.Parallel()
-	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	logged := &logtest.Buffer{}
+	logger := slog.New(slog.NewTextHandler(logged, nil))
+	handler := accesslog.HandlerOn("/held", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, "partial")
 		panic("after a held header")
-	})
-	_, listener := startTransport(t, handler, Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	}), nil, logger, nil)
+	_, listener := startTransport(t, handler, Options{Logger: logger})
 	_, _, response, _ := openTransport(t, listener, "/held")
 	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusInternalServerError || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
+	if err != nil || response.StatusCode != http.StatusInternalServerError || string(body) != internalBody {
 		t.Fatalf("a panic behind a held 201 answered %d %q %v; want the fixed 500", response.StatusCode, body, err)
+	}
+	row := testwait.Until(t, "the recovered request's access-log row", func() (string, bool) {
+		row := logged.Lines(`msg="` + accesslog.Message + `"`)
+		return row, row != ""
+	})
+	if want := " status=500 "; !strings.Contains(row, want) {
+		t.Errorf("the recovered row lacks %q: %s", want, row)
+	}
+	if want := fmt.Sprintf(" bytes=%d ", len(internalBody)); !strings.Contains(row, want) {
+		t.Errorf("the recovered row counts what the handler wrote, not the fixed body it was sent (%q): %s", want, row)
+	}
+}
+
+func TestARecoveredPanicAfterAClientCloseMarkIsLoggedAs500Aborted(t *testing.T) {
+	t.Parallel()
+	logged := &logtest.Buffer{}
+	logger := slog.New(slog.NewTextHandler(logged, nil))
+	closed, closeClient := context.WithCancel(context.Background())
+	closeClient()
+	handler := accesslog.HandlerOn("/closed", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !accesslog.MarkClosedByClient(w) {
+			t.Error("MarkClosedByClient = false for a request its client closed")
+		}
+		panic("after the client's close")
+	}), nil, logger, nil)
+	recorder := httptest.NewRecorder()
+	Wrap(handler, Options{Logger: logger}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/closed", nil).WithContext(closed))
+	if recorder.Code != http.StatusInternalServerError || recorder.Body.String() != internalBody {
+		t.Fatalf("the panic answered %d %q, want the fixed 500", recorder.Code, recorder.Body.String())
+	}
+	row := logged.Lines(`msg="` + accesslog.Message + `"`)
+	for _, want := range []string{" status=500 ", " aborted=true"} {
+		if !strings.Contains(row, want) {
+			t.Errorf("the row of a recovered panic after a client-close mark lacks %q: %s", want, row)
+		}
+	}
+}
+
+type refusingDeadlines struct{ *httptest.ResponseRecorder }
+
+func (refusingDeadlines) SetWriteDeadline(time.Time) error {
+	return errors.New("the connection refuses its deadline")
+}
+
+func TestAPanicAfterA101WhoseDeadlineFailedIsAbortedWithoutTheFixed500(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	recorder := refusingDeadlines{httptest.NewRecorder()}
+	handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusSwitchingProtocols)
+		panic("after a 101 that never went out")
+	}), Options{Metrics: registry, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != http.ErrAbortHandler {
+				t.Errorf("the panic reaching net/http = %v, want http.ErrAbortHandler", recovered)
+			}
+		}()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/upgrade", nil))
+	}()
+	if recorder.Body.Len() != 0 || recorder.Header().Get("Content-Type") != "" {
+		t.Errorf("a panic after a 101 left %q with header %v, want no fixed 500", recorder.Body.String(), recorder.Header())
+	}
+	if counted := string(registry.Text(HandlerPanicsMetric)); !strings.Contains(counted, `answer="aborted"} 1`) {
+		t.Errorf("a panic after a 101 counted %s, want answer=\"aborted\"", counted)
 	}
 }
 
