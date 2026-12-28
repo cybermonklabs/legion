@@ -3672,16 +3672,31 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
-  test("and waits for the first when the second one is refused", async () => {
+  test.each(["408 Request Timeout", "429 Too Many Requests", "503 Service Unavailable"])(
+    "and waits for the first when the second one is refused with %s",
+    async (status) => {
+      const dispatch = await heldDispatch();
+      const read = dispatch.client.listProjects();
+      await dispatch.asked(1);
+      dispatch.silence();
+      await dispatch.asked(2);
+      dispatch.asks[1]?.socket.end(`${answerHead(2, status)}{}`);
+      await until("the end of the second request", () => dispatch.asks[1]?.closed);
+      answerWith(dispatch.asks[0], FIRST);
+      expect(await settled("the read", read)).toEqual(FIRST as never);
+      expect(dispatch.asks).toHaveLength(2);
+    }
+  );
+
+  test("and takes the second's 404 while the first is still silent", async () => {
     const dispatch = await heldDispatch();
-    const read = dispatch.client.listProjects();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
     await dispatch.asked(1);
     dispatch.silence();
     await dispatch.asked(2);
-    dispatch.asks[1]?.socket.end(`${answerHead(2, "503 Service Unavailable")}{}`);
-    await until("the end of the second request", () => dispatch.asks[1]?.closed);
-    answerWith(dispatch.asks[0], FIRST);
-    expect(await settled("the read", read)).toEqual(FIRST as never);
+    const missing = { code: "PROJECT_NOT_FOUND", error: "no such project" };
+    answerWith(dispatch.asks[1], missing, "404 Not Found");
+    expect(await settled("the read", read)).toMatchObject({ code: missing.code, status: 404 });
     expect(dispatch.asks).toHaveLength(2);
   });
 
