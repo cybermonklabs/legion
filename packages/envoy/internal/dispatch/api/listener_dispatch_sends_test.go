@@ -5,18 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1246,6 +1249,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	accepts := heldToTheGiveUp(t)
 	dispatch.dispatch = dispatch.dispatchMux(t, accepts, func(input *DepsInput) {
 		input.AgentPublisher, input.EnvoyAccountTokenFile = sends.Publisher(), testEnvoyAccountTokenFile(t, listener.URL)
+		input.EnvoyCallDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	})
 	database := dispatch.database
 
@@ -1323,23 +1327,29 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one the listener takes a receipt for: from dispatch, saying %q, under %s:steer, for no role, to a stopped session too, naming attempt 1 of %s",
 			request, *request.DirectSend, body, message.ID, message.ID)
 	}
-	var frame struct {
-		Event struct {
-			Payload struct {
-				ID string `json:"id"`
-			} `json:"payload"`
-		} `json:"event"`
-		Delivery struct {
-			Attempt int    `json:"attempt"`
-			Mode    string `json:"mode"`
-		} `json:"delivery"`
+	// encoding/json takes a key in any case and the listener does not, so the keys are compared.
+	payload := deref(request.Payload)
+	var frame, delivery map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(payload), &frame); err != nil {
+		t.Fatalf("decode the payload of Dispatch's Send %s: %v", payload, err)
 	}
-	if err := json.Unmarshal([]byte(deref(request.Payload)), &frame); err != nil {
-		t.Fatalf("decode the payload of Dispatch's Send %s: %v", deref(request.Payload), err)
+	if keys := slices.Sorted(maps.Keys(frame)); !slices.Equal(keys, []string{"delivery", "event"}) {
+		t.Fatalf("the payload of Dispatch's Send %s has the keys %q, want delivery and event alone", payload, keys)
 	}
-	if frame.Event.Payload.ID != message.ID || frame.Delivery.Attempt != 1 || frame.Delivery.Mode != "steer" {
-		t.Fatalf("Dispatch's Send names %s attempt %d in the mode %q, want %s attempt 1 in the mode steer",
-			frame.Event.Payload.ID, frame.Delivery.Attempt, frame.Delivery.Mode, message.ID)
+	if err := json.Unmarshal(frame["delivery"], &delivery); err != nil {
+		t.Fatalf("decode the delivery of Dispatch's Send %s: %v", payload, err)
+	}
+	if keys := slices.Sorted(maps.Keys(delivery)); !slices.Equal(keys, []string{"attempt", "mode"}) ||
+		string(delivery["attempt"]) != "1" || string(delivery["mode"]) != `"steer"` {
+		t.Fatalf("the delivery of Dispatch's Send is %s, want attempt 1 and mode steer alone", frame["delivery"])
+	}
+	var event struct {
+		Payload struct {
+			ID string `json:"id"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(frame["event"], &event); err != nil || event.Payload.ID != message.ID {
+		t.Fatalf("the event of Dispatch's Send %s names the message %q (%v), want %s", payload, event.Payload.ID, err, message.ID)
 	}
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "BCDEFGHIJKLMNOPQRSTUVWXYZ2"

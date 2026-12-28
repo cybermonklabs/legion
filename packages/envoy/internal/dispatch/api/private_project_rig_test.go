@@ -149,11 +149,11 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 		status string
 		want   map[string]string
 	}{
-		{"status", map[string]any{"status": "in_progress"}, "in_progress", map[string]string{parent: contracts.DispatchChildStatus}},
-		{"unlink", map[string]any{"parent": nil}, "", map[string]string{parent: contracts.DispatchChildRemoved}},
-		{"link", map[string]any{"parent": parent}, "", map[string]string{parent: contracts.DispatchChildAdded}},
-		{"move", map[string]any{"parent": nextParent}, "", map[string]string{parent: contracts.DispatchChildRemoved, nextParent: contracts.DispatchChildAdded}},
-		{"close", map[string]any{"status": "done"}, "done", map[string]string{nextParent: contracts.DispatchChildStatus}},
+		{"status", map[string]any{"status": "in_progress"}, "in_progress", map[string]string{parent: "child.status"}},
+		{"unlink", map[string]any{"parent": nil}, "", map[string]string{parent: "child.removed"}},
+		{"link", map[string]any{"parent": parent}, "", map[string]string{parent: "child.added"}},
+		{"move", map[string]any{"parent": nextParent}, "", map[string]string{parent: "child.removed", nextParent: "child.added"}},
+		{"close", map[string]any{"status": "done"}, "done", map[string]string{nextParent: "child.status"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			head := eventHead(t, rig.database)
