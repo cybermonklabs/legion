@@ -39,6 +39,10 @@ const (
 	answeredInHTTP    = "http"
 	answeredInLog     = "log"
 
+	failedRequestsEvidence = "failed_requests_proxy"
+	registryRoute          = "/v1/registry/"
+	sessionsRoute          = "/v1/sessions/"
+
 	leaderReadFailedLine = "session consumer kept: the session's record could not be read"
 )
 
@@ -319,7 +323,7 @@ func (r *failedReads) try(ctx context.Context) (requests []FailedRequest, why st
 	}
 	first := make(chan answered, 1)
 	go func() {
-		request, err := r.ask(ctx, http.MethodGet, "/v1/registry/"+r.unanswered)
+		request, err := r.ask(ctx, http.MethodGet, registryRoute+r.unanswered)
 		first <- answered{request, err}
 	}()
 	var direct relayedRead
@@ -332,7 +336,7 @@ func (r *failedReads) try(ctx context.Context) (requests []FailedRequest, why st
 	if err := r.e.sleep(ctx, time.Until(direct.at.Add(r.wait*3/4))); err != nil {
 		return nil, "", err
 	}
-	refused, err := r.ask(ctx, http.MethodDelete, "/v1/sessions/"+r.refused)
+	refused, err := r.ask(ctx, http.MethodDelete, sessionsRoute+r.refused)
 	if err != nil {
 		return nil, "", err
 	}

@@ -6125,6 +6125,22 @@ func harnessAuditClients(servers []string, observed bool) map[string]string {
 	return known
 }
 
+// auditPendingLimits are those of each audit subscription: the run file's, or else NATS's own.
+func auditPendingLimits(run *RunFile) (AuditPendingLimitsRecord, error) {
+	limits := AuditPendingLimitsRecord{Msgs: nats.DefaultSubPendingMsgsLimit, Bytes: nats.DefaultSubPendingBytesLimit}
+	if set := run.Audit.PendingLimits; set != nil {
+		limits = AuditPendingLimitsRecord{Msgs: set.Msgs, Bytes: set.Bytes}
+	}
+	if value, ok := run.Knobs["audit_pending_limit"]; ok {
+		limit, err := knobCount(value)
+		if err != nil || limit == 0 {
+			return limits, fmt.Errorf("load audit: knob audit_pending_limit %v is not a count above 0", value)
+		}
+		limits.Msgs = limit
+	}
+	return limits, nil
+}
+
 type workloadAudit struct {
 	engine *AuditEngine
 	reads  AuditReads
@@ -6178,17 +6194,11 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 			known[sessionConnectionName(user.InstanceID)] = ProgramSession
 		}
 	}
-	pending := AuditConnectionConfig{User: HarnessAuditUser, Password: w.secret}
-	if spec.PendingLimits != nil {
-		pending.PendingMsgs, pending.PendingBytes = spec.PendingLimits.Msgs, spec.PendingLimits.Bytes
+	limits, err := auditPendingLimits(&w.oc.Run.Run)
+	if err != nil {
+		return err
 	}
-	if value, ok := knobs["audit_pending_limit"]; ok {
-		limit, err := knobCount(value)
-		if err != nil || limit == 0 {
-			return fmt.Errorf("load audit: knob audit_pending_limit %v is not a count above 0", value)
-		}
-		pending.PendingMsgs = limit
-	}
+	pending := AuditConnectionConfig{User: HarnessAuditUser, Password: w.secret, PendingMsgs: limits.Msgs, PendingBytes: limits.Bytes}
 	engine, err := NewAuditEngine(AuditEngineConfig{
 		Servers: names, Accounts: w.auth.Accounts(), NoJetStreamAccounts: noJS, KnownClients: known, Programs: programs,
 		MarkerPrefix: "envoyload-marker-", Reads: a.reads, Clock: w.opts.AuditClock,
@@ -6446,13 +6456,36 @@ func paceNoJSRequests(ctx context.Context, share float64, remaining time.Duratio
 	}
 }
 
+const (
+	noJSConnectWait    = 5 * time.Second
+	noJSRequestSubject = authJSAPI + "INFO"
+)
+
+// noJSDetail is the evidence of a nojs_requests event. Calls counts the step's calls as the event saw them.
+type noJSDetail struct {
+	Account   string   `json:"account"`
+	Answered  int      `json:"answered"`
+	Requests  int      `json:"requests"`
+	ShareSent *float64 `json:"share_sent,omitempty"`
+	Calls     uint64   `json:"step_calls"`
+	Subject   string   `json:"subject"`
+	User      string   `json:"user"`
+}
+
+func noJSDetailOf(requests, answered int, calls uint64) noJSDetail {
+	detail := noJSDetail{Account: AccountNOJS, Answered: answered, Requests: requests, Calls: calls, Subject: noJSRequestSubject, User: HarnessNOJSUser}
+	if calls > 0 {
+		detail.ShareSent = new(float64(requests) / float64(calls))
+	}
+	return detail
+}
+
 func (w *loadWorkload) sendNoJSRequests(ctx context.Context, share float64, remaining time.Duration) (NoJSRequests, error) {
-	conn, err := nats.Connect(w.natsURLs(HarnessNOJSUser), nats.Name(HarnessNOJSUser), nats.Timeout(5*time.Second))
+	conn, err := nats.Connect(w.natsURLs(HarnessNOJSUser), nats.Name(HarnessNOJSUser), nats.Timeout(noJSConnectWait))
 	if err != nil {
 		return NoJSRequests{}, fmt.Errorf("nojs_requests: connect as %s: %w", HarnessNOJSUser, err)
 	}
 	defer conn.Close()
-	subject := authJSAPI + "INFO"
 	from, started, received := w.audit.engine.boundaryAPITotal(), time.Now(), w.audit.engine.NOJSAdvisories()
 	sent, err := paceNoJSRequests(ctx, share, remaining, func(ctx context.Context) (uint64, error) {
 		now, err := w.auditAPITotal(ctx)
@@ -6460,7 +6493,7 @@ func (w *loadWorkload) sendNoJSRequests(ctx context.Context, share float64, rema
 	}, func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_, err := requestNATS(ctx, conn, subject, nil)
+		_, err := requestNATS(ctx, conn, noJSRequestSubject, nil)
 		return err
 	})
 	took := max(time.Since(started), time.Microsecond)
@@ -6468,15 +6501,8 @@ func (w *loadWorkload) sendNoJSRequests(ctx context.Context, share float64, rema
 	for until := time.Now().Add(nojsAdvisoryWait); err == nil && advisories() < sent.answered && time.Now().Before(until); {
 		err = workloadSleep(ctx, 10*time.Millisecond)
 	}
-	detail := map[string]any{
-		"subject": subject, "user": HarnessNOJSUser, "account": AccountNOJS, "requests": sent.requests, "answered": sent.answered,
-		"step_calls": sent.calls,
-	}
-	if sent.calls > 0 {
-		detail["share_sent"] = float64(sent.requests) / float64(sent.calls)
-	}
 	result := NoJSRequests{Requests: sent.requests, Advisories: advisories(), RatePerS: float64(sent.requests) / took.Seconds(), Evidence: []EventEvidence{{
-		Kind: "nojs_requests", At: time.Now().UTC(), Detail: string(workloadRaw(detail)),
+		Kind: "nojs_requests", At: time.Now().UTC(), Detail: string(workloadRaw(noJSDetailOf(sent.requests, sent.answered, sent.calls))),
 	}}}
 	if err != nil {
 		return result, fmt.Errorf("nojs_requests: %w", err)
@@ -6627,6 +6653,9 @@ func (w *loadWorkload) publishMark(ctx context.Context, e *EventContext, subject
 const (
 	driveInterestSession = "load-drive-interest"
 	driveInterestRole    = "load-drive-interest-role"
+
+	subscribeRoute   = "/v1/interests/subscribe"
+	unsubscribeRoute = "/v1/interests/unsubscribe"
 )
 
 func interestTopics(n, totalBytes int) ([]string, error) {
@@ -6657,6 +6686,19 @@ func interestTopics(n, totalBytes int) ([]string, error) {
 	return topics, nil
 }
 
+func recordOfTopics(topics []string) InterestRecordRead {
+	read := InterestRecordRead{Topics: len(topics), TopicsBytes: len(workloadRaw(topics))}
+	if len(topics) > 0 {
+		read.CoveringTopic = topics[0]
+		for _, topic := range topics[1:] {
+			if subjectMatches(topics[0], topic) {
+				read.CoveredTopics++
+			}
+		}
+	}
+	return read
+}
+
 func (w *loadWorkload) interestHooks(e *EventContext) InterestDriveHooks {
 	var topics []string
 	var epoch string
@@ -6669,7 +6711,7 @@ func (w *loadWorkload) interestHooks(e *EventContext) InterestDriveHooks {
 		return w.driveRequest(ctx, request, http.MethodPost, client.URL+route, nil, workloadRaw(body)), nil
 	}
 	subscribe := func(ctx context.Context, request string) (DriveAnswer, error) {
-		return post(ctx, request, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+		return post(ctx, request, subscribeRoute, listenerwire.SubscribeRequest{
 			SessionID: driveInterestSession, Dir: "/work/" + driveInterestSession, Title: "load " + driveInterestSession,
 			Topics: topics, SelfSubscribed: true, Capabilities: []string{},
 			Delivery:         &listenerwire.SubscribeDelivery{Consumer: true, Epoch: epoch},
@@ -6761,7 +6803,7 @@ func (w *loadWorkload) interestHooks(e *EventContext) InterestDriveHooks {
 		},
 		Heartbeat: func(ctx context.Context) (DriveAnswer, error) { return subscribe(ctx, "heartbeat") },
 		RemoveInterest: func(ctx context.Context) (DriveAnswer, error) {
-			return post(ctx, "remove_interest", "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{SessionID: driveInterestSession})
+			return post(ctx, "remove_interest", unsubscribeRoute, listenerwire.UnsubscribeRequest{SessionID: driveInterestSession})
 		},
 		Record: func(ctx context.Context) (InterestRecordRead, error) {
 			row, err := storedRow(ctx)
@@ -6769,16 +6811,8 @@ func (w *loadWorkload) interestHooks(e *EventContext) InterestDriveHooks {
 				return InterestRecordRead{}, err
 			}
 			held := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return !slices.Contains(row.Topics, topic) })
-			read := InterestRecordRead{Topics: len(held), TopicsBytes: len(workloadRaw(held)),
-				Generation: row.layout.Generation, Chunks: row.layout.Chunks, RecordBytes: row.bytes}
-			if len(held) > 0 {
-				read.CoveringTopic = held[0]
-				for _, topic := range held[1:] {
-					if subjectMatches(held[0], topic) {
-						read.CoveredTopics++
-					}
-				}
-			}
+			read := recordOfTopics(held)
+			read.Generation, read.Chunks, read.RecordBytes = row.layout.Generation, row.layout.Chunks, row.bytes
 			return read, nil
 		},
 		RowAfterDeregister: func(ctx context.Context) (InterestRowRead, error) {
@@ -6968,8 +7002,12 @@ func (w *loadWorkload) sendToUnheldRole(ctx context.Context, e *EventContext, se
 }
 
 func (w *loadWorkload) copiesIn(frames []FrameTranscript, after uint64, match func(StoredMessage) bool) []DriveMessage {
+	return storedCopies(frames, w.tracker.StoredAfter(after), match)
+}
+
+func storedCopies(frames []FrameTranscript, messages []StoredMessage, match func(StoredMessage) bool) []DriveMessage {
 	stored := map[uint64]StoredMessage{}
-	for _, message := range w.tracker.StoredAfter(after) {
+	for _, message := range messages {
 		if match(message) {
 			stored[message.StreamSeq] = message
 		}
@@ -7377,7 +7415,7 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 		return reads, fmt.Errorf("the time of Dispatch's refused publish: %w", err)
 	}
 	reads.HeldEvent = refusal.Attrs["event_id"]
-	show(heldDeliveryRefused, refusedAt, "event "+reads.HeldEvent+": "+refusal.Attrs["error"])
+	show(heldDeliveryRefused, refusedAt, refusedDetail(refusal))
 	mention, err := w.postComment(ctx, comments, map[string]any{
 		"body": mentionText, "mentions": []map[string]string{{"target": "session:" + target}},
 	})
@@ -7408,7 +7446,7 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	if err := restore(ctx); err != nil {
 		return reads, err
 	}
-	show(heldDeliveryReleased, time.Now(), "Dispatch's publish to the session is granted again")
+	show(heldDeliveryReleased, time.Now(), heldReleasedDetail)
 	received := func(text string) ([]DriveMessage, error) {
 		stored, err := w.markedStored(ctx, before, text, func(subject string) bool { return onAgentSubject(subject, target) })
 		if err != nil {
@@ -7472,6 +7510,12 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 		return reads, fmt.Errorf("Dispatch's own send of the mention failed: %s", reason)
 	}
 	return reads, nil
+}
+
+const heldReleasedDetail = "Dispatch's publish to the session is granted again"
+
+func refusedDetail(refusal DriveLogLine) string {
+	return "event " + refusal.Attrs["event_id"] + ": " + refusal.Attrs["error"]
 }
 
 func (w *loadWorkload) routedIssue(ctx context.Context, e *EventContext, base, title, session string, after uint64) (string, error) {
@@ -7752,16 +7796,20 @@ func (p *publishWatch) await(ctx context.Context, within time.Duration, done fun
 	}
 }
 
+func resendPublishes(mark string) []InProcessPublish {
+	return []InProcessPublish{
+		{Request: "team_publish", Subject: "notifications.team." + mark},
+		{Request: "captured_publish", Subject: "notifications.load.drive.resend." + mark},
+	}
+}
+
 func (w *loadWorkload) resendInProcess(ctx context.Context, e *EventContext) (reads ResendReads, err error) {
 	replica, client, err := w.driveListener()
 	if err != nil {
 		return reads, err
 	}
 	mark := w.driveMark("resend")
-	publishes := []InProcessPublish{
-		{Request: "team_publish", Subject: "notifications.team." + mark},
-		{Request: "captured_publish", Subject: "notifications.load.drive.resend." + mark},
-	}
+	publishes := resendPublishes(mark)
 	bodies := make([][]byte, len(publishes))
 	for i, publish := range publishes {
 		bodies[i], err = json.Marshal(listenerwire.PublishRequest{

@@ -27,13 +27,14 @@ import (
 )
 
 const (
-	handbackDrive    = "takeover_stalled_handback"
-	handbackHolder   = "handback-holder"
-	handbackStandby  = "handback-standby"
-	handbackIntake   = "dispatch-job-intake"
-	handbackHoldName = "delivery-intake-" + bus.DispatchJobDurable
-	handbackRepo     = "load/handback"
-	handbackSubject  = "notifications.github.load.handback.job."
+	handbackDrive      = "takeover_stalled_handback"
+	handbackHolder     = "handback-holder"
+	handbackStandby    = "handback-standby"
+	handbackIntake     = "dispatch-job-intake"
+	handbackHoldName   = "delivery-intake-" + bus.DispatchJobDurable
+	handbackRepo       = "load/handback"
+	handbackSubject    = "notifications.github.load.handback.job."
+	handbackSubjectEnd = ".completed"
 
 	handbackStandingBy = "dispatch delivery: NATS consumer held by another process; standing by"
 	handbackTookHold   = "dispatch delivery: took the intake's hold"
@@ -333,7 +334,7 @@ func (i *handbackIntakes) clientOf(ctx context.Context, proxy HandbackProxy) (st
 
 func (i *handbackIntakes) publish(ctx context.Context, kind string, n int, repo string) (string, error) {
 	id := i.run + "-" + kind + "-" + strconv.Itoa(n)
-	subject := handbackSubject + id + ".completed"
+	subject := handbackSubject + id + handbackSubjectEnd
 	envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "github", SourceEventID: id, Topic: subject, DedupeKey: id,
 		IssuedAt: time.Now().UnixMilli(), PayloadSummary: handbackDrive,
 		Payload: string(workloadRaw(map[string]string{"kind": "job", "repo": repo, "run_id": strconv.Itoa(n)}))}

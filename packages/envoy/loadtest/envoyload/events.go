@@ -2188,6 +2188,6 @@ func scheduleSessionID(n int) string {
 	return fmt.Sprintf(scheduleSessionPrefix+"%08d", n)
 }
 
-func scheduleRoleID(n int) string {
-	return fmt.Sprintf("load-role-%d", n)
-}
+const scheduleRolePrefix = "load-role-"
+
+func scheduleRoleID(n int) string { return scheduleRolePrefix + strconv.Itoa(n) }

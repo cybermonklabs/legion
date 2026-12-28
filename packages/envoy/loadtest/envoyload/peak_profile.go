@@ -24,6 +24,10 @@ var peakFamilies = []string{"github", "legion", "dispatch", "agent", "envoy_kept
 
 const peakRepository = "notifications.github.example-org.profile-repo"
 
+// firstConnectedRole numbers the roles, none of which a session claims, of the sends that ask for a
+// connected session. Each other role of the schedule has a lower number.
+const firstConnectedRole = 2_000_000
+
 type peakKeep struct {
 	at, exchangeAt, claimAt, completedBy time.Duration
 	role, holder, sender                 int
@@ -1014,7 +1018,7 @@ func (b *peakBuilder) materialize(steady time.Duration, connected int) error {
 		}
 	}
 	for i := range connected {
-		b.p.connected = append(b.p.connected, peakRoleRequest{at: b.p.ramp + time.Duration(float64(steady)*float64(2*i+1)/float64(2*connected)), role: 2000000 + i, sender: b.senders[i%len(b.senders)]})
+		b.p.connected = append(b.p.connected, peakRoleRequest{at: b.p.ramp + time.Duration(float64(steady)*float64(2*i+1)/float64(2*connected)), role: firstConnectedRole + i, sender: b.senders[i%len(b.senders)]})
 	}
 	return nil
 }

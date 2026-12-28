@@ -1035,7 +1035,7 @@ func (d *driveRun) twoFailedRequests(ctx context.Context) error {
 	}
 	reads, err := d.hooks.TwoFailedRequests(ctx)
 	d.read("requests", nonNilSlice(reads.Requests))
-	d.e.evidence(d.record, "failed_requests_proxy", map[string]any{"tries": reads.Tries, "discarded": nonNilSlice(reads.Discarded)})
+	d.e.evidence(d.record, failedRequestsEvidence, map[string]any{"tries": reads.Tries, "discarded": nonNilSlice(reads.Discarded)})
 	if err != nil {
 		return fmt.Errorf("two_failed_requests: %w", err)
 	}
@@ -1120,8 +1120,10 @@ func (d *driveRun) undecodableRoleEnvelope(ctx context.Context) error {
 	return errors.Join(copiesErr, err)
 }
 
+const driveFrameMarkPrefix = harnessdrop.ControlMarker + "-drive-"
+
 func driveFrameMark(eventID int64) string {
-	return harnessdrop.ControlMarker + "-drive-" + strconv.FormatInt(eventID, 10)
+	return driveFrameMarkPrefix + strconv.FormatInt(eventID, 10)
 }
 
 func undecodableRoleFrame(role string, eventID int64) ([]byte, error) {
