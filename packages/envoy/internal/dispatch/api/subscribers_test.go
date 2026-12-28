@@ -1358,14 +1358,15 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 			if want := []string{"ses_away", "ses_handed_over", "ses_unknown"}; !slices.Equal(reads, want) {
 				t.Fatalf("the list read %v at the listener's registry, want each session that no list names, once: %v", reads, want)
 			}
+		})
+	}
 
-			rig.listener.mu.Lock()
-			rig.listener.refuseRegistry = true
-			rig.listener.mu.Unlock()
+	rig.listener.mu.Lock()
+	rig.listener.refuseRegistry = true
+	rig.listener.mu.Unlock()
+	for _, place := range rig.places {
+		t.Run(place.name+", where a session's read fails", func(t *testing.T) {
 			refused := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
-			rig.listener.mu.Lock()
-			rig.listener.refuseRegistry = false
-			rig.listener.mu.Unlock()
 			if code, _ := refusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
 				t.Fatalf("the list where a session's read fails: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", refused.Code, refused.Body.String())
 			}
