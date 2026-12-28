@@ -3165,7 +3165,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
   }
 });
 
-test("the ask's @ picker says an answer and Ask back wait for a Not running role", async () => {
+test("the ask's @ picker reads a Not running role as not running, in the default words", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
@@ -3203,7 +3203,8 @@ test("the ask's @ picker says an answer and Ask back wait for a Not running role
     });
     expect(collaborators).toHaveBeenCalledWith("CORE-1");
     expect(within(reviewer).getByLabelText("Not running")).toBeDefined();
-    expect(reviewer.textContent).toMatch(/answer and Ask back wait for it/);
+    expect(reviewer.textContent).toContain("reviewer · not running");
+    expect(reviewer.textContent).not.toContain("wait");
     expect(reviewer.textContent).not.toContain("not told");
   } finally {
     view.unmount();

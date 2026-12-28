@@ -490,7 +490,7 @@ export function broadcastSends(page: Page): KeyedWrite<CreateBroadcastInput>[] {
 export const BROADCAST_REFUSED = "no selected session can receive this message";
 
 export const QUEUED = (name: string) =>
-  `Queued: ${name} is stopped; it gets the message if it runs again within 72 hours`;
+  `Queued for ${name}. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.`;
 
 export async function refuseBroadcasts(page: Page): Promise<{ allow: () => void }> {
   let refusing = true;

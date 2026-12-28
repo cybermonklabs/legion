@@ -55,6 +55,7 @@ var IndexPasses = map[string]string{
 	"api/comment_actions.go#recordOrphanedCommentAnchor":       "the comment its caller locked and the document write that found its anchor's mark gone",
 	"api/post_history.go#clearDeletedPostBody":                 "the delete request and the post it deletes, which its caller locked",
 	"api/relay_intent.go#settleRelayIntent":                    "the delivery intent and attempt the relay settles",
+	"outbox/role_forward_notices.go#settleKeptForward":         "the forward notice the listener's walk sent and the attempts queued under the copy it forwarded",
 	"api/comment_delivery.go#queueAnsweredDelivery":            "the attempt the answer flipped and the answer's own event",
 	"asks/followers.go#Follow":                                 "the ask and the session its caller names",
 	"asks/followers.go#queueFollow":                            "the ask and the session its caller names",

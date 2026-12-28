@@ -94,7 +94,7 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 			t.Errorf("malformed destination %q names session %v and reaches a node %t, want neither", held.destination, parsed, reaches)
 		}
 	}
-	runTheOutbox(t, writes.database, "settle the held copies",
+	runTheOutbox(t, writes.database, nil, "settle the held copies",
 		`select bool_and(settled_at is not null) from comment_fallback_copies`)
 	for _, held := range copies {
 		if held.node == "" && !held.refused {

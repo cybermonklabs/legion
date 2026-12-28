@@ -317,7 +317,9 @@ func commentDeliveriesShadow(cut string) string {
 			when y.id is not null then d.delivery else '' end as delivery,
 		case when r.id is not null then r.payload->>'session_id'
 			when y.id is not null then d.session_id end as session_id,
-		case when r.id is not null or y.id is not null then d.envelope_id end as envelope_id,
+		case when y.id is null and r.payload->>'state' = 'failed'
+				and nullif(r.payload->>'session_id', '') is null and d.session_id is not null then null
+			when r.id is not null or y.id is not null then d.envelope_id end as envelope_id,
 		case when y.id is not null then 'sent'
 			when r.id is not null then coalesce(r.payload->>'state', '') else '' end as state,
 		case when y.id is null and r.id is not null then nullif(r.payload->>'error', '') end as error,
@@ -327,7 +329,8 @@ func commentDeliveriesShadow(cut string) string {
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
-		case when r.id is not null or y.id is not null then d.requested_by end as requested_by
+		case when r.id is not null or y.id is not null then d.requested_by end as requested_by,
+		null::text as kept_expiry_envelope_id
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
@@ -370,7 +373,9 @@ func messageDeliveriesShadow(cut string) string {
 			when y.replied then d.delivery else '' end as delivery,
 		case when r.id is not null then coalesce(r.payload->>'session_id', d.session_id)
 			when y.replied then d.session_id else '' end as session_id,
-		case when r.id is not null or y.replied then d.envelope_id end as envelope_id,
+		case when not y.replied and r.payload->>'state' = 'failed'
+				and nullif(r.payload->>'session_id', '') is null and d.session_id <> '' then null
+			when r.id is not null or y.replied then d.envelope_id end as envelope_id,
 		case when y.replied then 'sent'
 			when r.id is not null then coalesce(r.payload->>'state', '') else '' end as state,
 		case when not y.replied and r.id is not null then nullif(r.payload->>'error', '') end as error,
@@ -385,7 +390,8 @@ func messageDeliveriesShadow(cut string) string {
 		d.connected_only as connected_only,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
+		null::text as kept_expiry_envelope_id
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

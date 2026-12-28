@@ -1,8 +1,8 @@
 import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
-  keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
@@ -39,7 +39,7 @@ export function deliveryAttempts(
       delivery: deliveryMode(attempt.delivery) ?? "steer",
       duplicate: attempt.duplicate,
       error: attempt.error,
-      keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
+      deferredForRole: state === "queued" && deferredForRole(target, attempt.session_id),
       state,
       targetName:
         attempt.session_id === ""

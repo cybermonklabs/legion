@@ -207,13 +207,12 @@ test("a send whose store the listener could not confirm is named as such and tol
   }
 });
 
-test("a kept copy whose forward to the role's holder was not confirmed is warned what a mode change would do, beside Retry", () => {
-  const view = render(card({ attempts: [attempt({ error: KEPT_FORWARD_UNCONFIRMED_CAUSE })] }));
+test("a deferred copy whose forward to the role's holder was not confirmed is warned what a mode change would do, beside Retry", () => {
+  const failure = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
+  const view = render(card({ attempts: [attempt({ error: failure })] }));
   try {
     expect(
-      screen.getByText(
-        `Failed: ${KEPT_FORWARD_UNCONFIRMED_CAUSE} ${safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)}`
-      )
+      screen.getByText(`Failed: ${failure} ${safeRetryGuidance("card", failure)}`)
     ).toBeTruthy();
     expect(screen.queryByText(/didn't answer within the send window/)).not.toBeInTheDocument();
     expect(screen.getByText(/sending in a different mode delivers it again/)).toBeTruthy();
@@ -298,32 +297,32 @@ test("a duplicate BTW still reads as waiting on an answer", () => {
   }
 });
 
-test("a queued attempt kept for a role reads as kept for the role's next session, with no Retry", () => {
+test("a queued attempt deferred for a role reads as deferred for the role's next holder, with no Retry", () => {
   const role = "role:legion-infra-infra-204-planner";
   const view = render(
     card({
-      attempts: [attempt({ delivery: "aside", keptForRole: true, state: "queued" })],
+      attempts: [attempt({ delivery: "aside", deferredForRole: true, state: "queued" })],
       targetName: role,
     })
   );
   try {
     expect(
       screen.getByText(
-        `Kept for ${role}: the role's next session gets it if one takes the role within one hour`
+        `Queued for ${role}. No live session is its holder. The listener defers the message for its next holder, for one hour.`
       )
     ).toBeTruthy();
-    expect(screen.queryByText(/is stopped/)).toBeNull();
+    expect(screen.queryByText(/agent is not running/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-test("a queued attempt stored for a session keeps the session wording, beside an earlier kept one", () => {
+test("a queued attempt stored for a session reads the session wording, beside an earlier deferred one", () => {
   const view = render(
     card({
       attempts: [
-        attempt({ attempt: 1, keptForRole: true, state: "queued", targetName: "role:planner" }),
+        attempt({ attempt: 1, deferredForRole: true, state: "queued", targetName: "role:planner" }),
         attempt({ attempt: 2, state: "queued" }),
       ],
     })
@@ -331,12 +330,12 @@ test("a queued attempt stored for a session keeps the session wording, beside an
   try {
     expect(
       screen.getByText(
-        "Queued: planner is stopped; it gets the message if it runs again within 72 hours"
+        "Queued for planner. Its agent is not running. The listener delivers the message if the agent starts within 72 hours."
       )
     ).toBeTruthy();
     expect(
       screen.getByText(
-        /^Attempt 1: Kept for role:planner: the role's next session gets it if one takes the role within one hour$/
+        /^Attempt 1: Queued for role:planner\. No live session is its holder\. The listener defers the message for its next holder, for one hour\.$/
       )
     ).toBeTruthy();
   } finally {

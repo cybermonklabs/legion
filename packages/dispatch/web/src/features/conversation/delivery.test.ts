@@ -10,11 +10,11 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
   broadcastDelivery,
   type DeliveryOutcome,
+  deferredForRole,
+  deferredForRoleParts,
   deliveryModesOf,
   deliveryOutcomeState,
   isSafeRetry,
-  keptForRole,
-  keptForRoleParts,
   noDeliveryLine,
   plainDelivery,
   queuedParts,
@@ -57,26 +57,26 @@ test("a delivered attempt has no failure to retry", () => {
   expect(isSafeRetry(attempt({ state: "pending" }), now)).toBe(false);
 });
 
-test("a queued attempt is never offered a retry, and reads as stored for a stopped session", () => {
+test("a queued attempt is never offered a retry, and reads as queued for a session whose agent is not running", () => {
   expect(isSafeRetry(attempt({ state: "queued" }), now)).toBe(false);
   expect(queuedParts({ sessionId: "s1", storedTitle: undefined })).toEqual([
-    "Queued: ",
+    "Queued for ",
     { sessionId: "s1", storedTitle: undefined },
-    " is stopped; it gets the message if it runs again within 72 hours",
+    ". Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",
   ]);
 });
 
-test("a queued role attempt with no session reads as kept for the role's next session", () => {
+test("a queued role attempt with no session reads as deferred for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
-  expect(keptForRole(role, "")).toBe(true);
-  expect(keptForRole(role, null)).toBe(true);
-  expect(keptForRole(role, "s1")).toBe(false);
-  expect(keptForRole("session:s1", "")).toBe(false);
-  expect(keptForRole(null, "")).toBe(false);
-  expect(keptForRoleParts(role)).toEqual([
-    "Kept for ",
+  expect(deferredForRole(role, "")).toBe(true);
+  expect(deferredForRole(role, null)).toBe(true);
+  expect(deferredForRole(role, "s1")).toBe(false);
+  expect(deferredForRole("session:s1", "")).toBe(false);
+  expect(deferredForRole(null, "")).toBe(false);
+  expect(deferredForRoleParts(role)).toEqual([
+    "Queued for ",
     role,
-    ": the role's next session gets it if one takes the role within one hour",
+    ". No live session is its holder. The listener defers the message for its next holder, for one hour.",
   ]);
 });
 
@@ -135,14 +135,23 @@ test("the guidance is separated from a cause that has no trailing punctuation", 
 
 test("the mode-change clause is offered only for a send that may have landed, and never on a mention", () => {
   const modeChange = "sending in a different mode delivers it again";
+  const forwardUnconfirmed = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
+  const earlierReleaseForwardUnconfirmed =
+    "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
+  const hourEnded =
+    "The listener deferred the message for one hour, and no live session was the holder of role:legion-acme-acme-1-reviewer in that time.";
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
+  expect(safeRetryGuidance("card", forwardUnconfirmed)).toContain(modeChange);
+  expect(safeRetryGuidance("card", earlierReleaseForwardUnconfirmed)).toContain(modeChange);
+  expect(safeRetryGuidance("card", hourEnded)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", forwardUnconfirmed)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", earlierReleaseForwardUnconfirmed)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", hourEnded)).not.toContain(modeChange);
 });
 
 test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {
