@@ -102,11 +102,6 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	return verdict
 }
 
-// privateRecordVerdict answers whether a session that may read projects may have the record a frame
-// carries on a private subject, and false for a frame on any other subject. The three gates ask it:
-// an ordinary listener's relay with the projects of the session's stored entry (privateWithholds),
-// an edge listener's with those of its admission and that entry (edgeWithholds), and a relay socket
-// with those of the token that opened it. Each keeps its own rule for a public subject.
 func privateRecordVerdict(subject string, data []byte, projects []string) (frameVerdict, bool) {
 	project, verdict, record := privateRecordFrame(subject, data)
 	if record && verdict.action == framePass && !slices.Contains(projects, project) {

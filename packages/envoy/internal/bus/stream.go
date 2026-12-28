@@ -1059,9 +1059,6 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 
 const legacyConsumerFilter = "notifications.>"
 
-// consumerFilterSubjects answers what a consumer whose one filter is legacyConsumerFilter keeps of
-// subjects, the stream's own: those that filter matched, less the lanes one reader alone takes. A
-// subject outside it, as a private record's, is no reader's until its own step adds it.
 func consumerFilterSubjects(subjects []string) []string {
 	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {

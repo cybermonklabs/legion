@@ -133,15 +133,6 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	return nil
 }
 
-// narrowRecorded holds sessionID to named, the projects the token of a registration names that may
-// be stored for it (session.KnownSessions.JudgeRegistration), before that registration is stored or
-// refused, so no relay goes on with the access of the token
-// before it (session.KeptProjects). It narrows this process's admission, which an edge listener's
-// relay reads, and the session's stored entry, which the relay of every listener reads once its
-// cache holds the write. A service's entry names no project to narrow, and its session keeps
-// receiving every frame. The write is fenced to the credential it read, so a registration or a role
-// claim that lands meanwhile keeps its own token's projects. It answers the projects it left on the
-// entry, and whether it wrote them.
 func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, named []string) ([]string, bool, error) {
 	if d.consumers != nil {
 		d.consumers.admissions.narrow(sessionID, named)

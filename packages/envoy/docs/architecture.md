@@ -1108,7 +1108,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `port` (`subscribeHandler`): a `port` above 0, answered 400.
 
-- `topic_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a topic of no project the token lists, answered 403; so does a listener that is not an edge for a broker token's registration of a topic of a private project the token does not name, or of a wildcard that reaches one outside the record family (`privateHold.refusedTopics`), after `dropRefusedStored` holds the session's stored interests and role claims to that rule.
+- `topic_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a topic of no project the token lists, answered 403; so does a listener that is not an edge for a broker token's registration of a topic of a private project the token does not name, or of a wildcard that reaches one outside the record family (`privateHold.refusedTopics`), after `dropRefusedStored` holds the session's stored interests and role claims to that rule, or without it where the listener has no known-session store open and so cannot judge the registration's key.
 
 - `repository_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a GitHub topic of a repository of no project the token lists, answered 403.
 

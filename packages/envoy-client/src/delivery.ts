@@ -1034,11 +1034,6 @@ function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope)
   );
 }
 
-/**
- * The canonical topic that a frame's subject matches interests by. A frame under a private subject
- * has one only where it carries that subject's record, or the listener's notice that the record was
- * too large to relay.
- */
 export function inboundInterestSubject(raw: string, subject: string): string | undefined {
   if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
   try {
