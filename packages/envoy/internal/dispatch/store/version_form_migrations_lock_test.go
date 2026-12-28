@@ -128,8 +128,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			}
 		}
 		var want []string
+		newest := beforeRequestRoles(t)
 		for _, migration := range shippedMigrations(t) {
-			if slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion {
+			if slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion && migration.Version <= newest {
 				want = append(want, migration.Name)
 			}
 		}
