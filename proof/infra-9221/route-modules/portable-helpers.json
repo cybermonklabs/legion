@@ -1,0 +1,17 @@
+{
+  "prepare_regeneration.py": {
+    "argument_1": "staged-regeneration/regenerate.tar.gz",
+    "original_sha256": "65d599fdb5629293d948a134b62e4ea74860c1949ac39521dbd6c901b2b47d84",
+    "saved_sha256": "86ea9a4cabeb80b9ca144dd75f876e299a64f61f0dad6e7436aecd17cc0101a2"
+  },
+  "prepare_site.py": {
+    "argument_1": "verification/site.tar.gz",
+    "original_sha256": "bd301cc3dfb8f1c5b80e8faa4e0b48e5ed7476239e4ddd58717fec408a34e84d",
+    "saved_sha256": "8a935caeb16cb6a20bcf2dbb0f98a47a03ddf06173e2f54ff46529ba26d6d82c"
+  },
+  "recut_route_text.py": {
+    "argument_1": "staged-regeneration/regenerate.tar.gz",
+    "original_sha256": "1e43adbfbb69d2e953da2f134ea767a43593535ec9bfba68618f7865df875b43",
+    "saved_sha256": "24cb9d2c722586ec3cf35e771b8d6b39bab85248b10d9bceb88ae8413c13edaf"
+  }
+}
