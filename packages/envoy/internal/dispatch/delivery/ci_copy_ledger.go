@@ -89,7 +89,7 @@ func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64)
 		}
 		if n := len(gaps); n > 0 && gaps[n-1].lastSeq+1 == uint64(seq) {
 			last := &gaps[n-1]
-			last.lastSeq, last.count = uint64(seq), last.count+1
+			last.lastSeq = uint64(seq)
 			last.from, last.to = minTime(last.from, published), maxTime(last.to, published)
 			continue
 		}
