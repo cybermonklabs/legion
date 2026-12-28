@@ -1285,7 +1285,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [{ queryKey: ["project-plans", event.project ?? issueProject(event.payload.issue)] }];
+    return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1388,7 +1388,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         issueChanges(event)?.has("status") ||
         issueChanges(event)?.has("title")))
   ) {
-    targets.push({ queryKey: ["project-plans", project ?? issueProject(key)] });
+    targets.push({ queryKey: ["project-plans", project || issueProject(key)] });
   }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
