@@ -46,6 +46,7 @@ go_library(
         "prefetch.go",
         "progress.go",
         "push.go",
+        "read_grant.go",
         "repository.go",
         "rules.go",
         "setting.go",
