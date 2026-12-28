@@ -216,7 +216,7 @@ type UIRequest struct {
 
 func (r UIRequest) Dialog() bool {
 	switch r.Method {
-	case "select", "confirm", "input", "editor", "ask", "form":
+	case "select", "confirm", "input", "editor", "ask":
 		return true
 	}
 	return false
