@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   SHELL_COMMAND_REPORT_TEXT,
   shellCommandFrom,
@@ -29,6 +29,11 @@ import type {
   RenderInboundResult,
   DispatchDelivery,
 } from "@legion/envoy-client/delivery";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { z } from "zod";
 import { runClaudeShellCommand } from "./shell-adapter";
 import {
   createCodexShellAdapter,
@@ -39,10 +44,14 @@ import {
 import { createClaudeStop, type ClaudeStop } from "./claude-stop";
 import {
   type CodexInboxItem,
+  codexInboxDirectory,
   putInbox,
   takeInbox,
   inboxContext,
 } from "./codex/codex-inbox";
+import { codexRoleBindingPath } from "./legion/codex-role-binding";
+import { collected } from "../tests/row-deadline";
+import { NO_TRANSPILER_CACHE } from "../tests/transpiler-cache";
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "shell-entry-"));
@@ -1057,6 +1066,581 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     expect(hookTaken).toHaveLength(0);
   });
 });
+
+// ===========================================================================
+// 5a-native. Codex native app-server: shell output on a natural no-tool turn
+// ===========================================================================
+//
+// The section 5a tests above exercise the inbox and hook logic by calling
+// takeInbox("hook") directly.  That proves the hook code works, but it
+// cannot prove the NATIVE Codex app fires the right hook event when the
+// model's turn uses no tools.
+//
+// This section uses the pinned Codex app-server binary, a loopback model
+// that returns text-only (no tool calls), and the real UserPromptSubmit
+// hook wiring in codex/hooks/hooks.json.  The shell output is produced by
+// the production Codex shell entry point (runCodexShellCommand ->
+// createCodexShellAdapter -> executeShellCommand -> onContextInject ->
+// shellCommandMessage -> putInbox), not by a direct putInbox call.
+//
+// It proves:
+//   1. Shell output from an actual `!printf` reaches the model's input on
+//      a natural no-tool turn via the UserPromptSubmit hook.
+//   2. The same output does not repeat on a subsequent turn.
+//   3. A managed Dispatch message is NOT consumed by the hook (dispatch
+//      handoff guard: no turn_id at UserPromptSubmit).
+//   4. Without the UserPromptSubmit hook (control), the output is absent.
+
+
+const nativeBinary = process.env["LEGION_TEST_CODEX"];
+const nativeScratch = temporaryDirectories("shell-native-");
+const nativeModelName = "gpt-5.5";
+
+const NativeFrame = z.object({
+  id: z.union([z.number(), z.string()]).optional(),
+  method: z.string().optional(),
+  params: z.unknown().optional(),
+  result: z.unknown().optional(),
+  error: z.unknown().optional(),
+});
+const NativeHookList = z.object({
+  data: z.array(z.object({
+    hooks: z.array(z.object({
+      key: z.string(),
+      currentHash: z.string(),
+      pluginId: z.string().nullish(),
+      eventName: z.string(),
+      sourcePath: z.string(),
+      trustStatus: z.string(),
+      enabled: z.boolean(),
+    })),
+  })),
+});
+const NativeTurnCompleted = z.object({
+  threadId: z.string(),
+  turn: z.object({ id: z.string(), status: z.string() }),
+});
+const NativeModelRequest = z.object({
+  model: z.literal(nativeModelName),
+  input: z.array(z.object({
+    content: z.unknown().optional(),
+  })),
+});
+
+function nativeTextResponse(id: string, text: string): Response {
+  const events = [
+    { type: "response.created", response: { id } },
+    {
+      type: "response.output_item.done",
+      item: {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        id: `msg_${id}`,
+        content: [{ type: "output_text", annotations: [], text }],
+      },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id,
+        usage: {
+          input_tokens: 1,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens: 1,
+          output_tokens_details: { reasoning_tokens: 0 },
+          total_tokens: 2,
+        },
+      },
+    },
+  ];
+  return new Response(
+    events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+/** Scaffolds a native Codex app-server test environment and returns
+ *  the paths the test harness needs. */
+async function nativeScaffold(home: string) {
+  const workspace = join(home, "checkout");
+  const market = join(home, "market");
+  const plugin = join(market, "plugins", "codex-envoy");
+  const marketplacePath = join(market, ".agents", "plugins", "marketplace.json");
+  const marker = join(home, "thread-1.json");
+  const pluginData = join(home, "plugins", "data", "codex-envoy-legion");
+  const hookStdout = join(home, "hook-stdout.json");
+  const hookTs = resolve(import.meta.dir, "../hooks/codex-tool-hook.ts");
+  await Promise.all([
+    mkdir(workspace),
+    mkdir(join(market, ".git"), { recursive: true }),
+    mkdir(join(market, ".agents", "plugins"), { recursive: true }),
+    mkdir(join(plugin, ".codex-plugin"), { recursive: true }),
+    mkdir(join(plugin, "hooks"), { recursive: true }),
+  ]);
+  await writeFile(marketplacePath, JSON.stringify({
+    name: "legion",
+    plugins: [{ name: "codex-envoy", source: { source: "local", path: "./plugins/codex-envoy" } }],
+  }));
+  await writeFile(join(plugin, ".codex-plugin", "plugin.json"), JSON.stringify({
+    name: "codex-envoy", version: "1.0.0",
+  }));
+  return { workspace, market, plugin, marketplacePath, marker, pluginData, hookStdout, hookTs };
+}
+
+/** Writes the fixture hook shell script that delegates to the real
+ *  codex-tool-hook.ts. */
+async function writeHookFixture(pluginDir: string, hookTs: string, stdoutFile: string) {
+  const [bunWord, hookWord, stdoutWord] = [process.execPath, hookTs, stdoutFile].map(
+    (value) => `'${value.replaceAll("'", "'\\''")}'`,
+  );
+  await writeFile(join(pluginDir, "hooks", "fixture.sh"), [
+    "set -eu",
+    `${bunWord} --no-env-file --config=/dev/null ${hookWord} > ${stdoutWord}`,
+    `/bin/cat ${stdoutWord}`,
+  ].join("\n"));
+}
+
+interface NativeAppProcess {
+  readonly stdin: { write(data: string): void; flush(): Promise<void>; end(): Promise<void> };
+  readonly stdout: ReadableStream<Uint8Array>;
+  readonly stderr: ReadableStream<Uint8Array>;
+  readonly exited: Promise<number>;
+  readonly exitCode: number | null;
+  readonly signalCode: string | null;
+  kill(signal?: string): void;
+}
+
+/** Builds a Codex app-server RPC harness: frame reader, stdin sender,
+ *  health check, and an rpc() helper. */
+function nativeRpcHarness(app: NativeAppProcess) {
+  const stderr = collected(app.stderr);
+  const frames: z.output<typeof NativeFrame>[] = [];
+  let readFailure: unknown;
+  const reading = (async () => {
+    let buffer = "";
+    for await (const chunk of app.stdout.pipeThrough(new TextDecoderStream())) {
+      buffer += chunk;
+      for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+        frames.push(NativeFrame.parse(JSON.parse(buffer.slice(0, nl))));
+        buffer = buffer.slice(nl + 1);
+      }
+    }
+  })().catch((error: unknown) => { readFailure = error; });
+  let providerFailure: unknown;
+  const send = async (packet: object) => {
+    app.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...packet })}\n`);
+    await app.stdin.flush();
+  };
+  const checkApp = () => {
+    if (providerFailure !== undefined) throw providerFailure;
+    if (readFailure !== undefined) throw readFailure;
+    if (app.exitCode !== null) throw new Error(`Codex exited early: ${stderr.text()}`);
+  };
+  let requestID = 0;
+  const rpc = async (method: string, params: object) => {
+    const id = ++requestID;
+    await send({ id, method, params });
+    const reply = await until(`native ${method} to answer`, () => {
+      checkApp();
+      return frames.find((frame) => frame.id === id);
+    });
+    if (reply.error !== undefined)
+      throw new Error(`${method}: ${JSON.stringify(reply.error)}`);
+    return reply.result;
+  };
+  const shutdown = async () => {
+    await app.stdin.end();
+    try {
+      await settled("Codex app-server to exit when stdin closes", app.exited);
+    } finally {
+      if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL");
+      await app.exited;
+      await reading;
+      await stderr.ended;
+    }
+  };
+  return {
+    frames, stderr, reading, send, checkApp, rpc, shutdown,
+    setProviderFailure(error: unknown) { providerFailure = error; },
+  };
+}
+
+test.skipIf(nativeBinary === undefined)(
+  "pinned native Codex: real shell route output appears on natural no-tool turn, dispatch message guarded",
+  async () => {
+    useRowGuard(50_000);
+    if (nativeBinary === undefined) throw new Error("LEGION_TEST_CODEX must name pinned Codex");
+    const binary = resolve(nativeBinary);
+    const pluginId = "codex-envoy@legion";
+    const home = await realpath(nativeScratch());
+    const { workspace, plugin, marketplacePath, marker, pluginData, hookStdout, hookTs } =
+      await nativeScaffold(home);
+
+    // Register UserPromptSubmit hook — the production wiring under test.
+    await writeFile(join(plugin, "hooks", "hooks.json"), JSON.stringify({
+      hooks: {
+        UserPromptSubmit: [{
+          hooks: [{ type: "command", command: `/bin/sh "\${PLUGIN_ROOT}/hooks/fixture.sh"`, timeout: 10 }],
+        }],
+      },
+    }));
+    await writeHookFixture(plugin, hookTs, hookStdout);
+
+    // Loopback model that returns text only (no tool calls).
+    // It records every request's full input so the test can inspect
+    // what the model actually received.
+    const shellTag = `SHELL_NATIVE_E2E_${Date.now()}`;
+    const modelInputs: unknown[][] = [];
+    let responseNumber = 0;
+    const model = Bun.serve({
+      hostname: loopbackHost(),
+      port: 0,
+      async fetch(request) {
+        if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/responses") {
+          return new Response(null, { status: 404 });
+        }
+        try {
+          const body = NativeModelRequest.parse(await request.json());
+          const id = `resp_natural_${++responseNumber}`;
+          modelInputs.push(body.input);
+          return nativeTextResponse(id, `Natural response ${responseNumber}.`);
+        } catch (error) {
+          harness.setProviderFailure(error);
+          return Response.json(
+            { error: { message: "the scripted provider failed" } },
+            { status: 400 },
+          );
+        }
+      },
+    });
+
+    await writeFile(join(home, "config.toml"), [
+      `model = ${JSON.stringify(nativeModelName)}`,
+      'model_provider = "fixture"',
+      "check_for_update_on_startup = false",
+      "[features]",
+      "plugins = true",
+      "hooks = true",
+      "code_mode = false",
+      "[model_providers.fixture]",
+      'name = "fixture"',
+      `base_url = ${JSON.stringify(`${model.url.origin}/v1`)}`,
+      'wire_api = "responses"',
+      "requires_openai_auth = false",
+      "request_max_retries = 0",
+      "stream_max_retries = 0",
+    ].join("\n"), { mode: 0o600 });
+
+    const app = Bun.spawn([binary, "app-server"], {
+      cwd: workspace,
+      env: {
+        ...NO_TRANSPILER_CACHE,
+        HOME: home,
+        PATH: process.env["PATH"] ?? "",
+        CODEX_HOME: home,
+        LEGION_CODEX_THREAD_FILE: marker,
+        LEGION_GENERATION: "1",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const harness = nativeRpcHarness(app);
+    try {
+      await harness.rpc("initialize", {
+        clientInfo: { name: "legion-shell-natural-fixture", version: "1" },
+        capabilities: { experimentalApi: true },
+      });
+      await harness.send({ method: "initialized" });
+      await harness.rpc("plugin/install", { marketplacePath, pluginName: "codex-envoy" });
+      const listed = NativeHookList.parse(await harness.rpc("hooks/list", { cwds: [workspace] }));
+      const installed = listed.data
+        .flatMap(({ hooks }) => hooks)
+        .filter(({ pluginId: id }) => id === pluginId);
+      expect(installed.length).toBeGreaterThanOrEqual(1);
+      for (const h of installed) {
+        await harness.rpc("config/batchWrite", {
+          edits: [{
+            keyPath: `hooks.state.${JSON.stringify(h.key)}.trusted_hash`,
+            value: h.currentHash,
+            mergeStrategy: "upsert",
+          }],
+          reloadUserConfig: true,
+        });
+      }
+      const { thread } = z.object({
+        thread: z.object({ id: z.uuid(), path: z.string() }),
+      }).parse(await harness.rpc("thread/start", { cwd: workspace }));
+      await writeFile(
+        marker,
+        JSON.stringify({ threadId: thread.id, transcriptPath: thread.path }),
+        { mode: 0o600 },
+      );
+      await writeFile(codexRoleBindingPath(marker), JSON.stringify({
+        threadId: thread.id,
+        claimToken: "fixture-natural-claim",
+      }), { mode: 0o600 });
+
+      // ---- Production shell route: run !printf through the full chain ----
+      const inbox = codexInboxDirectory(pluginData, thread.id);
+      const shellAdapter = createCodexShellAdapter(
+        {
+          threadId: () => thread.id,
+          isShuttingDown: () => false,
+          isThreadOpen: (tid) => tid === thread.id,
+          isThreadCurrent: (tid) => tid === thread.id,
+          workingDirectory: () => workspace,
+        },
+        {
+          async onContextInject(_threadId, report, _messageId) {
+            const text = shellCommandMessage(report);
+            await putInbox(inbox, { content: text, status: true });
+          },
+        },
+      );
+      const outcome = await runCodexShellCommand(
+        shellAdapter, thread.id, `!printf ${shellTag}`, { messageId: "msg_shell_native" },
+      );
+      expect(outcome).toBeDefined();
+      expect(outcome!.result?.output).toBe(shellTag);
+      expect(outcome!.injected).toBe(true);
+      stopAllCommands();
+
+      // ---- Dispatch guard: place a managed message in the inbox ----
+      const dispatchTag = "DISPATCH_MANAGED_MSG_42";
+      await putInbox(inbox, {
+        content: `dispatch message: ${dispatchTag}`,
+        dispatchMessageId: "dmsg-guard-test-001",
+        take: { sessionId: thread.id, messageId: "dmsg-guard-test-001" },
+      });
+
+      // ---- Turn 1: natural turn (no tools). ---
+      // The UserPromptSubmit hook fires before the model processes, takes
+      // the shell output status item, but must NOT take the dispatch message.
+      const start1 = harness.frames.length;
+      const { turn: turn1 } = z.object({
+        turn: z.object({ id: z.string() }),
+      }).parse(await harness.rpc("turn/start", {
+        threadId: thread.id,
+        input: [{ type: "text", text: "What did the shell command print?", text_elements: [] }],
+      }));
+      await until("the first natural turn to complete", () => {
+        harness.checkApp();
+        for (let i = start1; i < harness.frames.length; i++) {
+          const f = harness.frames[i];
+          if (f?.method !== "turn/completed") continue;
+          const result = NativeTurnCompleted.parse(f.params);
+          if (result.threadId === thread.id && result.turn.id === turn1.id) return result;
+        }
+        return undefined;
+      });
+
+      // The model must have received exactly one request so far.
+      expect(modelInputs).toHaveLength(1);
+      // The model's input on turn 1 must contain the shell output.
+      const turn1Input = JSON.stringify(modelInputs[0]);
+      expect(turn1Input).toContain(shellTag);
+      expect(turn1Input).toContain("A person ran this shell command");
+      // The dispatch message must NOT appear in the model's input.
+      expect(turn1Input).not.toContain(dispatchTag);
+
+      // ---- Dispatch message must still be in the inbox ----
+      // The hook should have skipped it (no turn_id at UserPromptSubmit).
+      const remaining = await takeInbox(inbox, "hook");
+      const dispatchRemaining = remaining.filter(
+        ({ item }) => item.dispatchMessageId === "dmsg-guard-test-001",
+      );
+      expect(dispatchRemaining).toHaveLength(1);
+      expect(dispatchRemaining[0]!.item.content).toContain(dispatchTag);
+
+      // ---- Turn 2: second natural turn. Shell output must NOT repeat. ----
+      const start2 = harness.frames.length;
+      const { turn: turn2 } = z.object({
+        turn: z.object({ id: z.string() }),
+      }).parse(await harness.rpc("turn/start", {
+        threadId: thread.id,
+        input: [{ type: "text", text: "Say hello.", text_elements: [] }],
+      }));
+      await until("the second natural turn to complete", () => {
+        harness.checkApp();
+        for (let i = start2; i < harness.frames.length; i++) {
+          const f = harness.frames[i];
+          if (f?.method !== "turn/completed") continue;
+          const result = NativeTurnCompleted.parse(f.params);
+          if (result.threadId === thread.id && result.turn.id === turn2.id) return result;
+        }
+        return undefined;
+      });
+      expect(modelInputs).toHaveLength(2);
+      // The hook stdout file holds the second hook run's output.
+      // If it re-injected the shell tag, it would appear there.
+      const hookOutput = await readFile(hookStdout, "utf8").catch(() => "");
+      const secondHookInjection = hookOutput.includes(shellTag);
+      expect(secondHookInjection).toBe(false);
+    } catch (error) {
+      throw new Error(
+        `native UserPromptSubmit shell fixture: ${harness.stderr.text()}`,
+        { cause: error },
+      );
+    } finally {
+      await harness.shutdown();
+      await model.stop(true);
+    }
+  },
+  60_000,
+);
+
+// Control: without UserPromptSubmit hook, shell output does NOT appear.
+// Only the UserPromptSubmit entry is removed; the plugin and hook script
+// still exist, so the control isolates exactly the hook registration.
+test.skipIf(nativeBinary === undefined)(
+  "control: without UserPromptSubmit hook, real shell route output is absent on natural turn",
+  async () => {
+    useRowGuard(50_000);
+    if (nativeBinary === undefined) throw new Error("LEGION_TEST_CODEX must name pinned Codex");
+    const binary = resolve(nativeBinary);
+    const home = await realpath(nativeScratch());
+    const { workspace, plugin, marketplacePath, marker, pluginData, hookStdout, hookTs } =
+      await nativeScaffold(home);
+
+    // No UserPromptSubmit hook -- only an empty hooks object.
+    // The fixture.sh still exists but is never invoked.
+    await writeFile(join(plugin, "hooks", "hooks.json"), JSON.stringify({ hooks: {} }));
+    await writeHookFixture(plugin, hookTs, hookStdout);
+
+    const shellTag = `CTRL_SHELL_NATIVE_${Date.now()}`;
+    const modelInputs: unknown[][] = [];
+    let responseNumber = 0;
+    const model = Bun.serve({
+      hostname: loopbackHost(),
+      port: 0,
+      async fetch(request) {
+        if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/responses") {
+          return new Response(null, { status: 404 });
+        }
+        try {
+          const body = NativeModelRequest.parse(await request.json());
+          const id = `resp_ctrl_${++responseNumber}`;
+          modelInputs.push(body.input);
+          return nativeTextResponse(id, `Control response ${responseNumber}.`);
+        } catch (error) {
+          harness.setProviderFailure(error);
+          return Response.json(
+            { error: { message: "the scripted provider failed" } },
+            { status: 400 },
+          );
+        }
+      },
+    });
+
+    await writeFile(join(home, "config.toml"), [
+      `model = ${JSON.stringify(nativeModelName)}`,
+      'model_provider = "fixture"',
+      "check_for_update_on_startup = false",
+      "[features]",
+      "plugins = true",
+      "hooks = true",
+      "code_mode = false",
+      "[model_providers.fixture]",
+      'name = "fixture"',
+      `base_url = ${JSON.stringify(`${model.url.origin}/v1`)}`,
+      'wire_api = "responses"',
+      "requires_openai_auth = false",
+      "request_max_retries = 0",
+      "stream_max_retries = 0",
+    ].join("\n"), { mode: 0o600 });
+
+    const app = Bun.spawn([binary, "app-server"], {
+      cwd: workspace,
+      env: {
+        ...NO_TRANSPILER_CACHE,
+        HOME: home,
+        PATH: process.env["PATH"] ?? "",
+        CODEX_HOME: home,
+        LEGION_CODEX_THREAD_FILE: marker,
+        LEGION_GENERATION: "1",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const harness = nativeRpcHarness(app);
+    try {
+      await harness.rpc("initialize", {
+        clientInfo: { name: "legion-shell-control-fixture", version: "1" },
+        capabilities: { experimentalApi: true },
+      });
+      await harness.send({ method: "initialized" });
+      await harness.rpc("plugin/install", { marketplacePath, pluginName: "codex-envoy" });
+      const { thread } = z.object({
+        thread: z.object({ id: z.uuid(), path: z.string() }),
+      }).parse(await harness.rpc("thread/start", { cwd: workspace }));
+      await writeFile(
+        marker,
+        JSON.stringify({ threadId: thread.id, transcriptPath: thread.path }),
+        { mode: 0o600 },
+      );
+
+      // ---- Production shell route: run !printf through the full chain ----
+      const inbox = codexInboxDirectory(pluginData, thread.id);
+      const shellAdapter = createCodexShellAdapter(
+        {
+          threadId: () => thread.id,
+          isShuttingDown: () => false,
+          isThreadOpen: (tid) => tid === thread.id,
+          isThreadCurrent: (tid) => tid === thread.id,
+          workingDirectory: () => workspace,
+        },
+        {
+          async onContextInject(_threadId, report, _messageId) {
+            const text = shellCommandMessage(report);
+            await putInbox(inbox, { content: text, status: true });
+          },
+        },
+      );
+      const outcome = await runCodexShellCommand(
+        shellAdapter, thread.id, `!printf ${shellTag}`, { messageId: "msg_ctrl_native" },
+      );
+      expect(outcome).toBeDefined();
+      expect(outcome!.result?.output).toBe(shellTag);
+      stopAllCommands();
+
+      // Natural turn without UserPromptSubmit hook.
+      const start1 = harness.frames.length;
+      const { turn: turn1 } = z.object({
+        turn: z.object({ id: z.string() }),
+      }).parse(await harness.rpc("turn/start", {
+        threadId: thread.id,
+        input: [{ type: "text", text: "What happened?", text_elements: [] }],
+      }));
+      await until("the control turn to complete", () => {
+        harness.checkApp();
+        for (let i = start1; i < harness.frames.length; i++) {
+          const f = harness.frames[i];
+          if (f?.method !== "turn/completed") continue;
+          const result = NativeTurnCompleted.parse(f.params);
+          if (result.threadId === thread.id && result.turn.id === turn1.id) return result;
+        }
+        return undefined;
+      });
+      // Without the UserPromptSubmit hook, the model must NOT see the
+      // shell output on a natural turn (no tool call, no PostToolUse).
+      expect(modelInputs).toHaveLength(1);
+      const turn1Input = JSON.stringify(modelInputs[0]);
+      expect(turn1Input).not.toContain(shellTag);
+    } catch (error) {
+      throw new Error(
+        `native control shell fixture: ${harness.stderr.text()}`,
+        { cause: error },
+      );
+    } finally {
+      await harness.shutdown();
+      await model.stop(true);
+    }
+  },
+  60_000,
+);
 
 // ===========================================================================
 // 5b. Shell and model turn lifetimes are independent — with Stop coverage

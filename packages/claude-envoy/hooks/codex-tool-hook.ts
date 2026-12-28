@@ -92,6 +92,10 @@ async function postToolUse(text: string): Promise<void> {
   )
     return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
+  const hookEventName =
+    "hook_event_name" in input && typeof input.hook_event_name === "string"
+      ? input.hook_event_name
+      : undefined
   const parent = await managedParent(sessionId)
   const inbox = codexInboxDirectory(pluginData, sessionId)
   const reservation = crypto.randomUUID()
@@ -103,7 +107,7 @@ async function postToolUse(text: string): Promise<void> {
       ? undefined
       : async (name, item) => {
           if (!isAcceptedDispatchMessage(item, sessionId)) return
-          if (!turnId) return false
+          if (!turnId || hookEventName === "UserPromptSubmit") return false
           const reserved = await prepareCodexHookNews(parent, inbox, name, {
             messageId: item.dispatchMessageId,
             turnId,
