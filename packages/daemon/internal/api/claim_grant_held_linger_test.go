@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A root's own stop that leaves its tree lingers it held (workflow's stopLeaving, beginLinger with
-// holding). The stop marks the members it reaches, those Dispatch shows open; a member Dispatch shows
-// done while its record still verifies is not reached, so it stands unmarked in the workflow.
-// beginLinger ends each claim of such a member but the agents of its open retros: a holding linger
-// spares a member's checking worker only where the member's phase is done. The grant route must
-// refuse the claims that linger ended, its tester with a runnable open check among them. The
-// controls: the agent of that member's open retro, the worker of a done member's runnable open
-// check, which beginLinger keeps in a held linger too, and the implementer of a running member the
-// stop left as it ran (one that joined the tree after the stop), which beginLinger records spared.
 func TestAGrantGoesToNoClaimAHeldLingerEndsAtAMemberItsStopDidNotMark(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(time.Hour)
@@ -31,6 +22,8 @@ func TestAGrantGoesToNoClaimAHeldLingerEndsAtAMemberItsStopDidNotMark(t *testing
 	done.Phase, done.Status = phase.Done, record.DoneStatus
 	running := verifying
 	running.Phase, running.Status, running.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+	marked := running
+	marked.StoppedBy = lingerRoot
 	runnable := func(issue record.Issue) map[string][]record.ProductionCheck {
 		return map[string][]record.ProductionCheck{issue.Key: {{Issue: issue.Key, Project: "LEGION", Tree: lingerRoot,
 			Role: claim.RoleTester, Generation: issue.Generation, Task: "a"}}}
@@ -48,6 +41,7 @@ func TestAGrantGoesToNoClaimAHeldLingerEndsAtAMemberItsStopDidNotMark(t *testing
 		{name: "control: the agent of that member's open retro", member: verifying, role: claim.RolePlanner, retro: true},
 		{name: "control: the tester of a done member with a runnable open check", member: done, role: claim.RoleTester},
 		{name: "control: the implementer of a running member the stop left as it ran", member: running, role: claim.RoleImplementer, spared: true},
+		{name: "the implementer of a member the linger recorded spared that a stop then marked", member: marked, role: claim.RoleImplementer, spared: true, ended: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
