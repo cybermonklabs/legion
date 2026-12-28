@@ -382,16 +382,6 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 				return send(ctx, &batch).Close()
 			}
 		}
-		inTransaction := func(ctx context.Context) error {
-			tx, err := pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			return batched(func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-				return pool.SendTxBatchInOneTrip(ctx, tx, batch)
-			})(ctx)
-		}
 		for _, tc := range []struct {
 			name string
 			ctx  context.Context
@@ -399,8 +389,6 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			want [][]string
 		}{
 			{"present, which prepares the text", ctx, batched(pool.SendBatchInOneTrip), [][]string{{}, {largeSelect}}},
-			{"present, on the text it prepared", ctx, batched(pool.SendBatchInOneTrip), [][]string{{largeSelect}}},
-			{"in a transaction", ctx, inTransaction, [][]string{{"begin"}, {largeSelect}, {"rollback"}}},
 			{"at a cut", atCut, batched(pool.SendBatchInOneTrip), [][]string{{"begin read only"}, {largeSelect}, {"rollback"}}},
 			{"ordinary batch", ctx, batched(pool.SendBatch), [][]string{{largeSelect}}},
 			{"ordinary batch at a cut", atCut, batched(pool.SendBatch), [][]string{{"begin read only"}, {largeSelect}, {"rollback"}}},

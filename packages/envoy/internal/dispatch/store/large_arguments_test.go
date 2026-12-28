@@ -19,19 +19,22 @@ func oneText(text string) any { return text }
 
 func pointersToTexts(text string) any { return []*string{&text, nil} }
 
-var largeArgumentRows = []struct {
+type largeArgumentRow struct {
 	name      string
 	statement string
 	argument  func(text string) any
 	last      any
 	run       statementRun
-}{
-	{"a string", twoTexts, oneText, 0, runAlone},
-	{"a string before an argument that does not encode", twoTexts, oneText, struct{}{}, runAlone},
-	{"a slice of pointers to strings", textAndArray, pointersToTexts, 0, runAlone},
-	{"a slice of pointers to strings, last in a batch", textAndArray, pointersToTexts, 0, runInABatch},
-	{"a slice of pointers to strings, last in a one-trip batch", textAndArray, pointersToTexts, 0, runInOneTrip},
-	{"a slice of pointers to strings, last in a transaction's one-trip batch", textAndArray, pointersToTexts, 0, runInOneTripOfATransaction},
+	fails     bool
+}
+
+var largeArgumentRows = []largeArgumentRow{
+	{name: "a string", statement: twoTexts, argument: oneText, last: 0, run: runAlone},
+	{name: "a string before an argument that does not encode", statement: twoTexts, argument: oneText, last: struct{}{}, run: runAlone, fails: true},
+	{name: "a slice of pointers to strings", statement: textAndArray, argument: pointersToTexts, last: 0, run: runAlone},
+	{name: "a slice of pointers to strings, last in a batch", statement: textAndArray, argument: pointersToTexts, last: 0, run: runInABatch},
+	{name: "a slice of pointers to strings, last in a one-trip batch", statement: textAndArray, argument: pointersToTexts, last: 0, run: runInOneTrip},
+	{name: "a slice of pointers to strings, last in a transaction's one-trip batch", statement: textAndArray, argument: pointersToTexts, last: 0, run: runInOneTripOfATransaction},
 }
 
 //nolint:paralleltest // it holds the process's live heap (liveHeap, runtime.ReadMemStats) to 2 MiB of growth, which the parallel tests' allocations would move.
@@ -52,7 +55,7 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 			made := pool.Stat().NewConnsCount()
 
 			before := liveHeap()
-			runWithLargeArgument(ctx, t, pool, row.run, row.statement, row.argument, row.last)
+			runWithLargeArgument(ctx, t, pool, row)
 			after := liveHeap()
 
 			if stat := pool.Stat(); stat.IdleConns() != 1 || stat.NewConnsCount() != made {
@@ -99,11 +102,11 @@ func runInOneTripOfATransaction(ctx context.Context, pool *pgxpool.Pool, stateme
 	return wrapped.SendTxBatchInOneTrip(ctx, tx, lastInABatch(statement, args)).Close()
 }
 
-func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool, run statementRun, statement string, argument func(text string) any, last any) {
+func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool, row largeArgumentRow) {
 	t.Helper()
-	err := run(ctx, pool, statement, "a", argument(strings.Repeat("x", 8<<20)), last)
-	if _, encodes := last.(int); encodes != (err == nil) {
-		t.Fatalf("run the statement with an 8 MiB argument and %#v after it: %v", last, err)
+	err := row.run(ctx, pool, row.statement, "a", row.argument(strings.Repeat("x", 8<<20)), row.last)
+	if row.fails != (err != nil) {
+		t.Fatalf("run the statement with an 8 MiB argument and %#v after it: %v", row.last, err)
 	}
 }
 

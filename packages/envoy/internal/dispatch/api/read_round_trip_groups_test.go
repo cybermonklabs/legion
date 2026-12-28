@@ -400,8 +400,8 @@ func testRoundTripDeletedPosts(t *testing.T, rig readWireRig, corpus threadCorpu
 		t.Run(row.label(), func(t *testing.T) {
 			pmdoc.ForgetDisplayTreesForTest()
 			stages, status, code := row.expected("present")
-			response, trips := rig.request(t, row.target(corpus), true)
-			measurement := measureRead(t, names, descriptions, trips)
+			response, read := rig.request(t, row.target(corpus), true)
+			measurement := measureRead(t, names, descriptions, read)
 			label := row.label() + " (Dispatch-Trees: 1, every post deleted)"
 			reportReadResponse(t, table, label, n, "present", "cold", response, measurement, status, code)
 			row.requireStages(t, measurement, "present", status, stages)

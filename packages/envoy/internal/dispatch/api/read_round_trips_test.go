@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -106,8 +107,8 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, issueAsksRoute, "", true, []readStage{{"readerIssueAsksQueryAll"}, askListDetailsStage}},
 	{http.MethodGet, issueAsksRoute, "thread=1", true, []readStage{{"readerIssueAsksQueryAll"}, slices.Concat(askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides}},
 	{http.MethodGet, issueAsksRoute, activityForm, true, []readStage{{"askThreadPageQueryAll"}, slices.Concat(readStage{"askThreadRowsQuery"}, askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides}},
-	{http.MethodGet, v2IssueAsksRoute, "", true, []readStage{{"issueHeldV2Query", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, askListDetailsStage}},
-	{http.MethodGet, v2IssueAsksRoute, "include=thread", true, []readStage{{"issueHeldV2Query", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, slices.Concat(askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides}},
+	{http.MethodGet, v2IssueAsksRoute, "", true, []readStage{{"issueHeldQuery", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, askListDetailsStage}},
+	{http.MethodGet, v2IssueAsksRoute, "include=thread", true, []readStage{{"issueHeldQuery", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, slices.Concat(askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides}},
 	{http.MethodGet, artifactAsksRoute, "", false, []readStage{readDocumentStage, {"readerArtifactAsksQueryAll"}, askListDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "", false, []readStage{slices.Concat(readDocumentStage, readStage{"askV2Read.ownerCountQuery(artifact)", "askV2RowsQuery(artifact)"}), askListDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "include=thread", false, []readStage{slices.Concat(readDocumentStage, readStage{"askV2Read.ownerCountQuery(artifact)", "askV2RowsQuery(artifact)"}), slices.Concat(askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides}},
@@ -249,7 +250,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"itemBlockRowsQueries(comment)": itemBlockRowsQueries[refs.ItemComment],
 		"readerIssueAsksQueryAll":       readerIssueAsksQueryAll, "readerArtifactAsksQueryAll": readerArtifactAsksQueryAll,
 		"askThreadPageQueryAll": askThreadPageQueryAll, "askThreadRowsQuery": askThreadRowsQuery,
-		"issueHeldV2Query":    issueHeldV2Query,
+		"issueHeldQuery":      issueHeldQuery,
 		"askSnapshotV2Query":  askSnapshotV2Query,
 		"myRepliesCountQuery": myRepliesCountQuery, "myRepliesPageQuery": myRepliesPageQuery,
 		"myAgentPageQuery": myAgentPageQuery(myRepliesStateUnread, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
@@ -349,25 +350,56 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	return names, descriptions
 }
 
+const documentStorePool = "dispatch-rooms"
+
 type readWireRig struct {
-	handler     http.Handler
-	database    *store.Store
-	pool        *store.Pool
-	sent        *storetest.SentStatements
-	application string
-	login       string
+	handler        http.Handler
+	database       *store.Store
+	pool           *store.Pool
+	sent           *storetest.SentStatements
+	arguments      *storetest.LargeArguments
+	prepared       *preparedTexts
+	application    string
+	login          string
+	readsDocuments bool
+	anchoredRoot   bool
+}
+
+type preparedTexts struct {
+	read         int
+	byConnection map[int]map[string]bool
+}
+
+func (p *preparedTexts) add(trips []storetest.RoundTrip) {
+	for _, trip := range trips {
+		p.read++
+		if p.byConnection[trip.Connection] == nil {
+			p.byConnection[trip.Connection] = map[string]bool{}
+		}
+		for _, sql := range trip.Prepared {
+			p.byConnection[trip.Connection][sql] = true
+		}
+	}
+}
+
+type sentRead struct {
+	trips, documents     []storetest.RoundTrip
+	unprepared           []string
+	largestArgumentBytes int
 }
 
 func newReadWireRig(t *testing.T, database *store.Store, maxConns int32, options testServerOptions) readWireRig {
 	t.Helper()
-	sent := new(storetest.SentStatements)
+	sent, arguments := new(storetest.SentStatements), storetest.NewLargeArguments()
 	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(maxConns), func(config *pgxpool.Config) {
 		config.MinConns, config.MinIdleConns = 0, 0
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, arguments)
 	})
 	options.store, options.identity, options.settle = recorded, headerIdentity(database), time.Hour
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	testwait.Receive(t, "the recorded server's boot mark", served.bootMark)
-	return readWireRig{handler: handler, database: database, pool: recorded.Pool, sent: sent,
+	return readWireRig{handler: handler, database: database, pool: recorded.Pool, sent: sent, arguments: arguments,
+		prepared:    &preparedTexts{byConnection: map[int]map[string]bool{}},
 		application: recorded.Pool.Config().ConnConfig.RuntimeParams["application_name"], login: "alice"}
 }
 
@@ -380,17 +412,25 @@ func (r readWireRig) acquire(t *testing.T) *pgxpool.Conn {
 	return conn
 }
 
-func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest.ResponseRecorder, []storetest.RoundTrip) {
+func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest.ResponseRecorder, sentRead) {
 	t.Helper()
-	before := r.sent.RoundTripCount()
+	r.prepared.add(r.sent.RoundTripsSince(r.prepared.read))
+	before := r.prepared.read
+	measured := fmt.Sprintf("%s after %d round trips", target, before)
+	r.arguments.Begin(measured)
 	request := newDispatchRequest(t, http.MethodGet, target, nil, r.login)
 	if trees {
 		request.Header.Set(displayTreesHeader, "1")
 	}
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, request)
-	var exchanges []storetest.RoundTrip
+	read := sentRead{largestArgumentBytes: r.arguments.Largest(measured)}
 	for _, trip := range r.sent.RoundTripsSince(before) {
+		r.prepared.add([]storetest.RoundTrip{trip})
+		if strings.HasSuffix(trip.ApplicationName, documentStorePool) {
+			read.documents = append(read.documents, trip)
+			continue
+		}
 		if trip.ApplicationName != r.application {
 			continue
 		}
@@ -400,12 +440,21 @@ func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest
 		if len(trip.Statements) == 1 && trip.Statements[0].ConnectHook() {
 			continue
 		}
-		exchanges = append(exchanges, trip)
+		read.trips = append(read.trips, trip)
+		for _, statement := range trip.Statements {
+			read.largestArgumentBytes = max(read.largestArgumentBytes, statement.ArgumentBytes())
+			if trip.Kind == storetest.RoundTripSync && !r.prepared.byConnection[trip.Connection][statement.SQL] {
+				read.unprepared = append(read.unprepared, statement.SQL)
+			}
+		}
+	}
+	if len(read.documents) != 0 && !r.readsDocuments {
+		t.Errorf("GET %s sent %d round trips on the document store's pool, want none: %v", target, len(read.documents), read.documents)
 	}
 	if blind := r.sent.Blind(); len(blind) != 0 {
 		t.Errorf("recorder missed wire data: %v", blind)
 	}
-	return response, exchanges
+	return response, read
 }
 
 type readExchange struct {
@@ -425,6 +474,8 @@ type readMeasurement struct {
 	stageConnections                        []int
 	executing, preparing, describing, other int
 	statements                              int
+	documents, documentPreparing            int
+	largestArgumentBytes                    int
 }
 
 type readCounts struct {
@@ -440,9 +491,18 @@ func (m readMeasurement) counts() readCounts {
 	return readCounts{[4]int{m.executing, m.preparing, m.describing, m.other}, m.statements}
 }
 
-func measureRead(t *testing.T, names map[string]string, descriptions map[string]bool, trips []storetest.RoundTrip) readMeasurement {
+func measureRead(t *testing.T, names map[string]string, descriptions map[string]bool, read sentRead) readMeasurement {
 	t.Helper()
-	var result readMeasurement
+	result := readMeasurement{largestArgumentBytes: read.largestArgumentBytes}
+	for _, trip := range read.documents {
+		switch {
+		case len(trip.Statements) == 1 && (trip.Statements[0].SQL == storetest.PoolPing || trip.Statements[0].ConnectHook()):
+		case len(trip.Statements) != 0:
+			result.documents++
+		case len(trip.Prepared) != 0:
+			result.documentPreparing++
+		}
+	}
 	name := func(sql string) string {
 		if known := names[sql]; known != "" {
 			return known
@@ -452,7 +512,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 		t.Errorf("unnamed SQL: %q", compact)
 		return "unknown(" + compact + ")"
 	}
-	for _, trip := range trips {
+	for _, trip := range read.trips {
 		x := readExchange{connection: trip.Connection, kind: string(trip.Kind), closes: trip.Closes}
 		result.statements += len(trip.Statements)
 		var stage readStage
@@ -658,7 +718,8 @@ func roundTripTable(t *testing.T, atCut bool) *strings.Builder {
 	if atCut {
 		when = "cut"
 	}
-	const heading = "| route and form | when | n | read | status | executing | prepare-only | describe | other | statements | exchanges |\n| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |\n"
+	const heading = "| route and form | when | n | read | status | executing | prepare-only | describe | other | statements | exchanges | largest arguments (bytes) | document store | document store, prepare-only |\n" +
+		"| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |\n"
 	testcleanup.Add(t, func() {
 		path := os.Getenv("ROUND_TRIP_REPORT")
 		if path == "" {
@@ -695,8 +756,9 @@ func reportRead(table *strings.Builder, label string, n int, when, read string, 
 	for i, exchange := range m.exchanges {
 		wire[i] = exchange.String()
 	}
-	fmt.Fprintf(table, "| %s | %s | %d | %s | %s | %d | %d | %d | %d | %d | %s |\n", label, when, n, read,
-		statusText, m.executing, m.preparing, m.describing, m.other, m.statements, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"))
+	fmt.Fprintf(table, "| %s | %s | %d | %s | %s | %d | %d | %d | %d | %d | %s | %d | %d | %d |\n", label, when, n, read,
+		statusText, m.executing, m.preparing, m.describing, m.other, m.statements, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"),
+		m.largestArgumentBytes, m.documents, m.documentPreparing)
 }
 
 func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
@@ -715,22 +777,35 @@ func runRoundTripRead(t *testing.T, rig readWireRig, table *strings.Builder, row
 	seen := map[int]bool{}
 	for lap := range 2 {
 		for lane := range 2 {
-			response, trips := rig.request(t, target, false)
-			m := measureRead(t, names, descriptions, trips)
-			gotCode := reportReadResponse(t, table, label, n, when, fmt.Sprintf("%d.%d", lap+1, lane+1), response, m, status, code)
+			pass := fmt.Sprintf("%d.%d", lap+1, lane+1)
+			response, read := rig.request(t, target, false)
+			m := measureRead(t, names, descriptions, read)
+			gotCode := reportReadResponse(t, table, label, n, when, pass, response, m, status, code)
 			requireRoundTripListed(t, row, n, response)
-			if len(trips) != 0 {
-				seen[trips[0].Connection] = true
+			if len(read.trips) != 0 {
+				seen[read.trips[0].Connection] = true
 			}
 			requireStagesBehind(t, m, when, status, gate, stages)
+			if when == "present" && len(read.unprepared) != 0 {
+				t.Errorf("read %s ran texts that its connection had not prepared: %q", pass, read.unprepared)
+			}
+			if row.sendsLargeArguments(n) && m.largestArgumentBytes <= store.LargeArgumentBytesForTest {
+				t.Errorf("read %s passed at most %d bytes of arguments to one statement, want more than %d", pass, m.largestArgumentBytes, store.LargeArgumentBytesForTest)
+			}
+			if rig.readsDocuments {
+				if pass == "1.1" && m.documents == 0 {
+					t.Error("the server's first read of the document sent nothing on the document store's pool")
+				}
+				compareRoundTripSizes(t, counts, fmt.Sprintf("%s (document store, read %s)", label, pass), n, readMeasurement{executing: m.documents})
+			}
 			if lap == 1 {
 				compareRoundTripSizes(t, counts, fmt.Sprintf("%s (connection %d)", label, lane+1), n, m)
-				requireDetailReadIDs(t, row, n, when, trips, names)
+				requireDetailReadIDs(t, row, n, when, rig.anchoredRoot, read.trips, names)
 				if m.preparing != 0 || m.describing != 0 {
 					t.Errorf("warm read still prepared or described SQL: %v", m.exchanges)
 				}
 				if row.pattern == inboxRoute && row.query == "project=RINB" && gotCode == "" {
-					requireInboxDeliveryIDs(t, trips, names, 2*n)
+					requireInboxDeliveryIDs(t, read.trips, names, 2*n)
 				}
 			}
 			next := rig.acquire(t)
@@ -741,6 +816,10 @@ func runRoundTripRead(t *testing.T, rig readWireRig, table *strings.Builder, row
 	if len(seen) != 2 && (status == http.StatusOK || len(stages) != 0) {
 		t.Errorf("read used %d request connections, want both", len(seen))
 	}
+}
+
+func (r roundTripRoute) sendsLargeArguments(n int) bool {
+	return n == 1000 && r.query == "" && slices.Contains([]string{singleAskRoute, inboxRoute, v1CommentRoute}, r.pattern)
 }
 
 func requireRoundTripListed(t *testing.T, row roundTripRoute, n int, response *httptest.ResponseRecorder) {
@@ -782,17 +861,20 @@ func compareRoundTripSizes(t *testing.T, counts map[string]readCounts, label str
 	}
 }
 
-func requireDetailReadIDs(t *testing.T, route roundTripRoute, n int, when string, trips []storetest.RoundTrip, names map[string]string) {
+func requireDetailReadIDs(t *testing.T, route roundTripRoute, n int, when string, anchoredRoot bool, trips []storetest.RoundTrip, names map[string]string) {
 	t.Helper()
 	wantIDs := map[string]bool{}
 	switch {
 	case when == "cut" && (route.pattern == singleAskRoute || route.pattern == v1CommentRoute):
 		for _, statement := range commentAbsenceStage {
-			wantIDs[statement] = n > 1
+			wantIDs[statement] = n > 1 && !anchoredRoot
+		}
+		if anchoredRoot {
+			wantIDs["asof.CommentAnchorsOrphanedNotGivenStatement"] = route.pattern == v1CommentRoute
 		}
 	case when == "present" && (route.pattern == myRepliesRoute || route.pattern == myThreadsRoute) &&
 		strings.Contains(route.query, "kind=reply,agent") && !strings.Contains(route.query, "offset="):
-		wantIDs["inboxsql.MyReplyAnswers"] = n > 1
+		wantIDs["inboxsql.MyReplyAnswers"] = true
 		wantIDs["resolveSessionTitlesQuery"] = n > 1
 	default:
 		return

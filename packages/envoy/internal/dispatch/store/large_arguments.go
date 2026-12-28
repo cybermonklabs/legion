@@ -22,8 +22,9 @@ const argumentReleaseTimeout = time.Second
 const largeArgumentsKey = "dispatch.store.largeArguments"
 
 // ClearArguments is the text a tracer sees when a released connection gives back a large statement's
-// arguments. PostgreSQL never gets it: pgx writes a statement's arguments over the last ones it kept
-// before it sends anything, so nil arguments ahead of one that does not encode clear them on this side.
+// arguments. PostgreSQL never gets it: in QueryExecModeExec pgx writes a statement's arguments over the
+// last ones it kept before it sends anything, so nil arguments ahead of one that does not encode clear
+// them on this side. The pool's own mode would prepare the text first.
 const ClearArguments = "clear the connection's kept arguments"
 
 var errUnsent = errors.New("store: the argument that keeps ClearArguments from being sent")

@@ -46,7 +46,7 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 			{name: "next", query: "&offset=20", offset: pageSize},
 		} {
 			t.Run(filter.name+"/"+form.name, func(t *testing.T) {
-				response, trips := rig.request(t, target+filter.query+form.query, false)
+				response, read := rig.request(t, target+filter.query+form.query, false)
 				if response.Code != http.StatusOK {
 					t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 				}
@@ -70,7 +70,7 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 				if !slices.Equal(gotIDs, wantIDs) {
 					t.Errorf("page IDs = %v, want %v in order", gotIDs, wantIDs)
 				}
-				requireV2InboxPageReads(t, trips, names, filter.name, wantIDs)
+				requireV2InboxPageReads(t, read.trips, names, filter.name, wantIDs)
 			})
 		}
 	}

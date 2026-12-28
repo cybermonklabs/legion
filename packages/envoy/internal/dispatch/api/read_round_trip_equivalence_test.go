@@ -351,14 +351,14 @@ func testRoundTripCopiesReadAsHandlerItems(t *testing.T, rig readWireRig, names 
 				var answers [2]string
 				for i, id := range []string{sample.handler, sample.bulk} {
 					var response *httptest.ResponseRecorder
-					var trips []storetest.RoundTrip
+					var sent sentRead
 					for range 2 {
-						response, trips = rig.request(t, fmt.Sprintf(form, id), false)
+						response, sent = rig.request(t, fmt.Sprintf(form, id), false)
 					}
 					if response.Code != http.StatusOK {
 						t.Fatalf("read %s: %d %s", fmt.Sprintf(form, id), response.Code, response.Body.String())
 					}
-					reads[i] = measureRead(t, names, descriptions, trips)
+					reads[i] = measureRead(t, names, descriptions, sent)
 					answers[i] = answerOf(t, id, response.Body.Bytes())
 				}
 				if !slices.EqualFunc(reads[0].stages, reads[1].stages, func(a, b readStage) bool { return slices.Equal(a, b) }) || reads[0].statements != reads[1].statements {

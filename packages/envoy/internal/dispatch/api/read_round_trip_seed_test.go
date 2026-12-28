@@ -125,16 +125,17 @@ func newRoundTripSeed(t *testing.T, handler http.Handler, served *server, databa
 		}
 		commentReply := createThreadComment(t, handler, s.heavy, reply, "bob")
 
-		listed := createAnswerListAsk(t, handler, issue, body("issue ask", i)).ID
+		listedAsk, documentAskBody := map[string]any{"question": body("issue ask", i), "actor": sessionActor()}, map[string]any{"question": body("artifact ask", i), "actor": sessionActor()}
+		if i == 0 {
+			listedAsk["anchor"] = map[string]any{"artifact": "spec", "quote": "Scale fixture."}
+			documentAskBody["anchor"] = map[string]any{"artifact": artifact.ID, "quote": "Separate from the issue."}
+		}
+		listed := createRoundTripAsk(t, handler, "/api/v1/issues/"+issue+"/asks", listedAsk)
 		issueAsk := []string{listed}
 		for side := range 2 {
 			issueAsk = append(issueAsk, sessionComment(t, handler, issueComments, map[string]any{"body": body("issue reply", 2*i+side), "ask_id": listed}).ID)
 		}
-		created := sessionRequest(t, handler, http.MethodPost, artifactPath+"/asks", map[string]any{
-			"question": body("artifact ask", i), "actor": sessionActor(),
-		})
-		requireRoundTripSeedResponse(t, created, http.StatusCreated, "open a document ask")
-		documentAsk := decodeBody[model.Ask](t, created).ID
+		documentAsk := createRoundTripAsk(t, handler, artifactPath+"/asks", documentAskBody)
 		documentReply := sessionComment(t, handler, artifactPath+"/comments", map[string]any{
 			"body": body("artifact reply", i), "ask_id": documentAsk,
 		})
@@ -191,10 +192,8 @@ func (s *roundTripSeed) thirdPart(t *testing.T, handler http.Handler, database *
 	t.Helper()
 	n, body := s.n, s.body
 	personalThreads := &dismissedScaleShape{database: database, issue: s.heavy}
-	if n == 1 {
-		dismissedScaleCommentPairs(t, personalThreads, s.prefix+" personal", 1, 2)
-	} else {
-		dismissedScaleCommentPairs(t, personalThreads, s.prefix+" personal", n-1, 2)
+	dismissedScaleCommentPairs(t, personalThreads, s.prefix+" personal", n-1, 2)
+	if n > 1 {
 		dismissedScaleMessagePairs(t, personalThreads, s.prefix+" direct", n, 2)
 		s.agentCount = n
 	}
@@ -206,14 +205,13 @@ func (s *roundTripSeed) thirdPart(t *testing.T, handler http.Handler, database *
 func (s *roundTripSeed) finish(t *testing.T, handler http.Handler, database *store.Store) threadCorpus {
 	t.Helper()
 	n, body, c := s.n, s.body, s.c
-	if n > 1 {
-		personal := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+s.heavy+"/asks", map[string]any{"question": body("personal ask", 0)}, "alice")
-		requireRoundTripSeedResponse(t, personal, http.StatusCreated, "open Alice's ask")
-		personalID := decodeBody[model.Ask](t, personal).ID
-		sessionComment(t, handler, s.heavyComments, map[string]any{"body": body("personal clarification", 0), "ask_id": personalID})
-		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+personalID+"/answer", map[string]any{"text": body("personal answer", 0)}, "bob")
-		requireRoundTripSeedResponse(t, answered, http.StatusOK, "answer Alice's ask")
-	}
+	personal := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+s.heavy+"/asks", map[string]any{
+		"question": body("personal ask", 0), "anchor": map[string]any{"artifact": "spec", "quote": "Scale fixture."},
+	}, "alice")
+	personalID := requireAnchoredRoundTripAsk(t, personal)
+	sessionComment(t, handler, s.heavyComments, map[string]any{"body": body("personal clarification", 0), "ask_id": personalID})
+	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+personalID+"/answer", map[string]any{"text": body("personal answer", 0)}, "bob")
+	requireRoundTripSeedResponse(t, answered, http.StatusOK, "answer Alice's ask")
 
 	c.oneKind = seedRoundTripBlockKinds(t, handler, s.heavy, body("one kind", 0), false)
 	c.bothKinds = seedRoundTripBlockKinds(t, handler, s.heavy, body("both kinds", 0), true)
@@ -317,15 +315,34 @@ func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
 	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "RDOC", "name": "RDOC project"}, "alice")
 	requireRoundTripSeedResponse(t, project, http.StatusCreated, "create the project of a document ask alone")
 	document := createProjectDocument(t, handler, "RDOC", "Document with an ask alone", "No issue.\n")
-	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
-		"question": question, "actor": sessionActor(),
+	createRoundTripAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+		"question": question, "actor": sessionActor(), "anchor": map[string]any{"artifact": document.ID, "quote": "No issue."},
 	})
-	requireRoundTripSeedResponse(t, created, http.StatusCreated, "open the document ask alone")
 	inbox := roundTripSeedRead[[]inboxAsk](t, handler, "/api/v1/inbox?project=RDOC")
 	requireSeedCount(t, "RDOC Inbox asks", len(inbox), 1)
 	if inbox[0].Issue != nil || len(inbox[0].Thread.Replies) != 0 {
 		t.Fatalf("RDOC's Inbox ask has issue %+v and %d replies, want none of either", inbox[0].Issue, len(inbox[0].Thread.Replies))
 	}
+}
+
+func createRoundTripAsk(t *testing.T, handler http.Handler, path string, ask map[string]any) string {
+	t.Helper()
+	created := sessionRequest(t, handler, http.MethodPost, path, ask)
+	if ask["anchor"] != nil {
+		return requireAnchoredRoundTripAsk(t, created)
+	}
+	requireRoundTripSeedResponse(t, created, http.StatusCreated, "open an ask on "+path)
+	return decodeBody[model.Ask](t, created).ID
+}
+
+func requireAnchoredRoundTripAsk(t *testing.T, created *httptest.ResponseRecorder) string {
+	t.Helper()
+	requireRoundTripSeedResponse(t, created, http.StatusCreated, "open an anchored ask")
+	ask := decodeBody[model.Ask](t, created)
+	if ask.Anchor == nil || anchorNamesNoBlock(ask.Anchor) {
+		t.Fatalf("the anchored ask %s names no block: %+v", ask.ID, ask.Anchor)
+	}
+	return ask.ID
 }
 
 func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor *model.Anchor) {
@@ -454,8 +471,8 @@ func testRoundTripReplyBlockKinds(t *testing.T, rig readWireRig, corpus threadCo
 			stages, status, code := row.expected(when)
 			var first readCounts
 			for i := range 2 {
-				response, trips := rig.request(t, target, false)
-				measurement := measureRead(t, names, descriptions, trips)
+				response, read := rig.request(t, target, false)
+				measurement := measureRead(t, names, descriptions, read)
 				label := row.label() + " (reply blocks: " + fixture.label + ")"
 				reportReadResponse(t, table, label, n, when, fmt.Sprint(i+1), response, measurement, status, code)
 				row.requireStages(t, measurement, when, status, stages)
@@ -485,8 +502,8 @@ func testRoundTripMissingRoots(t *testing.T, rig readWireRig, n int, when string
 				continue
 			}
 			t.Run(row.pattern, func(t *testing.T) {
-				response, trips := rig.request(t, fixture.target, false)
-				measurement := measureRead(t, names, descriptions, trips)
+				response, read := rig.request(t, fixture.target, false)
+				measurement := measureRead(t, names, descriptions, read)
 				reportReadResponse(t, table, row.label()+" (missing root)", n, when, "1", response, measurement, http.StatusNotFound, "")
 				requireReadStages(t, measurement, slices.Concat(sightGateStages, row.stages[:1]))
 			})
@@ -543,7 +560,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	served.rosters.ttl = time.Hour
 	roundTripSeedRead[askRead](t, unrecorded, "/api/v1/asks/"+askID)
 	emptyRig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
-	emptyResponse, emptyTrips := emptyRig.request(t, "/api/v1/asks/"+askID, false)
+	emptyResponse, emptySent := emptyRig.request(t, "/api/v1/asks/"+askID, false)
 	if emptyResponse.Code != http.StatusOK {
 		t.Fatalf("read the routed ask without replies: %d %s", emptyResponse.Code, emptyResponse.Body.String())
 	}
@@ -551,7 +568,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	if deref(emptyRead.RouteStatus) != "live" || deref(emptyRead.RouteHolder) != "s1" || len(emptyRead.Replies) != 0 {
 		t.Fatalf("routed ask without replies: reach=%+v replies=%+v", emptyRead.askReach, emptyRead.Replies)
 	}
-	requireReadStages(t, measureRead(t, names, descriptions, emptyTrips),
+	requireReadStages(t, measureRead(t, names, descriptions, emptySent),
 		slices.Concat(sightGateStages, roundTripRoutes[0].stages[:1], []readStage{{"routeRosterQuery"}}))
 	plain := createInteractionIssue(t, seed, "RPLAIN", "No route", "No route.").Key
 	openAskAs(t, seed, plain, "s1", "Question without a route?")
@@ -592,8 +609,8 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 			}()
 		}
 		for i := range 2 {
-			response, trips := rig.request(t, target, false)
-			measurement := measureRead(t, names, descriptions, trips)
+			response, read := rig.request(t, target, false)
+			measurement := measureRead(t, names, descriptions, read)
 			label := roundTripRoutes[0].label() + " (" + roster + ")"
 			reportReadResponse(t, table, label, n, "present", fmt.Sprint(i+1), response, measurement, http.StatusOK, "")
 			unprepared := roster == "unreadable roster" && i == 1
@@ -606,13 +623,13 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 				if got := decodeBody[askReachRead](t, response); deref(got.RouteStatus) != "live" || deref(got.RouteHolder) != "s1" {
 					t.Errorf("fresh roster answered %v, want live s1", got)
 				}
-				live = len(trips)
+				live = len(read.trips)
 			} else {
 				if !bytes.Equal(response.Body.Bytes(), unknown.Body.Bytes()) {
 					t.Errorf("unreadable roster changed the base unknown-route answer\ngot: %s\nwant: %s", response.Body.Bytes(), unknown.Body.Bytes())
 				}
-				if !unprepared && len(trips) != live {
-					t.Errorf("unreadable roster sent %d exchanges, fresh roster sent %d: %v", len(trips), live, measurement.exchanges)
+				if !unprepared && len(read.trips) != live {
+					t.Errorf("unreadable roster sent %d exchanges, fresh roster sent %d: %v", len(read.trips), live, measurement.exchanges)
 				}
 			}
 			if i == 1 {
@@ -636,8 +653,8 @@ func runDisplayTreeRow(t *testing.T, rig readWireRig, table *strings.Builder, ro
 				want = append(slices.Clone(stages), readStage{"texttrees.ReadStatement"})
 			}
 		}
-		response, trips := rig.request(t, target, true)
-		measurement := measureRead(t, names, descriptions, trips)
+		response, sent := rig.request(t, target, true)
+		measurement := measureRead(t, names, descriptions, sent)
 		label := row.label() + " (Dispatch-Trees: 1, " + cache + ")"
 		reportReadResponse(t, table, label, n, when, cache, response, measurement, status, code)
 		requireRoundTripListed(t, row, n, response)
