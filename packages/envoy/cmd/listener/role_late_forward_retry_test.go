@@ -20,28 +20,20 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-type lateRetryOn int
-
-const (
-	retryOnTheSameListener lateRetryOn = iota
-	retryOnTheListenerStartedAgain
-	retryOnAnotherListener
-)
-
 func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		noHolder bool
 		back     bool
-		retryOn  lateRetryOn
+		retryOn  string
 		later    time.Duration
 	}{
 		{name: "(1) the role moved from A to B"},
 		{name: "(2) the role moved from A to B and back to A", back: true},
 		{name: "(3) no session held the role at the withdrawal, and A holds it again", noHolder: true, back: true},
-		{name: "(4) as (2), the retry on the withdrawing listener started again", back: true, retryOn: retryOnTheListenerStartedAgain},
-		{name: "(5) as (2), the retry on another listener", back: true, retryOn: retryOnAnotherListener},
+		{name: "(4) as (2), the retry on the withdrawing listener started again", back: true, retryOn: lateForwardMachine},
+		{name: "(5) as (2), the retry on another listener", back: true, retryOn: "another-machine"},
 		{name: "(6) as (2), the retry more than an hour after the withdrawal", back: true, later: roleKeepWindow + time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -56,7 +48,8 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			withdrawn := withdrawLateForwardTo(t, rig, a, holderB, role, message)
 			toB := withdrawn.toB
 			holder, toHolder := b, toB
-			if row.back && !row.noHolder {
+			sendsAgain := row.back && !row.noHolder
+			if sendsAgain {
 				awaitAcked(t, rig.consumers, b, withdrawn.heard.seq)
 			}
 			if row.back {
@@ -66,18 +59,14 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 				heardOnce(t, toHolder, a+", from the kept copy past the withdrawn frame", message, withdrawn.eventID)
 			}
 			answering, routes := rig.cfg(), rig.mux
-			switch row.retryOn {
-			case retryOnTheListenerStartedAgain:
-				deps, mux := rig.listenerOn(listenerURL, lateForwardMachine)
-				answering, routes = *deps.delivery, mux
-			case retryOnAnotherListener:
-				deps, mux := rig.listenerOn(listenerURL, "another-machine")
+			if row.retryOn != "" {
+				deps, mux := rig.listenerOn(listenerURL, row.retryOn)
 				answering, routes = *deps.delivery, mux
 			}
 			rig.clock.advance(row.later)
 			onHolder := contracts.LegacyAgentSubject(holder)
 			want := copiesOf(rig.stored(onHolder), withdrawn.eventID)
-			if holder != b && !row.noHolder {
+			if sendsAgain {
 				want++
 			}
 
@@ -89,10 +78,10 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			if got := copiesOf(rig.stored(onHolder), withdrawn.eventID); got != want {
 				t.Fatalf("%s holds %d forwards of the message after the retry, want %d", onHolder, got, want)
 			}
-			if holder == b || row.noHolder {
-				heardNothingMore(t, toHolder, holder+", after the retry", message)
-			} else {
+			if sendsAgain {
 				heardOnce(t, toHolder, holder, message, answer.EventID)
+			} else {
+				heardNothingMore(t, toHolder, holder+", after the retry", message)
 			}
 			if toB != nil && holder != b {
 				if extra := framesOf(crashDrain(toB, time.Second), message); len(extra) != 0 {
@@ -125,7 +114,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 	}
 }
 
-func TestARetryWhileTheRoleMovesOnSendsTheNewHolderNothing(t *testing.T) {
+func TestAMoveRightAfterARetrySendsTheNewHolderNothing(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
 	const a, b, c, role = "ses_lateretry_on_a", "ses_lateretry_on_b", "ses_lateretry_on_c", "lateretry-on"
