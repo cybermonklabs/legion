@@ -4000,6 +4000,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // Only message frames go to the launcher. Non-message frames (shell
         // commands, Stop, side questions, context injections) fall through
         // to the person turn routing — they are not turn requests.
+        //
+        // When a Dispatch subscriber is connected via host-abi, the event is
+        // delivered to Dispatch first. The subscriber's decision gates the
+        // single TurnDelivery executor — no independent turn request is made.
+        // When no subscriber is connected, TurnDelivery runs directly
+        // (standalone behavior).
         live.setLauncherDeliver?.(async (frame, _claim) => {
           const identityOf = deliveryIdentity(frame.data)
           if (identityOf === undefined) return "fallthrough"
@@ -4015,13 +4021,41 @@ export async function runEnvoyChannelServer(): Promise<void> {
             { type: "text" as const, text: rendered.content },
           ]
 
-          // Use TurnDelivery directly so the conversation watcher can call
-          // resume() on it when a turn ends without read proof.
+          // Dispatch gate: when a subscriber is connected, deliver the person-turn
+          // event and wait for the decision. The decision controls whether the
+          // TurnDelivery (the single executor) runs.
+          if (hostAbiServer.deliver !== undefined) {
+            try {
+              const decision = await hostAbiServer.deliver(identity.id, messageId, {
+                type: "person-turn",
+                messageId,
+                identity: identityOf,
+                session: identity.id,
+                mode: rendered.delivery.mode,
+                content: rendered.content,
+                conversation: watcherConversation,
+                actor: rendered.dispatchActor,
+                issueKey: rendered.delivery.issueKey,
+              })
+              if (!decision.accepted) {
+                // Dispatch rejected the person turn. Nak so NATS redelivers.
+                return "nak"
+              }
+              // Dispatch accepted — fall through to create the single TurnDelivery.
+            } catch {
+              // No subscriber connected or subscriber disconnected.
+              // Fall through to standalone TurnDelivery (existing behavior).
+            }
+          }
+
+          // Single executor: create TurnDelivery to request the turn from the
+          // launcher. This is the ONLY turn request for this message — Dispatch's
+          // acceptance gates it, but does not create a second one.
           const { promise, resolve } = Promise.withResolvers<"done" | "nak" | "fallthrough">()
           const replyKey = frame.reply ?? messageId
           const delivery = new TurnDelivery({
             socket: launcherClient!.socket,
-            conversation: identity.id,
+            conversation: watcherConversation,
             messageId,
             blocks,
             onConfirmed: () => {
@@ -4048,10 +4082,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 return
               }
               if (code === "other-conversation") {
-                // v12: the agent has left this conversation. Do NOT fall through
-                // to standalone person turn routing. Instead, wait for the
-                // conversation watcher to report the new conversation, then
-                // create a new TurnDelivery with the updated conversation ID.
                 otherConvPending.set(replyKey, {
                   messageId,
                   blocks,
@@ -4061,8 +4091,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 return
               }
               // not-open: nak so NATS redelivers when the session opens.
-              // Do NOT fall through to person-turn routing — the launcher
-              // is wired and the message must wait for it.
               resolve("nak")
             },
             onError: (err: Error) => {
@@ -4072,7 +4100,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             },
             signal: booting.signal,
           })
-          activeTurnDeliveries.set(replyKey, { delivery, conversation: identity.id })
+          activeTurnDeliveries.set(replyKey, { delivery, conversation: watcherConversation })
           void delivery.request()
           return promise
         })

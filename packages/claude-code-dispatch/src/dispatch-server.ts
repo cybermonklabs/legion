@@ -17,7 +17,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js"
-import { HostAbiClient, HostAbiError, discoverSocketPath } from "@legion/host-abi"
+import { HostAbiClient, HostAbiConnection, HostAbiError, discoverSocketPath } from "@legion/host-abi"
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
@@ -97,6 +97,40 @@ export async function runDispatchServer(): Promise<void> {
     }
   }
 
+  // Subscribe to person-turn events from the Envoy plugin.
+  // The connection stays open for the lifetime of the server.
+  // When the connection drops, Envoy falls back to standalone delivery.
+  let subscriberConn: HostAbiConnection | undefined
+  if (hostAbi !== undefined) {
+    try {
+      subscriberConn = await hostAbi.connect(session)
+      subscriberConn.onEvent((id: string, data: unknown) => {
+        const event = data as { type?: string; messageId?: string; session?: string }
+        if (event.type !== "person-turn") {
+          // Not a person-turn event — reject so envoy uses standalone path.
+          return { id, accepted: false }
+        }
+        if (event.session !== session) {
+          // Wrong session — reject.
+          return { id, accepted: false }
+        }
+        // Accept the person turn. The envoy plugin's single TurnDelivery
+        // executor will request the turn from the launcher on our behalf.
+        // No independent turn call is made — the decision steers the
+        // existing host action.
+        return { id, accepted: true }
+      })
+      await subscriberConn.subscribe()
+    } catch (err) {
+      process.stderr.write(
+        `dispatch: could not subscribe to person-turn events: ` +
+          `${err instanceof Error ? err.message : String(err)}\n`,
+      )
+      subscriberConn?.close()
+      subscriberConn = undefined
+    }
+  }
+
   const tools = [
     {
       name: "dispatch_status",
@@ -155,6 +189,7 @@ export async function runDispatchServer(): Promise<void> {
   process.on("SIGTERM", () => stopped.resolve())
   process.on("SIGINT", () => stopped.resolve())
   await stopped.promise
+  subscriberConn?.close()
 }
 
 function refuseWithoutEnvoy(): never {
