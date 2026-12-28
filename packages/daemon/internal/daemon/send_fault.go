@@ -18,8 +18,6 @@ const (
 	undecidedAlertAfter  = 15 * time.Minute
 )
 
-// settleSendFault keeps on row what the attempt that ended with cause made it wait for, at its send or at the question
-// before it: a fault of the setup, or an answer that decides nothing. Every other end of an attempt takes it off.
 func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
 	if !row.Kind.WaitsForRole() {
 		return nil
@@ -42,8 +40,6 @@ func sendFaultAlert(fault string) (fleetalert.Case, time.Duration) {
 	return fleetalert.SendFault(fault), setupFaultAlertAfter
 }
 
-// watchSendFaults opens an alert for each fault that a message has waited long enough for, and closes the others. Only
-// the role service gives such an outcome. So a daemon that sends to the listener first drops the marks of an earlier start.
 func (r *outbox) watchSendFaults(ctx context.Context) {
 	if r.sendAlerts == nil || r.sendFaultsDropped {
 		return
