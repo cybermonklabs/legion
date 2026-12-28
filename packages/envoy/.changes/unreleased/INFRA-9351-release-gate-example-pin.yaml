@@ -1,5 +1,0 @@
-kind: Fixed
-body: The daemon release gate's test gives its example deployment an envoy-infra pin and a release tag that resolves, so the gate can require that pin.
-time: 2026-12-27T12:55:00Z
-custom:
-  Issue: INFRA-9351

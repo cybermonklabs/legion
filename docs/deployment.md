@@ -1123,6 +1123,19 @@ Download the `test-target-<run-id>-<attempt>` artifact from the run.
 It retains the request key, exact labels, both full actual commit SHAs, the Bazel argument array, full console log, JSON Build Event Protocol (BEP), exit code and each attempt's XML and log.
 The evidence collector runs after failures and step timeouts, and artifact upload runs even when collection fails.
 For a valid request, `proof.json` lists the commits, labels, evidence level, report provenance, reported case counts and refusal reasons.
+The collecting step's log has an `attempt` line for each result of each requested label: run, shard, attempt, status, execution strategy, whether the result came from a local or a remote cache, and a case count.
+In `target-exit` mode that count is the number of cases in the test's own XML report, not a certified count of Go cases; `go-cases` mode counts the Go cases that it verified.
+A `missing` line counts the declared runs and shards that have no result; one that Bazel announced and then aborted has an `attempt` line with `status=UNKNOWN` instead.
+Where Bazel's exit code is missing or a signal ended Bazel, its events are not trusted, so each label then has only `missing <label> results=UNKNOWN`.
+Where Bazel itself exited with a nonzero code, such as 8 for an orderly interruption, the lines still show the results that its events hold, and each line says `request=refused`.
+`request=` says whether the collector accepted the whole request; a refused request certifies no case count.
+`UNKNOWN` stands for a value that is absent or outside the known set, and proves nothing: an accepted result can have `strategy=UNKNOWN`, which does not show that its test was confined.
+`strategy=linux-sandbox` alone does not show that a test had no network.
+At least four facts more are needed: neither cache flag is `yes` or `UNKNOWN`, the target has no `requires-network` tag, the options that Bazel used set `--nosandbox_default_allow_network`, and they do not set `--java_debug`.
+Read those options in the tested commit's `.bazelrc` and in what the job's setup writes to `~/.bazelrc`, which Bazel reads after it.
+`--java_debug`, or the `--test_arg=--wrapper_script_flag=--debug` that it stands for, gives every sandboxed test the network, also one tagged `block-network`.
+Otherwise a `block-network` tag overrides both that default and a `requires-network` tag, but it closes nothing unless the line also has `strategy=linux-sandbox` and `no` for both cache flags.
+A test without a network can still connect to a socket file of the host, so the sandbox must block those too, as `.github/actions/setup-bazel/sandbox.bazelrc` does.
 The `trust` job uploads `test-target-trust-<run-id>-<attempt>`, with the raw request in `inputs.json`, also when it refuses the request; its log says why.
 Once the job has decided, `cache.json` there holds the tested commit and whether the run uses the shared cache.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
@@ -1492,7 +1505,24 @@ A daemon with no `worker_backends` uses the Oh My Pi launcher.
 
 ## Implementer on Codex
 
-Set `worker_backends.implementer: codex` for the role.
+Set `worker_backends.implementer: codex` to select Codex for every implementer in a project.
+For a limited Kubernetes activation, keep the default Oh My Pi implementer and list fresh issue keys in the daemon's configuration.
+
+```yaml
+codex_issues: [EXAMPLE-42]
+```
+
+On a listed issue, the built-in implementer uses Codex. Other roles use their configured backends.
+Configure the issue before its first Legion admission and give it a microVM placement.
+Legion retains that issue's disk from the first role launch, including in a repository that otherwise uses virtual workspaces.
+An issue explicitly named under `virtual.issues` cannot also be listed in `codex_issues`.
+Other issues use their existing volume configuration.
+Keep the key in `codex_issues` for the life of an admitted selected issue.
+Removing it blocks future launches and pod replacements until you restore the key.
+If Legion admitted the issue without the key, adding it later blocks launches and pod replacements until you remove it.
+A release before `codex_issues` refuses the key, and pinning one can delete a selected issue's volume. Read the rollback in [A kept volume on a microVM pod](kubernetes/a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod) first.
+Issue and repository authors cannot select this setting. Existing Oh My Pi role overlays still apply to Oh My Pi roles.
+
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
 The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
 The Codex launcher refuses a different provider prefix or unknown effort.
@@ -2584,8 +2614,12 @@ A helper failure does not prevent ordinary inspection, testing or a verdict supp
 
 The reviewer uses the runtime's normal Git path and configuration, without a reviewer-only shim or command filter.
 Ordinary Git configuration can select external diff commands and text conversions.
-Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
-Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
+Ordinary Git and jj commands in issue pods and tmux workspaces use Git's maintenance defaults unless Git configuration overrides them.
+Issue-pod setup suppresses automatic maintenance for the commands it starts.
+When a clone retains evidence of prior issue-pod provisioning, setup can remove the exact old pair of local maintenance settings once.
+When the clone keeps only its default-branch fetch rule, that evidence includes the retained Jujutsu operation that initialized the issue clone and a creation record from its checkout.
+A clone with only that fetch rule and no retained initialization operation keeps its maintenance settings.
+An intentional `gc.auto=0` plus `maintenance.auto=false` on a positively identified old issue clone is indistinguishable from the old provisioning settings.
 In issue pods, reviewers have no separate contract-floor launch or delivery wait; a below-floor pod is kept for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 A role of type `review` that the issue's plan defines starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.

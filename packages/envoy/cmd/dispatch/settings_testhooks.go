@@ -93,7 +93,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
 		Description: "When a legacy CI reconcile pass ends in a test process. Accepts an RFC 3339 moment or `none` for no end."},
 	{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
-		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process. The loss margin does not change."},
+		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change."},
 	{Name: "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", Required: "no",
 		Description: "Set to `1` to report each standby decision of a test process's delivery intake without changing its lease or timers."},
 	{Name: "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", Default: "5 seconds after each try's start for the hold, 3 seconds for the step before a take-over", Required: "no",

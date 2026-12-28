@@ -439,6 +439,9 @@ func TestTheRefusalListsTwentyAndCountsTheRest(t *testing.T) {
 	if body.FindingsTotal != 23 || len(body.Findings) != 23 {
 		t.Fatalf("refusal = total %d, %d findings, want 23 and 23", body.FindingsTotal, len(body.Findings))
 	}
+	if command := "dispatch spec-form --issue " + issue.Key + " --artifact spec.md --version 2 "; !strings.Contains(body.Refusal, command) {
+		t.Fatalf("the refusal does not give the command %q:\n%s", command, body.Refusal)
+	}
 }
 
 // The head of a refusal counts the texts that break the form, and findings_total counts the

@@ -206,7 +206,7 @@ DispatchReleaseSourceInfo = provider(
 )
 
 def _release_build_resources(_os, _inputs_size):
-    return {"cpu": 3, "memory": 7200}
+    return {"cpu": 1, "memory": 7200}
 
 def _dispatch_release_inputs_impl(ctx):
     files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
@@ -224,6 +224,18 @@ dispatch_release_inputs = rule(
         "proxy": attr.label_list(allow_files = True, mandatory = True),
     },
     doc = "The files fetched by a Dispatch release source repository.",
+)
+
+def _dispatch_release_archive_impl(ctx):
+    return [DefaultInfo(files = depset([ctx.file.archive]))]
+
+dispatch_release_archive = rule(
+    implementation = _dispatch_release_archive_impl,
+    attrs = {
+        "archive": attr.label(allow_single_file = True, mandatory = True),
+        "recipe": attr.label(),
+    },
+    doc = "One prepared archive, with its source preparation input visible to target selection.",
 )
 
 _RELEASE_COMMAND = """
@@ -284,6 +296,7 @@ dispatch_release_build = rule(
     implementation = _dispatch_release_build_impl,
     attrs = {
         "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
+        "recipe": attr.label(),
         "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
         "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
