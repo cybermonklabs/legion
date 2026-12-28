@@ -534,18 +534,20 @@ describe("the merges of a window are known only where the read's coverage holds 
     expect(read(db).delivered.reason).toContain(experimentId);
   });
 
-  test("a window outside the period the read asked for is unknown, with a reason that names the experiment", () => {
+  test("a window outside the period the read asked for is unknown, with a reason that names the experiment and the window", () => {
     const db = model({ cover: false });
     covered(db, { since: from + hour });
     expect(counts(db)).toEqual(unknownCounts);
-    expect(read(db).delivered.reason).toContain(experimentId);
+    const reason = read(db).delivered.reason ?? "";
+    expect([reason.includes(experimentId), reason.includes("window")]).toEqual([true, true]);
   });
 
-  test("a window that ends after the period the read asked for is unknown, with a reason that names the experiment", () => {
+  test("a window that ends after the period the read asked for is unknown, with a reason that names the experiment and the window", () => {
     const db = model({ cover: false });
     covered(db, { until: to - hour });
     expect(counts(db)).toEqual(unknownCounts);
-    expect(read(db).delivered.reason).toContain(experimentId);
+    const reason = read(db).delivered.reason ?? "";
+    expect([reason.includes(experimentId), reason.includes("window")]).toEqual([true, true]);
   });
 
   test("a known merge with incomplete proof-file evidence is a merge of unknown kind, never an absent merge", () => {
