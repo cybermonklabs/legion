@@ -182,6 +182,17 @@ Within one issue, the largest amount by which an event was older than an event w
 At a cut, an issue's `closed_at` is the one that its newest `issue.created`, `issue.updated` or `issue.closed` at the cut gives, never the row's, and at a cut inside a close's own transaction it can be later than the cut.
 A close written by a release older than the first one that answers `as_of` records there the start of its transaction, earlier than the stamp its row held by at most the length of that transaction, which is the error of a cut, so the answer does not leave `closed_at` out.
 
+**What a read at a cut builds.**
+A shadow gives every row its table held at the cut, so a statement that keeps few of them first picks those by a test of the present rows, and then reads only the picked rows at the cut.
+The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
+`GET /api/v1/asks/open` picks the asks that are open now, that closed after the cut by their row's own time, or that `since` can count (`asof.OpenAskCandidates`).
+A row's time is a server's clock and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
+`GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
+The state of a delivery attempt comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
+So the events of other kinds on an issue, and the attempts on other posts, add no work to either read.
+A post kept for a role with no holder has a receipt that names no agent.
+From the reply that answers it on, a read at a cut names the agent that its row names.
+
 **What a read at a cut costs.**
 `TestAsOfCostOnACorpusCopy` (`internal/dispatch/api/as_of_cost_test.go`) times the statements of the past-time reads against a copy of production's events, and skips unless `DISPATCH_ASOF_CORPUS_URL` names one.
 `TestAsOfMeaningCostOnASyntheticCorpus` (`as_of_meaning_cost_test.go`) times a search with meaning on a corpus it makes up at production's counts, 1,647,646 windows of random vectors among them, and skips unless `DISPATCH_ASOF_SYNTHETIC_URL` names an empty database.

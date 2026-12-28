@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  At a past time (`as_of`, or a token that carries one), the comments of a large issue and an
+  agent's answers finish: they ran until the caller gave up, because the state of each delivery
+  attempt was read from every event of its issue, and an agent's answers built the attempts of every
+  other agent. The index `events_comment_receipts` finds a mention's receipts by its comment, and
+  `events_message_copy` a message's by its id; each is built concurrently. `GET /api/v1/asks/open`
+  at a past time builds only the asks that can be open then. A comment or a message kept for a role
+  with no holder names, from the answer on, the agent that answered it, and that agent's answers
+  list it; a past-time read left the agent out.
+time: 2026-12-28T09:00:00Z
+custom:
+  Issue: INFRA-7377

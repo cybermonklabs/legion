@@ -15,8 +15,8 @@
 -- index serves the read. asof.TestEachEventIndexNamesTheTypesItsShadowReads compares the two.
 --
 -- What it costs. The insert of a comment.delivery event writes one entry, about 100 bytes of WAL
--- and 10 microseconds, and the insert of any other event writes none. type and payload of a
--- receipt never change after its insert.
+-- and 10 microseconds, and so does the outbox's mark that it published the event, which no update
+-- in place can hold: published_at is in the predicates of other indexes. No other event writes one.
 --
 -- A concurrent build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary read or write of
 -- events. It reads the table two times and waits for each older snapshot. A failed build leaves an
