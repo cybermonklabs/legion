@@ -10,11 +10,13 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func presentPageParams(parameters searchParameters, meaning bool) searchBM25Params {
@@ -108,11 +110,16 @@ func newCountWorld(t *testing.T) *store.Store {
 	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
-	written, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
-		select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
-		       lpad(n::text, 20, '0'), now(), now()
-		  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
+	var written pgconn.CommandTag
+	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		written, err = tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
+			select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
+			       lpad(n::text, 20, '0'), now(), now()
+			  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
+		return err
+	})
 	if err != nil {
 		t.Fatalf("write OTHER's crowd: %v", err)
 	}

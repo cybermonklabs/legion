@@ -2,12 +2,14 @@ package asof_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A read that SendBoundedRead sends runs read-only under the bound its caller gave, at the present
@@ -55,5 +57,39 @@ func TestABoundedReadRunsReadOnlyUnderItsBoundAtThePresentAndAtACut(t *testing.T
 				t.Errorf("%s: the connection kept transaction_read_only %s and statement_timeout %s after the read", at.name, readOnly, timeout)
 			}
 		}
+	}
+}
+
+// A caller sends its next read while a bounded read's results are open, at the present and at a
+// cut, since neither marks a pooled connection held. Under a caller that holds one, a bounded read
+// is refused before it is sent.
+func TestABoundedReadLeavesItsCallerFreeToReadBesideIt(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	ctx := testwait.Context(t)
+	for _, at := range []struct {
+		name string
+		ctx  context.Context
+	}{{"at the present", ctx}, {"at a cut", asof.WithCut(ctx, asof.CutAt(time.Now()))}} {
+		tracked := poolguard.WithTransactionTracking(at.ctx)
+		open, err := asof.SendBoundedRead(tracked, db.Pool, 7*time.Second, "select 1")
+		if err != nil {
+			t.Fatalf("%s: SendBoundedRead: %v", at.name, err)
+		}
+		if err := db.Pool.QueryRow(tracked, "select 2").Scan(new(int)); err != nil {
+			t.Errorf("%s: a read beside the open bounded read: %v", at.name, err)
+		}
+		if err := open.Close(); err != nil {
+			t.Errorf("%s: close the bounded read: %v", at.name, err)
+		}
+
+		held, release := poolguard.HoldsConnection(at.ctx)
+		if refused, err := asof.SendBoundedRead(held, db.Pool, 7*time.Second, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			t.Errorf("%s: a bounded read under a held connection answered %v, want %v", at.name, err, poolguard.ErrNestedAcquire)
+			if err == nil {
+				_ = refused.Close()
+			}
+		}
+		release()
 	}
 }
