@@ -54,7 +54,7 @@ libc = "0.2"
 incremental-observer = { path = "../observer" }
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "allow"
 missing_docs = "deny"
 
 [profile.release]

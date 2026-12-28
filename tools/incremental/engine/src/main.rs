@@ -142,6 +142,7 @@ fn open(options: &Options) -> Result<(World, Store)> {
 
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
+    let _span = profile::Span::new(profile::Class::Open);
     let (world, store) = open(options)?;
     let lock = world.lock()?;
     put_back(&world, &store)?;
@@ -171,6 +172,7 @@ impl Options {
 
 /// Starts the plug-in, under the recorder if this run is watched.
 fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program> {
+    let _span = profile::Span::new(profile::Class::Start);
     let starter: Box<dyn Start> = if options.is_watched {
         recorder(Watch { stamps: store.stamps()?, ..options.watch.clone() })?
     } else {
@@ -222,7 +224,10 @@ fn run(options: &Options) -> Result<bool> {
     let kept = ends.iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
     let made_by: MadeBy =
         kept.filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
-    drop(engine);
+    {
+        let _span = profile::Span::new(profile::Class::Free);
+        drop(engine);
+    }
     plugin.end()?;
     report(&ends, &made_by, &options.maker.by);
     report_lines(&lines);
@@ -368,7 +373,10 @@ fn check(options: &Options) -> Result<bool> {
         println!("{}", json!({"unit": unit, "unwaited": why}));
     }
     tell_clocks(&engine);
-    drop(engine);
+    {
+        let _span = profile::Span::new(profile::Class::Free);
+        drop(engine);
+    }
     plugin.end()?;
     if answers + units + looked == 0 {
         return Err(Error::new(
@@ -514,6 +522,7 @@ fn collect(options: &Options) -> Result<()> {
 
 fn main() -> ExitCode {
     let began = Instant::now();
+    profile::begin();
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
@@ -527,7 +536,7 @@ fn main() -> ExitCode {
         _ => Err(Error::new(USAGE)),
     });
     if profile::is_on() {
-        eprintln!("{}", profile::line(began));
+        profile::write(began);
     }
     match done {
         Ok(code) => ExitCode::from(code),
