@@ -313,6 +313,39 @@ func TestALostReadOfClickHousesDurableThatAnotherStartMadeIsSentAgain(t *testing
 	}
 }
 
+func TestALostReadAfterASlowlyRefusedCreateOfClickHousesDurableIsSentAgain(t *testing.T) {
+	t.Parallel()
+	const delay = 4 * time.Second
+	start := time.Now()
+	fake := clocktest.New(start)
+	hub := startSlowHub(t, ClickHouseDurable)
+	client, _ := ownerBeforeItsRetention(t, hub.url, fake)
+	hub.slowDown(t, fake, delay, &hub.reads, &hub.creates)
+
+	ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
+	answered, _ := hub.reads.drive(t, fake, start, firstReadLimit, delay, ensured.ended)
+	testwait.Until(t, "the create to reach the slow hub", func() (int, bool) {
+		asked := int(hub.creates.asked.Load())
+		return asked, asked >= 1 || ensured.ended()
+	})
+	other := ClickHouseDurableConfig()
+	other.MaxAckPending++
+	if _, err := hub.js.AddConsumer(Stream, &other); err != nil {
+		t.Fatalf("make the durable as another start would: %v", err)
+	}
+	hub.reads.relay.Arm(1)
+	refused := answered.Add(delay)
+	moveToUnlessEnded(t, fake, refused, "the hub's refusal of the create", ensured.ended)
+	awaitSent(t, hub.reads.relay, 1, "the read after the refused create, which the relay drops")
+	moveToUnlessEnded(t, fake, refused.Add((RequestTimeout-delay)/2), "the time to read the durable again", ensured.ended)
+	if _, err := ensured.await(t, "the start to go on with the second read"); err != nil {
+		t.Fatalf("a start whose read after a create refused in %s was lost = %v, want it to read again and go on", delay, err)
+	}
+	if sends := hub.reads.relay.Sent(); sends != 2 {
+		t.Fatalf("reads sent after the create = %d, want 2: the lost one and the one that answered", sends)
+	}
+}
+
 type consumerInfoFunc struct {
 	nats.JetStreamContext
 	info func() (*nats.ConsumerInfo, error)
