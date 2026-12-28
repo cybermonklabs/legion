@@ -213,7 +213,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		return claimed, err
 	})
-	if !sent && claimedTo != 0 {
+	if false && !sent && claimedTo != 0 {
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
 		defer cancel()
 		err = errors.Join(err, pgx.BeginFunc(release, s.Pool, func(tx pgx.Tx) error {
