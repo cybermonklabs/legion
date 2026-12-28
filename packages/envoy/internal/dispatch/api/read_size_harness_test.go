@@ -34,7 +34,6 @@ const readSizeExplain = "explain (analyze, buffers, settings, format json) "
 
 type readSize struct {
 	t               *testing.T
-	pool            *store.Pool
 	conn            *pgx.Conn
 	pass, out, head string
 	measurements    []readSizeMeasurement
@@ -79,9 +78,8 @@ func openReadSize(t *testing.T) *readSize {
 	if err != nil {
 		t.Fatalf("connect to the measurement database: %v", err)
 	}
-	b.pool = store.NewPool(opened)
-	testcleanup.Add(t, b.pool.Close)
-	conn, err := b.pool.Acquire(t.Context())
+	testcleanup.Add(t, opened.Close)
+	conn, err := opened.Acquire(t.Context())
 	if err != nil {
 		t.Fatalf("connect to the measurement database: %v", err)
 	}

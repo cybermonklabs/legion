@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,6 +29,8 @@ import (
 )
 
 const v1CorpusSize = 1000
+
+const v1ReplyAfterTheCut = "A reply after the comparison cut."
 
 type v1AnswerState struct {
 	Keys                             driveKeys
@@ -136,6 +139,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 			answers += dumpV1Row(t, reader, state, route, drive, encoder)
 		})
 	}
+	requireTheCutLeavesOutALaterReply(t, world, state)
 	if err := buf.Flush(); err != nil {
 		t.Fatalf("flush answers file: %v", err)
 	}
@@ -145,9 +149,23 @@ func TestDumpTheV1Answers(t *testing.T) {
 	t.Logf("wrote %d answers from %d GET rows", answers, len(rows))
 }
 
+// requireTheCutLeavesOutALaterReply fails a dump whose server answers the present at a cut: both
+// commits would then answer alike, and the comparison would test no cut.
+func requireTheCutLeavesOutALaterReply(t *testing.T, world *driveWorld, state v1AnswerState) {
+	t.Helper()
+	present := "/api/v1/asks/" + state.Largest["ask"]
+	past := present + "?as_of=" + url.QueryEscape(state.Cut.Format(time.RFC3339Nano))
+	for path, want := range map[string]bool{present: true, past: false} {
+		body := world.as(t, "alice", http.MethodGet, path, nil, http.StatusOK).Body.String()
+		if got := strings.Contains(body, v1ReplyAfterTheCut); got != want {
+			t.Errorf("GET %s holds the reply made after the cut: %t, want %t", path, got, want)
+		}
+	}
+}
+
 func openV1AnswersDB(t *testing.T, dsn string) *store.Store {
 	t.Helper()
-	database, err := store.Open(t.Context(), dsn)
+	database, err := store.Open(t.Context(), dsn, store.WithDecorator(asof.Decorate))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +213,9 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 			t.Fatalf("stage %s.%s: %v", staged.table, staged.column, err)
 		}
 	}
+	sessionComment(t, world.rig.handler, "/api/v1/issues/"+state.Largest["issue"]+"/comments",
+		map[string]any{"body": v1ReplyAfterTheCut, "ask_id": state.Largest["ask"]})
+	world.tracer.settle(t, "after the reply that follows the cut")
 	data, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
