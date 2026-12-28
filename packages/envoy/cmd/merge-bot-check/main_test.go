@@ -58,7 +58,11 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 			names := map[string]string{"staging": "synthetic-pass", "required-set": "cutover", "writer": "day-pass", "goal": "week"}
 			path := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{sub, "--from-file", filepath.Join("testdata", sub, names[sub]+".json"), "--record", path}, &stdout, &stderr)
+			args := []string{sub, "--from-file", filepath.Join("testdata", sub, names[sub]+".json"), "--record", path}
+			if sub == "required-set" {
+				args = append(args, legionRequiredSetFlags()...)
+			}
+			code := run(t.Context(), args, &stdout, &stderr)
 			if code != 0 {
 				t.Fatalf("exit=%d: %s", code, &stderr)
 			}
