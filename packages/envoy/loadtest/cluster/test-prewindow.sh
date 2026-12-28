@@ -253,8 +253,10 @@ for want in "-phase before -multiple 10 -url http://dispatch.$ns.svc:8766 -token
     fail "the phase's count does not read the copy's NATS with the merge-group cancels its Dispatch runs ($cancels): $got"
 done
 grep -qF -- '-out /work/steps/pw/background-drain.json' <<<"$(grep '^background-drain-pw ' "$fake/runner-starts")" || fail "step 1 writes no background-drain.json"
-grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 1500 -embed-floor 1200 -out /work/steps/pw/background-before.json " <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||
-  fail "step 0 names not the copy's copy.json, no api pod count, no pending target or not the floor of four times --phase-pending 300: $(grep '^background-before-pw ' "$fake/runner-starts")"
+grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 1500 -embed-floor 0 -out /work/steps/pw/background-before.json " <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||
+  fail "step 0 names not the copy's copy.json, no api pod count, no pending target or, on a seed's copy, whose seed was embedded before the copy, not the floor of 0: $(grep '^background-before-pw ' "$fake/runner-starts")"
+grep -qF "replay-mix pw: the pre-window phase at multiple 10, T 5m, step 0's target 1500 pending embeddings above its floor of 0: a seed copy, embedded before the copy" "$tmp/out" ||
+  fail "the phase does not name step 0's floor of 0 on a seed's copy and why: $(grep -F 'pre-window phase at' "$tmp/out")"
 [ "$(cut -d' ' -f1 "$fake/legion-publishing" | tr '\n' ' ')" = "hold phase&copies=10&for=5m hold window " ] ||
   fail "the Legion stand-in was not told hold, the phase's copies, a joining hold and the window, in that order: $(cat "$fake/legion-publishing" 2>/dev/null)"
 
@@ -288,9 +290,9 @@ done
   fail "replay-mix did not put --webhook-rates and --background-base into the runner's step directory"
 
 jq -e --slurpfile st "$run_dir/state.json" '$st[0].stub_embed != null
-  and . == {multiple: 10, duration: "5m", embed_pending: 1500, stub_embed: $st[0].stub_embed, pods: []}' \
+  and . == {multiple: 10, duration: "5m", embed_pending: 1500, embed_floor: 0, embed_floor_why: "a seed copy, embedded before the copy", stub_embed: $st[0].stub_embed, pods: []}' \
   "$run_dir/steps/pw/phase.json" >/dev/null ||
-  fail "phase.json does not keep M, T, the target and state.json's stub embedder record with an empty list of pods and no cutoff, clock or probe: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
+  fail "phase.json does not keep M, T, the target, the floor and why and state.json's stub embedder record with an empty list of pods and no cutoff, clock or probe: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
 cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
 grep -qF 'background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" ||
   fail "replay-mix does not ship the phase's files and the window sender's record with the step's files"
@@ -298,7 +300,7 @@ grep -qF 'background-end.json phase.json background-before.json background-drain
 ! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window run exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --background-multiple, run from the loadtest image's files alone, runs the pre-window phase's steps 0 to 3 and 5 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, the Legion stand-in's copies held again once they end, phase.json (M, T, the target, state.json's stub embedder record and an empty list of pods) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step; it runs no step 4, no open-documents drive and no receipt probe"
+pass "replay-mix --background-multiple, run from the loadtest image's files alone, runs the pre-window phase's steps 0 to 3 and 5 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, step 0's floor 0 on a seed's copy, the worker stopped for step 2's count, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, the Legion stand-in's copies held again once they end, phase.json (M, T, the target, the floor and why, state.json's stub embedder record and an empty list of pods) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step; it runs no step 4, no open-documents drive and no receipt probe"
 }
 
 part_prewindow_failures() {
@@ -367,13 +369,18 @@ part_prewindow_copies() {
 local fake_image rates utc_rates bgbase hook got
 prewindow_setup
 run_cluster replay-mix --namespace "$ns" pn --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
-  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery" \
+  --background-base "$bgbase" --phase-pending 300
 ((RC == 0)) || fail "replay-mix --webhook-no-record exited $RC: $(tail -n 3 "$tmp/out")"
 grep -qF "replay-mix pn: no webhook sender runs, in the pre-window phase or the window, since the named day holds no delivery to production's listener: the test's day holds no delivery" "$tmp/out" ||
   fail "replay-mix --webhook-no-record did not say why no sender runs: $(grep -F webhook "$tmp/out")"
 ! grep -qE '^webhooks(-phase)?-pn ' "$fake/runner-starts" || fail "replay-mix --webhook-no-record started a webhook sender"
 got=$(grep '^phase-pn ' "$fake/runner-starts") || fail "the phase with no webhook record ran no loadgen run"
 [[ $got != *-step-parts* ]] || fail "a phase with no webhook sender declared a sender report: $got"
+grep -qF -- ' -embed-pending 1500 -embed-floor 1200 ' <<<"$(grep '^background-before-pn ' "$fake/runner-starts")" ||
+  fail "step 0 on a dump's copy does not keep the floor of four times --phase-pending 300: $(grep '^background-before-pn ' "$fake/runner-starts")"
+jq -e '.embed_floor == 1200 and .embed_floor_why == "a copy of a restored dump, whose raise needs a standing backlog of four times --phase-pending 300"' "$run_dir/steps/pn/phase.json" >/dev/null ||
+  fail "phase.json on a dump's copy does not name the floor of 1200 and why: $(jq -c '{embed_floor, embed_floor_why}' "$run_dir/steps/pn/phase.json" 2>/dev/null)"
 got=$(grep '^replay-mix-pn ' "$fake/runner-starts") || fail "the run on a dump's copy ran no loadgen run"
 { [[ $got != *attribution* ]] && ! grep -qF -- '-step /work/steps/pn' "$fake/attribution-passes-runs" 2>/dev/null &&
   ! grep -qF 'replay-mix pn: the run stages' "$tmp/out"; } ||
@@ -392,7 +399,7 @@ FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pa --mix "$replay
   fail "replay-mix started something of a run on a seed's copy it refused"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's runs on the copy's kind exited $RC: $(cat "$tmp/out")"
-pass "with --webhook-no-record no sender runs, in the pre-window phase or the window; a dump's copy stages and reads nothing of the attribution pass; and a --background-multiple above the copy's multiple and a seed's run with no --merges-per-day are refused before the step is made"
+pass "with --webhook-no-record no sender runs, in the pre-window phase or the window; a dump's copy keeps step 0's floor of four times --phase-pending and names it in phase.json, and stages and reads nothing of the attribution pass; and a --background-multiple above the copy's multiple and a seed's run with no --merges-per-day are refused before the step is made"
 }
 
 part_prewindow_lost_drive() {

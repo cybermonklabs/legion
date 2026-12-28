@@ -442,29 +442,69 @@ stub_embed_check_opts() {
     die "$cmd: --stub-embed-documents-latency '${OPT[stub-embed-documents-latency]}' is not a whole number of ms or s above 0 (for example 300ms): a stand-in that answers at once stands for no service"
 }
 
-stub_embed_start() {
-  local name=$1 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() described i
+stub_embed_describe() {
+  stand_in_describe "$1" "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
+    stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency
+}
+
+stub_embed_says() {
+  printf "a meaning search's answer time %s, a document embedding call's %s" \
+    "$(stand_in_says "$(jq -c .embed <<<"$1")")" "$(stand_in_says "$(jq -c .embed_documents <<<"$1")")"
+}
+
+stub_embed_up() {
+  local cmd=$1 job=stub-embed-$2 dir=/work/stub-embed/$2 secrets answer=() described i
   copy_is_ours "the run's Secret and the Service stub-embed" ||
-    die "replay-mix: refusing to start the stub embedder: the lock does not give this run the copy (above)"
-  described=$(stand_in_describe replay-mix "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
-    stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency) || exit 1
-  note "replay-mix $name: starting the copy's stub embedder (loadgen stub-embed) in the runner pod, behind the Service stub-embed"
+    die "$cmd: refusing to start the stub embedder: the lock does not give this run the copy (above)"
+  described=$(stub_embed_describe "$cmd") || exit 1
+  note "$cmd: starting the copy's stub embedder (loadgen stub-embed, runner job $job) in the runner pod, behind the Service stub-embed"
   if [ -z "$(state '.secrets.stub_embed_key // empty')" ]; then
     # shellcheck disable=SC2016 # $k is jq's variable
     state_set '.secrets.stub_embed_key = $k' --rawfile k <(random_hex 32)
   fi
-  # shellcheck disable=SC2016 # $e is jq's variable
-  state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents' --argjson e "$described"
+  # shellcheck disable=SC2016 # $e and $j are jq's variables
+  state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents | .stub_embed_job = $j' --argjson e "$described" --arg j "$job"
   apply_manifest secrets.yaml.tmpl
   apply_manifest stub-embed.yaml
-  runner_exec mkdir -p "$dir" || die "replay-mix: mkdir $dir in the runner failed"
+  runner_exec mkdir -p "$dir" || die "$cmd: mkdir $dir in the runner failed"
   stand_in_answer_args answer stub_embed "" "${OPT[embed-sample]:-}" "$dir/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "stub-embed.$NS.svc" \
     -cert-out "$dir/cert.pem" "${answer[@]}" -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
-  stand_in_cert stub-embed-cert "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "replay-mix $name: the stub embedder"
+  stand_in_cert stub-embed-cert "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "$cmd: the stub embedder"
   for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
-  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(jq -c .embed <<<"$described")"), a document embedding call's $(stand_in_says "$(jq -c .embed_documents <<<"$described")")"
+  note "$cmd: the copy's Dispatch embeds through the stub embedder, $(stub_embed_says "$described")"
+}
+
+stub_embed_reuse_check() {
+  local name=$1 job described
+  job=$(state '.stub_embed_job // empty') || die "replay-mix $name: reading the run's stub embedder from $STATE failed; nothing was started"
+  [ -n "$job" ] || return 0
+  described=$(stub_embed_describe "replay-mix $name") || exit 1
+  # shellcheck disable=SC2016 # $d is jq's variable
+  jq -e --argjson d "$described" '$d == {embed: .stub_embed, embed_documents: .stub_embed_documents}' "$STATE" >/dev/null ||
+    die "replay-mix $name: the run's running stub embedder (runner job $job) answers at $(stub_embed_says "$(state '{embed: .stub_embed, embed_documents: .stub_embed_documents} | tojson')"); this replay-mix states $(stub_embed_says "$described"). Give replay-mix the answer times that stub embedder was started with; nothing was started"
+}
+
+stub_embed_start() {
+  local name=$1 job
+  job=$(state '.stub_embed_job // empty') || die "replay-mix $name: reading the run's stub embedder from $STATE failed"
+  if [ -z "$job" ]; then
+    stub_embed_up "replay-mix $name" "$name"
+    return 0
+  fi
+  note "replay-mix $name: the copy's Dispatch embeds through the run's running stub embedder (runner job $job), $(stub_embed_says "$(state '{embed: .stub_embed, embed_documents: .stub_embed_documents} | tojson')")"
+}
+
+stub_embed_stop() {
+  local cmd=$1 job
+  job=$(state '.stub_embed_job // empty') || {
+    note "$cmd: reading the run's stub embedder from $STATE failed, so it is not stopped"
+    return 0
+  }
+  [ -n "$job" ] || return 0
+  runner_stop "$job" TERM || note "$cmd: stopping the stub embedder (runner job $job) returned non-zero"
+  state_set 'del(.stub_embed_job)'
 }
 
 stub_legion_publishing() {

@@ -1465,7 +1465,11 @@ case $verb in
         fi
         printf 'start %s %s\n' "$$" "${*: -1}" >>"$FAKE_DIR/pg-log-follows"
         echo '2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit'
-        trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
+        if [ -n "${FAKE_PG_LOG_FOLLOW_KEEPS:-}" ]; then
+          trap 'printf "kept %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"' TERM
+        else
+          trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
+        fi
         while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
         ;;
       *) echo 'fake log line' ;;
@@ -6183,7 +6187,7 @@ local -A classes=(
   [up_run]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [redeploy_apply]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [github_fake_start]="exempt: it renders each Deployment at 0 replicas again with the merge window, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which its callers run next, runs the migrate step before it scales any of them"
-  [stub_embed_start]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds the stub embedder"
+  [stub_embed_up]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds the stub embedder"
   [replay_phase_stop_pods]="exempt: it scales the run's own api and rooms Deployments, of the build whose probe and migrate step ran before its servers first started, back to their replicas once step 4 of the pre-window phase, which runs on layout split and so beside no --fleet build, has seen their pods gone"
   [replay_prewindow]="exempt: it scales the run's own dispatch-worker, of the build whose probe and migrate step ran before its servers first started, back to its replicas at step 7 of the pre-window phase, which runs on layout split and so beside no --fleet build, after its step 2 scaled it to 0"
 )
@@ -6701,6 +6705,86 @@ grep -qF "the image $oldimg lists no DISPATCH_FINAL_METRICS_LOG" "$tmp/out" ||
 ! grep -qF "the image $envimg lists no DISPATCH_FINAL_METRICS_LOG" "$tmp/out" ||
   fail "tenfold's log names the head's build $envimg, whose probe lists DISPATCH_FINAL_METRICS_LOG, as one without it"
 pass "each build's Deployment and migrate Job of tenfold --seed --seed-image carry DISPATCH_FINAL_METRICS_LOG only where that build's own probe lists it, so an older build whose migrate step refuses the setting makes the seed, and the log names that build"
+}
+
+part_seed_embed() {
+
+local envimg oldimg mix_args incluster_args seed_fake_args run_dir stub stub_at roll_at seed_at fin_at rename_at base
+tenfold_seed_setup
+export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
+export "${pod_dsn_env[@]}"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-seed-embed
+run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
+((RC == 0)) || fail "tenfold --seed exited $RC: $(tail -n 5 "$tmp/out")"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
+stub=$(grep '^stub-embed-seed ' "$fake/runner-starts") || fail "tenfold --seed started no stub embedder for the seed: $(cut -d' ' -f1 "$fake/runner-starts" | tr '\n' ' ')"
+[[ $stub == *"/work/loadgen stub-embed -listen 0.0.0.0:8443 -host stub-embed.$ns.svc -cert-out /work/stub-embed/seed/cert.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -key-file /work/secrets/stub-embed-seed."*"/stub-embed-key"* ]] ||
+  fail "the seed's stub embedder does not answer at the run's stated times: $stub"
+stub_at=$(grep -n -m1 ' sh stub-embed-seed ' "$fake/kubectl.log" | cut -d: -f1)
+roll_at=$(awk -v s="${stub_at:-0}" 'NR > s && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log")
+seed_at=$(grep -n -m1 ' sh seed ' "$fake/kubectl.log" | cut -d: -f1)
+fin_at=$(grep -n -m1 ' sh seed-finish ' "$fake/kubectl.log" | cut -d: -f1)
+rename_at=$(grep -n -m1 'alter database dispatch rename to dispatch_seed' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$stub_at" ] && [ -n "$roll_at" ] && [ -n "$seed_at" ] && [ -n "$fin_at" ] && [ -n "$rename_at" ] &&
+  ((stub_at < roll_at && roll_at < seed_at && seed_at < fin_at && fin_at < rename_at)); } ||
+  fail "the order is not the stub embedder, Dispatch's roll to it, the seed, seed-finish, the template (kubectl.log lines: stub ${stub_at:-none}, roll ${roll_at:-none}, seed ${seed_at:-none}, seed-finish ${fin_at:-none}, template ${rename_at:-none})"
+grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- ' -timeout 15m -embed-drain 3600s' ||
+  fail "the seed's seed-finish does not wait up to 1 h for the embedding queue to drain: $(grep '^seed-finish ' "$fake/runner-starts")"
+! grep -q '^stub-embed-ts ' "$fake/runner-starts" || fail "replay-mix started a second stub embedder beside the seed's"
+grep -qF "replay-mix ts: the copy's Dispatch embeds through the run's running stub embedder (runner job stub-embed-seed)" "$tmp/out" ||
+  fail "replay-mix does not say it reuses the seed's stub embedder: $(grep -F 'stub embedder' "$tmp/out")"
+grep -qx 'stub-embed-seed' "$fake/runner-stops" || fail "the seed's stub embedder was not stopped at the run's end: $(cat "$fake/runner-stops" 2>/dev/null)"
+jq -e '.stub_embed_job == null and .stub_embed.latency == "250ms" and .stub_embed_documents.latency == "100ms"' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not keep the seed's stub embedder's answer times with its job cleared once stopped: $(jq -c '{stub_embed, stub_embed_documents, stub_embed_job}' "$run_dir/state.json")"
+pass "tenfold --seed starts the stub embedder at the run's stated answer times and rolls Dispatch to it before the seed writes anything, waits in seed-finish up to 1 h for the embedding queue to drain before the template is taken, and its replay-mix reuses that stub embedder, starting no second one, and stops it at the run's end"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-seed-embed-undrained
+FAKE_RC_FAIL_JOB=seed-finish run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
+{ ((RC != 0)) && grep -qF "loadgen seed-finish ended with 1: fake runner log (see " "$tmp/out"; } ||
+  fail "a seed-finish whose drain stopped did not stop tenfold with its log's last line (exit $RC): $(tail -n 3 "$tmp/out")"
+{ ! grep -qF 'rename to dispatch_seed' "$fake/kubectl.log" && ! grep -q '^copy-multiply ' "$fake/runner-starts"; } ||
+  fail "tenfold took the template or copied it after a seed-finish whose drain stopped"
+pass "a seed-finish whose wait for the drain stops ends tenfold --seed before the template, naming its last log line"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-seed-embed-plain
+run_cluster up "${incluster_args[@]}"
+((RC == 0)) || fail "in-cluster up exited $RC: $(tail -n 5 "$tmp/out")"
+set +e
+FAKE_PG_LOG_FOLLOW_KEEPS=1 timeout -s KILL 300 bash "$cluster" seed --namespace "$ns" >"$tmp/out" 2>&1
+RC=$?
+set -e
+((RC == 0)) || fail "cluster.sh seed with no stub embedder's flags, whose follower of postgres-0's log keeps on after a TERM, exited $RC (137: still waiting for that follower at 300 s): $(tail -n 5 "$tmp/out")"
+{ grep -q '^kept ' "$fake/pg-log-follows" && ! pg_followers_alive; } ||
+  fail "the seed did not end its follower of postgres-0's log that kept on after the TERM: $(cat "$fake/pg-log-follows" 2>/dev/null)"
+{ ! grep -q '^stub-embed-' "$fake/runner-starts" && ! grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- '-embed-drain' &&
+  grep -qF 'seed: no stub embedder'"'"'s flags, so no embedder runs' "$tmp/out"; } ||
+  fail "cluster.sh seed with no stub embedder's flags started one or waited for a drain, or did not say so: $(grep -E '^(stub-embed|seed-finish)' "$fake/runner-starts")"
+run_cluster seed --namespace "$ns" --stub-embed-documents-latency 100ms
+{ ((RC != 0)) && grep -qF 'seed: give --embed-sample FILE' "$tmp/out"; } || fail "cluster.sh seed took a partial set of the stub embedder's flags (exit $RC): $(tail -n 3 "$tmp/out")"
+pass "cluster.sh seed with no stub embedder's flags, as all runs it, starts none and waits for no drain, saying so, refuses a partial set of those flags, and ends a follower of postgres-0's log that keeps on after its TERM"
+
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
+jq --arg k "$(printf 'e%.0s' {1..64})" '.stub_embed_job = "stub-embed-seed" | .secrets.stub_embed_key = $k
+  | .stub_embed = {answer_time: "fallback", latency: "300ms", why: "the seed'"'"'s words"}
+  | .stub_embed_documents = {answer_time: "fallback", latency: "100ms", why: "production logs no line of a document embedding call"}' \
+  "$run_dir/state.json" >"$tmp/seed-embed-state.json" && mv "$tmp/seed-embed-state.json" "$run_dir/state.json"
+base=$(wc -l <"$fake/kubectl.log")
+FAKE_COPY_SOURCE=dump run_cluster replay-mix --namespace "$ns" other --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC != 0)) &&
+  grep -qF "replay-mix other: the run's running stub embedder (runner job stub-embed-seed) answers at a meaning search's answer time the fallback 300ms, since the seed's words" "$tmp/out" &&
+  grep -qF "this replay-mix states a meaning search's answer time the fallback 250ms, since no record of production's embedding calls holds the test's day" "$tmp/out" &&
+  grep -qF 'Give replay-mix the answer times that stub embedder was started with; nothing was started' "$tmp/out"; } ||
+  fail "replay-mix reused a running stub embedder at answer times other than its own, or its refusal does not name both (exit $RC): $(tail -n 3 "$tmp/out")"
+{ [ ! -d "$run_dir/steps/other" ] && ! grep -qE '^[a-z-]+-other ' "$fake/runner-starts" &&
+  ! awk -v b="$base" 'NR > b && / (create|apply) /' "$fake/kubectl.log" | grep -q .; } ||
+  fail "replay-mix made its step, started a runner job or applied something before refusing the running stub embedder's answer times: $(grep -E -- '-other ' "$fake/runner-starts")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down exited $RC: $(tail -n 5 "$tmp/out")"
+pass "replay-mix refuses to reuse a running stub embedder at answer times other than its own, naming both, and starts nothing"
 }
 
 cat >"$tmp/cluster-override.sh" <<EOF

@@ -70,6 +70,7 @@ func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverag
 type seedFinisher struct {
 	timeout, poll           time.Duration
 	embedTimeout, embedPoll time.Duration
+	embedDrain              time.Duration
 	coverage                coverageReader
 	embedProgress           string
 	now                     func() time.Time
@@ -83,6 +84,7 @@ type seedFinishFlags struct {
 	pgGiven               argvFlag
 	tokenGiven            removedFlag
 	timeout, embedTimeout time.Duration
+	embedDrain            time.Duration
 	embedProgress         string
 }
 
@@ -95,6 +97,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
+	fs.DurationVar(&f.embedDrain, "embed-drain", 0, "with it, seed-finish then waits, bounded by it, until the embedding queue holds no pending row, so a template taken next holds the seed's vectors")
 }
 
 func (f *seedFinishFlags) resolve() error {
@@ -114,6 +117,8 @@ func (f *seedFinishFlags) resolve() error {
 		return fmt.Errorf("-timeout must be more than 0, not %s", f.timeout)
 	case f.embedTimeout <= 0:
 		return fmt.Errorf("-embed-timeout must be more than 0, not %s", f.embedTimeout)
+	case f.embedDrain < 0:
+		return fmt.Errorf("-embed-drain must be 0, for no wait, or more, not %s", f.embedDrain)
 	case f.url == "" && f.token != "":
 		return fmt.Errorf("-token-file names no deployment to read: it needs -url")
 	case f.url != "" && f.token == "":
@@ -136,15 +141,17 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]] [-embed-drain <duration>]")
 		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each boot fill,")
 		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
 		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
 		_, _ = fmt.Fprintln(fs.Output(), "its loops drain), in turn and then all of them at once (a meaning-vector fill paused for a backup, which only")
 		_, _ = fmt.Fprintln(fs.Output(), "an operator resumes, owes nothing); and for every project's term statistics totals (search_term_totals). A")
 		_, _ = fmt.Fprintln(fs.Output(), "build without a wait's tables skips that wait. With -url, it then waits for embeddings, bounded by")
-		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them, vacuums the")
-		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
+		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. With -embed-drain, it then waits, bounded by it, until the embedding queue holds no pending")
+		_, _ = fmt.Fprintln(fs.Output(), "row (each text the embedder owes it, every kind), logging each minute the queue's pending and embedded")
+		_, _ = fmt.Fprintln(fs.Output(), "counts and the rate since the wait began. It deletes the seed's idempotency keys (request_keys) when the")
+		_, _ = fmt.Fprintln(fs.Output(), "build has them, vacuums the seeded database and installs the commit-time trigger.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
 		fs.PrintDefaults()
 	}
@@ -165,7 +172,7 @@ func runSeedFinish(args []string) error {
 	defer conn.Close(context.Background())
 	fin := seedFinisher{
 		timeout: f.timeout, poll: seedFinishPoll,
-		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
+		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress, embedDrain: f.embedDrain,
 		now:   time.Now,
 		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
 		lg:    newLogger("seed-finish"),
@@ -190,7 +197,19 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
+	if err := f.waitEmbeddingDrained(ctx, db); err != nil {
+		return err
+	}
 	return f.settle(ctx, db)
+}
+
+func (f seedFinisher) waitEmbeddingDrained(ctx context.Context, db pgSession) error {
+	if f.embedDrain == 0 {
+		f.lg.Print("no -embed-drain: not waiting for the embedding queue to drain")
+		return nil
+	}
+	_, err := waitEmbeddingPending(ctx, db, 0, 0, f.embedDrain, f.now, f.sleep, f.lg)
+	return err
 }
 
 func (f seedFinisher) settle(ctx context.Context, db pgSession) error {

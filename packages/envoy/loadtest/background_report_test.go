@@ -41,7 +41,7 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	ws := writesEnd.Add(10 * time.Minute)
 	stub := prewindowStubEmbed
 	writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{
-		Multiple: 10, Duration: "10m", EmbedPending: 1500, StubEmbed: &stub,
+		Multiple: 10, Duration: "10m", EmbedPending: 1500, EmbedFloor: 0, EmbedFloorWhy: "a seed copy, embedded before the copy", StubEmbed: &stub,
 		Cutoff: writesEnd.Add(20 * time.Second),
 		Clock:  phaseCoordinatorClock{Source: "fixture coordinator"},
 		Pods: []prewindowPod{
@@ -144,7 +144,7 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 		"compaction sweep at step 1: 12 owed documents were set apart by their reads, left to the hourly sweep, the first 10: 00000000-0000-4000-a000-000000000201 (410 in project CMP: deleted), " +
 			"00000000-0000-4000-a000-000000000210 (404 in project SEED, which the reader does not see),",
 		"compaction sweep at step 1: of its reads, 12 refused, the first 10: 00000000-0000-4000-a000-000000000100: answered 404 in project CMP, which the reader sees, 00000000-0000-4000-a000-000000000101:",
-		"Step 0 waited for the embedding queue to come down to 1500 pending rows. The stub embedder's answer time, as state.json records it: drawn from a sample, p50 0.21 s, p95 0.48 s, of 4000 answers on 2026-11-30, from Cloud Logging, Dispatch's embeddings calls.",
+		"Step 0 waited for the embedding queue to come down to 1500 pending rows; floor 0: a seed copy, embedded before the copy. The stub embedder's answer time, as state.json records it: drawn from a sample, p50 0.21 s, p95 0.48 s, of 4000 answers on 2026-11-30, from Cloud Logging, Dispatch's embeddings calls.",
 		"Embedding queue at step 0: 1500 pending, 20000 embedded.",
 		"Embedding queue at step 5, before the raise: 1700 pending, 20000 embedded.",
 		"Each loop's base is " + backgroundBaseFile + ", the start counts of the phase at multiple 1, counted after a phase of T 10m.",

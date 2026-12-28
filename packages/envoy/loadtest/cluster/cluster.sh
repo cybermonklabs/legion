@@ -264,11 +264,17 @@
 #       --gateway-sample, --broker-sample, --merge-window-sample, --identity-sample, --legion-sample,
 #       --file-store-sample) of another day, naming it, its day and the mix's; it keeps each
 #       sample's day in state.json (named_days), against which replay-mix holds its own mix.
-#   cluster.sh seed --namespace NS            loadgen seed, seed-refs and seed-finish, then the template
-#                                             database dispatch_seed. A database in the pod follows its
-#                                             log from the seed's start to its end into
-#                                             stage-logs/postgres-seed.log, with its span
-#                                             (postgres-seed.json), as copy does.
+#   cluster.sh seed --namespace NS [--embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
+#                   --stub-embed-documents-latency D]
+#       loadgen seed, seed-refs and seed-finish, then the template database dispatch_seed. A
+#       database in the pod follows its log from the seed's start to its end into
+#       stage-logs/postgres-seed.log, with its span (postgres-seed.json), as copy does. Given the
+#       stub embedder's flags (replay-mix's, below), as tenfold --seed always gives them, it first
+#       starts the stub embedder at those answer times (runner job stub-embed-seed, state.json
+#       stub_embed_job) and rolls Dispatch to it, so Dispatch embeds the seed as it is written, and
+#       seed-finish then waits up to 1 h (-embed-drain) for the embedding queue to hold no pending
+#       row, stopping the seed with the count left, so the template, and each copy of it, holds the
+#       seed's vectors. The stub embedder keeps running; replay-mix reuses it.
 #   cluster.sh step --namespace NS NAME FACTOR [--duration 10m | --schedule 0.5x:60s,10x:60s,...]
 #                   [--reads-only] [--typing [--typing-peers 2] [--typing-rate 5] [--typing-docs 20]]
 #                   [--open-docs M]
@@ -475,7 +481,9 @@
 #       and end (loadgen background -phase start|end -multiple M, 1 without --background-multiple, in the runner, on the copy's DSN and
 #       its NATS, into <step>/background-start.json and background-end.json), and each file lists
 #       each loop it leaves out, with its reason. Every run first starts the copy's stub embedder,
-#       before the start's count: loadgen stub-embed in the runner pod, with the run's throwaway key
+#       before the start's count, unless the run's seed started it (cluster.sh seed above), which
+#       replay-mix reuses where the run states the same answer times and refuses otherwise:
+#       loadgen stub-embed in the runner pod, with the run's throwaway key
 #       (state.json secrets.stub_embed_key, the run's Secret STUB_EMBED_KEY, on the job's standard
 #       input), answering each meaning search's embeddings call at times drawn from --embed-sample
 #       FILE (Dispatch's request lines of meaning searches of the named day, at most 1 MiB), or,
@@ -520,7 +528,8 @@
 #       loop beginning within its step 1 bound, or its begin bound where the server holds the work
 #       back until it is due (the compaction sweep's documents), and then within twice the time its
 #       first minute of draining's rate gives its work, then waits for the embedding queue to come down to N
-#       pending rows, above step 0's floor (-embed-floor): 1,000 rows, or, with --background-base,
+#       pending rows, above step 0's floor (-embed-floor): on a copy of a seed, whose seed was
+#       embedded before the copy (cluster.sh seed above), 0; on a copy of a restored dump, 1,000 rows, or, with --background-base,
 #       the larger of that and four times --phase-pending P, the pending rows the base's phase
 #       added to the queue at multiple 1 for T. P is the base run's background-start.json's
 #       embedding_at_raise.pending less its background-held.json's embedding.pending, given by
@@ -544,7 +553,8 @@
 #       each re-mark loop by M × max(B, R) − R and step 6 counts the start (-phase start -before
 #       -held -multiple M, the start's count of the window); step 7 scales dispatch-worker back up
 #       and the Legion stand-in's publishing to the run's multiple (mode=window),
-#       and the window starts. <step>/phase.json keeps M, T, N and the stub embedder's answer time
+#       and the window starts. <step>/phase.json keeps M, T, N, the floor and why (embed_floor,
+#       embed_floor_why) and the stub embedder's answer time
 #       as state.json records it (stub_embed), with an empty list of pods and no cutoff, so the
 #       judge emits no stop or room line; --background-base FILE (a run at
 #       multiple 1's background-start.json, for M above 1) goes into <step>/background-base.json,
@@ -773,8 +783,9 @@
 #       Each outside service production calls, including GitHub, uses a stand-in in the copy.
 #       --merges-per-day is optional for production's data. --seed requires both --github-fake and --merges-per-day.
 #       --seed is the source that copies nothing of production: in place of the restore, the
-#       harness's seed in the copy's Postgres pod (what cluster.sh seed does: loadgen seed, seed-refs
-#       and seed-finish in the runner, the template database dispatch_seed), then database dispatch
+#       harness's seed in the copy's Postgres pod (what cluster.sh seed does with the stub
+#       embedder's flags: the stub embedder first, loadgen seed, seed-refs and seed-finish in the
+#       runner, the wait for the seed's vectors, the template database dispatch_seed), then database dispatch
 #       made again from it with the head's build serving it, then copy at --seed-multiple (default
 #       1) with -private-projects none, recording the seed's created_at (seed.meta.json) as its
 #       snapshot and its build's start, so the run gives no time of its own; its write targets are
@@ -1081,8 +1092,8 @@
 # secrets.stub_chat_token and secrets.stub_broker_token (the stand-ins' throwaway tokens),
 # secrets.sign_in_client_secret (the sign-in client's throwaway secret), secrets.push_vapid_key (the
 # run's Web Push key, 32 random bytes as unpadded base64url, production's form) and, once a
-# replay-mix has started the stub embedder, stub_embed and stub_embed_documents (its answer times,
-# likewise) and secrets.stub_embed_key.
+# seed or a replay-mix has started the stub embedder, stub_embed and stub_embed_documents (its
+# answer times, likewise), secrets.stub_embed_key and, while it runs, stub_embed_job (its runner job).
 # The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
 # and browsertype), seed.json, and Postgres's settings and version.
 # seed.meta.json records migration (highest version), build_commit (Dispatch commit; null for a
@@ -1340,6 +1351,8 @@ LOCK_READ_TRIES=3
 LOCK_READ_RETRY_SECONDS=2
 RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=900
+SEED_EMBED_DRAIN_SECONDS=3600
+PG_LOG_FOLLOW_STOP_SECONDS=10
 RUNNER_WORK_SPARE_BYTES=$((1 << 30))
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
@@ -6218,8 +6231,10 @@ print_resources() {
 }
 
 cmd_seed() {
-  parse "namespace run" "" "$@"
+  parse "namespace run embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency" "" "$@"
   positional 0 "no positional arguments"
+  [ -z "${OPT[embed-sample]:-}${OPT[embed-no-record]:-}${OPT[stub-embed-latency]:-}${OPT[stub-embed-documents-latency]:-}" ] ||
+    stub_embed_check_opts seed
   use_run
   trap pg_log_follow_cancel EXIT
   exit_on_signal
@@ -6230,11 +6245,17 @@ seed_run() {
   [ ! -f "$RUN_DIR/seed.json" ] || die "run $RUN is seeded already ($RUN_DIR/seed.json)"
   ! db_exists dispatch_seed || die "the copy's Postgres already holds the template database dispatch_seed"
   ensure_daemons
-  local started t0 rc
+  local started t0 rc drain_args=() finish_wait=2400
   started=$(utc_now) t0=$EPOCHREALTIME
   pg_log_follow_start "$RUN_DIR/stage-logs/postgres-seed.log" "$started"
   wait_dispatch_healthy
   put_loadgen
+  if [ -n "${OPT[stub-embed-documents-latency]:-}" ]; then
+    stub_embed_up seed seed
+    drain_args=(-embed-drain "${SEED_EMBED_DRAIN_SECONDS}s") finish_wait=$((2400 + SEED_EMBED_DRAIN_SECONDS))
+  else
+    note "seed: no stub embedder's flags, so no embedder runs and the template keeps each seeded text pending in its embedding queue"
+  fi
   endpoints seed
   note "seeding through Dispatch's Service from the runner (the harness's 4 projects: 1,000 open and 250 closed issues of 8 comments each, each closed one with status done, and on one issue in four a plan document, Verification checks with results, open questions and threads)"
   runner_start -c "$JOB_SECRETS" seed /work/loadgen seed -allow-foreign "${ENDPOINTS[@]}" -out /work/seed.json
@@ -6246,9 +6267,9 @@ seed_run() {
   rc=$(runner_wait seed-refs 5400)
   [ "$rc" = 0 ] || die "loadgen seed-refs ended with $rc; see $RUN_DIR/logs/seed-refs.log"
   endpoints seed-finish
-  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m
-  rc=$(runner_wait seed-finish 2400)
-  [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc; see $RUN_DIR/logs/seed-finish.log"
+  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m ${drain_args[@]+"${drain_args[@]}"}
+  rc=$(runner_wait seed-finish "$finish_wait")
+  [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc: $(tail -n 1 "$RUN_DIR/logs/seed-finish.log" 2>/dev/null) (see $RUN_DIR/logs/seed-finish.log)"
   pg_stage_log seed "$started"
   kube_read exec "$RUNNER_POD" -c runner -- cat /work/seed.json >"$RUN_DIR/seed.json.tmp" || die "copying seed.json back failed"
   mv -- "$RUN_DIR/seed.json.tmp" "$RUN_DIR/seed.json"
@@ -6736,9 +6757,10 @@ replay_arm_rollout() {
   local name=$1 commit=${OPT[to-commit]} image job
   image=$(image_for_commit "$commit")
   if ! dispatch_rollout "$commit" "$image" "$RUN_DIR/steps/$name/rollout.json"; then
-    for job in "replay-mix-$name" "pg-$name" "scrape-$name" "stub-embed-$name"; do
+    for job in "replay-mix-$name" "pg-$name" "scrape-$name"; do
       runner_stop "$job" TERM || note "replay-mix $name: stopping the runner job $job returned non-zero"
     done
+    stub_embed_stop "replay-mix $name"
     die "replay-mix $name: --rollout-at stopped the run, since no server of $commit may start: $MIGRATE_ERROR"
   fi
   note "replay-mix $name: --rollout-at rolled Dispatch to $image (commit $commit) at offset ${OPT[rollout-at]}"
@@ -7028,6 +7050,17 @@ pg_log_follow_start() {
   note "following the Postgres pod's log from $since into ${file##*/} until the stage's end"
 }
 
+pg_log_follower_end() {
+  local pid=$1 waited
+  kill -TERM "$pid" 2>/dev/null || true
+  for ((waited = 0; waited < PG_LOG_FOLLOW_STOP_SECONDS; waited++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
 pg_log_follow_stop() {
   local file=$1 pid=${PG_LOG_FOLLOW_PIDS[$1]:-} before=${PG_LOG_FOLLOW_RESTARTS[$1]:-} after
   unset 'PG_LOG_FOLLOW_PIDS[$file]' 'PG_LOG_FOLLOW_RESTARTS[$file]'
@@ -7036,8 +7069,7 @@ pg_log_follow_stop() {
     PG_LOG_WHY="the follower of postgres-0's log ended before the stage's end"
     return 1
   fi
-  kill -TERM "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  pg_log_follower_end "$pid"
   after=$(pg_restart_count) || after=""
   if [ -z "$before" ] || [ -z "$after" ]; then
     PG_LOG_WHY="postgres-0's restartCount was not read at the stage's start or end, so a restart during the stage, whose log would hold only the new container's lines, is not ruled out"
@@ -7052,8 +7084,7 @@ pg_log_follow_stop() {
 pg_log_follow_cancel() {
   local file
   for file in "${!PG_LOG_FOLLOW_PIDS[@]}"; do
-    kill -TERM "${PG_LOG_FOLLOW_PIDS[$file]}" 2>/dev/null || true
-    wait "${PG_LOG_FOLLOW_PIDS[$file]}" 2>/dev/null || true
+    pg_log_follower_end "${PG_LOG_FOLLOW_PIDS[$file]}"
   done
   PG_LOG_FOLLOW_PIDS=() PG_LOG_FOLLOW_RESTARTS=()
 }
@@ -7358,6 +7389,7 @@ replay_mix_run() {
     die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
   fi
   ci_lane_run_check
+  stub_embed_reuse_check "$name"
   if [ -n "${OPT[schedule]:-}" ]; then
     local copy_record=$RUN_DIR/tmp/replay-mix-$name-copy.json
     kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$copy_record" ||
@@ -7397,7 +7429,7 @@ replay_mix_run() {
   file_store_rewrite "$name"
   stub_legion_start "$name" "$rate"
   [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
-  [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour"
+  [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour" "$copy_source"
 
   replay_mix_hooks "$name"
 
@@ -7501,7 +7533,7 @@ replay_mix_run() {
     fi
   done
   replay_logs_stop
-  runner_stop "stub-embed-$name" TERM || note "replay-mix $name: stopping the stub embedder returned non-zero"
+  stub_embed_stop "replay-mix $name"
   runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
   if [ -n "$(state '.github_fake // empty | .latency')" ]; then
     runner_stop "pr-subscribers-$name" TERM || note "replay-mix $name: stopping loadgen pr-subscribers returned non-zero"

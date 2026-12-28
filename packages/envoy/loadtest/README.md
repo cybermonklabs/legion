@@ -74,7 +74,6 @@ Interleave at least five runs per build on one quiet machine and compare medians
 
 Start with the step's *TABLES.md* in `LOADTEST_ROOT`'s runs directory; use summaries, logs and profiles to explain changes.
 A step without a measurement window has an adjacent *.not-run.json*. A *set aside* step kept or recorded no valid schedule and proves neither pass nor fail.
-Unmeasured is not zero.
 
 `loadgen server-latency` judges each route's server time in *dispatch.log*: p95 ≤ 300 ms, p99 ≤ 1,000 ms, 5xx share ≤ 1/1,000. With *summary.json*, it judges listed routes' 200s against their schedule.
 
@@ -89,7 +88,7 @@ Missing warm rows fail; no latency gate is added. `loadgen route-cost -h` gives 
 ### Editors and the hold check
 
 `run-step.sh --editors N` adds browser editors: Yjs peers on the document websocket, each typing into one of the first `--editor-docs` seeded specs.
-They dial before the warm-up; the step waits up to 2 min for every editor to sync (`run.log`: `editors: <n> of <N> synced ...`), since an unsynced editor sends nothing.
+They dial before the warm-up; the step waits up to 2 min for every editor to sync, as an unsynced one sends nothing.
 An editor whose connection ends reconnects 1 s later with a new document copy and drops edits the room had not stored; a marker whose room closed with 4412 before storing it is lost, not resent.
 Every 50th update is a marker; its durable latency runs from send to the commit (not the WAL flush) of the transaction storing its `doc_updates` row, read (`durable_probe.go`) from the copy [commit-trigger.sql](commit-trigger.sql)'s trigger inserts in that transaction, since Dispatch rewrites the row in place.
 `stack.sh seed`, step resets and `cluster.sh` resets install the trigger, one small insert in each marker's transaction; without it or `track_commit_timestamp = on` the probe does not start, and `editors.durable_note` says which. Off the local stack the latency needs `loadgen` and Postgres on one clock.
@@ -293,7 +292,8 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 ### Runs of the migrate step, the layout, the background work and the roll
 
 These four runs use a seed: `tenfold --seed` writes the harness's seed into the copy's Postgres pod (`loadgen seed`, `seed-refs` and `seed-finish`, as `cluster.sh seed` does), then copies it at multiple 1 (`--seed-multiple N` for more) with no private project, its creation time the snapshot; the mix is step 1's.
-On a seed, `replay-mix` stages 120 pull requests at the window's start (`loadgen run -attribution-stage 120`); delivery reconcile moves them in one transaction of 120 events on one issue. This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
+With the stub embedder's flags the seed starts it first and `seed-finish` waits ≤ 1 h for an empty embedding queue, so copies hold its vectors (step 0's floor 0); `replay-mix` reuses it.
+On a seed, `replay-mix` stages 120 pull requests at the window's start (`-attribution-stage`); delivery reconcile moves them in one transaction of 120 events on one issue. This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
 The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample`, `--github-fake sample|0`, its image, and `--webhook-rates` or `--webhook-no-record`.
 The seed's Postgres is smaller: Autopilot refuses over 30 CPU or 110Gi without a ComputeClass.
 
@@ -402,9 +402,9 @@ A measure the run cannot read is *unmeasured*, never a pass.
 
 Deploy lines appear when the mix holds a deploy write; hub lines, for a run with *merges.json*.
 The phase report separates replay offers from transport-confirmed sends and lists incomplete entries; neither proves committed writes.
-The harness's *phase.json* keeps M, T, N, the stub embedder's record and an empty `pods`, so the judge emits no stop or room line and `part.phase` reads it alone. One with cutoff, old UIDs, stop bounds and probes is judged as above; *phase/{summary,merges,webhooks}.json*, *phase-rooms.json* and *phase-legion.json* keep full receipt ledgers. The Legion publisher's unknown-receiver tail ends only after its transport closes.
+The harness's *phase.json* keeps M, T, N, step 0's floor and why, the stub embedder's record and an empty `pods`, so the judge emits no stop or room line and `part.phase` reads it alone. One with cutoff, old UIDs, stop bounds and probes is judged as above; *phase/{summary,merges,webhooks}.json*, *phase-rooms.json* and *phase-legion.json* keep full receipt ledgers. The Legion publisher's unknown-receiver tail ends only after its transport closes.
 Such a record's stop and room lines need no base; its stops, probes and room bounds use the coordinator's `/proc/uptime`, not cross-host wall time. HTTP receipts need the server's `X-Dispatch-Process` header (an older build's name no receiver); broker acks and listener answers prove no old-pod receipt, and an unresolved send stays unmeasured unless a later confirmed send to the same UID strictly dominates it.
-A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream`, `ci_lane` and `outbox`.
+`summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream`, `ci_lane` and `outbox`.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves each line over its route unmeasured: its family and kind's, its route's, its results or deploy lines, and `errors.all.5xx_rate`.
 `requests.sent` and mix entry/minute sends count each completed logical transport write once; `requests.last_sent` is the latest such write. Lost replies count; failed dials and authentication setup do not.
 Routes quiet in the selected hour keep their daily-qualified unmeasured lines, with no traffic added.
@@ -425,8 +425,8 @@ The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus`, w
 | loadgen | `./stack.sh loadgen --help` lists every command; `./stack.sh loadgen <command> -h` describes one and its flags. |
 | browsertype, natsmem | `go run ./browsertype --help`, `go run ./natsmem -h` |
 | cmd/webhook-corpus | `go run ./cmd/webhook-corpus -h`, `mix -h`, `scan -h`. [README](cmd/webhook-corpus/README.md): flags, inputs, exit statuses. |
-| stack.sh, run-step.sh, run-series.sh, restart-step.sh, polls-limits.sh, polls-check.sh, results-load.sh | `./<script> --help`, as `./stack.sh --help` |
-| cluster/cluster.sh, cluster/render-nats.sh, vm/vm.sh, vm/sample.sh | `<path> --help`, as `cluster/cluster.sh --help` |
+| stack.sh, run-step.sh, run-series.sh, restart-step.sh, polls-limits.sh, polls-check.sh, results-load.sh | `./<script> --help` |
+| cluster/cluster.sh, cluster/render-nats.sh, vm/vm.sh, vm/sample.sh | `<path> --help` |
 | [common.sh](common.sh) | Sourced, not executable: shared setup, locking, CPU checks and step-window helpers. |
 | [replay.sh](replay.sh) | Sourced, not executable: replay helpers, whose entry points `./stack.sh --help` lists. |
 

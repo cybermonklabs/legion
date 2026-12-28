@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -10,6 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Step 0's setup wait drains each loop the phase feeds that owes work at its start: it reads each
@@ -188,19 +194,25 @@ func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 	c.exec(t, `delete from embeddings`)
 	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'comment_block', 'owed-' || g, 'owed text ' || g, 'o' || g from generate_series(1, 1500) g`)
-	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
-		select 'comment_block', 'done-' || g, 'text ' || g, 'h' || g, 'h' || g, array_fill(0.1::real, array[1536])::vector
-		from generate_series(1, 2000) g`)
+	if err := storetest.WithoutStatementTimeout(ctx, c.database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
+			select 'comment_block', 'done-' || g, 'text ' || g, 'h' || g, 'h' || g, array_fill(0.1::real, array[1536])::vector
+			from generate_series(1, 2000) g`)
+		return err
+	}); err != nil {
+		t.Fatalf("write 2,000 embedded rows: %v", err)
+	}
 	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
 	conn := openBackgroundConn(t, c)
 	never := func(context.Context, time.Duration) bool { return true }
-	if got, err := waitEmbeddingPending(ctx, conn, 2000, 1000, time.Minute, never); err != nil || got != 1500 {
+	quiet := log.New(&bytes.Buffer{}, "", 0)
+	if got, err := waitEmbeddingPending(ctx, conn, 2000, 1000, time.Minute, time.Now, never, quiet); err != nil || got != 1500 {
 		t.Errorf("step 0 with 1,500 pending and a target of 2,000 answered %d, %v; want 1,500 at once", got, err)
 	}
-	if _, err := waitEmbeddingPending(ctx, conn, 1200, 1000, 0, never); err == nil || !strings.Contains(err.Error(), "embedding queue: it still holds 1500") {
+	if _, err := waitEmbeddingPending(ctx, conn, 1200, 1000, 0, time.Now, never, quiet); err == nil || !strings.Contains(err.Error(), "embedding queue: it still holds 1500") {
 		t.Errorf("step 0 whose queue never came down to its target answered %v, want a stop naming the embedding queue", err)
 	}
-	if _, err := waitEmbeddingPending(ctx, conn, 2500, 2000, time.Minute, never); err == nil || !strings.Contains(err.Error(), "below the floor of 2000") {
+	if _, err := waitEmbeddingPending(ctx, conn, 2500, 2000, time.Minute, time.Now, never, quiet); err == nil || !strings.Contains(err.Error(), "below the floor of 2000") {
 		t.Errorf("step 0 whose queue holds fewer than its floor answered %v, want a stop naming the floor", err)
 	}
 
@@ -222,5 +234,60 @@ func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 	}
 	if err := runBackground([]string{"-pg-file", c.pgFile, "-phase", backgroundPhaseBefore, "-embed-pending", "1000", "-embed-wait", "1ms", "-out", filepath.Join(c.dir, "x.json")}); err == nil || !strings.Contains(err.Error(), "is not above -embed-floor 1000") {
 		t.Errorf("-embed-pending at its floor gave %v, want a refusal naming the floor", err)
+	}
+}
+
+// Step 0's embedding wait logs its first count, then each minute its pending and embedded counts
+// and the rate the queue was embedded at since the wait began, and a wait past its bound states
+// that rate in its stop, so a queue drained too slowly says how slowly.
+func TestStepZeroLogsTheEmbeddingQueueEachMinuteAndItsRate(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	c.exec(t, `delete from embeddings`)
+	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		select 'comment_block', 'owed-' || g, 'owed text ' || g, 'o' || g from generate_series(1, 1500) g`)
+	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
+		select 'comment_block', 'done-' || g, 'text ' || g, 'h' || g, 'h' || g, array_fill(0.1::real, array[1536])::vector
+		from generate_series(1, 200) g`)
+	conn := openBackgroundConn(t, c)
+	clock := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	sleep := func(context.Context, time.Duration) bool {
+		clock = clock.Add(20 * time.Second)
+		c.exec(t, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.1::real, array[1536])::vector
+			where (kind, id) in (select kind, id from embeddings where embedded_hash is distinct from content_hash order by id limit 100)`)
+		return true
+	}
+	var logged bytes.Buffer
+	if got, err := waitEmbeddingPending(ctx, conn, 1100, 0, 30*time.Minute, now, sleep, log.New(&logged, "", 0)); err != nil || got != 1100 {
+		t.Fatalf("a queue embedded 100 rows each 20 s answered %d, %v; want 1,100 once it came down to the target", got, err)
+	}
+	want := "embedding queue: 1500 pending and 200 embedded as the wait for at most 1100 pending begins (floor 0, bound 30m0s)\n" +
+		"embedding queue: 1200 pending and 500 embedded after 1m0s, 300 embedded a minute since the wait began\n"
+	if logged.String() != want {
+		t.Errorf("the wait logged %q, want %q", logged.String(), want)
+	}
+	if _, err := waitEmbeddingPending(ctx, conn, 100, 0, 30*time.Second, now, sleep, log.New(&bytes.Buffer{}, "", 0)); err == nil ||
+		!strings.Contains(err.Error(), "embedding queue: it still holds 900 pending rows after 30s, above the target 100, at 300 embedded a minute since the wait began") {
+		t.Errorf("a wait past its bound answered %v, want a stop stating the rate", err)
+	}
+}
+
+// A seed copy, embedded before the copy, holds no standing backlog, so step 0 reads B with an empty
+// queue at its floor of 0; a dump copy's floor of 1,000 still stops the same empty queue, naming it.
+func TestStepZeroReadsAnEmptyQueueAtASeedCopysFloorOfZero(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	c.exec(t, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.1::real, array[1536])::vector`)
+	conn := openBackgroundConn(t, c)
+	never := func(context.Context, time.Duration) bool { return true }
+	quiet := log.New(&bytes.Buffer{}, "", 0)
+	if got, err := waitEmbeddingPending(ctx, conn, 1500, 0, time.Minute, time.Now, never, quiet); err != nil || got != 0 {
+		t.Errorf("a seed copy's step 0 with no pending row answered %d, %v; want 0 at once at the floor of 0", got, err)
+	}
+	if _, err := waitEmbeddingPending(ctx, conn, 1500, 1000, time.Minute, time.Now, never, quiet); err == nil || !strings.Contains(err.Error(), "it holds 0 pending rows, below the floor of 1000") {
+		t.Errorf("a dump copy's step 0 with no pending row answered %v, want a stop naming the floor of 1000", err)
 	}
 }

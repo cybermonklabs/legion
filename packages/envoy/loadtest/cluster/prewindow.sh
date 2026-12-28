@@ -19,7 +19,7 @@ PREWINDOW_PROBE_SECONDS=1
 
 prewindow_check_opts() {
   local cmd=$1 f
-  PHASE_EMBED_FLOOR=1000
+  PHASE_EMBED_FLOOR=1000 PHASE_EMBED_FLOOR_WHY="a copy of a restored dump, whose raise needs a standing backlog of 1,000 rows"
   if [ -n "${OPT[background-multiple]:-}" ]; then
     valid multiple "${OPT[background-multiple]}" || die "$cmd: --background-multiple '${OPT[background-multiple]}' is not a whole number from 1 to 100"
     [ -n "${OPT[phase-duration]:-}" ] ||
@@ -41,7 +41,8 @@ prewindow_check_opts() {
     [ -n "${OPT[phase-pending]:-}" ] ||
       die "$cmd: --background-base needs --phase-pending <p>: P, the pending rows the base's phase added to the embedding queue at multiple 1 for T (its background-start.json's embedding_at_raise.pending less its background-held.json's embedding.pending), four times which is step 0's floor; the base file holds the first count and not the second"
     [[ ${OPT[phase-pending]} =~ ^(0|[1-9][0-9]{0,7})$ ]] || die "$cmd: --phase-pending '${OPT[phase-pending]}' is not a whole number of pending rows"
-    ((4 * OPT[phase-pending] <= PHASE_EMBED_FLOOR)) || PHASE_EMBED_FLOOR=$((4 * OPT[phase-pending]))
+    ((4 * OPT[phase-pending] <= PHASE_EMBED_FLOOR)) ||
+      PHASE_EMBED_FLOOR=$((4 * OPT[phase-pending])) PHASE_EMBED_FLOOR_WHY="a copy of a restored dump, whose raise needs a standing backlog of four times --phase-pending ${OPT[phase-pending]}"
   else
     [ -z "${OPT[phase-pending]:-}" ] ||
       die "$cmd: --phase-pending belongs to --background-base: a run with no base keeps step 0's floor of 1,000 rows"
@@ -463,12 +464,13 @@ prewindow_rooms_end() {
 }
 
 replay_prewindow() {
-  local name=$1 base=$2 hour=$3 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
+  local name=$1 base=$2 hour=$3 source=$4 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
   local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker phase merges=() phase_parts=()
   PREWINDOW_SINCE=$(utc_now)
+  [ "$source" != seed ] || PHASE_EMBED_FLOOR=0 PHASE_EMBED_FLOOR_WHY="a seed copy, embedded before the copy"
   worker=$(dispatch_replicas | awk -v w="$DISPATCH_WORKER" '$1 == w { print $2 }')
   [ -n "$worker" ] || die "replay-mix $name: the pre-window phase stops $DISPATCH_WORKER, which run $RUN does not have"
-  note "replay-mix $name: the pre-window phase at multiple $m, T $t, step 0's target ${OPT[embed-pending]} pending embeddings above its floor of $PHASE_EMBED_FLOOR"
+  note "replay-mix $name: the pre-window phase at multiple $m, T $t, step 0's target ${OPT[embed-pending]} pending embeddings above its floor of $PHASE_EMBED_FLOOR: $PHASE_EMBED_FLOOR_WHY"
   replay_phase_count "$name" before
   replay_phase_count "$name" drain
   note "replay-mix $name: step 2: holding the Legion daemons' stand-in's publishing and scaling $DISPATCH_WORKER to 0, then counting each loop's R"
@@ -501,8 +503,8 @@ replay_prewindow() {
 
   note "replay-mix $name: the pre-window phase runs no step 4: no open-documents drive holds the copy's documents, no api or rooms pod is stopped and no sender is probed for receipts"
   # shellcheck disable=SC2016 # jq expands these variables
-  phase=$(jq -c --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" \
-    '{multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), pods: []}' "$STATE") ||
+  phase=$(jq -c --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" --argjson f "$PHASE_EMBED_FLOOR" --arg w "$PHASE_EMBED_FLOOR_WHY" \
+    '{multiple: $m, duration: $t, embed_pending: $n, embed_floor: $f, embed_floor_why: $w, stub_embed: (.stub_embed // null), pods: []}' "$STATE") ||
     die "replay-mix $name: could not assemble $dir/$PREWINDOW_FILE"
   printf '%s\n' "$phase" >"$dir/$PREWINDOW_FILE" || die "replay-mix $name: could not write $dir/$PREWINDOW_FILE"
   runner_put "$dir/$PREWINDOW_FILE" "$step/$PREWINDOW_FILE"
