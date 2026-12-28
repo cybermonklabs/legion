@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -57,6 +58,28 @@ type located struct {
 	Target string `json:"target,omitempty"`
 }
 
+// tallied counts the differences at one place, with the first and last request they are charged
+// to: a table, a table's column, an event type or its column, or a member of an answer or of a
+// published envelope, with each array index written *.
+type tallied struct {
+	Where       string `json:"where"`
+	Differences int    `json:"differences"`
+	First       int    `json:"first"`
+	Last        int    `json:"last"`
+}
+
+// eventPlace is an event's place in a difference: its type, then its number and owner, which a
+// tally leaves out, since an event the head leaves out shifts the number of every later event.
+var eventPlace = regexp.MustCompile(`^event (\S+) #\S+(?: of \S+ \S+)?( column \S+)?$`)
+
+// placeOf is where a difference is, as tallied counts it.
+func placeOf(where string) string {
+	if strings.HasPrefix(where, "event ") {
+		return eventPlace.ReplaceAllString(where, "event $1$2")
+	}
+	return anyIndex.ReplaceAllString(where, "/*$1")
+}
+
 type report struct {
 	Base            string            `json:"base"`
 	Head            string            `json:"head"`
@@ -73,6 +96,12 @@ type report struct {
 	Replayed        []notCovered      `json:"replayed_not_served"`
 	ServedOtherwise []servedOtherwise `json:"served_otherwise"`
 	Differences     []located         `json:"differences"`
+	// First is every difference charged to the first request, in the order of the requests, that
+	// differs; Tally counts all the differences by where they are, in the order each place first
+	// differs. A fault's first difference can shift what every later request writes, and these
+	// name it before the differences that follow from it.
+	First []located `json:"first"`
+	Tally []tallied `json:"tally"`
 }
 
 func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
@@ -183,7 +212,33 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 			}
 		}
 	}
+	r.First, r.Tally = firstAndTally(r.Differences)
 	return r
+}
+
+func firstAndTally(differences []located) ([]located, []tallied) {
+	if len(differences) == 0 {
+		return nil, nil
+	}
+	first := slices.MinFunc(differences, func(a, b located) int { return cmp.Compare(a.Request, b.Request) }).Request
+	var leading []located
+	var tally []tallied
+	at := map[string]int{}
+	for _, found := range differences {
+		if found.Request == first {
+			leading = append(leading, found)
+		}
+		place := placeOf(found.Where)
+		k, seen := at[place]
+		if !seen {
+			k, at[place] = len(tally), len(tally)
+			tally = append(tally, tallied{Where: place, First: found.Request, Last: found.Request})
+		}
+		tally[k].Differences++
+		tally[k].First, tally[k].Last = min(tally[k].First, found.Request), max(tally[k].Last, found.Request)
+	}
+	slices.SortStableFunc(tally, func(a, b tallied) int { return cmp.Compare(a.First, b.First) })
+	return leading, tally
 }
 
 const shownDifferences = 200
@@ -209,16 +264,32 @@ func (r report) markdown() string {
 	} else {
 		line("**%d differences.**", len(r.Differences))
 		line("")
+		line("## The first difference")
+		line("")
+		line("Request %d, %s: %s.", r.First[0].Request, r.First[0].drive(), countOf(len(r.First)))
+		line("")
+		for _, found := range r.First {
+			line("- %s%s: base %s, head %s", found.Where, found.row(), clip(found.Base), clip(found.Head))
+		}
+		line("")
+		line("## Differences by where they are (%d)", len(r.Tally))
+		line("")
+		for _, place := range r.Tally {
+			requests := fmt.Sprintf("requests %d to %d", place.First, place.Last)
+			if place.First == place.Last {
+				requests = fmt.Sprintf("request %d", place.First)
+			}
+			line("- %s: %s, %s", place.Where, countOf(place.Differences), requests)
+		}
+		line("")
+		line("## Every difference")
+		line("")
 		for k, found := range r.Differences {
 			if k == shownDifferences {
 				line("- … and %d more, in report.json", len(r.Differences)-shownDifferences)
 				break
 			}
-			row := ""
-			if found.Row != "" {
-				row = " (" + found.Row + ")"
-			}
-			line("- request %d, %s: %s%s: base %s, head %s", found.Request, found.drive(), found.Where, row, clip(found.Base), clip(found.Head))
+			line("- request %d, %s: %s%s: base %s, head %s", found.Request, found.drive(), found.Where, found.row(), clip(found.Base), clip(found.Head))
 		}
 	}
 	section := func(title string, items []notCovered) {
@@ -242,6 +313,13 @@ func (r report) markdown() string {
 	return text.String()
 }
 
+func countOf(differences int) string {
+	if differences == 1 {
+		return "1 difference"
+	}
+	return fmt.Sprintf("%d differences", differences)
+}
+
 // drive names what sent the request: its route, its tour step, its caller and its world, and for a
 // Setup's request its place among them and what it sent.
 func (found located) drive() string {
@@ -259,6 +337,13 @@ func (found located) drive() string {
 		name += " (" + found.World + ")"
 	}
 	return name
+}
+
+func (found located) row() string {
+	if found.Row == "" {
+		return ""
+	}
+	return " (" + found.Row + ")"
 }
 
 func clip(text string) string {

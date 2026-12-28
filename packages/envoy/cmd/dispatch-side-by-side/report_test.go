@@ -96,3 +96,78 @@ func TestTheReportChargesABootDifferenceToItsWorldAndGivesTheRecordersReason(t *
 		t.Errorf("the end's difference: %+v, want it charged to the end of the run of its world", end)
 	}
 }
+
+// One event the head leaves out shifts the number of every later event, so the differences of the
+// requests after it outnumber the fault's own. The report leads with the first request that differs
+// and all it names, then counts the differences by where they are, before the full list.
+func TestTheReportLeadsWithTheFirstDifferenceAndCountsTheCascadeAfterIt(t *testing.T) {
+	t.Parallel()
+	const route = "PUT /api/v2/asks/{id}/followers/{session_id}"
+	input := []sidebyside.Mount{{Method: "PUT", Pattern: "/api/v2/asks/{id}/followers/{session_id}", Writes: true, Driven: true}}
+	run := &runLog{
+		Requests: []sidebyside.Request{
+			{World: "writes", Mount: route, Caller: "none", Writes: true},
+			{World: "writes", Mount: route, Caller: "cookie", Writes: true, Method: "PUT", Target: "/api/v2/asks/a/followers/s"},
+			{World: "writes", Mount: route, Caller: "iap", Setup: 1, Writes: true, Method: "POST", Target: "/api/v1/issues"},
+			{World: "writes", Mount: route, Caller: "iap", Writes: true, Method: "PUT", Target: "/api/v2/asks/b/followers/s"},
+		},
+		Changed: map[string]bool{},
+		Owed:    map[string]map[string]bool{},
+		Differences: []difference{
+			{Request: 1, Where: "body /write_recipients/event_ids/0", Base: "57", Head: absent},
+			{Request: 1, Where: "event ask.follower_added #3 of issue T-1", Base: "written", Head: absent},
+			{Request: 1, Where: "table graph_tuples", Row: "seq=1457", Base: "inserted", Head: absent},
+			{Request: 2, Where: "published outbox /0/dedupe_key", Base: `"dispatch-58"`, Head: `"dispatch-57"`},
+			{Request: 2, Where: "table graph_tuples column source_event", Row: "seq=1460", Base: "58", Head: "57"},
+			{Request: 2, Where: "table graph_tuples column source_event", Row: "seq=1461", Base: "58", Head: "57"},
+			{Request: 3, Where: "body /write_recipients/event_ids/0", Base: "59", Head: "58"},
+			{Request: 3, Where: "event ask.follower_added #4 of issue T-2 column id", Base: "59", Head: "58"},
+			{Request: 3, Where: "published outbox /1/dedupe_key", Base: `"dispatch-59"`, Head: `"dispatch-58"`},
+			{Request: 3, Where: "table graph_tuples column source_event", Row: "seq=1470", Base: "59", Head: "58"},
+		},
+	}
+	got := newReport(input, nil, run)
+	var first []string
+	for _, found := range got.First {
+		first = append(first, found.Where)
+	}
+	if want := []string{"body /write_recipients/event_ids/0", "event ask.follower_added #3 of issue T-1", "table graph_tuples"}; !slices.Equal(first, want) {
+		t.Errorf("the first difference names %q, want every difference of request 1: %q", first, want)
+	}
+	if len(got.First) > 0 && (got.First[0].Route != route || got.First[0].Caller != "cookie" || got.First[0].Request != 1) {
+		t.Errorf("the first difference is charged to %+v, want request 1 of %s as cookie", got.First[0], route)
+	}
+	wantTally := []tallied{
+		{Where: "body /write_recipients/event_ids/*", Differences: 2, First: 1, Last: 3},
+		{Where: "event ask.follower_added", Differences: 1, First: 1, Last: 1},
+		{Where: "table graph_tuples", Differences: 1, First: 1, Last: 1},
+		{Where: "published outbox /*/dedupe_key", Differences: 2, First: 2, Last: 3},
+		{Where: "table graph_tuples column source_event", Differences: 3, First: 2, Last: 3},
+		{Where: "event ask.follower_added column id", Differences: 1, First: 3, Last: 3},
+	}
+	if !slices.Equal(got.Tally, wantTally) {
+		t.Errorf("the differences counted by where they are:\n%+v\nwant\n%+v", got.Tally, wantTally)
+	}
+	if len(got.Differences) != len(run.Differences) {
+		t.Errorf("the report lists %d differences, want all %d", len(got.Differences), len(run.Differences))
+	}
+	summary := got.markdown()
+	firstAt := strings.Index(summary, "## The first difference")
+	tallyAt := strings.Index(summary, "## Differences by where they are")
+	listAt := strings.Index(summary, "## Every difference")
+	if firstAt < 0 || tallyAt < firstAt || listAt < tallyAt {
+		t.Fatalf("the summary does not lead with the first difference, then the count, then the list:\n%s", summary)
+	}
+	for _, want := range []string{
+		"- event ask.follower_added #3 of issue T-1: base `written`, head `(absent)`",
+		"- table graph_tuples column source_event: 3 differences, requests 2 to 3",
+		"- event ask.follower_added: 1 difference, request 1",
+	} {
+		if !strings.Contains(summary[firstAt:listAt], want) {
+			t.Errorf("the summary's head holds no line %q:\n%s", want, summary[:listAt])
+		}
+	}
+	if listed := strings.Count(summary[listAt:], "\n- request "); listed != len(run.Differences) {
+		t.Errorf("the full list holds %d lines, want %d:\n%s", listed, len(run.Differences), summary[listAt:])
+	}
+}
