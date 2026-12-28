@@ -148,17 +148,33 @@ export async function focusRow(page: Page, id: string): Promise<Locator> {
   return row;
 }
 
-export async function expectOpeningLanded(page: Page): Promise<void> {
+const LANDED_ON_A_ROW = "a row of the page";
+
+/** Waits for the page's opening to put the focus on one of its rows. A failure names the element
+ *  that holds the focus instead. `timeout` 0 waits until the test's own time is over. */
+export async function expectOpeningLanded(page: Page, { timeout = 0 } = {}): Promise<void> {
   await expect
     .poll(
       () =>
         page.evaluate(
-          (nodeRow) => (document.activeElement?.closest(nodeRow) ?? null) !== null,
-          SELECTORS.nodeRow
+          ({ landed, nodeRow }) => {
+            const active = document.activeElement;
+            if (active?.closest(nodeRow)) return landed;
+            if (active === null) return "nothing";
+            const id = active.id === "" ? "" : `#${active.id}`;
+            const testId = active.getAttribute("data-testid");
+            const label = active.getAttribute("aria-label");
+            return [
+              `${active.tagName.toLowerCase()}${id}`,
+              testId === null ? "" : `[data-testid=${testId}]`,
+              label === null ? "" : `[aria-label=${label}]`,
+            ].join("");
+          },
+          { landed: LANDED_ON_A_ROW, nodeRow: SELECTORS.nodeRow }
         ),
-      { message: "the page opened with the focus on no row of its own", timeout: 0 }
+      { message: "the page opened with the focus on no row of its own", timeout }
     )
-    .toBe(true);
+    .toBe(LANDED_ON_A_ROW);
 }
 
 export async function expectViewTookFocus(page: Page): Promise<void> {
