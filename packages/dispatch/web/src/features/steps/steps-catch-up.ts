@@ -14,9 +14,9 @@ const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as co
 
 /**
  * What a reader of the steps does as it starts - shown, or the page shown again:
- * - `catch-up`, the Steps tab's and Details' history: the catch-up, a read at once and at each of
- *   `CATCH_UP_READS_MS`.
- * - `once-if-unread`, the Plan view's: one read with no timer, and only where no other shown
+ * - `catch-up`, opened or addressed runs in Plan and the history in Details: a read at once
+ *   and at each of `CATCH_UP_READS_MS`.
+ * - `once-if-unread`, the Plan chart: one read with no timer, and only where no other shown
  *   reader holds the issue's catch-up, which already reads and follows events, and the cache holds
  *   no answer of the read or an event has marked it stale (`isInvalidated`, which the event
  *   refresh's `owe` sets), so the view's reads follow events and never the age of an answer.
@@ -91,14 +91,16 @@ function leaveCatchUp(queryClient: QueryClient, issueKey: string, held: SharedCa
  * shown together read no more than either alone; a reader not shown, or a hidden page, reads
  * nothing and holds no timer. Each read is asked of the scheduler, which holds the read while the
  * reader is shown: a read never cancels one already out, and the reader reads at most once a
- * second, however its starts and the feed's batches fall. The Steps tab (`StepsTab.tsx`), the
- * history in Details (`issue-page/IssueHistory.tsx`) and the Plan view
- * (`issue-page/slots/view-plan.tsx`) read the steps through it.
+ * second, however its starts and the feed's batches fall. The Plan run cards (`PlanRunCards.tsx`),
+ * the history in Details (`issue-page/IssueHistory.tsx`) and the chart (`issue-page/slots/view-plan.tsx`)
+ * read the steps through it.
+ * Addressing a different task starts its catch-up without waiting for the old timers.
  */
 export function useStepsCatchUp(
   issueKey: string,
   shown: boolean,
-  onStart: StepsCatchUpStart
+  onStart: StepsCatchUpStart,
+  addressedTask?: string
 ): void {
   const queryClient = useQueryClient();
   const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
@@ -114,5 +116,5 @@ export function useStepsCatchUp(
       if (answered?.data === undefined || answered.isInvalidated) held.owner.read();
     }
     return () => leaveCatchUp(queryClient, issueKey, held);
-  }, [issueKey, onStart, queryClient, shown, visible]);
+  }, [addressedTask, issueKey, onStart, queryClient, shown, visible]);
 }

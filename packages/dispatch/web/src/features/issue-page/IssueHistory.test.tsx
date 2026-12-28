@@ -4139,61 +4139,19 @@ describe("an address lands as its table says", () => {
     }
   });
 
-  test("E6: /steps lands on the newest run", async () => {
-    stepsRead().mockResolvedValue(
-      stepsOf(
-        [
-          stepRecord({ id: "plan-1", started_at: secondsAgo(300) }),
-          stepRecord({ id: "implement-1", started_at: secondsAgo(10) }),
-        ],
-        [stepRecord({ id: "other-1", started_at: secondsAgo(100), task: "other" })]
-      )
-    );
-    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
-    try {
-      await waitFor(() =>
-        expect(landingsOn(page, "run:implement-1"), "/steps did not land on the newest run").toBe(1)
-      );
-      expect(page.hold.isOpen, "/steps left Details shut").toBe(true);
-      expect(landingsOn(page, "run:plan-1") + landingsOn(page, "run:other-1")).toBe(0);
-      expect(page.headingLandings()).toBe(0);
-    } finally {
-      page.restore();
+  test.each(["/steps", "/steps?task=old-task"])(
+    "the saved Plan address %s leaves Details history shut",
+    (path) => {
+      const page = drawAtAddress(`/issues/${KEY}${path}`);
+      try {
+        expect(page.hold.isOpen).toBe(false);
+        expect(page.headingLandings()).toBe(0);
+        expect(page.landed).toEqual([]);
+      } finally {
+        page.restore();
+      }
     }
-  });
-
-  test("E7: /steps with no run lands on the heading", async () => {
-    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
-    try {
-      await waitFor(() =>
-        expect(page.headingLandings(), "/steps with no run did not land on the heading").toBe(1)
-      );
-      expect(page.hold.isOpen).toBe(true);
-      expect(page.landed).toEqual([]);
-    } finally {
-      page.restore();
-    }
-  });
-
-  test("E8: /steps whose runs did not read lands on the heading, beside the failure line", async () => {
-    stepsRead().mockRejectedValue(new Error("the runs are down"));
-    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
-    try {
-      const history = await screen.findByTestId("issue-history");
-      await waitFor(() =>
-        expect(within(history).getByRole("alert").textContent).toBe(ANSWER_LINES.steps_unreadable)
-      );
-      await waitFor(() =>
-        expect(page.headingLandings(), "/steps whose runs failed did not land on the heading").toBe(
-          1
-        )
-      );
-      expect(page.hold.isOpen).toBe(true);
-      expect(page.landed).toEqual([]);
-    } finally {
-      page.restore();
-    }
-  });
+  );
 
   test("E9: coming back to an address already landed moves nothing", async () => {
     handoffsRead().mockResolvedValue([listedHandoff(NEWER, 30, 2), listedHandoff(ADDRESSED, 60)]);

@@ -543,18 +543,27 @@ export async function putStepExperiment(
   );
 }
 
-export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void> {
+export async function putPlan(
+  key: string,
+  tasks: PlanTaskInput[],
+  artifactId: string | null = crypto.randomUUID(),
+  { generation = 1, id = crypto.randomUUID(), version = 1 }: {
+    generation?: number;
+    id?: string;
+    version?: number;
+  } = {}
+): Promise<void> {
   const input: PlanRecordInput = {
     actor: daemonOf(issueProject(key)).actor,
-    artifact_id: crypto.randomUUID(),
-    generation: 1,
-    source: "owner",
+    generation,
     tasks,
-    version: 1,
+    ...(artifactId === null
+      ? { source: "default" as const }
+      : { artifact_id: artifactId, source: "owner" as const, version }),
   };
   await putAsDaemon(
     "/api/v1/issues/{key}/plans/{id}",
-    { id: crypto.randomUUID(), key },
+    { id, key },
     input,
     `write the plan of ${key}`
   );

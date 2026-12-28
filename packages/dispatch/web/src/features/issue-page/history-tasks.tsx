@@ -124,6 +124,7 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
 }
 
 function PlannedState({ step }: { step: PlannedStep }): ReactNode {
+  if (step.state === null) return null;
   if (step.state === "not started") {
     return (
       <span className={pageQuietText} {...pageChrome}>
