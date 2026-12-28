@@ -392,11 +392,11 @@ describe("the subagents frame", () => {
   });
 
   test("a subagent has ended once it is neither pending nor running", () => {
-    const states = ["pending", "running", "completed", "failed", "stopped"] as const;
+    const states = ["pending", "running", "completed", "failed", "incomplete"] as const;
     expect(states.filter((state) => agentStreamSubagentEnded({ state }))).toEqual([
       "completed",
       "failed",
-      "stopped",
+      "incomplete",
     ]);
   });
 });

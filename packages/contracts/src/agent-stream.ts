@@ -296,7 +296,7 @@ export const AGENT_STREAM_SUBAGENT_STATES = [
   "running",
   "completed",
   "failed",
-  "stopped",
+  "incomplete",
 ] as const;
 export type AgentStreamSubagentState = (typeof AGENT_STREAM_SUBAGENT_STATES)[number];
 
