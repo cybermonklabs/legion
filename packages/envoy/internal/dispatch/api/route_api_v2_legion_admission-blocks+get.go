@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -37,5 +41,55 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if projects, err = admissionBlocksSeen(r.Context(), pool, reader, projects); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, legionAdmissionBlocksResponse{Projects: projects})
+}
+
+func admissionBlocksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, projects []legion.AdmissionBlock) ([]legion.AdmissionBlock, error) {
+	misses, err := missesProject(ctx, q, reader)
+	if err != nil || !misses {
+		return projects, err
+	}
+	projects = slices.DeleteFunc(projects, func(block legion.AdmissionBlock) bool { return !viewerReads(reader, block.Project) })
+	var keys []string
+	for _, block := range projects {
+		keys = append(keys, legionAdmissionIssueKeys(block.Admission)...)
+	}
+	seen, err := seenIssues(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	var holders []string
+	for _, block := range projects {
+		filterLegionAdmission(block.Admission, seen)
+		if block.Admission != nil && block.Admission.P0Holders != nil {
+			holders = append(holders, block.Admission.Active...)
+		}
+	}
+	p0, err := p0Among(ctx, q, holders)
+	if err != nil {
+		return nil, err
+	}
+	for index, block := range projects {
+		projects[index].ObservedAt = nil
+		if block.Admission == nil || block.Admission.P0Holders == nil {
+			continue
+		}
+		held := 0
+		for _, key := range block.Admission.Active {
+			if p0[key] {
+				held++
+			}
+		}
+		block.Admission.P0Holders = &held
+	}
+	return projects, nil
 }

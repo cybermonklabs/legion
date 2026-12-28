@@ -126,6 +126,9 @@ type RankUnread struct {
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy,omitempty"`
+	// Withheld says that BlockedBy lacks an issue that the reader may not see. A read sets it; no
+	// daemon sends it and no stored block holds it.
+	Withheld bool `json:"-"`
 }
 
 // HeldIssue is one entry of `admission.held`: the issue, and the daemon's word for why it is held.
@@ -303,7 +306,7 @@ func (s State) Observations() []Observation {
 	// The four fields every issue carries and one claim each, and the project's two.
 	observations := make([]Observation, 0, len(keys)*5+2)
 	observations = append(observations,
-		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(s.Admission)},
+		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: AdmissionValue(s.Admission)},
 		Observation{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(s.Settings)},
 	)
 	for _, key := range keys {
@@ -384,9 +387,9 @@ func claimValue(state string) json.RawMessage { return encodeValue(optional(stat
 
 func inTurnValue(inTurn *bool) json.RawMessage { return encodeValue(inTurn) }
 
-// admissionValue is the admission block in the members Dispatch records (Admission), `null` for
+// AdmissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.
-func admissionValue(admission *Admission) json.RawMessage {
+func AdmissionValue(admission *Admission) json.RawMessage {
 	if admission == nil {
 		return encodeValue(nil)
 	}
