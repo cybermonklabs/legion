@@ -1352,6 +1352,21 @@ func (r *replayRow) queueRetainedLinkRead() {
 	}
 }
 
+// retainLink stores the row's link before the daemon boots, as a link an earlier daemon took. The boot loads
+// every stored link into the GitHub intake's link index (loadLinksAtBoot), which hears events of a linked pull
+// request whose branch names no issue; a link written after the boot reaches that index only when the engine
+// takes it (LinksTaken).
+func (r *replayRow) retainLink() {
+	t := r.b.t
+	t.Helper()
+	link := record.PullRequestLink{Issue: r.key, Repo: r.repo, Number: r.number}
+	if err := store.Transact(t.Context(), r.b.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().ReplacePullRequestLinks(ctx, tx, r.key, []record.PullRequestLink{link})
+	}); err != nil {
+		t.Fatalf("seed the stored link of %s#%d before the boot: %v", r.repo, r.number, err)
+	}
+}
+
 func (r *replayRow) linkTo(seq int64, linked bool) string {
 	t := r.t()
 	t.Helper()
