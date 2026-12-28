@@ -163,22 +163,20 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	if len(carried.Openings) != 1 || carried.Openings[0].Closed {
 		t.Fatalf("the reviewer's news task carries %+v, want the opening its row owes: the case's own premise", carried)
 	}
-	number := carried.Openings[0].Seq
 	r.startTurn(reviewer)
 	r.wantTold("after the reviewer's turn confirmed the task", pathChild, record.AudienceHolder, 4, false)
 
 	r.reenter(pathChild)
 	r.wantNextRunAdmitted(pathChild)
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 4, false)
+	r.wantUntold("after the re-entry, the old run's opening standing", pathChild)
 	r.approve(5)
-	if owed, held := r.storedOpening(pathChild); !owed || held != number {
-		t.Fatalf("the next run's row owes the opening %t under number %d, want it owed under %d, the number the old task carried: the case's own premise",
-			owed, held, number)
-	}
-	r.wantTold("after the gate opened for the next run, the old run's credit standing", pathChild, record.AudienceHolder, 4, true)
+	r.wantUntold("after the gate opened for the next run, the old run's opening standing", pathChild)
 
 	endTurn(r.ctx, t, reviewer, token)
-	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, true)
+	if rows := r.toldRows(pathChild); rows != 0 {
+		t.Errorf("the told table holds %d rows of %s after the old run's turn ended, want none: the opening the old run carried folds into no row of the next run", rows, pathChild)
+	}
+	r.wantUntold("after the old run's turn ended", pathChild)
 }
 
 func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T) {
