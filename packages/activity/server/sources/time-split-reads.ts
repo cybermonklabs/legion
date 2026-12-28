@@ -476,9 +476,13 @@ function hideRest(lex: Lexed, from: number, where: string) {
   return lex.code.length;
 }
 
+function isLineEnd(c: string, js: boolean) {
+  return c === "\n" || c === "\r" || (js && (c === "\u2028" || c === "\u2029"));
+}
+
 function regexEnd(code: string, from: number) {
   let inClass = false;
-  for (let k = from + 1; k < code.length && code.charAt(k) !== "\n"; k++) {
+  for (let k = from + 1; k < code.length && !isLineEnd(code.charAt(k), true); k++) {
     const d = code.charAt(k);
     if (d === "\\") k++;
     else if (d === "[") inClass = true;
@@ -512,7 +516,7 @@ function stringLiteral(lex: Lexed, from: number): number {
   while (end < code.length && !code.startsWith(quote, end)) {
     const d = code.charAt(end);
     if (d === "\\") end += braces && !js && code.charAt(end + 1) === "{" ? 1 : 2;
-    else if ((quote === "'" || quote === '"') && d === "\n") break;
+    else if ((quote === "'" || quote === '"') && isLineEnd(d, js)) break;
     else if (braces && !js && code.startsWith("{{", end)) end += 2;
     else if (braces && (js ? code.startsWith("${", end) : d === "{")) {
       if (first < 0) first = end;
@@ -533,9 +537,10 @@ function scanCode(lex: Lexed, from: number, field: boolean): number {
   for (let i = from; i < code.length; ) {
     const c = code.charAt(i);
     if (js ? code.startsWith("//", i) : c === "#") {
-      const end = code.indexOf("\n", i);
-      lex.text.push([i, end < 0 ? code.length : end]);
-      i = end < 0 ? code.length : end;
+      let end = i;
+      while (end < code.length && !isLineEnd(code.charAt(end), js)) end++;
+      lex.text.push([i, end]);
+      i = end;
     } else if (js && code.startsWith("/*", i)) {
       const end = code.indexOf("*/", i + 2);
       if (end < 0) return hideRest(lex, i, "in a comment that does not close");
@@ -575,7 +580,8 @@ function codeOnly(code: string, js: boolean) {
 
 function callArguments(code: string, bare: string, name: string): string[] | null {
   const found: string[] = [];
-  for (const call of bare.matchAll(new RegExp(String.raw`\b${name}\s*\(`, "g"))) {
+  for (const call of bare.matchAll(new RegExp(String.raw`\b${name}(\s*)\(`, "g"))) {
+    if (!/^[ \t]*$/.test(call[1] ?? "")) return null;
     const start = call.index + call[0].length;
     let depth = 1;
     let i = start;
@@ -605,7 +611,7 @@ function evalCall(at: number, code: string, js: boolean) {
   for (const name of bare.matchAll(new RegExp(envoyName.source, "g")))
     if (
       /[\w$]/.test(bare.charAt(name.index - 1)) ||
-      !/^envoy_(?:un)?subscribe\s*\(/.test(bare.slice(name.index))
+      !/^envoy_(?:un)?subscribe[ \t]*\(/.test(bare.slice(name.index))
     )
       return { unparsed: "eval call name that no envoy_subscribe or envoy_unsubscribe call takes" };
   const writes = subscriptionAddress.test(code) ? callArguments(code, bare, "write") : [];
@@ -631,13 +637,16 @@ function evalCall(at: number, code: string, js: boolean) {
  * unparsed one, is unparsed. An omp `eval`
  * cell counts only through the `topics` argument of its own `envoy_subscribe(...)` or
  * `envoy_unsubscribe(...)` call, written as literal strings; a topic written elsewhere in the cell
- * gives nothing. The cell's code is read without a guess: a call name in a plain string or a comment
- * is text, and a call name is unparsed where the reader cannot tell code from text (in a string's
- * interpolation, from its first `${` or `{` to the string's end; in a JavaScript regex; after a
- * JavaScript slash that may divide or start a regex, which follows `)`, `]`, `}`, a word or a
- * literal, to the cell's end; in a string or a comment that does not close), and where no
- * `envoy_subscribe(` or `envoy_unsubscribe(` call takes it (an alias, a callback, `?.(`, `.call(`,
- * a dict value). A `write(...)` to a subscription address is unparsed too. `unparsed` names a call
+ * gives nothing. The cell's code is read without a guess: a comment ends at its language's line
+ * end (JavaScript LF, CR, U+2028, U+2029; Python LF, CR), a call name in a plain string or a
+ * comment is text, and a call name is unparsed where the reader cannot tell code from text (in a
+ * string's interpolation, from its first `${` or `{` to the string's end; in a JavaScript regex;
+ * after a JavaScript slash that may divide or start a regex, which follows `)`, `]`, `}`, a word
+ * or a literal, to the cell's end; in a string or a comment that does not close, or a one-quote
+ * string or regex that a line end cuts), and where no `envoy_subscribe(` or `envoy_unsubscribe(`
+ * call takes it with only spaces or tabs before its `(` (an alias, a callback, `?.(`, `.call(`, a
+ * dict value, a line end before the `(`). A `write(...)` to a subscription address, or a `write`
+ * with a line end before its `(` in a cell that names one, is unparsed too. `unparsed` names a call
  * whose topics or time the text does not give. A command of 4,000 characters that is not whole
  * JSON was cut, and may hold a call past the cut: one whose kept text (an eval cell's code, from
  * the partial JSON) names its Envoy call or `declare_wait` is unparsed; an eval cell, or a write
