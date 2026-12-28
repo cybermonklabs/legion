@@ -130,9 +130,7 @@ func (s *server) readablePosts(ctx context.Context, viewer model.Viewer, ids []s
 	if len(ids) == 0 {
 		return asked.readable, nil
 	}
-	ctx = store.WithViewer(asof.WithoutCut(ctx), store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
-	})
+	ctx = store.WithViewer(asof.WithoutCut(ctx), storeViewerOf(viewer))
 	rows, err := s.deps.Store.Pool.Query(ctx, readablePostsStatement, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read which named posts the caller sees: %w", err)

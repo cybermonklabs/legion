@@ -64,9 +64,7 @@ func hiddenAgents(ctx context.Context, q store.Queryer, viewer model.Viewer, nam
 	if asked == nil {
 		asked = &askedAgents{}
 	}
-	ctx = store.WithViewer(asof.WithoutCut(ctx), store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
-	})
+	ctx = store.WithViewer(asof.WithoutCut(ctx), storeViewerOf(viewer))
 	return asked.judge(ctx, q, viewer, named)
 }
 

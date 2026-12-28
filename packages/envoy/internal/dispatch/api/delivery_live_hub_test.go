@@ -658,10 +658,18 @@ func hubPR(n int, merged time.Time) delivery.DeliveryPullRequest {
 	}
 }
 
+// upsertPR stores a pull request whose words are read, with its claims settled as a running server's worker does. Until
+// then a repository that a hidden project names shows it to no reader outside that project.
 func upsertPR(t *testing.T, database *store.Store, pr delivery.DeliveryPullRequest) {
 	t.Helper()
+	if pr.Attribution == nil {
+		pr.Attribution = &delivery.AttributionInputs{HeadRepo: &pr.Repo}
+	}
 	if err := delivery.UpsertPullRequest(context.Background(), database.Pool, pr); err != nil {
 		t.Fatalf("upsert %s#%d: %v", pr.Repo, pr.Number, err)
+	}
+	if err := database.SettleItemClaimMarks(context.Background(), ""); err != nil {
+		t.Fatalf("settle the claims of %s#%d: %v", pr.Repo, pr.Number, err)
 	}
 }
 
@@ -1978,8 +1986,8 @@ func TestAPageIsToldOnceThatItsViewCannotBeReadAndAnsweredOnceItCan(t *testing.T
 	t.Run("what its reader sees", func(t *testing.T) {
 		t.Parallel()
 		rig, refused, _ := open(t, accessReads)
-		refused.refusing.Store(true)
 		conn, frame := newFakeLiveConn(), subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 7, ""))
+		refused.refusing.Store(true)
 		// A view with no present reader is not read, so the read of what this one sees is the only one that fails.
 		ended := make(chan struct{})
 		close(ended)

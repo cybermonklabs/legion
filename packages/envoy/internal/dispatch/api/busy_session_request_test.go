@@ -118,7 +118,7 @@ func busySessionFilled(t *testing.T) storetest.Filled {
 			for _, issue := range []struct{ project, key string }{
 				{busySourceProject, busySource}, {busySourceProject, busyPublicNotes}, {brokerTestProject, busyPlacedNotes},
 			} {
-				if key := createProjectIssue(t, handler, issue.project, "An issue that the busy session writes on", ""); key != issue.key {
+				if key := createProjectIssue(t, handler, issue.project, "The busy session writes on "+issue.key, ""); key != issue.key {
 					return fmt.Errorf("the fixture's issue is %s, want %s", key, issue.key)
 				}
 			}

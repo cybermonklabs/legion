@@ -662,11 +662,12 @@ func sightNotFound(route apiRoute) (apicode.Code, string) {
 }
 
 // lostPathRow answers for the row that the request's path names as the path's gate does, where the caller lost sight of
-// it after that gate: a body can take minutes to arrive.
+// it after that gate: a body can take minutes to arrive. A read keeps the access that the gate judged.
 func (s *server) lostPathRow(r *http.Request) (code apicode.Code, noun string, lost bool) {
 	ctx := refusalContext(r)
 	route, mounted := mountedRoute(ctx)
-	if !mounted || s.nothingRestricted() {
+	asked, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !mounted || !carried || !asked.renews || s.nothingRestricted() {
 		return apicode.Code{}, "", false
 	}
 	read, addressed := s.sightOf(route.ProjectOf)
