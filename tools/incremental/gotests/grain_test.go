@@ -93,6 +93,18 @@ var grains = []grain{
 		file:  "a.go", from: "func Line()", to: "// A comment.\n// Another.\nfunc Line()", runs: true,
 	},
 	{
+		// A function that a test mentions and does not run: its body is not in what the test ran.
+		name:  "mentioned",
+		files: map[string]string{"a.go": "func Held() int { return 1 }\n", "a_test.go": "func TestCase(t *testing.T) { t.Log(fmt.Sprintf(\"%T\", Held)) }\n"},
+		file:  "a.go", from: "return 1", to: "return 2", runs: false,
+	},
+	{
+		// Its type is, and so is each type in that.
+		name:  "signature",
+		files: map[string]string{"a.go": "type Number = int32\n\nfunc Held(Number) {}\n", "a_test.go": "func TestCase(t *testing.T) { t.Log(fmt.Sprintf(\"%T\", Held)) }\n"},
+		file:  "a.go", from: "int32", to: "int64", runs: true,
+	},
+	{
 		name:  "comment",
 		files: map[string]string{"a.go": "func Read() int { return 1 }\n", "a_test.go": "func TestCase(t *testing.T) { t.Log(Read()) }\n"},
 		file:  "a.go", from: "func Read()", to: "// A comment.\nfunc Read()", runs: false,

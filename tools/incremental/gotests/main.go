@@ -271,10 +271,18 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	return os.RemoveAll(work)
 }
 
-func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, changed string, names []string) error {
-	r := &runner{binary: binary, dir: dir, named: b.dir, limits: p.limits, to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+// each runs these tests of one binary. A blind that is not empty says why none of them may be kept.
+func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind string, names []string) error {
+	early, err := beforeGo(binary)
+	if err != nil {
+		return err
+	}
+	if early != "" {
+		blind = cmp.Or(blind, early+" runs before Go does, and can read what no declaration stands for")
+	}
+	r := &runner{binary: binary, dir: dir, named: b.dir, limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together), p.turnOf(b.Name), func(i int, one process) error {
-		one.blind = cmp.Or(one.blind, changed)
+		one.blind = cmp.Or(one.blind, blind)
 		return one.say(p.say, &p.facts, b.Binary, fmt.Sprintf("%s process %d", run, i), r.unitOf)
 	})
 }

@@ -66,6 +66,7 @@ type process struct {
 	// binary is the recorded test binary, and dir names the directory that it ran in.
 	binary, dir string
 	limits      limits
+	holdsC      bool
 }
 
 // arenas is the variable for how many arenas the C library's malloc may have. Where it is not set, malloc counts the
@@ -79,13 +80,14 @@ type runner struct {
 	// named is dir as the plug-in's answers name it.
 	named  string
 	limits limits
+	holdsC bool
 	to     io.Writer
 	unitOf func(test string) string
 }
 
 // start runs these tests in one process.
 func (r *runner) start(ctx context.Context, names []string) (process, error) {
-	p := process{asked: names, home: newHome(), binary: r.binary, dir: r.named, limits: r.limits}
+	p := process{asked: names, home: newHome(), binary: r.binary, dir: r.named, limits: r.limits, holdsC: r.holdsC}
 	// A test can leave a file there that nobody but it may remove.
 	defer func() { _ = os.RemoveAll(string(p.home)) }()
 	quoted := make([]string, len(names))
@@ -274,6 +276,9 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 	}
 	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()),
 		f.number(own(kindDir, b.Name), p.dir), f.number(own(kindLimit, ""), p.limits.String()))
+	if p.holdsC {
+		shared.Asked = append(shared.Asked, f.number(own(kindTotal, ""), total()))
+	}
 	shared.Asked = append(shared.Asked, of(stands.asked(p.marks.SharedSeen))...)
 	shared.Asked = append(shared.Asked, of(stands.readers(run.Shared))...)
 	if b.Entry != "" {

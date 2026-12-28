@@ -28,3 +28,25 @@ A version may keep tests after these steps, also where only the last number chan
 
 The list is of one version.
 While two are in use, the one that is not in it runs every test.
+
+## Code of C in a test binary
+
+No recorder sees C code count the processors, and nothing tells it to the plug-in.
+So every test of a binary that holds C code from outside Go's own packages rests on the number of the machine's processors, and is kept only on a machine of the same size.
+The race detector is C code too.
+The C code of Go's own packages (`net`, `os/user`, `runtime/cgo`) counts nothing; read it for that when the version of Go changes.
+
+A constructor of C code runs before Go does, and the engine leaves out what is read so early, because at that point it takes each look at the program for the start of the program itself.
+The plug-in therefore looks in the binary for constructors and for libraries other than the C library's (`native.go`).
+Where it finds one, none of the binary's tests is kept, and the reason names it.
+The C compiler's own `frame_dummy` does not count.
+That function is known by its symbol, so a binary without symbols that has a constructor list is not kept either.
+
+A test whose package compiles C code of the repository itself is never kept, because the analysis follows Go code alone.
+
+## What a test can see and no record shows
+
+Two more things in Go's runtime depend on the number of the machine's processors, and a test that looks for them is kept on a machine of another size:
+
+- With `GODEBUG=gctrace=1`, the garbage collector's lines give the CPU time of its two stops, which counts no more processors than the machine has.
+- The memory that the runtime takes for random numbers from the kernel (`vgetrandom`) grows with the number.
