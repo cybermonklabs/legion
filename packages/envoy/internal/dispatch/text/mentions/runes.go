@@ -15,12 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// longestWholeReferenceRunes is the longest reference HeadRefs keeps whole, in runes: the text it
+// LongestWholeReferenceRunes is the longest reference HeadRefs keeps whole, in runes: the text it
 // reads past the cut. A reference, or a link around one, that runs further than this past the cut
 // is cut by runes, as text.HeadRunes cuts it. It is far longer than any reference a person writes - an
 // address to a block is a few hundred characters, a mention's link a few dozen - and short enough
 // that a cut reads the same few kilobytes whatever the length of the text it cuts.
-const longestWholeReferenceRunes = 1024
+const LongestWholeReferenceRunes = 1024
 
 // HeadRefs is value cut to at most limit runes, ellipsis included, at a place no reference
 // crosses: the cut of a text a reader is shown with its references drawn (an Inbox subject, a
@@ -30,7 +30,7 @@ const longestWholeReferenceRunes = 1024
 // less the ellipsis's and the ellipsis is appended: `…` for a line, as contracts.OneLineSummary
 // marks its cut, and "" for an excerpt, which marks none.
 //
-// It reads value's first limit and longestWholeReferenceRunes runes, no more, so a cut costs the
+// It reads value's first limit and LongestWholeReferenceRunes runes, no more, so a cut costs the
 // same on a text of any length - which every read of the replies, the backlinks and the id
 // prefixes pays for each row it cuts. The references in them are the ones Dispatch holds
 // (cutReferences): a `dispatch://` address and a dashboard URL of one of origins as
@@ -94,7 +94,7 @@ func HeadRefs(value string, limit int, ellipsis string, origins text.Origins) st
 		if count == limit {
 			over = true
 		}
-		if count == limit+longestWholeReferenceRunes {
+		if count == limit+LongestWholeReferenceRunes {
 			window = index
 			break
 		}
@@ -133,21 +133,10 @@ func HeadRefsOfPiece(piece string, limit int, ellipsis string, origins text.Orig
 	return HeadRefs(text.ByteOrderMark+piece, limit+1, ellipsis, origins)[len(text.ByteOrderMark):]
 }
 
-// headBytes counts what headWork answers.
 var headBytes atomic.Uint64
 
-// headWork is how many bytes HeadRefs has read, in all, since the process started: every byte its
-// walk over a value steps over to the last rune it reads, and each window a head is read from,
-// once for each head (headOf). It is what holds a cut to the window it reads
-// (TestHeadRefsCostsTheSameOnABodyOfAnyLength), where a cut that read the whole of a line of 1 MiB
-// took seconds.
 func headWork() uint64 { return headBytes.Load() }
 
-// headOf is the head of window, value's first runes, cut at cut (HeadRefs), without its ellipsis:
-// window up to where the walk back ends (headEnd), or, where that leaves nothing past floor, the
-// cut by length with what it leaves open closed (closeCut). Floor is where a whole head's text
-// starts, past the byte order mark value may start with (text.WithoutLeadingMark), and the first
-// byte of a link's words where those words are cut to leave room for the rest of the link.
 func headOf(window string, truncated bool, cut, floor int, ellipsis string, origins text.Origins) string {
 	headBytes.Add(uint64(len(window)))
 	written := cutReferences(window, origins)
@@ -163,10 +152,6 @@ func headOf(window string, truncated bool, cut, floor int, ellipsis string, orig
 	return closeCut(window, written, spans, cut, floor, origins)
 }
 
-// headEnd is where the head of window cut at cut ends (HeadRefs): cut moved back past every
-// reference written and every code span in spans that crosses it, and past every reference the
-// head with the ellipsis after it reads otherwise than the text does, less the whitespace before
-// it but the one a reference ends at. Each move is back, so it ends; at 0 it leaves nothing.
 func headEnd(window string, written []cutReference, spans []text.CodeRange, cut int, ellipsis string, origins text.Origins) int {
 	head := cut
 	for head > 0 {
@@ -196,10 +181,6 @@ func headEnd(window string, written []cutReference, spans []text.CodeRange, cut 
 			break
 		}
 		head = len(strings.TrimRight(window[:back], " \t\r\n"))
-		// A head that now ends after a reference the text follows with whitespace keeps the
-		// first of it, so the ellipsis after the head joins nothing: without it the ellipsis would
-		// join that reference and the walk step back past it, and on a line of short addresses
-		// back past every one of them.
 		if head < back && slices.ContainsFunc(written, func(reference cutReference) bool {
 			return reference.end == head
 		}) {
@@ -209,11 +190,6 @@ func headEnd(window string, written []cutReference, spans []text.CodeRange, cut 
 	return head
 }
 
-// closeCut is the cut by length of window at cut, which a head falls back to where moving the cut
-// back leaves nothing past floor (HeadRefs), with what it leaves open closed so the head reads
-// what it holds as the text does: the inline link or picture around a reference the cut is in
-// (closeLink), or else the code span it is in (closeSpan). Where it is in neither, or in a link it
-// cannot close and in no span, it is window[:cut].
 func closeCut(window string, written []cutReference, spans []text.CodeRange, cut, floor int, origins text.Origins) string {
 	if head, closed := closeLink(window, written, cut, floor, origins); closed {
 		return head
@@ -226,13 +202,6 @@ func closeCut(window string, written []cutReference, spans []text.CodeRange, cut
 	return window[:cut]
 }
 
-// closeLink is the head of window cut at cut inside the inline link or picture around a reference
-// written there, closed: the window up to the link's words, those words cut by HeadRefs' own rule
-// with the link's `[` as the floor no cut moves back past, so it splits no reference or code span
-// in them, and the rest of the link as the text writes it, from the `]` its words end at through
-// its `)`, all of it within the runes of window[:cut]. It closes nothing where no such link holds
-// the cut, where the rest of the link leaves no room for a word, or where the head would not read
-// as that link - a bracket the cut words leave open, or a backslash they end in, reads otherwise.
 func closeLink(window string, written []cutReference, cut, floor int, origins text.Origins) (string, bool) {
 	for _, link := range linkRanges(window) {
 		if link.open < floor || link.open >= cut || cut >= link.close {
@@ -269,13 +238,6 @@ func closeLink(window string, written []cutReference, cut, floor int, origins te
 	return "", false
 }
 
-// closeSpan is the head of window cut at cut inside span, closed: the span's content up to its
-// opening backticks' width in runes before cut, less the backticks and whitespace it ends in, then
-// a run of that width. The run follows a character of the content on the content's own line, so it
-// joins no backtick run of the content and opens no fence, and closes the span where the head ends
-// it. Where no character of the content fits with that run, the head is the span's opening
-// backticks alone, so what the span holds reads nowhere: cut by length, even a `#q` of `#q12`
-// would read as a live reference.
 func closeSpan(window string, span text.CodeRange, cut int) string {
 	content := text.BacktickRunEnd(window, span.Start, len(window))
 	opener := window[span.Start:content]
@@ -292,18 +254,6 @@ func closeSpan(window string, span text.CodeRange, cut int) string {
 	return window[:min(cut, content)]
 }
 
-// windowSpans is every code span window writes, its blocks left out: a cut inside a span the head
-// does not close leaves its opening backticks as text, and what the span held - an address in it
-// included - read as prose, where a cut inside a fenced block leaves the rest of the head in the
-// block as the text has it. A window with no backtick has no span, and is not walked for one.
-//
-// A window that stops short of the text (truncated) is read with a line after it that closes a
-// span of any width it could open (closingLine): the first span the window leaves open in the
-// paragraph it ends in may close past the window, so the line closes it and it runs past the
-// window's end, as a span whose closing run ends at that end does, whose run the text may carry on.
-// Either crosses every cut after its start. A span the window opens in an earlier paragraph is
-// closed by none, and one the window opens after such a span is inside it, so the line closes
-// neither.
 func windowSpans(window string, truncated bool) []text.CodeRange {
 	if !strings.Contains(window, "`") {
 		return nil
@@ -317,11 +267,6 @@ func windowSpans(window string, truncated bool) []text.CodeRange {
 	})
 }
 
-// closingLine is a line to read after window that continues the paragraph window ends in, if one
-// is open there, and closes the first span it leaves open: an `x`, so the line opens no block of
-// its own and reads as that paragraph's text, then a run of each width a span of window could open
-// with, widest last and each after a space, so no two join. A span opens with a run of backticks
-// or, after a backslash that takes the first of them, the rest of that run.
 func closingLine(window string) string {
 	var widths []int
 	for at := strings.IndexByte(window, '`'); at >= 0; {
@@ -353,15 +298,6 @@ type cutReference struct {
 	ref        text.Ref
 }
 
-// cutReferences is every reference body writes that Dispatch holds, in the reader's own terms:
-// each reference span text.Extract reads as a `dispatch://` address or a page of the dashboard at one of
-// origins (text.SpanReference, text.LocateSpan), a URL of anywhere else left out, and each bare key and
-// `#id` Mentions would ask about (bareCandidates), whether or not it names anything, since a cut
-// that splits one changes what the text says. Each is widened over the inline link or picture
-// that holds it (linkRanges). A span that is a link's address is read as text.Extract reads it too,
-// not as the link parser's destination: text.SpanReference ends it at the link's own `)` and drops the
-// punctuation a sentence leaves on it, so `[w](dispatch://CORE-1.)` names CORE-1 and a cut in it
-// moves back to the link's `[`, where the destination `dispatch://CORE-1.` would name nothing.
 func cutReferences(body string, origins text.Origins) []cutReference {
 	spans := text.ReferenceSpans(body)
 	links := linkRanges(body)
@@ -400,16 +336,6 @@ type linkRange struct {
 	open, words, close int
 }
 
-// linkRanges is every inline link and picture body writes, in the order they open, as goldmark
-// reads CommonMark's links: a title, an address in angle brackets, balanced brackets in the words,
-// words over a line break, a backslash escape and no link inside another, all of it the parser's.
-// goldmark records where a link opens (ast.Node.Pos) but not where it closes, so its link parser
-// is wrapped to note where the reader stands once it has read one (rangedLinkParser). body is
-// read from the start of the text it opens, as the browser's reader reads that text: the byte
-// order mark it may start with is dropped before the parse (text.WithoutLeadingMark), which
-// goldmark would read as the first line's first character, so the line behind it opens the block
-// it opens at the text's start - indented code holding no link, a reference definition a later
-// `[words]` links to - and each range is an offset into body as given, the mark's three bytes on.
 func linkRanges(body string) []linkRange {
 	if !strings.Contains(body, "[") {
 		return nil
@@ -432,8 +358,6 @@ func linkRanges(body string) []linkRange {
 
 var linkRangesKey = parser.NewContextKey()
 
-// linkReader is goldmark's CommonMark parser with its link parser wrapped (rangedLinkParser). It
-// holds no state of its own between parses, so one serves every cut.
 var linkReader = parser.NewParser(
 	parser.WithBlockParsers(parser.DefaultBlockParsers()...),
 	parser.WithInlineParsers(rangedInlineParsers()...),
@@ -451,16 +375,11 @@ func rangedInlineParsers() []util.PrioritizedValue {
 	return parsers
 }
 
-// rangedLinkParser is goldmark's link parser, noting the range of each link or picture it reads
-// in the parse's context (linkRangesKey): it opens where the node says, its words end at the `]`
-// the parser reads it from, and it closes at the `)` the parser has just read past - or the `]`,
-// for a link to a reference definition, which has no address of its own written there.
 type rangedLinkParser struct {
 	parser.InlineParser
 }
 
 func (p rangedLinkParser) Parse(parent ast.Node, block markdowntext.Reader, pc parser.Context) ast.Node {
-	// The parser reads a link from the `]` its words end at, which is where the reader stands.
 	_, at := block.Position()
 	node := p.InlineParser.Parse(parent, block, pc)
 	closer := byte(')')

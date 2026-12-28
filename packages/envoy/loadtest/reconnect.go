@@ -158,7 +158,7 @@ func (r refetcher) do(ctx context.Context, socket int) *refetchRec {
 	var wg sync.WaitGroup
 	for _, rt := range r.routes {
 		wg.Go(func() {
-			res := r.a.call(ctx, "GET", rt.render(is, is.Project, r.eventHead), who{person: viewerName(socket)}, nil)
+			res := rt.call(ctx, r.a, rt.render(is, is.Project, nil, r.eventHead), who{person: viewerName(socket)}, "")
 			mu.Lock()
 			defer mu.Unlock()
 			out.Bytes += int64(len(res.body))

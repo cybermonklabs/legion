@@ -533,6 +533,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",

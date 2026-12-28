@@ -23,25 +23,25 @@ const listsMixName = "routes-INFRA-7293.txt"
 var listsRoutes = []struct {
 	route      string
 	rate       float64
-	identities []identity
+	identities []requestReader
 	trees      bool
 }{
 	{"/api/v1/issues/{key}/comments", 184.0, nil, true},
 	{"/api/v1/issues/{key}/events", 44.5, nil, true},
-	{"/api/v1/whoami", 33.3, []identity{identityAgent, identityToken}, false},
+	{"/api/v1/whoami", 33.3, []requestReader{identityAgent, identityToken}, false},
 	{"/api/v1/agents", 12.6, nil, false},
-	{"/auth/whoami", 10.4, []identity{identityPerson}, false},
+	{"/auth/whoami", 10.4, []requestReader{identityPerson}, false},
 	{"/api/v1/events/log", 2.0, nil, true},
-	{"/api/v1/me/agents/state", 1.6, []identity{identityPerson}, false},
-	{"/api/v1/me/state", 1.0, []identity{identityPerson}, false},
+	{"/api/v1/me/agents/state", 1.6, []requestReader{identityPerson}, false},
+	{"/api/v1/me/state", 1.0, []requestReader{identityPerson}, false},
 	{"/api/v1/artifacts/{id}/comments", 1.0, nil, true},
 	{"/api/v2/agents", 1.0, nil, false},
-	{"/api/v2/me/marks", 1.0, []identity{identityPerson}, false},
+	{"/api/v2/me/marks", 1.0, []requestReader{identityPerson}, false},
 	{"/api/v2/issues/{key}/comments", 1.0, nil, true},
 	{"/api/v2/artifacts/{id}/comments", 1.0, nil, true},
 	{"/api/v2/issues/{key}/events", 1.0, nil, true},
 	{"/api/v2/events", 1.0, nil, true},
-	{"/api/v2/me", 1.0, []identity{identityPerson, identityAgent, identityToken}, false},
+	{"/api/v2/me", 1.0, []requestReader{identityPerson, identityAgent, identityToken}, false},
 }
 
 // TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate holds routes-INFRA-7293.txt to R3's routes:
@@ -61,7 +61,7 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 		patterns[i] = r.route
 	}
 	rates, treesRates := map[string]float64{}, map[string]float64{}
-	identities := map[string][]identity{}
+	identities := map[string][]requestReader{}
 	total := 0.0
 	for _, rt := range mix.Routes {
 		pattern, ok := dispatchRoute(rt.Template, patterns)
@@ -77,7 +77,7 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 			identities[pattern] = append(identities[pattern], rt.Identity)
 		}
 		total += rt.Weight
-		if path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", "123"); strings.ContainsAny(path, "{}") {
+		if path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", nil, "123"); strings.ContainsAny(path, "{}") {
 			t.Errorf("%s leaves a placeholder in %q", rt.Name, path)
 		}
 	}
@@ -163,7 +163,7 @@ func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 	for range 50 {
 		for i := range mix.Routes {
 			rt := &mix.Routes[i]
-			_ = a.call(context.Background(), "GET", rt.render(seedIssue{}, "", ""), cfg.requestIdentity(rt, rng), nil)
+			_ = a.call(context.Background(), "GET", rt.render(seedIssue{}, "", nil, ""), cfg.requestIdentity(rt, rng), nil)
 		}
 	}
 	for _, target := range []string{"/api/v1/whoami", "/api/v1/me/state", "/api/v2/me"} {

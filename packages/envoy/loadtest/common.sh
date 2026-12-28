@@ -795,7 +795,7 @@ prepare_stack() {
   stack=$(dirname -- "${BASH_SOURCE[0]}")/stack.sh
   "$stack" setup
   "$stack" start
-  "$stack" seed
+  "$stack" seed "$@"
   local build_json=$ROOT/bin/envoy-dispatch.json build_versions build_what only_highest=""
   if [ -f "$build_json" ]; then
     build_what="Dispatch $(jq -r .dispatch_commit "$build_json")"
@@ -991,7 +991,7 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 boot_fills=$3 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  local corpus=$1 polls=$2 asks_census=$3 boot_fills=$4 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
   if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
     die "LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT are a corpus's; seed --corpus dispatch-seed takes them"
   fi
@@ -1023,6 +1023,7 @@ seed_writes() {
   seed_step seed
   seed_step seed-refs
   [ "$polls" != true ] || seed_step seed-polls
+  [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
   if [ "$corpus" = dispatch-seed ]; then
     seed_step seed-lists
     list_seed_boot "$boot"

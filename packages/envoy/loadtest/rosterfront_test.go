@@ -296,7 +296,7 @@ func TestTheTimedRosterEndCursorStaysInTheTerminalBand(t *testing.T) {
 	for _, phase := range []time.Duration{0, time.Millisecond, 7919 * time.Millisecond, 30 * time.Second, 45 * time.Second, 89999 * time.Millisecond, 90 * time.Second} {
 		now := start.Add(phase)
 		clk.Set(now)
-		target, err := url.Parse(tail.render(seedIssue{}, "", ""))
+		target, err := url.Parse(tail.render(seedIssue{}, "", nil, ""))
 		if err != nil {
 			t.Fatal(err)
 		}

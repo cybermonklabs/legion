@@ -29,6 +29,7 @@ const (
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
 	pgxPackage           = "github.com/jackc/pgx/v5"
+	rewriteMethod        = "RewriteQuery"
 	searchItemsTable     = "search_items"
 )
 
@@ -60,7 +61,9 @@ const AdvisoryLockWord = "pg_advisory"
 
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
 
-var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}
+var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch", "SendBatchInOneTrip"}
+
+var pgxOptions = []string{"NamedArgs", "QueryExecMode", "QueryResultFormats", "QueryResultFormatsByOID", "StrictNamedArgs"}
 
 var storeWriters = graphstoretest.WriteFunctions()
 
@@ -82,6 +85,7 @@ type builder struct {
 	encoder  *objectpath.Encoder
 	fields   map[*types.Package]map[*types.Var]string
 	writers  map[*types.TypeName]bool
+	rewriter *types.Interface
 }
 
 func (b *builder) writer(typeName *types.TypeName) bool {
@@ -155,6 +159,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		encoder:  new(objectpath.Encoder),
 		fields:   map[*types.Package]map[*types.Var]string{},
 		writers:  map[*types.TypeName]bool{},
+		rewriter: queryRewriter(pass.Pkg),
 	}
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()
@@ -226,6 +231,9 @@ func (b *builder) declare() {
 				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object), receiver: receiverOf(decl)}
 				b.nodes = append(b.nodes, n)
 				b.declared[object] = n
+				if object.Signature().Recv() != nil && object.Name() == rewriteMethod {
+					b.pkg.Rewriter = true
+				}
 				b.addLiterals(decl.Body, n)
 			}
 		}
@@ -588,18 +596,179 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 		pool.ReadOnly = readOnly(c)
 	case "Exec", "Query", "QueryRow":
 		if len(c.Args) >= 2 {
-			pool.SQL = b.sql(n, c.Args[1])
+			pool.SQL = b.sql(n, c)
+		}
+	case "SendBatchInOneTrip":
+		if len(c.Args) >= 2 {
+			pool.Batch, pool.BatchKnown = b.oneTripBatch(n, c.Args[1])
 		}
 	}
 	return pool, true
 }
 
-func (b *builder) sql(n *node, expression ast.Expr) *SQL {
+func (b *builder) sql(n *node, statement *ast.CallExpr) *SQL {
+	rewriting := b.statementRewriting(n, statement, 1)
+	if rewriting == rewrites {
+		return &SQL{Param: -1}
+	}
+	expression := statement.Args[1]
 	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
 		return &SQL{Param: index}
 	}
-	text, known := b.fold.Text(expression)
-	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
+	if text, known := b.fold.Text(expression); known {
+		return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: true}
+	}
+	text, known := b.fold.BuiltText(expression)
+	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known, Rewritable: rewriting == mayRewrite}
+}
+
+func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, known bool) {
+	address, ok := ast.Unparen(argument).(*ast.UnaryExpr)
+	if !ok || address.Op != token.AND {
+		return nil, false
+	}
+	ident, ok := ast.Unparen(address.X).(*ast.Ident)
+	if !ok {
+		return nil, false
+	}
+	batch := b.pass.TypesInfo.Uses[ident]
+	if batch == nil {
+		return nil, false
+	}
+	var declared, opaque bool
+	ast.PreorderStack(n.body, nil, func(visited ast.Node, stack []ast.Node) bool {
+		if opaque {
+			return false
+		}
+		switch x := visited.(type) {
+		case *ast.ValueSpec:
+			for _, name := range x.Names {
+				if b.pass.TypesInfo.Defs[name] == batch {
+					declared = len(x.Values) == 0
+				}
+			}
+		case *ast.Ident:
+			if x == ident || b.pass.TypesInfo.Uses[x] != batch {
+				return true
+			}
+			queue := directBatchQueue(stack)
+			if queue == nil || b.statementRewriting(n, queue, 0) != neverRewrites {
+				opaque = true
+				return false
+			}
+			text, read := b.fold.BuiltText(queue.Args[0])
+			statements = append(statements, SQL{Param: -1, Text: sqltext.Collapse(text), Known: read})
+		}
+		return true
+	})
+	if !declared || opaque {
+		return nil, false
+	}
+	return statements, true
+}
+
+type rewriting uint8
+
+const (
+	neverRewrites rewriting = iota
+	mayRewrite
+	rewrites
+)
+
+func queryRewriter(pkg *types.Package) *types.Interface {
+	for _, imported := range pkg.Imports() {
+		if imported.Path() != pgxPackage {
+			continue
+		}
+		if object := imported.Scope().Lookup("QueryRewriter"); object != nil {
+			rewriter, _ := object.Type().Underlying().(*types.Interface)
+			return rewriter
+		}
+	}
+	return nil
+}
+
+func (b *builder) statementRewriting(n *node, statement *ast.CallExpr, sql int) rewriting {
+	if _, tuple := b.pass.TypesInfo.TypeOf(statement.Args[sql]).(*types.Tuple); tuple {
+		return mayRewrite
+	}
+	arguments := statement.Args[sql+1:]
+	if statement.Ellipsis.IsValid() && len(arguments) > 0 {
+		return mayRewrite
+	}
+	for _, argument := range arguments {
+		typ := b.pass.TypesInfo.TypeOf(argument)
+		if typ == nil {
+			return mayRewrite
+		}
+		typ = types.Unalias(typ)
+		if named, ok := typ.(*types.Named); ok {
+			object := named.Obj()
+			if object.Pkg() != nil && object.Pkg().Path() == pgxPackage && slices.Contains(pgxOptions, object.Name()) {
+				continue
+			}
+		}
+		switch {
+		case b.rewriter != nil && types.Implements(typ, b.rewriter):
+			return rewrites
+		case types.IsInterface(typ) || b.mayImplementRewriter(n, typ):
+			return mayRewrite
+		}
+		return neverRewrites
+	}
+	return neverRewrites
+}
+
+func (b *builder) mayImplementRewriter(n *node, typ types.Type) bool {
+	if pointer, ok := typ.(*types.Pointer); ok {
+		if _, ok := types.Unalias(pointer.Elem()).(*types.TypeParam); ok {
+			return true
+		}
+	}
+	object, _, _ := types.LookupFieldOrMethod(typ, false, nil, rewriteMethod)
+	if _, ok := object.(*types.Func); !ok {
+		return false
+	}
+	if b.rewriter == nil {
+		return true
+	}
+	for n != nil {
+		if n.object != nil {
+			signature := n.object.Signature()
+			return signature.TypeParams().Len() > 0 || signature.RecvTypeParams().Len() > 0
+		}
+		n = n.declaring
+	}
+	return false
+}
+
+func directBatchQueue(stack []ast.Node) *ast.CallExpr {
+	if len(stack) < 3 {
+		return nil
+	}
+	selector, ok := stack[len(stack)-1].(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Queue" {
+		return nil
+	}
+	queue, ok := stack[len(stack)-2].(*ast.CallExpr)
+	if !ok || queue.Fun != selector || len(queue.Args) == 0 {
+		return nil
+	}
+	switch parent := stack[len(stack)-3].(type) {
+	case *ast.ExprStmt:
+		return queue
+	case *ast.SelectorExpr:
+		if len(stack) < 4 || parent.X != queue {
+			return nil
+		}
+		if call, ok := stack[len(stack)-4].(*ast.CallExpr); ok && call.Fun == parent {
+			switch parent.Sel.Name {
+			case "Query", "QueryRow", "Exec":
+				return queue
+			}
+		}
+	}
+	return nil
 }
 
 func readOnly(c *ast.CallExpr) bool {
