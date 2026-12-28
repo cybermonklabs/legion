@@ -201,6 +201,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
       type: "before the first frame of the stream",
     });
 
+    await new Promise((resolve) => setTimeout(resolve, 500));
     const publishedAt: number[] = [];
     const firstFrameAt = Date.now();
     for (let frame = 0; frame < streamedFrames; frame += 1) {
