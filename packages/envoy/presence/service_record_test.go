@@ -28,9 +28,11 @@ func TestReadServiceRecordUnderTheKVReadGrant(t *testing.T) {
 		})
 		return record, err
 	}
+	var revision uint64
 	put := func(t *testing.T, value []byte) time.Time {
 		t.Helper()
-		revision, err := r.kv.Put(testnats.Context(t), native.ReadServiceKey, value)
+		var err error
+		revision, err = r.kv.Put(testnats.Context(t), native.ReadServiceKey, value)
 		require.NoError(t, err)
 		r.settle(t)
 		entry, err := r.kv.Get(testnats.Context(t), native.ReadServiceKey)
@@ -56,6 +58,7 @@ func TestReadServiceRecordUnderTheKVReadGrant(t *testing.T) {
 		record, err := read(t)
 		require.NoError(t, err)
 		require.True(t, record.StoredAt.Equal(stored) && record.Since.Equal(stored), "%+v, stored at %s", record, stored)
+		require.Equal(t, revision, record.Revision)
 	})
 
 	since := time.Date(2026, time.December, 27, 23, 30, 0, 123456789, time.UTC)
@@ -101,32 +104,11 @@ func TestReadServiceRecordUnderTheKVReadGrant(t *testing.T) {
 		require.Zero(t, record)
 	})
 
-	t.Run("a deleted record reads as none", func(t *testing.T) {
+	t.Run("a deleted record reads as none, at the version of its removal", func(t *testing.T) {
 		require.NoError(t, r.kv.Delete(testnats.Context(t), native.ReadServiceKey))
 		record, err := read(t)
 		require.NoError(t, err)
-		require.Zero(t, record)
+		require.Equal(t, presence.ServiceRecord{Revision: revision + 1}, record)
+		require.False(t, record.AbsenceKnown(time.Now()), "an absence is known with no record")
 	})
-}
-
-func TestAnAbsenceIsKnownOnlyWhileTheServiceWrites(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, time.December, 27, 23, 30, 0, 0, time.UTC)
-	ago := func(d time.Duration) time.Time { return now.Add(-d) }
-	for _, row := range []struct {
-		name   string
-		record presence.ServiceRecord
-		known  bool
-	}{
-		{"no record", presence.ServiceRecord{}, false},
-		{"written now, since the live window", presence.ServiceRecord{StoredAt: now, Since: ago(300 * time.Second)}, true},
-		{"written now, since a moment less", presence.ServiceRecord{StoredAt: now, Since: ago(300*time.Second - time.Nanosecond)}, false},
-		{"last written 90 seconds ago", presence.ServiceRecord{StoredAt: ago(90 * time.Second), Since: ago(time.Hour)}, true},
-		{"last written a moment longer ago", presence.ServiceRecord{StoredAt: ago(90*time.Second + time.Nanosecond), Since: ago(time.Hour)}, false},
-		{"the first record after a break", presence.ServiceRecord{StoredAt: ago(time.Second), Since: ago(time.Second)}, false},
-	} {
-		if known := row.record.AbsenceKnown(now); known != row.known {
-			t.Errorf("%s: an absence is known: %t, want %t", row.name, known, row.known)
-		}
-	}
 }

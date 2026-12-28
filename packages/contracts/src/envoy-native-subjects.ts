@@ -32,6 +32,7 @@ export const ENVOY_OWNER_WAKE_PREFIX = "notifications.envoy.ownerwake." as const
 export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;
 export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
+export const ENVOY_CATCHUP_REPLY_TOKEN = "catchup" as const;
 export const ENVOY_HEARTBEAT_VERB = "heartbeat" as const;
 export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
@@ -354,6 +355,10 @@ export function parseRoleChainSubject(
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {
   return `${ENVOY_SESSION_INBOX_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+export function sessionServiceReplyPrefix(sid: string, ctx: string): string {
+  return `${sessionReplyPrefix(sid, ctx)}.${ENVOY_CATCHUP_REPLY_TOKEN}`;
 }
 
 export function copyFenceSubject(partition: number | bigint): string {

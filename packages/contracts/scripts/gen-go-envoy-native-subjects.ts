@@ -17,6 +17,7 @@ import {
   ENVOY_AUTHORITY_RECORD_PREFIX,
   ENVOY_BROKER_WAKE_PREFIX,
   ENVOY_CATCHUP_PREFIX,
+  ENVOY_CATCHUP_REPLY_TOKEN,
   ENVOY_CATCHUP_VERB_MAX_BYTES,
   ENVOY_CATCHUP_VERB_PATTERN,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
@@ -70,11 +71,12 @@ package native
 import "regexp"
 
 // The prefixes and literal subjects of the native families, the prefixes of the four forms that
-// carry a copy for one session, the catch-up, role service and reply prefixes, the sync token and
-// subject of the context records, and the KV buckets. Generated from ENVOY_*_PREFIX,
-// DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
-// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
-// ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// carry a copy for one session, the catch-up, role service and reply prefixes, the token of
+// catch-up's replies, the sync token and subject of the context records, and the KV buckets.
+// Generated from ENVOY_*_PREFIX, DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX,
+// ENVOY_CATCHUP_REPLY_TOKEN, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
+// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
 	RoleMailboxPrefix = ${JSON.stringify(ENVOY_ROLE_MAILBOX_PREFIX)}
@@ -93,6 +95,7 @@ const (
 	DeadLetterPrefix = ${JSON.stringify(ENVOY_DEAD_LETTER_PREFIX)}
 	RoleDeadLetterPrefix = ${JSON.stringify(ENVOY_ROLE_DEAD_LETTER_PREFIX)}
 	CatchupPrefix = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
+	CatchupReplyToken = ${JSON.stringify(ENVOY_CATCHUP_REPLY_TOKEN)}
 	RoleServicePrefix = ${JSON.stringify(ENVOY_ROLE_SERVICE_PREFIX)}
 	RoleHoldersPrefix = ${JSON.stringify(ENVOY_ROLE_HOLDERS_PREFIX)}
 	SessionInboxPrefix = ${JSON.stringify(ENVOY_SESSION_INBOX_PREFIX)}

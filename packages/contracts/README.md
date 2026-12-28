@@ -140,11 +140,16 @@ TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone
 
 `decodeHeartbeatRequest` and `decodeHeartbeatAnswer` read a session's heartbeat to the read service, on the subject that `sessionServiceSubject` builds with `ENVOY_HEARTBEAT_VERB`, and its answer.
 Their Go twins are in `listenerwire/native/heartbeat.go`, and `scripts/gen-go.ts` writes the words into `heartbeat_generated.go` beside it.
+The answer arrives at `sessionServiceReplyPrefix` of the calling session and context, with `.` and the `request_id` behind it.
 A request carries a `request_id`, new for each try, and exactly one of `presence` and `end`, the `client_instance_id` of a process that ends.
 A process without that id sends no `end`: its presence has the key of every other process without one, so an `end` could remove the presence of the next.
 An answer says that the presence `stands` as it was sent or is `ended`, or it carries a `refusal`; no answer counts as `unavailable`.
 `unavailable` means that the write is not confirmed, and it may be stored all the same: the session asks again after `retry_after_ms`.
+A session counts a heartbeat without an answer as lost after `HEARTBEAT_ANSWER_WAIT_MS`.
+`HEARTBEAT_PAUSE_MAX_MS` bounds each pause before its next try, also the one that an answer names: a session takes a `retry_after_ms` above it as `HEARTBEAT_PAUSE_MAX_MS`.
 `bad_request` means that the request itself is wrong: the session does not repeat it, and its next regular heartbeat goes all the same.
+A new `protocol` number of `presence` goes to every reader first, the read service among them, and only then into a library: a service that does not know it answers `bad_request`.
+A new field may go into a library first: a service that does not know it ignores it, and stores the presence without it.
 A decoder keeps a code that this release does not know, since a service deployed later can answer one, and the session treats it as `bad_request`; an encoder refuses it.
 Go's `DecodeHeartbeatRequest` gives the request's id beside a refusal, since the service names it in the answer.
 

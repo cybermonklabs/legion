@@ -1,0 +1,144 @@
+package catchup
+
+import (
+	"context"
+	"time"
+
+	"github.com/sjawhar/envoy/presence"
+)
+
+var (
+	Unavailable = unavailable
+	RenewBefore = renewBefore
+)
+
+func (s *Service) WriteRecordOn(ctx context.Context, last presence.ServiceRecord) error {
+	_, err := presence.WriteServiceRecord(ctx, s.standing().store.Conn, last)
+	return err
+}
+
+// Dropped is how many heartbeats the NATS client of the standing login has dropped.
+func (s *Service) Dropped() int {
+	dropped, _ := s.standing().heartbeats.Dropped()
+	return dropped
+}
+
+// LimitPending is how many heartbeats the NATS client of the standing login keeps from now on until they are taken.
+func (s *Service) LimitPending(heartbeats int) error {
+	return s.standing().heartbeats.SetPendingLimits(heartbeats, -1)
+}
+
+func (s *Service) Stopping() bool { return s.stopping.Load() }
+
+func (s *Service) Attending() bool {
+	s.attendance.mu.Lock()
+	defer s.attendance.mu.Unlock()
+	return s.attendance.attending
+}
+
+// SinceNote is how long ago the replica last noted its clock.
+func (s *Service) SinceNote() time.Duration {
+	s.attendance.mu.Lock()
+	defer s.attendance.mu.Unlock()
+	return s.clock.Now().Sub(s.attendance.notedAt)
+}
+
+// AttendsSince is when the replica last came back from an absence. The NATS client can report one return twice,
+// for a refused try that ends and for the connection that then stands, and the second report moves it.
+func (s *Service) AttendsSince() time.Time {
+	s.attendance.mu.Lock()
+	defer s.attendance.mu.Unlock()
+	return s.attendance.since
+}
+
+// RenewsAt is when the replica begins to renew the logins that stand.
+func (s *Service) RenewsAt() time.Time {
+	p := s.standing()
+	return p.ends().Add(-p.renewBefore)
+}
+
+// Event is what happens to a replica at a time after its zero.
+type Event struct {
+	At time.Duration
+	Is EventKind
+}
+
+// EventKind is one of Returns, Leaves and StandsStill.
+type EventKind int
+
+// Returns is a confirmation of the subscription, Leaves the loss of the connection, and StandsStill the last
+// note of the clock before the replica stands still until the next event or the end.
+const (
+	Returns EventKind = iota
+	Leaves
+	StandsStill
+)
+
+// AttendedAfter is enoughIn at a time after zero, for a replica that notes its clock every 5 seconds.
+func AttendedAfter(zero time.Time, events []Event, at time.Duration) time.Duration {
+	var a attendance
+	for i, event := range events {
+		until := at
+		if i+1 < len(events) {
+			until = events[i+1].At
+		}
+		switch event.Is {
+		case Returns:
+			_ = a.confirm(func() time.Time { return zero.Add(event.At) }, func() error { return nil })
+		case Leaves:
+			a.leave()
+		case StandsStill:
+			a.note(zero.Add(event.At))
+			continue
+		}
+		for noted := event.At; noted <= until; noted += noteEvery {
+			a.note(zero.Add(noted))
+		}
+	}
+	return a.enoughIn(zero.Add(at))
+}
+
+// AttendsFrom is the time from which a replica attends that asked for the server's confirmation at one time and
+// had it at another.
+func AttendsFrom(asked, confirmed time.Time) time.Time {
+	var a attendance
+	now := asked
+	_ = a.confirm(func() time.Time { return now }, func() error {
+		now = confirmed
+		return nil
+	})
+	return a.since
+}
+
+// NotesWhileItAsks reports whether a replica notes its clock while the server has not yet confirmed its subscription.
+func NotesWhileItAsks() bool {
+	var a attendance
+	noted := make(chan struct{})
+	err := a.confirm(time.Now, func() error {
+		go func() {
+			a.note(time.Now())
+			close(noted)
+		}()
+		select {
+		case <-noted:
+			return nil
+		case <-time.After(5 * time.Second):
+			return context.DeadlineExceeded
+		}
+	})
+	return err == nil
+}
+
+// Standing is the pair of logins that counts, to tell it from the next one.
+func (s *Service) Standing() any { return s.standing() }
+
+func (s *Service) HoldRequests() (release func()) {
+	for range cap(s.inside) {
+		s.inside <- struct{}{}
+	}
+	return func() {
+		for range cap(s.inside) {
+			<-s.inside
+		}
+	}
+}

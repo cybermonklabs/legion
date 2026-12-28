@@ -315,6 +315,10 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 	}
 }
 
+type fixedToken string
+
+func (t fixedToken) Read() (string, error) { return string(t), nil }
+
 func TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain(t *testing.T) {
 	t.Parallel()
 	const left = 5 * time.Second
@@ -329,11 +333,12 @@ func TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain(t 
 
 	daemon := connectService(t, url, hourLong(daemonAccount), "")
 	logins := map[string]*operatorConn{}
+	token := fixedToken(unsignedServiceTokenUntil(catchupAccount, time.Now().Add(time.Hour)))
 	began := time.Now()
 	for user, credential := range map[string]func(natscred.TokenReader) (nats.Option, natscred.Keeper){
 		"catchup-store": natscred.CatchupStore, "catchup-answer": natscred.CatchupAnswer,
 	} {
-		option, _ := credential(hourLong(catchupAccount))
+		option, _ := credential(token)
 		logins[user] = connectWith(t, url, option, "")
 	}
 	for user, login := range logins {
