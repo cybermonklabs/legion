@@ -393,7 +393,7 @@ func TestSettingsShowTheGoalCheckIntervalInMinutes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+tc.line))
+			settings := SettingsOf(apifixture.LoadSettings(t, apifixture.MinimalSettingsFile+tc.line))
 			encoded, err := json.Marshal(settings)
 			if err != nil {
 				t.Fatal(err)

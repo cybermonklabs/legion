@@ -457,6 +457,14 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				t.Errorf("the second cluster holds %v after the move back, want none", names)
 			}
 		}},
+	)
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (newProjectMove).
+func TestAProjectReleaseRestartsInPlace(t *testing.T) {
+	m := newProjectMove(t, moveWithRunningWorkers)
+	first := m.rig.kube
+	m.runSteps(t,
 		projectMoveStep{"a release in the first cluster and a restart on the same configuration give the move's outcomes with each claim again there", func(t *testing.T) {
 			m.leaveWork(t, "again")
 			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil)

@@ -147,7 +147,7 @@ A test you add, rename or delete lands in a shard with no edit of any list; `dae
 By default, `<target>_shards_test` writes one `shard-partition-check: deal <shard> <test>` line per listed test to `test.log`, with shard numbers starting at 1.
 [Ask the checker for one case](running-tests-with-bazel.md#case-time-caps).
 Each shard has its own PostgreSQL and NATS servers.
-With that same binary, `daemon_project_move_test` runs the serial cross-cluster move on its own, and `daemon_project_move_interruption_test` runs the interrupted release and the hand deletion on their own.
+With that same binary, `daemon_project_move_test` runs the serial cross-cluster move on its own, `daemon_project_move_restart_test` the release and restart in one cluster, and `daemon_project_move_interruption_test` the interrupted release and the hand deletion.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.
 Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them servers (`internal/testnats`), so such a command also names a running nats-server with JetStream, 2.15.3 or later, in both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`;
 without them each of those tests fails naming the services and the variables:

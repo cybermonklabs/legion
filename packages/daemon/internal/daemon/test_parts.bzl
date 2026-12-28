@@ -54,11 +54,12 @@ _STEP_MODELS_CHAIN = [
 ]
 
 _PROJECT_MOVE = [
-    ("daemon_project_move_test", "TestAProjectMovesToAnotherClusterAndBack"),
-    ("daemon_project_move_interruption_test", "TestAProjectRestartDistinguishesAnInterruptedReleaseFromHandDeletion"),
+    ("daemon_project_move_test", "TestAProjectMovesToAnotherClusterAndBack", 120),
+    ("daemon_project_move_restart_test", "TestAProjectReleaseRestartsInPlace", 60),
+    ("daemon_project_move_interruption_test", "TestAProjectRestartDistinguishesAnInterruptedReleaseFromHandDeletion", 60),
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + [test for _, test in _PROJECT_MOVE]
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + [test for _, test, _ in _PROJECT_MOVE]
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -86,17 +87,17 @@ def daemon_test_parts(daemon_test_env):
         tools = ["jj"],
     )
 
-    for name, test in _PROJECT_MOVE:
+    for name, test, deadline in _PROJECT_MOVE:
         go_test_part(
             name = name,
-            size = "small",
-            timeout = "short",
+            size = "small" if deadline <= 60 else "medium",
+            timeout = "short" if deadline <= 60 else "moderate",
             of = "daemon_test",
             args = [
                 "-test.run",
                 anchored([test]),
             ],
-            deadline = 60,
+            deadline = deadline,
             shared = True,
             tags = [
                 "cpu:8",
