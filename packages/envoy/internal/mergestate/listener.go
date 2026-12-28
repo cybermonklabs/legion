@@ -85,9 +85,25 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
+// installedTrigger names the repositories an installation event may have made readable: every
+// repository of owner, or those named in repos. A repository renamed or transferred is named under
+// its former owner or name too (also), since the records written before the move are stored there.
 type installedTrigger struct {
 	owner string
 	repos []string
+	also  []installedTrigger
+}
+
+func (t installedTrigger) covers(r Record) bool {
+	if strings.EqualFold(contracts.SanitizeSubjectSegment(r.Owner), contracts.SanitizeSubjectSegment(t.owner)) {
+		repo := contracts.SanitizeSubjectSegment(r.Repo)
+		if len(t.repos) == 0 || slices.ContainsFunc(t.repos, func(name string) bool {
+			return strings.EqualFold(contracts.SanitizeSubjectSegment(name), repo)
+		}) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(t.also, func(former installedTrigger) bool { return former.covers(r) })
 }
 
 func parseInstalled(event string, body map[string]any) (installedTrigger, bool) {
@@ -108,8 +124,18 @@ func parseInstalled(event string, body map[string]any) (installedTrigger, bool) 
 		}
 	case event == "repository" && (action == "created" || action == "renamed" || action == "transferred"):
 		trigger.owner = str(body, "repository", "owner", "login")
-		if name := str(body, "repository", "name"); name != "" {
-			trigger.repos = []string{name}
+		name := str(body, "repository", "name")
+		if name == "" {
+			break
+		}
+		trigger.repos = []string{name}
+		if former := str(body, "changes", "repository", "name", "from"); action == "renamed" && former != "" {
+			trigger.also = append(trigger.also, installedTrigger{owner: trigger.owner, repos: []string{former}})
+		}
+		for _, kind := range []string{"user", "organization"} {
+			if former := str(body, "changes", "owner", "from", kind, "login"); action == "transferred" && former != "" {
+				trigger.also = append(trigger.also, installedTrigger{owner: former, repos: []string{name}})
+			}
 		}
 	}
 	return trigger, trigger.owner != ""
@@ -137,29 +163,24 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 	if err != nil {
 		return err
 	}
-	owner := contracts.SanitizeSubjectSegment(trigger.owner)
-	covers := func(r Record) bool {
-		if !strings.EqualFold(contracts.SanitizeSubjectSegment(r.Owner), owner) {
-			return false
-		}
-		repo := contracts.SanitizeSubjectSegment(r.Repo)
-		return len(trigger.repos) == 0 || slices.ContainsFunc(trigger.repos, func(name string) bool {
-			return strings.EqualFold(contracts.SanitizeSubjectSegment(name), repo)
-		})
-	}
+	now := l.now()
 	var errs []error
 	for _, r := range recs {
-		if !covers(r) {
+		if !trigger.covers(r) {
 			continue
 		}
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
 			if current.Closed || current.MovedTo != nil || !current.readPending() {
 				return ErrUnchanged
 			}
+			waited, cause := current.waits(now), current.AwaitsEvent
 			current.Owe("")
 			current.NextReadAt = 0
 			current.InstallSeq = max(current.InstallSeq, current.TokenSeq) + 1
 			current.InstallationRetries = eventRetries
+			if waited && cause != AwaitsInstallation {
+				current.PullRequestRetries = eventRetries
+			}
 			return nil
 		})
 		errs = append(errs, err)
@@ -213,12 +234,15 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	}
 	var errs []error
 	for _, r := range recs {
-		if r.Closed || r.AwaitsEvent == AwaitsPullRequest || (r.Base != "" && r.Base != branch) {
-			continue
-		}
 		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
 		now := l.now()
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
+			// Judged on the record it writes, not the listing: a reader can have stored a wait
+			// for the pull request since, and a base push does not end that wait.
+			if r.Closed || r.AwaitsEvent == AwaitsPullRequest || (r.Base != "" && r.Base != branch) {
+				return ErrUnchanged
+			}
+			r.wake(now)
 			r.Owe("")
 			until := now
 			if interested {
@@ -400,6 +424,10 @@ func (l *Listener) scanOne(p PullRequest) error {
 			}
 		}
 		r.InterestUntil = ms(now.Add(3 * ScanInterval))
+		waited := r.waits(now)
+		if fresh {
+			r.wake(now)
+		}
 		switch {
 		case r.OwedSeq == 0 || (fresh && r.Standing == nil):
 			r.Owe("")
@@ -407,11 +435,8 @@ func (l *Listener) scanOne(p PullRequest) error {
 			if p.TopicOnly {
 				r.NextReadAt = 0
 			}
-		case fresh && r.waits(now) && r.Claim != nil && ms(now) < r.Claim.Until:
+		case fresh && waited && r.Claim != nil && ms(now) < r.Claim.Until:
 			r.Owe("")
-		}
-		if fresh {
-			r.wake(now)
 		}
 		return nil
 	})

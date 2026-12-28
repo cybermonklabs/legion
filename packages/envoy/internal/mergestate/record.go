@@ -250,8 +250,19 @@ func (r Record) waits(now time.Time) bool {
 	return r.AwaitsEvent != "" || r.NextReadAt > ms(now.Add(LadderWait))
 }
 
+// wake ends the record's wait, if it waits, for a path that ends a wait at once: a webhook that owes
+// the record a read, a new session, a listener's first scan, a base push. The read after it gets the
+// retries of the answer the record waited on (a deadline an earlier release stored names none, so it
+// gets both), and reads with a token minted after the wake. Only a wait raises InstallSeq: a wake runs
+// on every head push, and a mint on each would cost a busy installation hundreds of mints an hour.
+// Every wake grants the pull request retries, since GitHub can answer a webhook's pull request
+// NOT_FOUND for a while.
 func (r *Record) wake(now time.Time) {
 	if r.waits(now) {
+		if r.AwaitsEvent != AwaitsPullRequest {
+			r.InstallationRetries = eventRetries
+		}
+		r.InstallSeq = max(r.InstallSeq, r.TokenSeq) + 1
 		r.AwaitsEvent, r.NextReadAt = "", 0
 	}
 	r.PullRequestRetries = eventRetries

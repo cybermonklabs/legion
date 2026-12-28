@@ -53,17 +53,25 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}}, nil
 }
 
-const recheckQuiet = 10 * time.Minute
+// A refusal (403, or NOT_FOUND for the repository) looks the installation up, and a lookup that finds
+// it live quiets the lookups of the repository for recheckQuiet. Inside that window recheckAfter more
+// refusals read again on the ladder, and the next looks the installation up anyway, so one suspended
+// or removed after the lookup found it live waits for its installation event within a few retries.
+const (
+	recheckQuiet = 10 * time.Minute
+	recheckAfter = 4
+)
 
 type appMergeStates struct {
-	client  *githubapp.Client
-	mu      sync.Mutex
-	checked map[string]time.Time
-	stale   map[string]bool
+	client   *githubapp.Client
+	mu       sync.Mutex
+	checked  map[string]time.Time
+	refusals map[string]int
+	stale    map[string]bool
 }
 
 func newAppMergeStates(client *githubapp.Client) *appMergeStates {
-	return &appMergeStates{client: client, checked: map[string]time.Time{}, stale: map[string]bool{}}
+	return &appMergeStates{client: client, checked: map[string]time.Time{}, refusals: map[string]int{}, stale: map[string]bool{}}
 }
 
 func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
@@ -110,6 +118,11 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 	if errors.Is(err, mergestate.ErrNoRepository) {
 		return nil, g.recheck(ctx, owner, repo, err, true)
 	}
+	if err == nil {
+		g.mu.Lock()
+		delete(g.refusals, name)
+		g.mu.Unlock()
+	}
 	return answers, err
 }
 
@@ -117,6 +130,13 @@ func (g *appMergeStates) recheck(ctx context.Context, owner, repo string, err er
 	name := owner + "/" + repo
 	g.mu.Lock()
 	quiet := time.Since(g.checked[name]) < recheckQuiet
+	if quiet {
+		g.refusals[name]++
+		quiet = g.refusals[name] <= recheckAfter
+	}
+	if !quiet {
+		delete(g.refusals, name)
+	}
 	g.mu.Unlock()
 	if quiet {
 		return err

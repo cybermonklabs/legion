@@ -500,7 +500,8 @@ func TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend(t *tes
 // TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal: a 5xx from the query or the token
 // mint, and a query error GitHub does not type NOT_FOUND, make no installation lookup of their own,
 // so a lasting one costs the retry its own calls alone; a 403 that repeats on a repository the
-// lookup found installed looks the installation up once, not at every retry; and a query GitHub
+// lookup found installed looks the installation up at the first refusal and again after each four
+// more, not at every retry; and a query GitHub
 // answers 401 with a stale token, such as one minted before a suspension and refused after the
 // unsuspend, mints a new token at the next retry with no installation lookup.
 func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
@@ -628,8 +629,8 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 						}
 					}
 					return n
-				}(); queries != retries || lookups > 1 || all != queries+lookups {
-					t.Fatalf("%d retries of a query answered 403 on an installed repository sent %d queries, %d installation lookups and %d requests in all, want one query for each and the installation looked up once at most", retries, queries, lookups, all)
+				}(); queries != retries || lookups != 2 || all != queries+lookups {
+					t.Fatalf("%d retries of a query answered 403 on an installed repository sent %d queries, %d installation lookups and %d requests in all, want one query for each and the installation looked up twice: at the first refusal and after four more", retries, queries, lookups, all)
 				}
 			case "mint":
 				if mints := delta("POST /app/installations/7/access_tokens"); lookups > mints {

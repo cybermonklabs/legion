@@ -133,6 +133,14 @@ func (s *passScope) needs(c claimed, owner string) bool {
 	return !ok || first.seq != c.claim.InstallSeq || s.tokens.minted[ownerKey(owner)] < first.pass
 }
 
+// covers reports whether this process's token may read the record at key at InstallSeq seq: the
+// process minted it after it first saw that InstallSeq (the opposite of needs for such a claim).
+func (s *passScope) covers(key, owner string, seq uint64) bool {
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
+	return !s.needs(claimed{key: key, claim: Claim{InstallSeq: seq}}, owner)
+}
+
 func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (context.Context, func() bool) {
 	key := ownerKey(owner)
 	t := s.tokens
@@ -219,17 +227,27 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 		err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
 	}
 	if err == nil {
-		credited := held || !need
 		for _, canonical := range canonicals {
 			canonical.TopicOnly = false
+			listed := scope.seen[Key(canonical)]
 			var written Record
+			var served bool
 			written, _, err = update(b, canonical, true, func(current *Record) error {
+				served = false
 				if !current.Merged {
 					if current.Standing == nil {
 						current.Owe("")
 					}
 					current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
 					current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
+					// The listing's token sees the repository, so it covers the resolution. It
+					// covers the record's earlier events when this pass minted it after listing
+					// them, or when calls with tokens minted after them (TokenSeq) and this
+					// process (covers) already have. An event since this pass listed the records
+					// may have come after the mint, so the record keeps owing a newer token.
+					covered := current.InstallSeq <= current.TokenSeq
+					served = (held && current.InstallSeq == listed) || (covered && scope.covers(Key(canonical), canonical.Owner, current.InstallSeq))
+					credited := served || covered
 					// The record counts its own installation events, so the topic's count says
 					// nothing about it. A token another process cached before the repository was
 					// added may not see it, so the resolution is a new event of the record's own.
@@ -248,7 +266,7 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 			if err != nil {
 				break
 			}
-			if credited && !written.Merged {
+			if served && !written.Merged {
 				scope.served(Key(written.PullRequest), Key(rec.PullRequest), claim.InstallSeq, written.InstallSeq)
 			}
 		}
