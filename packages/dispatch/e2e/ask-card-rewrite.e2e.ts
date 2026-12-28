@@ -766,3 +766,36 @@ test("a decision block shows the draft in its card and keeps the document's text
     await alice.close();
   }
 });
+
+test("an identical decision Rewrite leaves the saved document intact on reopening", async ({browser}, info) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const before = await getArtifactText(seeded.artifactId);
+  expect(before.markdown).toContain(MARKUP_OPTION_LINE);
+  expect(before.version).toBeGreaterThan(0);
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId, body => body))]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "decision block", seeded);
+    await expect(hand.question).toContainText(QUESTION);
+    await pressRewrite(page, hand, seeded.askId);
+    await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+    await expect(hand.question).toContainText(QUESTION);
+    await page.close();
+    const fresh = await alice.newPage();
+    const reopened = await openSurface(fresh, "decision block", seeded);
+    await expect(badgeOf(reopened.frame)).toHaveText("Rewritten");
+    await expect(reopened.question).toContainText(QUESTION);
+    const saved = await getArtifactText(seeded.artifactId);
+    const edits = editsOf(await getIssueEvents(seeded.issueKey), seeded.askId);
+    expect(saved.markdown).toBe(before.markdown);
+    expect(saved.version).toBe(before.version);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]?.payload.quiet).toBe(true);
+    await info.attach("reopened", {body: await fresh.screenshot(), contentType: "image/png"});
+    await info.attach("evidence", {body: JSON.stringify({before, saved, edits, badge: await badgeOf(reopened.frame).innerText()}), contentType: "application/json"});
+  } finally {
+    await alice.close();
+  }
+});
