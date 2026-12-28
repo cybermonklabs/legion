@@ -31,8 +31,9 @@ Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
-A read GitHub refuses with a rate limit, 403 or 429, REST or GraphQL, its body read whole or cut off, reaches the repair as that limit and not as GitHub's answer, so the repair publishes nothing for it.
-The client records the wait the refusal names, its `Retry-After`, or with no request left the time to its `X-RateLimit-Reset`, as a hold that each later request checks before it goes out.
+A read GitHub refuses with a rate limit reaches the repair as that limit and not as GitHub's answer, so the repair publishes nothing for it.
+Such a refusal is a 403 or 429 whose headers or body name the limit, or a status query answered 200 whose errors entries name it, whether its body was read whole or cut off after what names the limit.
+The client records the refusal's wait as a hold that later requests under the same limit check before they go out: its `Retry-After`, else the time to its `X-RateLimit-Reset` when no request is left, else a minute.
 A status query GitHub answers with its data while asking for a wait before the next query, as it answers the query that spends the last point, is read, and the wait holds the next query.
 
 ## Logs and metrics

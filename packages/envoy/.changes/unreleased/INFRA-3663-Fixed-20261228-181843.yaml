@@ -4,17 +4,17 @@ body: |-
   answer. Dispatch's GitHub client now returns the rate limit, with no body and no status, for a
   check run, check suite, workflow run, workflow run attempt or workflow job read, and for a page
   of a suite's check-run listing, that GitHub answers 403 with no requests remaining, 403 with
-  its secondary-limit wording, or 429. Before, the repair published that refusal on the CI lane as
-  GitHub's answer for the object, and logged a 403 refusal as `denied` in
-  `dispatch ci loss recovery: receipt remains unread`; now it publishes nothing for it and the log
-  names it `rate_limited`. A REST refusal whose status and headers name a rate limit, and a
-  GraphQL query refused with a rate limit, by its status and headers or by an `errors` entry
-  GitHub sent whole, are now that limit even when GitHub cut the body off before its end: the
-  client records the wait as a hold, as it does for a whole refusal, where it returned a read
-  error and recorded no hold before. A commit status query that GitHub answers 200 with the
-  requested status and no points remaining, as it answers the query that spends the
-  installation's last GraphQL point, is now read; the client still records the wait for the next
-  query. Before, the answer was dropped as a rate limit.
+  its secondary-limit wording, or 429. Before, the receipt repair published such a refusal of an
+  object read on the CI lane as GitHub's answer for the object, and logged a 403 refusal as
+  `denied` in `dispatch ci loss recovery: receipt remains unread`; now it publishes nothing for it
+  and the log names it `rate_limited`. A REST refusal whose status and headers name a rate limit,
+  and a GraphQL query refused with a rate limit, by its status and headers or by an `errors` entry
+  GitHub sent whole, are now that limit even when GitHub cut the body off after what names the
+  limit: the client records the wait as the hold it records for the same refusal served whole,
+  under the same scope, where it returned a read error and recorded no hold before. A commit
+  status query that GitHub answers 200 with the requested status and no points remaining, as it
+  answers the query that spends the installation's last GraphQL point, is now read; the client
+  still records the wait for the next query. Before, the answer was dropped as a rate limit.
 time: 2026-12-28T18:18:43Z
 custom:
   Issue: INFRA-3663
