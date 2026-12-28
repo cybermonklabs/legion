@@ -132,7 +132,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 				}
 			}
 			refused, admitted := 0, 0
-			for _, route := range served.routes() {
+			for _, route := range composedOf(served) {
 				name := route.Method + " " + route.Pattern
 				target := walkTarget(route.Pattern)
 				response := agentRequest(t, handler, route.Method, target, nil, caller.token)

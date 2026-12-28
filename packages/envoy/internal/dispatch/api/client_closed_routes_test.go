@@ -75,7 +75,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 
 	walked, requests := 0, 0
 	var failures []string
-	for row, route := range served.routes() {
+	for row, route := range composedOf(served) {
 		name := route.Method + " " + route.Pattern
 		handler := served.routeHandler(route)
 		for _, sender := range closedClientSenders {

@@ -12,7 +12,7 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 	t.Parallel()
 	s := &server{}
 	answered := map[string]string{}
-	for _, route := range s.routes() {
+	for _, route := range composedTable(false) {
 		of := documentPathOf(route)
 		if !readsDocumentByID(route, of) {
 			continue

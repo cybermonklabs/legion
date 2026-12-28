@@ -49,7 +49,7 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 // placed rows are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
-	if faults := controllerRuleFaults((&server{deps: Deps{TestHooksEnabled: true}}).routes()); len(faults) > 0 {
+	if faults := controllerRuleFaults(composedTable(true)); len(faults) > 0 {
 		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
 	}
 	project := func(method, pattern string) routeRow {

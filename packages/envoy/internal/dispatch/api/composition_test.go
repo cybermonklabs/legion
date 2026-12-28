@@ -107,4 +107,7 @@ func (v *visits) add(route apiRoute) {
 	v.reached[composedName(route)] = true
 }
 
+// everyRoute is the class of a walk that takes the whole composition.
+func everyRoute(apiRoute) bool { return true }
+
 func composedName(route apiRoute) string { return route.Method + " " + route.Pattern }

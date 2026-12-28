@@ -64,7 +64,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	rig := newAdmittedDocumentRig(t)
 	awaitSettled(t, rig.database, rig.private.document, rig.public.document)
 
-	table := (&server{}).routes()
+	table := composedTable(false)
 	var routes []apiRoute
 	walked := map[string]bool{}
 	for _, route := range table {
@@ -99,8 +99,10 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 		}
 	}
 
+	visits := visitsOf(t, false, namesADocument)
 	compared := 0
 	for index, route := range routes {
+		visits.add(route)
 		for _, caller := range callers {
 			if caller.allowed {
 				continue

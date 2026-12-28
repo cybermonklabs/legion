@@ -84,7 +84,7 @@ func contentWritesUnder(route, document string) int {
 
 func declaredContentWriteRoutes() map[string]bool {
 	declared := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range composedTable(true) {
 		if route.WritesContent {
 			declared[route.Method+" "+route.Pattern] = true
 		}
@@ -216,7 +216,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	}
 	served := &server{deps: Deps{TestHooksEnabled: true}}
 	declared, bodies := 0, 0
-	for _, route := range served.routes() {
+	for _, route := range composedOf(served) {
 		name := route.Method + " " + route.Pattern
 		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
 		if !route.WritesContent {
@@ -265,7 +265,7 @@ type contentWriteProbe struct {
 
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}
@@ -586,7 +586,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}
 
 	table := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range composedTable(true) {
 		table[route.Method+" "+route.Pattern] = true
 	}
 	declared, undeclared := declaredContentWriteRoutes(), undeclaredDocumentRoutes()
@@ -708,7 +708,7 @@ func (s *statusSeen) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 func unreachedUndeclaredWrites() (unreached []string, undeclared, reached int) {
 	reachedRoutes.Lock()
 	defer reachedRoutes.Unlock()
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}

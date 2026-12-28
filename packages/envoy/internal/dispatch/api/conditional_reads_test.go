@@ -171,7 +171,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedLegionProjects(t, handler, "CONDREAD")
 	nameLegionDaemon(t, handler, "CONDREAD", "http://legion-condread.internal:13370")
-	routes := served.routes()
+	routes := composedOf(served)
 	for _, read := range []struct{ pattern, target string }{
 		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
 		{"/api/v2/projects/{key}/legion/observations", "/api/v2/projects/CONDREAD/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z"},
@@ -209,7 +209,7 @@ func TestTheLegionBoardReadCarriesNoETag(t *testing.T) {
 	seedMeasuresSettings(t, database)
 	seedLegionProjects(t, handler, "NOETAG")
 	nameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.internal:13370")
-	routes := served.routes()
+	routes := composedOf(served)
 	for _, read := range []struct {
 		pattern, target string
 		computedAt      []string

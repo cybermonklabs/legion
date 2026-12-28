@@ -172,7 +172,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				response.Code, response.Body.String(), status, code)
 		}
 	}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
 			if rule.Kind == callerNone {

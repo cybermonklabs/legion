@@ -37,7 +37,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 
 func approveRows(served *server) []apiRoute {
 	var rows []apiRoute
-	for _, route := range served.routes() {
+	for _, route := range composedOf(served) {
 		if slices.Contains(route.Caller.scopes(), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {
@@ -364,12 +364,14 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 		rig.broker.Says(token.token, token.answer)
 	}
 	probed := 0
-	for _, route := range rig.served.routes() {
+	visits := visitsOf(t, true, func(route apiRoute) bool { return slices.Contains(route.Caller.scopes(), model.ScopePerson) })
+	for _, route := range composedOf(rig.served) {
 		if !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
 		probed++
+		visits.add(route)
 		t.Run(name, func(t *testing.T) {
 			path := routeProbePath(route.Pattern)
 			var body any

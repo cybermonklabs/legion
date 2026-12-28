@@ -530,7 +530,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	}
 
 	routes, reads := 0, 0
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet && name != relatedRead && name != relatedSearchesRead {
 			continue

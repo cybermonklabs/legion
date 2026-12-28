@@ -37,6 +37,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	process := documentProcessOf(t, rig.deps.Docs)
 
 	for _, token := range tokens {
+		visits := visitsOf(t, true, everyRoute)
 		var tally readOnlyTally
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
@@ -81,6 +82,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s answered %d %s, want 200 with the cut %s", token.name, name, response.Code, response.Body.String(), wantCut)
 				}
 			}
+			visits.add(route)
 			tally.count(want)
 		}
 

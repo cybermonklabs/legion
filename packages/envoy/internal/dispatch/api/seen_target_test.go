@@ -12,7 +12,7 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 	t.Parallel()
 	s := &server{}
 	walked := 0
-	for _, route := range s.routes() {
+	for _, route := range composedTable(false) {
 		ran := 0
 		resolve, hidden := s.seenTargetOf(route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++

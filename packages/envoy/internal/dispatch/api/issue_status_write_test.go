@@ -61,7 +61,7 @@ func sendIssuePatch(t *testing.T, handler http.Handler, version, key string, bod
 
 func markedStatusWriteRoute(t *testing.T) apiRoute {
 	t.Helper()
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodPost && route.Pattern == "/api/v2/issues/{key}/status-writes" {
 			return route
 		}

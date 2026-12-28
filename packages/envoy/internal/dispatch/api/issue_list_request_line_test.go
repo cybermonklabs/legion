@@ -98,7 +98,7 @@ func TestAnIssueListsRequestLineNamesEachParameterItsRouteDeclares(t *testing.T)
 		"/api/v2/projects/{key}/issues": "/api/v2/projects/PA/issues",
 	}
 	read := 0
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		path, list := paths[route.Pattern]
 		if !list || route.Method != http.MethodGet {
 			continue

@@ -12,7 +12,7 @@ func TestMergeBotJournalDescribesEachRefusalKind(t *testing.T) {
 	t.Parallel()
 	const name = "GET /api/v2/merge-bot/journal"
 	var description string
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method+" "+route.Pattern == name {
 			description = route.Description
 		}
