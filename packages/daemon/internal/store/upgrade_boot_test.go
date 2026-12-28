@@ -193,7 +193,7 @@ func TestARefusalNamesTheRollbackTheStoreItReadsAdmits(t *testing.T) {
 	})
 	t.Run("a store that does not record every version of 6ca8f1c4", func(t *testing.T) {
 		t.Parallel()
-		last := slices.Max(embeddedVersionsBelow(t, firstVersionAbove6ca8f1c4))
+		last := slices.Max(versionsOf6ca8f1c4(t))
 		st, err := Open(t.Context(), emptyDatabase(t))
 		if err != nil {
 			t.Fatalf("open the store before %d: %v", last, err)
@@ -588,7 +588,7 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 	if strings.Contains(text, "before any schema change") {
 		t.Errorf("the refusal %q says no schema changed, after the boot applied %s", text, firstText)
 	}
-	held := versionsOf6ca8f1c4Read(t)
+	held := versionsOf6ca8f1c4(t)
 	actions := expectedActionsOf(t, recordedNewestFirst(t, st))
 	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, refused, st, held, actions)
 
@@ -619,11 +619,6 @@ func versionsInApplyOrder(t *testing.T, st *Store) []int64 {
 		versions = append(versions, version)
 	}
 	return versions
-}
-
-func versionsOf6ca8f1c4Read(t *testing.T) []int64 {
-	t.Helper()
-	return recordedNewestFirst(t, storeBefore(t, firstVersionAbove6ca8f1c4-1))
 }
 
 func namedWithAction(text, named string, action RollbackAction) bool {
@@ -699,7 +694,7 @@ func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootA
 	if !slices.Contains(before, earlySerialVersion) || slices.Max(before) != earlySerialVersion {
 		t.Fatalf("before the boot the store records %v; want %d as its newest version, recorded early", before[len(before)-1:], earlySerialVersion)
 	}
-	held := versionsOf6ca8f1c4Read(t)
+	held := versionsOf6ca8f1c4(t)
 	writer := openTransaction(t, ctx, st, "a late writer of a stopped claim", stoppedClaimSeed("operator"))
 
 	done := bootInBackground(ctx, st)

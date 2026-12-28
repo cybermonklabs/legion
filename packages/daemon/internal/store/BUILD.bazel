@@ -180,6 +180,9 @@ exports_files(
 )
 
 exports_files(
-    ["testdata/rollback-to-6ca8f1c4.txt"],
+    [
+        "testdata/migrations-at-6ca8f1c4.txt",
+        "testdata/rollback-to-6ca8f1c4.txt",
+    ],
     visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )

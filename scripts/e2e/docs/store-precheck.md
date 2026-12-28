@@ -197,6 +197,7 @@ Each item below names a case, then what it runs and what must hold.
   with it live, the command through the proxy exits 0, `clean`, and its own hold is no finding, and the old daemon still answers health; after it stops, the command exits 0 again; each run also holds every point of the cold check above.
   With `--candidate-tree` and `6ca8f1c4` as the old commit, the run then lays a main package into the candidate tree with `go run -overlay`, which prints `store.RollbackTargetVersions(store.RollbackTo6ca8f1c4)`, and that list must hold exactly the versions the old daemon's own migrations recorded on the fresh store, each once; neither side is a list the run keeps.
   With another old commit, or with `--candidate-bin-dir`, the receipt records that check as `unknown` (not compared), so the case reads UNKNOWN.
+  With `--candidate-tree` and a checkout that holds `6ca8f1c4`, the candidate's `packages/daemon/internal/store/testdata/migrations-at-6ca8f1c4.txt`, the list the store and daemon tests read as the migrations of `6ca8f1c4`, must be its header `# git ls-tree --name-only 6ca8f1c4 -- packages/daemon/internal/store/migrations/` and then exactly what that command prints; otherwise the receipt records that check as `unknown`.
   Then the candidate daemon boots on the store, serves, and its migrations grow `schema_version` and record every version the command listed; control: the same list must not match the store the candidate migrated
 
 - `second-project` — old daemons of `PROOF` and `OTHER` serve one database

@@ -1015,6 +1015,12 @@ target_versions_are() {
   jq -ne --arg t "$1" --argjson v "$2" '($t | try fromjson catch null) as $t
     | ($t | type) == "array" and ($v | length) > 0 and ($t | length) == ($v | length) and ($t | sort) == $v'
 }
+tree_listing_command() { printf 'git ls-tree --name-only %s -- packages/daemon/internal/store/migrations/' "$rollback_tag"; }
+listing_is_the_tree() {
+  local file=$candidate_tree/packages/daemon/internal/store/testdata/migrations-at-6ca8f1c4.txt
+  [ "$(sed -n 1p "$file")" = "# $(tree_listing_command)" ] &&
+    diff <(sed 1d "$file") <(git -C "$root" ls-tree --name-only "$rollback_tag" -- packages/daemon/internal/store/migrations/) >"$case_work/migrations-at-6ca8f1c4.diff"
+}
 not() { ! "$@"; }
 case_clean() {
   local db state_before state_after listed versions target='' after
@@ -1043,6 +1049,13 @@ case_clean() {
   else
     record_check unknown "the candidate's RollbackTargetVersions(RollbackTo6ca8f1c4) holds exactly the versions the old daemon's own migrations recorded on a fresh store" \
       "not compared: the old commit is not $rollback_tag, or no --candidate-tree was given"
+  fi
+  if [ -n "$candidate_tree" ] && [ "$rollback_tag_versions" != null ]; then
+    check "the candidate's packages/daemon/internal/store/testdata/migrations-at-6ca8f1c4.txt is its header, '# $(tree_listing_command)', then exactly what that command lists (the difference is migrations-at-6ca8f1c4.diff)" \
+      listing_is_the_tree
+  else
+    record_check unknown "the candidate's packages/daemon/internal/store/testdata/migrations-at-6ca8f1c4.txt is its header, then exactly what '$(tree_listing_command)' lists" \
+      "not compared: no --candidate-tree was given, or the checkout holds no commit $rollback_tag"
   fi
   state_before=$(readback "schema_version before the candidate's boot" "$db" "$q_schema_state")
   daemon_start cand candidate PROOF "$db"
