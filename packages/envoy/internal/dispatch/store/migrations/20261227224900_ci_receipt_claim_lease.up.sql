@@ -32,7 +32,7 @@ update ci_receipt_debts set claimed_at = now(), lease_through = claimed_through 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (claimed_at, lease_through, answer_after) on public.ci_receipt_debts to dispatch_reader;
+    grant select (claimed_at, lease_through) on public.ci_receipt_debts to dispatch_reader;
   end if;
 end
 $$;
