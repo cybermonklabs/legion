@@ -31,7 +31,7 @@ func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEve
 		readings = append(readings, at)
 		return at
 	})
-	retry := heldBackoff()
+	retry := heldBackoff(PassRetry)
 	loopPass := func() ([]slog.Record, []time.Time, time.Time) {
 		t.Helper()
 		if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
@@ -190,7 +190,7 @@ func TestAPassWhoseFeedReadFailsLogsTheEventsCursorItRead(t *testing.T) {
 		readings = append(readings, at)
 		return at
 	})
-	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(), lines)
+	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(PassRetry), lines)
 	if due.IsZero() {
 		t.Fatal("the pass whose read of the observations fails asks for no next pass, so it did not fail")
 	}

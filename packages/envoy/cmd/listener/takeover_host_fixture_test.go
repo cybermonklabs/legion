@@ -112,7 +112,7 @@ func TestTheTakeoverHostFixtureIsTheListenersOwn(t *testing.T) {
 			t.Fatalf("keep the caller's message %s: %v", caller.EventID, err)
 		}
 	}
-	ack, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, frame, seq, keep)
+	ack, err := keepTakenRoleFrame(testwait.Context(t), cfg, originCopyTakeover, role, frame, seq, keep)
 	if err != nil || ack.Duplicate {
 		t.Fatalf("keep Dispatch's takeover copy: %+v, %v; want a newly stored copy", ack, err)
 	}
