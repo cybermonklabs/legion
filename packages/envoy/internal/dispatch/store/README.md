@@ -443,11 +443,15 @@ It backfills existing requests and fills older builds' later writes, without ove
 [The migration's header](migrations/20261210180602_asks_fill_approved_carries_version.up.sql) describes the match, refusals, locks and rollback.
 
 **A migration that drops a table or column the session rule functions read, or retypes such a column, changes them around it.**
-`session_clause_visible` and `session_content_visible` have SQL-standard bodies (`begin atomic … end`), which PostgreSQL stores parsed, binding each name once when a migration creates them (`20261212064519_rule_functions_standard_bodies`).
+`dispatch_session_visible` and `dispatch_session_content_visible` have SQL-standard bodies (`begin atomic … end`), which PostgreSQL stores parsed, binding each name once when a migration creates them (`20261227030013_content_session_access`).
+`session_clause_visible` and `session_content_visible`, which only servers of earlier builds ask, have them too (`20261212064519_rule_functions_standard_bodies`).
 So PostgreSQL records their dependence on each table and column they read, and refuses to drop such a table or column, or to retype such a column, while they depend on it; a body that still reads it records the dependence again.
 A `DROP … CASCADE` of such a table or column drops each function that reads it.
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
+The two of earlier builds are no such case while a server of those builds can still run: no migration gives them another body.
+They read `session_projects`, `session_reached_projects`, `route_roster_session_projects` and `session_projects_filled`, where such a server records what a session worked in, and `agent_sessions` names no project for a session that it recorded.
+The release that drops those tables drops both functions first.
 
 **`issue_last_event` holds the id of each issue's newest event.**
 Migration `20261203094524_issue_last_event` creates the table: one row for each issue that has an event, and no row for an issue with none.
@@ -1068,6 +1072,9 @@ Only `envoy-dispatch row-security` writes the row, on an operator's word: no ser
 Nothing is hidden from anybody before the switch is on: `access.SetVisibility` refuses to make a project private, and `access.SetMemberKind` to limit a person (`store.RequireRowSecurity`).
 They also refuse while a transaction is open that began before the switch was seen to be on, since that one can still read without the policies.
 A write by plain SQL gets past this refusal. The next transaction then runs under the policies, because something is hidden, but one that is open already does not.
+
+After a rollback to the release before this one, while something is private, the lists of agents (`GET /api/v1/agents`, `/api/v2/agents`, `/api/v2/agents/pods` and `/api/v2/agents/states`) answer 500: that build reads `session_projects` itself, and `dispatch_app` may not.
+Taking a person off a project (`DELETE /api/v2/projects/{key}/access/persons/{email}`) and changing its owner (`PUT /api/v2/projects/{key}/access`) answer 500 for the same reason, and change nothing.
 
 Run each command where the server's `DATABASE_URL` is set, with the release that serves:
 

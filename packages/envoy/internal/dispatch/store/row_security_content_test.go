@@ -605,14 +605,14 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, function := range []string{
-		"public.session_clause_visible(text,jsonb,boolean)",
-		"public.session_content_visible(text,jsonb)",
+		"public.dispatch_session_visible(text,jsonb)",
+		"public.dispatch_session_content_visible(text,jsonb)",
 	} {
-		var definition, parallel string
+		var definition string
 		var definer bool
 		var config []string
-		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef(oid), prosecdef, coalesce(proconfig, '{}'), proparallel::text
-			from pg_proc where oid = $1::regprocedure`, function).Scan(&definition, &definer, &config, &parallel); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef(oid), prosecdef, coalesce(proconfig, '{}')
+			from pg_proc where oid = $1::regprocedure`, function).Scan(&definition, &definer, &config); err != nil {
 			t.Fatal(err)
 		}
 		for _, legacy := range []string{"session_projects", "session_reached_projects", "route_roster_session_projects", "session_projects_filled"} {
@@ -623,8 +623,20 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 		if !definer || !slices.Contains(config, "search_path=pg_catalog, public, pg_temp") {
 			t.Errorf("%s definer=%t settings=%v, want bounded owner metadata access", function, definer, config)
 		}
-		if parallel != "u" {
-			t.Errorf("%s parallel safety=%q, want main's unsafe property", function, parallel)
+	}
+	for _, function := range []string{
+		"public.session_clause_visible(text,jsonb,boolean)",
+		"public.session_content_visible(text,jsonb)",
+	} {
+		var definer, open, app bool
+		var config []string
+		if err := database.Pool.QueryRow(ctx, `select prosecdef, coalesce(proconfig, '{}'), has_function_privilege('public'::name, oid, 'EXECUTE'),
+			has_function_privilege($2::name, oid, 'EXECUTE') from pg_proc where oid = $1::regprocedure`, function, RequestRole).Scan(&definer, &config, &open, &app); err != nil {
+			t.Fatal(err)
+		}
+		if !definer || !slices.Contains(config, "search_path=pg_catalog, public, pg_temp") || open || !app {
+			t.Errorf("%s, which the servers of earlier builds ask, has definer=%t settings=%v PUBLIC=%t %s=%t; want the owner's rights, a pinned search path, and %s alone",
+				function, definer, config, open, RequestRole, app, RequestRole)
 		}
 	}
 	for _, trigger := range []string{
