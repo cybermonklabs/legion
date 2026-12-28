@@ -7186,6 +7186,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestOutboxPayloadsRoundTripThroughPostgres"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestOutboxProjectReadsUseTheProjectIndex"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue"]	300	-
+//packages/daemon/internal/record:record_test	go	["TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestOwedNewsOwesEachAgentWhatItHasNotTaken"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"]	300	-
