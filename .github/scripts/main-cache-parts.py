@@ -11,7 +11,7 @@ It fails, and prints no list, unless the files hold each selected target exactly
 
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
 that as one target where a package has a target of the name `all`, so a BUILD file that names one
-is refused. One that a macro names is not seen.
+is refused. One that a macro, `exports_files` or `outs` makes is not seen.
 """
 
 import json
@@ -26,6 +26,8 @@ PARTS = {
     'daemon': ('packages/daemon',),
     'envoy': ('packages/envoy',),
     'dispatch': ('packages/envoy/internal/dispatch',),
+    'programs': ('packages/envoy/cmd', 'packages/envoy/infra'),
+    'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 
