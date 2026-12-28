@@ -67,7 +67,9 @@ body: |-
   rate names `non_rate_refusal` with its kind, as `github_quota_non_rate_refusal` does, and no
   class or gap. An owner lookup's line (`owner_lookup`) names the same `class`, `inspection_gap`
   or `non_rate_refusal`, and the moment GitHub's answer to it arrived
-  (`observed_timestamp_seconds`), as a carried call's line does.
+  (`observed_timestamp_seconds`), as a carried call's line does. The airlock starts its check of a
+  scope's token, a call to GitHub, when the rule reads a 401 as unauthorized, so a 401 from a bound
+  host whose answers the rule does not read starts none.
 time: 2026-12-24T22:48:02Z
 custom:
   Issue: INFRA-3663
