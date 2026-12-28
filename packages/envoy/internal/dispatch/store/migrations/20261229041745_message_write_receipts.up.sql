@@ -15,5 +15,5 @@ alter table message_deliveries
   add column write_receipt_at timestamptz,
   add constraint message_deliveries_write_receipt_check
     check ((write_receipt is null and write_receipt_at is null) or
-           (write_receipt in ('pending', 'written') and write_receipt_at is not null and
-            accepted_at is not null)) not valid;
+           (write_receipt is not null and write_receipt in ('pending', 'written') and
+            write_receipt_at is not null and accepted_at is not null)) not valid;
