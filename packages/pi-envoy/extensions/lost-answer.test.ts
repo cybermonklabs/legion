@@ -89,20 +89,20 @@ function boot(
 const notices = (session: Session) =>
   session.fixture.deliveries.filter(({ content }) => !content.startsWith("envoy:"));
 
-async function throughRouteWaits(
+async function endBetweenTries(
   clock: PassClock,
   standIn: DirectReplyStandIn,
-  from: number
+  session: Session
 ): Promise<void> {
-  await clock.wait(`try ${from} at Dispatch`, () => standIn.tries.length >= from);
-  for (let attempt = from + 1; attempt < from + ROUTE_TRIES; attempt += 1) {
-    await clock.steppingUntil(
-      `try ${attempt} at Dispatch`,
-      () => standIn.tries.length >= attempt,
-      60_000,
-      100
-    );
-  }
+  await clock.steps(2 * MINUTE, 1_000);
+  const tried = standIn.tries.length;
+  await clock.steppingUntil(
+    "one more try to reach Dispatch",
+    () => standIn.tries.length > tried,
+    2 * MINUTE,
+    1_000
+  );
+  await clock.stepping("the session's end", session.stop(), MINUTE);
 }
 
 async function lostInTurn(clock: PassClock, session: Session): Promise<void> {
@@ -351,8 +351,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
       const ended = await boot("ended-command", standIn);
       await onPassClock(async (clock) => {
         ended.relay(9, COMMAND_POST);
-        await clock.steps(2 * MINUTE, 1_000);
-        await clock.stepping("the session's end", ended.stop(), MINUTE);
+        await endBetweenTries(clock, standIn, ended);
       });
       standIn.answers = () => "stored";
       let ran = 0;
@@ -382,8 +381,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
       const ended = await boot("ended-btw", standIn);
       await onPassClock(async (clock) => {
         ended.relay(9, SIDE_QUESTION);
-        await clock.steps(2 * MINUTE, 1_000);
-        await clock.stepping("the session's end", ended.stop(), MINUTE);
+        await endBetweenTries(clock, standIn, ended);
       });
       standIn.answers = () => "stored";
       const tried = standIn.tries.length;
@@ -654,6 +652,24 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
   }
 
   test(
+    "an answer that waits costs Dispatch no more than one request a minute",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "unavailable");
+      const session = await boot("one-request-a-minute", standIn);
+
+      await onPassClock(async (clock) => {
+        session.relay(9, SIDE_QUESTION);
+        await clock.steps(4 * MINUTE, 1_000);
+        const before = standIn.tries.length;
+        await clock.steps(10 * MINUTE, 1_000);
+        const later = standIn.tries.length - before;
+        expect(later).toBeGreaterThan(0);
+        expect(later).toBeLessThanOrEqual(10);
+      });
+    })
+  );
+
+  test(
     "a session that closed stops the tries of its answer, is told nothing, and nothing is kept for it",
     inRow(async () => {
       const standIn = directReplyStandIn(() => "older build");
@@ -666,10 +682,9 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
           { reason: "new" },
           { ...sessionContext("ses_after"), hasPendingMessages: () => false, isIdle: () => true }
         );
-        await throughRouteWaits(clock, standIn, 1);
         await clock.steps(2 * MINUTE, 1_000);
 
-        expect(standIn.tries).toHaveLength(ROUTE_TRIES);
+        expect(standIn.tries).toHaveLength(1);
 
         expect(notices(session)).toEqual([]);
         expect(

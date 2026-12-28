@@ -92,7 +92,11 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first";
-import { DispatchServiceError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import {
+  type DispatchClientOptions,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
 import {
@@ -1998,7 +2002,8 @@ function installDispatchReply(
   const postReply = async (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
-    replySessionID: string
+    replySessionID: string,
+    client?: DispatchClientOptions
   ): Promise<void> => {
     if (!sessionOpen(replySessionID)) {
       logger.warn("envoy: a reply is signed as the session its message reached, which is closed", {
@@ -2012,7 +2017,8 @@ function installDispatchReply(
         replySessionID,
         delivery,
         result,
-        PI_ENVOY_USER_AGENT
+        PI_ENVOY_USER_AGENT,
+        client
       );
     } catch (error) {
       if (error instanceof DispatchWriteLandedError) {
@@ -2056,7 +2062,7 @@ function installDispatchReply(
     sendDispatchAnswer({
       delivery,
       result,
-      post: () => postReply(delivery, result, session),
+      post: (client) => postReply(delivery, result, session, client),
       signal: relayOf({ vars, session })?.closing.signal ?? AbortSignal.abort(),
       tell: ({ id, text }) => {
         if (vars.shuttingDown || !sessionOpen(session)) {
