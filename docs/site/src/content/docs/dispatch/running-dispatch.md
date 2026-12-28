@@ -513,7 +513,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
+  `pass issue-last-event-fill`, `pass version-counts-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -1449,11 +1449,15 @@ files and configuration that its servers will use:
    the server does at startup, it reads a removed setting set to an empty value as unset. It
    ignores every other environment variable.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
-   again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
+   again, as `config check` does, with one difference: it names each `DISPATCH_` setting it does
+   not know in a `WARN` line, by its name alone, and goes on, so a deployment can set a name before
+   the release that reads it. Every other problem, a removed or invalid setting among them, still
+   stops it before it opens the database, and `config check` still exits nonzero on an unknown
+   setting. Then it applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the readable task-run starts fill, the decisions step's first phase, the parent status repair
+   the decisions step's first phase, the parent status repair
    (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
@@ -1533,10 +1537,6 @@ What the release passes leave, and how each one fails:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The readable task-run starts fill records, for each plan task in a stored document version,
-  the first version of its current run in `artifact_version_forms.task_run_starts`.
-  It defers unreadable versions and records a `task-run-starts-fill` receipt in
-  `release_pass_receipts` for this build, including when nothing was owed.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
