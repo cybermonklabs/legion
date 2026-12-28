@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -141,9 +142,9 @@ func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *t
 }
 
 // TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead holds a pass to the rule of the agent
-// subject on a per-session form of the former holder, which it reads by a filter that names no one
-// session's subject: the record stays unfinished, the ERROR names the former holder, and the pass
-// after the leader reads the message again copies it.
+// subject on a per-session form of the former holder, whose end it reads by a filter and whose
+// messages it reads by the form's full name: the record stays unfinished, the ERROR names the former
+// holder, and the pass after the leader reads the message again copies it.
 func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct{ name, stored, filter string }{
@@ -168,13 +169,17 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				t.Parallel()
 				reads, harness, met, logs := unreadableOwnerHarness(t)
 				r := &unreadableTakeover{reads: reads, harness: harness, role: "unread-form-role", previous: "ses_unread_form_previous"}
-				stored, filter := fmt.Sprintf(form.stored, r.previous), fmt.Sprintf(form.filter, r.previous)
+				stored := fmt.Sprintf(form.stored, r.previous)
+				unread := stored
+				if miss.kind == bustest.LastRead {
+					unread = fmt.Sprintf(form.filter, r.previous)
+				}
 				r.storeRoleMessage(t, stored, "unread-form")
 				record := r.write(t, miss.record(r.first))
-				reads.Fail(miss.kind, filter, -1)
+				reads.Fail(miss.kind, unread, -1)
 				if miss.listed {
 					mail, err := listFormMail(testwait.Context(t), harness.client)
-					if err != nil || mail.leavesOut(r.previous, filter) {
+					if err != nil || !slices.Equal(mail.forms[r.previous], []string{stored}) {
 						t.Fatalf("UNKNOWN: the list of the forms that hold a message = %+v, %v; want it to name %s", mail, err, stored)
 					}
 					r.harness.config.formMail = &formMail{last: mail.last}
@@ -188,7 +193,7 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				if len(lines) != 1 {
 					t.Fatalf("the pass logged %d persistent-miss lines, want one:\n%s", len(lines), logs.String())
 				}
-				for key, want := range map[string]any{"level": "ERROR", "subject": filter, "kind": "agent", "session_id": r.previous, "read": miss.read, "writer": "listener_session"} {
+				for key, want := range map[string]any{"level": "ERROR", "subject": unread, "kind": "agent", "session_id": r.previous, "read": miss.read, "writer": "listener_session"} {
 					if lines[0][key] != want {
 						t.Errorf("the persistent-miss ERROR has %s=%v, want %v:\n%s", key, lines[0][key], want, logs.String())
 					}
@@ -204,7 +209,7 @@ func TestAHeldHandoverRaisesItsAlertWhenItsMailCheckCannotReadTheReplacedSubject
 	const previous = "ses_unread_mail_previous"
 	for _, row := range []struct{ name, stored, filter string }{
 		{"the agent subject", "notifications.agent." + previous, "notifications.agent." + previous},
-		{"Dispatch's form", "notifications.dispatch.agent.INFRA." + previous, "notifications.dispatch.agent.*." + previous},
+		{"Dispatch's form", "notifications.dispatch.agent.INFRA." + previous, "notifications.dispatch.agent.INFRA." + previous},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

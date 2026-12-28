@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func takenSubjects(session string) []string {
@@ -22,7 +21,7 @@ func takenSubjects(session string) []string {
 	})
 }
 
-var formLanes = [...]string{native.DispatchAgentPrefix, native.GithubMergeStatePrefix, native.BrokerWakePrefix, native.NoticePrefix}
+var formLanes = contracts.PerSessionFormPrefixes()
 
 type formMail struct {
 	last  uint64
@@ -30,45 +29,44 @@ type formMail struct {
 }
 
 func listFormMail(ctx context.Context, client *bus.Client) (*formMail, error) {
-	mail := &formMail{last: math.MaxUint64, forms: map[string][]string{}}
+	filters := make([]string, 0, len(formLanes))
 	for _, lane := range formLanes {
-		subjects, last, err := client.StoredSubjects(ctx, lane+">")
-		if err != nil {
-			return nil, fmt.Errorf("list the subjects under %s: %w", lane, err)
-		}
-		mail.last = min(mail.last, last)
-		for _, subject := range subjects {
-			if form, ok := contracts.PerSessionFormOf(subject); ok {
-				mail.forms[form.Session] = append(mail.forms[form.Session], subject)
-			}
-		}
+		filters = append(filters, lane+">")
 	}
-	return mail, nil
+	return listMail(ctx, client, filters)
 }
 
-func (m *formMail) leavesOut(session, subject string) bool {
-	return m != nil && !strings.HasPrefix(subject, contracts.AgentTopicPrefix) &&
-		!slices.ContainsFunc(m.forms[session], func(form string) bool { return bus.SubjectContains(subject, form) })
+func listSessionMail(ctx context.Context, client *bus.Client, session string) (*formMail, error) {
+	return listMail(ctx, client, slices.DeleteFunc(takenSubjects(session), func(subject string) bool {
+		return strings.HasPrefix(subject, contracts.AgentTopicPrefix)
+	}))
+}
+
+func listMail(ctx context.Context, client *bus.Client, filters []string) (*formMail, error) {
+	forms, last, err := client.StoredSessionSubjects(ctx, filters...)
+	if err != nil {
+		return nil, err
+	}
+	return &formMail{last: last, forms: forms}, nil
+}
+
+func (m *formMail) subjects(session string) []string {
+	return append([]string{contracts.LegacyAgentSubject(session)}, m.forms[session]...)
 }
 
 func takenStart(ctx context.Context, client *bus.Client, session string, mail *formMail, read func(ctx context.Context, subject string) (bus.StoredMessage, error)) (uint64, error) {
-	subjects := takenSubjects(session)
-	var last uint64
-	if mail != nil {
-		last = mail.last
-		subjects = slices.DeleteFunc(subjects, func(subject string) bool { return mail.leavesOut(session, subject) })
-	} else {
+	if mail == nil {
 		var err error
-		if _, last, err = client.StreamIDAndLastSequence(ctx); err != nil && !errors.Is(err, bus.ErrNoStreamID) {
-			return 0, fmt.Errorf("read the end of %s: %w", bus.Stream, err)
+		if mail, err = listSessionMail(ctx, client, session); err != nil {
+			return 0, err
 		}
 	}
 	owned := bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session)
-	first, err := bus.FirstStoredOf(subjects, math.MaxUint64, func(subject string) (bus.StoredMessage, error) { return read(owned, subject) })
+	first, err := bus.FirstStoredOf(mail.subjects(session), math.MaxUint64, func(subject string) (bus.StoredMessage, error) { return read(owned, subject) })
 	if err != nil || first == math.MaxUint64 {
 		return 0, err
 	}
-	return min(first, last+1), nil
+	return min(first, mail.last+1), nil
 }
 
 func lastTakenSequence(ctx context.Context, client *bus.Client, session string) (uint64, error) {
@@ -85,108 +83,100 @@ func lastTakenSequence(ctx context.Context, client *bus.Client, session string) 
 }
 
 type takenSubjectScan struct {
-	client   *bus.Client
-	session  string
-	subjects []string
-	last     uint64
-	horizon  uint64
-	heads    []takenSubjectHead
+	client  *bus.Client
+	session string
+	last    uint64
+	mail    *formMail
+	heads   []takenSubjectHead
 }
 
 type takenSubjectHead struct {
-	message    bus.StoredMessage
-	read, none bool
+	subject string
+	message bus.StoredMessage
+	read    bool
 }
 
+func (h takenSubjectHead) holdsMessage() bool { return h.message.Sequence != 0 }
+
 func newTakenSubjectScan(client *bus.Client, session string, last uint64, mail *formMail) *takenSubjectScan {
-	subjects := takenSubjects(session)
-	scan := &takenSubjectScan{client: client, session: session, subjects: subjects, last: last, horizon: last, heads: make([]takenSubjectHead, len(subjects))}
+	scan := &takenSubjectScan{client: client, session: session, last: last}
 	if mail != nil {
-		scan.horizon = mail.last
-		for i, subject := range subjects {
-			none := mail.leavesOut(session, subject)
-			scan.heads[i] = takenSubjectHead{read: none, none: none}
-		}
+		scan.take(mail)
 	}
 	return scan
 }
 
+func (s *takenSubjectScan) take(mail *formMail) {
+	heads := slices.DeleteFunc(s.heads, func(head takenSubjectHead) bool { return !head.holdsMessage() })
+	for _, subject := range mail.subjects(s.session) {
+		if !slices.ContainsFunc(heads, func(head takenSubjectHead) bool { return head.subject == subject }) {
+			heads = append(heads, takenSubjectHead{subject: subject})
+		}
+	}
+	s.mail, s.heads = mail, heads
+}
+
 func (s *takenSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMessage, error) {
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, s.session)
-	for i := range s.heads {
-		if err := s.read(ctx, i, from, false); err != nil {
+	if s.mail == nil {
+		if err := s.list(ctx); err != nil {
 			return bus.StoredMessage{}, err
 		}
 	}
-	first, found := s.first()
-	if found && first.Sequence > s.horizon && s.anyNone() {
-		_, horizon, err := s.client.StreamIDAndLastSequence(ctx)
-		if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
-			return bus.StoredMessage{}, fmt.Errorf("read the end of %s: %w", bus.Stream, err)
-		}
-		for i := range s.heads {
-			if err := s.read(ctx, i, from, true); err != nil {
-				return bus.StoredMessage{}, err
-			}
-		}
-		s.horizon = horizon
-		first, found = s.first()
+	first, err := s.first(ctx, from)
+	if err != nil || first.Sequence <= s.mail.last {
+		return first, err
 	}
-	if !found {
+	if err := s.list(ctx); err != nil {
+		return bus.StoredMessage{}, err
+	}
+	return s.first(ctx, from)
+}
+
+func (s *takenSubjectScan) list(ctx context.Context) error {
+	mail, err := listSessionMail(ctx, s.client, s.session)
+	if err != nil {
+		return err
+	}
+	s.take(mail)
+	return nil
+}
+
+func (s *takenSubjectScan) first(ctx context.Context, from uint64) (bus.StoredMessage, error) {
+	var first bus.StoredMessage
+	for i := range s.heads {
+		head := &s.heads[i]
+		if err := s.read(ctx, head, from); err != nil {
+			return bus.StoredMessage{}, err
+		}
+		if head.holdsMessage() && (first.Sequence == 0 || head.message.Sequence < first.Sequence) {
+			first = head.message
+		}
+	}
+	if first.Sequence == 0 {
 		return bus.StoredMessage{}, nats.ErrMsgNotFound
 	}
 	return first, nil
 }
 
-func (s *takenSubjectScan) read(ctx context.Context, i int, from uint64, again bool) error {
-	head := &s.heads[i]
-	switch {
-	case !head.read:
-	case head.none:
-		if !again {
-			return nil
-		}
-	case head.message.Sequence >= from:
+func (s *takenSubjectScan) read(ctx context.Context, head *takenSubjectHead, from uint64) error {
+	if head.read && (!head.holdsMessage() || head.message.Sequence >= from) {
 		return nil
 	}
-	if !strings.HasPrefix(s.subjects[i], contracts.AgentTopicPrefix) {
-		last, err := s.client.LastStoredSequence(ctx, s.subjects[i])
+	if !strings.HasPrefix(head.subject, contracts.AgentTopicPrefix) {
+		last, err := s.client.LastStoredSequence(ctx, head.subject)
 		if err != nil {
-			return fmt.Errorf("read the end of %s: %w", s.subjects[i], err)
+			return fmt.Errorf("read the end of %s: %w", head.subject, err)
 		}
 		if last < from {
-			*head = takenSubjectHead{read: true, none: true}
+			head.message, head.read = bus.StoredMessage{}, true
 			return nil
 		}
 	}
-	message, err := nextStoredThrough(ctx, s.client, s.subjects[i], from, s.last)
-	switch {
-	case errors.Is(err, nats.ErrMsgNotFound):
-		*head = takenSubjectHead{read: true, none: true}
-	case err != nil:
-		return fmt.Errorf("read %s after %d: %w", s.subjects[i], from, err)
-	default:
-		*head = takenSubjectHead{read: true, message: message}
+	message, err := nextStoredThrough(ctx, s.client, head.subject, from, s.last)
+	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+		return fmt.Errorf("read %s after %d: %w", head.subject, from, err)
 	}
+	head.message, head.read = message, true
 	return nil
-}
-
-func (s *takenSubjectScan) first() (bus.StoredMessage, bool) {
-	var first bus.StoredMessage
-	found := false
-	for _, head := range s.heads {
-		if !head.none && (!found || head.message.Sequence < first.Sequence) {
-			first, found = head.message, true
-		}
-	}
-	return first, found
-}
-
-func (s *takenSubjectScan) anyNone() bool {
-	for _, head := range s.heads {
-		if head.none {
-			return true
-		}
-	}
-	return false
 }

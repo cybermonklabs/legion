@@ -482,10 +482,14 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				}
 			}
 
-			releaseFirst := holdNext()
+			releaseNewest := holdNext()
 			go func() {
 				reaped <- r.ReapSessions(ctx, reaper)
 			}()
+
+			awaitHeld("the relay to hold the read of the legacy subject's newest message")
+			releaseFirst := holdNext()
+			releaseNewest()
 
 			awaitHeld("the relay to hold the legacy subject's seek read")
 			releaseSecond := holdNext()
@@ -532,7 +536,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			requireNoReaperWarning(t, &logs, reaperAgeWarning)
 			if tc.fromDeadline > 0 {
 				relay.Arm(0)
-				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, deadline)
+				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, storedRound{stream: stream, readsEnd: deadline})
 				if count != 0 || !bounded {
 					t.Fatalf("stored count started after the budget expired = (%d, %t), want (0, true)", count, bounded)
 				}

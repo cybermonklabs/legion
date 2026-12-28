@@ -2091,15 +2091,16 @@ messages remain at or after the record's saved sequence, the pass marks it finis
 reading the claim. Otherwise it checks the claim and reads through that bound, without asking
 for a message after it. The role forward fence ensures forwards that resolved the previous
 holder before the claim have already stored if they are eligible for copying.
-A scheduled sweep that has an unfinished record first lists the subjects that hold a message under each of the four forms' lanes, with one `STREAM.INFO` for each lane (`listFormMail`, `bus.Client.StoredSubjects`), and its passes read a former holder's form only where the list names one.
-nats-server reads the stream's last sequence before it lists the subjects, so a form that the list leaves out held nothing at or below that sequence, and a scan that finds a message past it reads every form again before it returns the message.
-A list that fails, that the stream's leader did not answer, or that holds fewer subjects than the server counts, is no list: the sweep logs it at WARN and its passes read each form.
-A record's last pass, and a pass that a claim starts, use no list.
+A pass reads a former holder's forms by their full names, so it first needs the subjects that hold a message, each list with the stream's last sequence from the same answer (`bus.Client.StoredSessionSubjects`).
+A scheduled sweep that has an unfinished record lists them once for all its passes, with one `STREAM.INFO` for each of the four forms' lanes (`listFormMail`).
+A record's last pass, a pass that a claim starts and a pass of a sweep whose list failed list the one former holder's forms, with one `STREAM.INFO` for each form (`listSessionMail`).
+nats-server reads the stream's last sequence before it lists the subjects, so a form that the list leaves out held nothing at or below that sequence, and a scan that finds a message past it lists the former holder's forms again, and reads each empty subject again, before it returns the message.
+A list that fails, that the stream's leader did not answer, or that holds fewer subjects than the server counts, is no list: the sweep logs its own at WARN, and a pass whose own list fails ends with that error and leaves its record unfinished.
 The list decides about the forms alone: every pass reads the agent subject by one stored-message read past the record's saved sequence.
 Before each stored-message read of a form, the scan reads that form's current tail.
 A successfully read tail below the replay position makes that form empty for the read, without a `next_by_subj` request.
-Valid cached heads keep their stream order; before returning a head beyond its observed stream horizon, the scan refreshes that horizon and reads empty subjects again.
-The new horizon is committed only after those reads succeed, so a failed refresh can be retried without skipping earlier mail.
+Valid cached heads keep their stream order.
+A failed refresh leaves each empty subject unread, so the next call reads it again and skips no earlier mail.
 A tail lookup first reads filtered stream metadata and, for a nonempty filter, reads the last stored message with `no_hdr`, which can still include its payload.
 This guard makes no constant-time or production-cost guarantee, and a failed tail read never means empty.
 Every read of a form names the former holder's session to the bus (`bus.WithStoredReadOwner`), so a message the leader lists and cannot read holds the pass and is logged at ERROR under that session.

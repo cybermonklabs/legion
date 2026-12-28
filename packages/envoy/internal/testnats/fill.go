@@ -100,3 +100,31 @@ func FillStream(t *testing.T, js natsgo.JetStreamContext, stream, subject string
 		}
 	}
 }
+
+// FillSubjectSpace stores one message on each of more subjects, each prefix and a number, than
+// nats-server's LoadNextMsg skips storage blocks for on a filter with a wildcard (wcMaxSizeToCheck,
+// 64 * 1024).
+func FillSubjectSpace(t *testing.T, js natsgo.JetStreamContext, prefix string) {
+	t.Helper()
+	const count, batch = 64*1024 + 1, 2000
+	ctx := testwait.Context(t)
+	for from := 0; from < count; from += batch {
+		acks := make([]natsgo.PubAckFuture, 0, batch)
+		for i := from; i < min(from+batch, count); i++ {
+			ack, err := js.PublishAsync(fmt.Sprintf("%s%d", prefix, i), []byte("{}"))
+			if err != nil {
+				t.Fatalf("store message %d of %d under %s: %v", i, count, prefix, err)
+			}
+			acks = append(acks, ack)
+		}
+		for _, ack := range acks {
+			select {
+			case <-ack.Ok():
+			case err := <-ack.Err():
+				t.Fatalf("store a message on %s: %v", ack.Msg().Subject, err)
+			case <-ctx.Done():
+				t.Fatalf("store %d messages under %s: %v", count, prefix, ctx.Err())
+			}
+		}
+	}
+}

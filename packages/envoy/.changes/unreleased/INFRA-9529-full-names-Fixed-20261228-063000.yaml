@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The listener no longer reads a session's per-session forms from the middle of the notification stream
+  with a wildcard. On a stream of 65,536 subjects or more, nats-server answers such a read by reading
+  each storage block up to the next match, and holds back every write to the stream meanwhile. The
+  session reaper and a role takeover now list the subjects that hold a message and read those by their
+  full names. The reaper lists once for each round, and reads no subject whose newest message is from
+  before the session was last seen. Where that list fails, it logs a WARN and marks its counts of
+  messages stored after a session was last seen as bounded.
+time: 2026-12-28T06:30:00Z
+custom:
+    Issue: INFRA-9529
