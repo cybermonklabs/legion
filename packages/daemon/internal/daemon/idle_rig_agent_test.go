@@ -82,6 +82,7 @@ type idleRigPlan struct {
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
 	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
 	WithholdRole                bool     `json:"withholdRole,omitempty"`
+	ExitNow                     bool     `json:"exitNow,omitempty"`
 }
 
 type idleRigAgents struct {
@@ -390,6 +391,9 @@ func TestIdleRigRoleProcess(t *testing.T) {
 	rig := os.Getenv(idleRigURLVariable)
 	if rig == "" {
 		return
+	}
+	if os.Getenv(idleRigRealShimVariable) != "" && os.Getenv(idleRigShimChildVariable) == "" {
+		os.Exit(runIdleRigRealShim(rig, os.Args))
 	}
 	process, err := newIdleRigRoleProcess(rig, os.Args)
 	if err != nil {
@@ -700,6 +704,9 @@ func (p *idleRigRoleProcess) bootToken() (string, error) {
 }
 
 func (p *idleRigRoleProcess) dial(ctx context.Context) error {
+	if os.Getenv(idleRigShimChildVariable) != "" {
+		return p.overShim()
+	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", p.connect)
 	if err != nil {
 		return fmt.Errorf("dial the worker stream %s: %w", p.connect, err)
@@ -742,6 +749,9 @@ func (p *idleRigRoleProcess) dial(ctx context.Context) error {
 }
 
 func (p *idleRigRoleProcess) redial(ctx context.Context) bool {
+	if os.Getenv(idleRigShimChildVariable) != "" {
+		return false
+	}
 	for failures := 0; ctx.Err() == nil; failures++ {
 		if failures > 0 {
 			select {
@@ -986,6 +996,10 @@ func (p *idleRigRoleProcess) watchActivity() {
 		plan, planErr := p.plan()
 		ended := false
 		var endErr error
+		if planErr == nil && plan.ExitNow {
+			fmt.Fprintf(os.Stderr, "idle rig role process: %s exits as its plan says\n", p.session)
+			os.Exit(idleRigPlannedExit)
+		}
 		if planErr == nil && !plan.StayInTurn {
 			if ended, endErr = p.endTurn(); endErr != nil {
 				fmt.Fprintf(os.Stderr, "idle rig role process: end the turn of %s: %v\n", p.session, endErr)

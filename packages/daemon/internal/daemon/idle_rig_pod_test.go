@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -258,7 +259,7 @@ func idleRigSessionFile(session string) string {
 	return "/legion/sessions/" + session + ".jsonl"
 }
 
-func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
+func idleRigLegionTool(t *testing.T, dir, rigURL string, realShim bool) string {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -268,6 +269,9 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
 	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n" +
 		"GORACE=" + shellQuote(gorace) + "\nexport GORACE\n"
+	if realShim {
+		script += idleRigRealShimVariable + "=1\nexport " + idleRigRealShimVariable + "\nunset " + leakguard.TagVariable + " " + leakguard.CheckerVar + "\n"
+	}
 	scratch := filepath.Join(dir, "tmp")
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		t.Fatalf("make the rig's scratch directory: %v", err)

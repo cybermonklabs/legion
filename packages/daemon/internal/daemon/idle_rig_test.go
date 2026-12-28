@@ -124,6 +124,7 @@ type idleRigOptions struct {
 	Parents                  map[string]string
 	reviewedPulls            []string
 	StageBound               time.Duration
+	realShim                 bool
 }
 
 type idleRigSeed struct {
@@ -776,7 +777,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return []string{strings.Split(liveRepo, "/")[0]}
 	}
 	opts.CacheRepositories = func() []ghrepo.Repository { return nil }
-	opts.Tools.Legion = idleRigLegionTool(r.t, tools, r.agents.url)
+	opts.Tools.Legion = idleRigLegionTool(r.t, tools, r.agents.url, r.options.realShim)
 	opts.Agent = idleRigAgentTool(r.t, tools)
 	opts.DaemonURL = r.cfg.DaemonURL
 	opts.EnvoyURL = r.cfg.EnvoyURL
