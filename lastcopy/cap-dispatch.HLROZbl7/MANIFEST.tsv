@@ -1,0 +1,19 @@
+kind	source	repo_path	blob	saved_as
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/parallel-to-dispatch.diff		18e3986ecd29dbf2871b7852dd4046c83f2d6810	files/parallel-to-dispatch.diff
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/generate-dispatch.sh		1d4691c28fe96553b1d59c72058c8b429680f43d	files/generate-dispatch.sh
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/generate.patch		06f2f1c7a42c31b24c175aa1bc82909acd396737	files/generate.patch
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/main-regenerated.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/main-regenerated.patch
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/repeat.patch		06f2f1c7a42c31b24c175aa1bc82909acd396737	files/repeat.patch
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/dispatch-red.patch		d062a562b44f2c9faf8a4d148d7989409e4d06de	files/dispatch-red.patch
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/prepare-sources.sh		7503b493352d8a16124257636f15a74f1bf23202	files/prepare-sources.sh
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/main-to-parallel.diff		eab0a60a2e695446930354e72aad1df77492ed08	files/main-to-parallel.diff
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/main-inputs/MODULE.bazel		6b8651cd8686366e2dc5832057fe6d565823ad88	files/main-inputs/MODULE.bazel
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/parallel-inputs/MODULE.bazel		88882c7d577524f7ff8d043e0ecff5cf6a69c2ad	files/parallel-inputs/MODULE.bazel
+authored text file	/work/.tmp/cap-dispatch.HLROZbl7/dispatch-inputs/MODULE.bazel		88882c7d577524f7ff8d043e0ecff5cf6a69c2ad	files/dispatch-inputs/MODULE.bazel
+uncovered rules_go file in nested checkout (index,work)	/work/.tmp/cap-dispatch.HLROZbl7/sources/apply-check:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/cap-dispatch.HLROZbl7/sources/generate:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/cap-dispatch.HLROZbl7/sources/repeat:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file in nested checkout (index,work)	/work/.tmp/cap-dispatch.HLROZbl7/sources/apply-check:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/cap-dispatch.HLROZbl7/sources/generate:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/cap-dispatch.HLROZbl7/sources/red:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/cap-dispatch.HLROZbl7/sources/repeat:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
