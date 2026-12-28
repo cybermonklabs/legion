@@ -123,6 +123,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The Bun test macros declare `tar` when the runner filters the copied runfiles or extracts the install archive.
   If the test itself invokes `tar`, name it in `tools`.
 
+  The `proof_sdk_offline` test reads a Zstandard-compressed tar archive containing its Bun cache and proxy log.
+  Compression keeps repository loading from writing a second uncompressed copy of the cache before the isolated test can start.
+
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.
   Bazel fetches them from Playwright's download hosts or Chrome for Testing.
@@ -138,6 +141,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   Each lock holds the packages whose files the browser loaded or read in a traced launch that rendered text and a canvas, typed keys and recorded video.
   For a headless page Playwright's `pw_run.sh` runs WebKit's WPE MiniBrowser, whose own launcher script sets its library path; the repository makes that script keep the declared directories after its own.
   Each has an x86_64 build alone, so a test that names one carries the `x86_64` tag.
+
+- `loopback_libpq` sets `LOOPBACK_LIBPQ` to the absolute runfile path of the locked PostgreSQL client library from `@postgresql`.
+  It declares the library and its system-library digests, but not the command-line clients.
+  A test that runs the PostgreSQL loopback guard names this tool, including when it does not run `psql`.
+  This tool does not change `PATH`, `PGBIN` or `LD_LIBRARY_PATH`.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
