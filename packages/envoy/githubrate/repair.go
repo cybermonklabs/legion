@@ -65,8 +65,11 @@ func (c *Counter) seeLocked(key window, bucket Bucket, now time.Time) {
 	live := c.liveLocked(key, now)
 	for i := range live {
 		o := &live[i]
-		if o.reset.Unix() != bucket.Reset.Unix() {
+		if d := o.reset.Sub(bucket.Reset); d > resetDrift || d < -resetDrift {
 			continue
+		}
+		if bucket.Reset.Before(o.reset) {
+			o.reset = bucket.Reset
 		}
 		if bucket.Used >= o.used {
 			o.used, o.limit, o.at = bucket.Used, bucket.Limit, now
