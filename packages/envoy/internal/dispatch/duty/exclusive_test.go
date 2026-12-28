@@ -206,45 +206,6 @@ func TestExclusiveTakesALeaseWhoseHolderDiedWithoutUnlocking(t *testing.T) {
 	}
 }
 
-func TestStillLeasedReadsTheLeaseOfThePassItsContextBelongsTo(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	leases, otherLeases := leasesOf(t, database), leasesOf(t, storetest.SecondProcess(t, database))
-	const name = "check-states:ACME-1"
-	read := func(ctx context.Context, what, lease string, want bool) {
-		t.Helper()
-		if held, err := duty.StillLeased(ctx, database.Pool, lease); err != nil || held != want {
-			t.Errorf("%s: the pass still holds %s = %t, %v; want %t", what, lease, held, err, want)
-		}
-	}
-
-	if held, err := duty.StillLeased(t.Context(), database.Pool, name); err == nil || held {
-		t.Errorf("a context of no pass still holds the lease = %t, %v; want an error, so that no caller takes it for leased", held, err)
-	}
-	duty.Exclusive(t.Context(), nil, leases, name, time.Time{}, 0, func(ctx context.Context) {
-		read(ctx, "inside the pass", name, true)
-		read(ctx, "inside the pass", "check-states:ACME-2", false)
-
-		var ended int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(pg_terminate_backend(pid, 30000)) from pg_locks
-			where locktype = 'advisory' and granted and classid = $1::oid and objid = hashtext($2)::oid
-				and database = (select oid from pg_database where datname = current_database())`,
-			duty.LeaseNamespace, name).Scan(&ended); err != nil || ended != 1 {
-			t.Fatalf("end the session that holds the lease: %d sessions, %v; want one", ended, err)
-		}
-		waitForRelease(t, database, name)
-		read(ctx, "once the lease's session ended", name, false)
-
-		if !duty.Exclusive(t.Context(), nil, otherLeases, name, time.Time{}, 0, func(other context.Context) {
-			read(other, "the next holder", name, true)
-			read(ctx, "while another session holds the lease", name, false)
-		}) {
-			t.Error("the lease of the ended session was not free for the next pass")
-		}
-	})
-}
-
 func waitForRelease(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	ctx := testwait.Context(t)

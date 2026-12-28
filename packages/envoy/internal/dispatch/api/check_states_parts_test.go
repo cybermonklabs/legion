@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -312,20 +314,23 @@ func wantEachStateOnce(t *testing.T, rig *checkStatesRig, after int64) {
 	}
 }
 
+// TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved: between two parts of a settle another process
+// takes the issue's lease, or another settle moves the serial. The settle stops with its first part
+// published, and the next one publishes each state that is left once. Only a settler writes the
+// serial, and one that lost its lease is refused before the serial is read, so the serial's row is
+// for a server of a release whose settler does not fence its writes, which runs beside this one
+// during a deploy.
 func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		disturb func(t *testing.T, rig *checkStatesRig)
 	}{
-		{"its lease's session ended", func(t *testing.T, rig *checkStatesRig) {
-			var ended int
-			if err := rig.database.Pool.QueryRow(testwait.Context(t), `
-				select count(pg_terminate_backend(pid, 30000)) from pg_locks
-				where locktype = 'advisory' and granted and objid = hashtext($1)::oid
-					and database = (select oid from pg_database where datname = current_database())`,
-				checkStatesLeasePrefix+rig.issue).Scan(&ended); err != nil || ended != 1 {
-				t.Fatalf("end the session that holds the lease of %s: %d sessions, %v; want one", rig.issue, ended, err)
+		{"another process took its lease", func(t *testing.T, rig *checkStatesRig) {
+			lease := checkStatesLeasePrefix + rig.issue
+			dutytest.LoseLease(t, rig.database.Pool, lease)
+			if !duty.ExclusiveFenced(t.Context(), nil, rig.newSettler(t, "the lease's next holder").leases, lease, time.Time{}, 0, func(context.Context) {}) {
+				t.Fatalf("no other process could take the lease of %s", rig.issue)
 			}
 		}},
 		{"another settle moved the serial", func(t *testing.T, rig *checkStatesRig) {

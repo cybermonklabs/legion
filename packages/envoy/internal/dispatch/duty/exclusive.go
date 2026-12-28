@@ -23,48 +23,28 @@ type trackedLeases interface {
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
 }
 
-const leaseNamespace int32 = 0x4C4F4F50
+const LeaseNamespace int32 = 0x4C4F4F50
 
 const (
-	takeLease        = `select pg_try_advisory_lock($1, hashtext($2))`
-	takeLeaseBackend = takeLease + `, pg_backend_pid()`
-	freeLease        = `select pg_advisory_unlock($1, hashtext($2))`
+	takeLease = `select pg_try_advisory_lock($1, hashtext($2))`
+	freeLease = `select pg_advisory_unlock($1, hashtext($2))`
 )
 
 type LeaseReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-const (
-	leaseLock = `
+const leaseHeld = `
+	select exists (
 		select 1 from pg_locks
 		where locktype = 'advisory' and granted and objsubid = 2
 		  and database = (select oid from pg_database where datname = current_database())
-		  and classid = $1::oid and objid = hashtext($2)::oid`
-	leaseHeld   = `select exists (` + leaseLock + `)`
-	leaseHeldBy = `select exists (` + leaseLock + ` and pid = $3)`
-)
+		  and classid = $1::oid and objid = hashtext($2)::oid)`
 
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, leaseNamespace, name).Scan(&held); err != nil {
+	if err := db.QueryRow(ctx, leaseHeld, LeaseNamespace, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
-	}
-	return held, nil
-}
-
-type leaseBackend struct{}
-
-// StillLeased answers whether the session on which Exclusive took the lease of ctx's pass still holds
-// the lease name. A ctx that belongs to no such pass is an error, never an answer.
-func StillLeased(ctx context.Context, db LeaseReader, name string) (bool, error) {
-	backend, leased := ctx.Value(leaseBackend{}).(int32)
-	if !leased {
-		return false, fmt.Errorf("read whether the lease %s is still held: the caller runs in no leased pass", name)
-	}
-	var held bool
-	if err := db.QueryRow(ctx, leaseHeldBy, leaseNamespace, name, backend).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether the lease %s is still held: %w", name, err)
 	}
 	return held, nil
 }
@@ -107,19 +87,27 @@ func LeaseCallOn(c clock.Clock) (context.Context, context.CancelFunc) {
 type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool
 
 func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
-	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
+	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, false, pass)
 }
 
-func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+// ExclusiveFenced is Exclusive for a loop whose write after its lease ends would do harm. Once it
+// holds the lease, and before the pass, it advances the lease's generation (AdvanceGeneration) on
+// the lease's connection, and runs the pass under a context that carries that generation
+// (WithFence), so each write the pass makes through BeginFenced, ExecFenced or CollectFenced
+// commits only while no later holder has advanced it. A pass that a fenced write ended leaves its period unserved.
+func ExclusiveFenced(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, true, pass)
+}
+
+func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, fenced bool, pass func(context.Context)) bool {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
 		return false
 	}
 	var held bool
-	var backend int32
 	takeCtx, cancelTake := LeaseCallOn(c)
-	err = conn.QueryRow(takeCtx, takeLeaseBackend, leaseNamespace, name).Scan(&held, &backend)
+	err = conn.QueryRow(takeCtx, takeLease, LeaseNamespace, name).Scan(&held)
 	cancelTake()
 	if err != nil {
 		conn.Release()
@@ -160,19 +148,36 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
+	passCtx := ctx
+	if fenced {
+		advanceCtx, cancelAdvance := LeaseCallOn(c)
+		fence, err := AdvanceGeneration(advanceCtx, conn, name)
+		cancelAdvance()
+		if err != nil {
+			reportFailure(logger, name, "dispatch duty: advance the lease's generation", err)
+			return false
+		}
+		var endFence context.CancelFunc
+		passCtx, endFence = WithFence(ctx, fence)
+		defer endFence()
+	}
 	if tracked, ok := leases.(trackedLeases); ok && ctx.Done() != nil {
 		if !tracked.StartLeasePass(ctx, conn) {
 			return false
 		}
 		func() {
 			defer func() { detached = tracked.FinishLeasePass(conn) }()
-			pass(context.WithValue(ctx, leaseBackend{}, backend))
+			pass(passCtx)
 		}()
 	} else {
-		pass(context.WithValue(ctx, leaseBackend{}, backend))
+		pass(passCtx)
 	}
 	if detached != nil || ctx.Err() != nil {
 		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)
+		return false
+	}
+	if errors.Is(context.Cause(passCtx), ErrFenced) {
+		logTo(logger).Warn("dispatch duty: leased pass ended by a later holder of its lease; its period is left unserved", "lease", name)
 		return false
 	}
 	recordPassOn(c, logger, conn, name, boundary, period)
@@ -240,7 +245,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 }
 
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, freeLease, leaseNamespace, name); err != nil {
+	if err := FreeSessionLockOn(c, conn, freeLease, LeaseNamespace, name); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }

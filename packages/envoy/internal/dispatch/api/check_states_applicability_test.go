@@ -1,16 +1,12 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -201,25 +197,6 @@ func TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository(t *testing.T) {
 	}
 }
 
-// refusedStatement fails each statement that match names, before it reaches the server, and counts
-// them.
-type refusedStatement struct {
-	match   func(sql string) bool
-	refused atomic.Int64
-}
-
-func (r *refusedStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !r.match(data.SQL) {
-		return ctx
-	}
-	r.refused.Add(1)
-	refused, cancel := context.WithCancelCause(ctx)
-	cancel(errors.New("the test refused the statement"))
-	return refused
-}
-
-func (*refusedStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 // TestASettleThatCannotReadTheIssuesRepositoryPublishesNothing: c names a ci_repo, and its pass
 // names no repository, so it counts through the issue's own. A settle whose read of that repository
 // fails publishes nothing and leaves the pass standing, and the settle after it publishes nothing
@@ -239,17 +216,13 @@ func TestASettleThatCannotReadTheIssuesRepositoryPublishesNothing(t *testing.T) 
 	}
 	wantPass("before the failed read")
 
-	refused := &refusedStatement{match: func(sql string) bool {
-		sql = strings.TrimSpace(sql)
-		return strings.HasPrefix(sql, "with recursive subjects as (select $1::text as key)") && strings.HasSuffix(sql, "where i.key = $1") &&
-			strings.Contains(sql, "select i.repo, "+refs.IssueRepoResolved)
-	}}
+	refused := &failingStatement{marker: "with recursive subjects as (select $1::text as key), " + refs.IssueRepoTerms}
 	served, _ := newSettlerServer(t, storetest.TracedStore(t, rig.database, refused))
 	settler := rig.settlerOf(t, served.deps, "the settler whose repository read fails", checkStatesHooks{})
 	rig.owe(t, rig.issue)
 	after := lastEventID(t, rig.database)
 	ran, failed, _ := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
-	if refused.refused.Load() == 0 {
+	if refused.failed.Load() == 0 {
 		t.Fatal("the settle sent no read of the issue's repository")
 	}
 	if events := checkStateEventsAfter(t, rig.database, after); !ran || !failed || len(events) != 0 {
