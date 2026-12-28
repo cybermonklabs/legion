@@ -53,9 +53,10 @@ The issue's disk was its pod's own and went with the pod ([The disk dies with it
 A kept volume is the exception: its claim stays with the issue's Sandbox, and the issue's next pod mounts it with everything on it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A refusal above is worked in the pod that raised it or not at all:
 a pod whose `workspace-init` is failing has no running `roles` container to exec into, and the remedy there is to let the pod be replaced.
-The runtime reads a failed init container as the end of every role of that pod (`InitFailed`, `internal/runtime/sandbox/observe.go`) and the next launch replaces the pod outright instead of waiting on its launchers (`relaunch.go`);
-the replacement provisions a fresh clone and workspace from the issue's pushed branch, on a disk of its own.
-On a kept volume, the launch first resets the volume for a failure local to it, so the replacement provisions on a new, empty volume too (the reset in [A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+The runtime reads a failed init container as the end of every role of that pod (`InitFailed`, `internal/runtime/sandbox/observe.go`) and the next launch, when a replacement can start, replaces the pod outright instead of waiting on its launchers (`relaunch.go`);
+on an ephemeral volume the replacement provisions a fresh clone and workspace from the issue's pushed branch, on a disk of its own.
+On a kept volume, the launch that can reset the volume first resets it for a failure local to it, so the replacement provisions on a new, empty volume too (the reset in [A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+An issue admitted under `codex_issues` keeps its volume, and its replacement mounts that volume again.
 Nothing is saved first, because a shell on the old disk could carry nothing over.
 
 **The one stopped disk still worth mounting: a tree volume of the release before issue pods.**

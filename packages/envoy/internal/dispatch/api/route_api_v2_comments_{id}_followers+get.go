@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/followers", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/comments/{id}/followers", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "List the sessions a person's later reply in a comment's thread reaches: " +
