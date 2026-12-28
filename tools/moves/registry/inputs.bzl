@@ -218,7 +218,7 @@ def registry_head_files(read):
         if name == "go.work":
             queue += _go_work_modules(text)
         elif name == "go.mod":
-            queue.append("go.sum")
+            pass
         elif name == "MODULE.bazel" or name.endswith(".MODULE.bazel"):
             queue += [_label(name, s) for s in text.split('"')[1::2] if s.startswith("//")]
         elif name.endswith(".bzl") or name.endswith("BUILD.bazel"):
