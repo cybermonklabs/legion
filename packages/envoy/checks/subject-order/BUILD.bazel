@@ -31,6 +31,7 @@ with_tools_test(
         "./cmd/merge-groups/...",
         "./cmd/merge-window/...",
         "./dispatchbody/...",
+        "./dispatchops/...",
         "./dispatchwire/...",
         "./going/...",
         "./internal/cistore/...",
