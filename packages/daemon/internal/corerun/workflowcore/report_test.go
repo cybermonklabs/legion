@@ -20,7 +20,8 @@ func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 		Summary: "tested", Verdict: workflow.VerdictFail, Commit: "h1", GitHubUnread: true, HandoffRecord: "rec-test", HandoffVersion: 3,
 		Report: `{"head":"h1"}`, Session: "ses-tester", PlanRating: &record.PlanRating{Rating: 4, Reason: "it fit"},
 		ReturnTo: 2, Entry: 5, FailedTasks: []string{"b"}, Received: time.UnixMilli(1811840460000).UTC(),
-		AttestationRead: &intake.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1", Inputs: map[string]string{"c": "h2", "b": "h0"}}}
+		AttestationRead: &intake.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1", Inputs: map[string]string{"c": "h2", "b": "h0"}},
+		AssignedReview: true}
 	reachesNoField := map[string]bool{"Issue": true, "Received": true}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[intake.HandoffComplete]()) {
 		if reflect.ValueOf(fact).FieldByIndex(field.Index).IsZero() {
@@ -30,7 +31,7 @@ func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 	want := workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:a:1:5:h1:fail", Claim: "tok-tester", Role: "tester", Task: "a", Place: 2,
 		Generation: 7, Serving: 6, ClaimHolds: "it holds no task", Entry: 5, Commit: "h1", Verdict: workflow.VerdictFail, Summary: "tested",
 		ReturnTo: 2, FailedTasks: []string{"b"}, Body: `{"head":"h1"}`, Record: "rec-test", Version: 3,
-		Session: "ses-tester", GitHubUnread: true, Rating: 4, Reason: "it fit", OwnClaim: true,
+		Session: "ses-tester", GitHubUnread: true, Rating: 4, Reason: "it fit", OwnClaim: true, AssignedReview: true,
 		Read: workflow.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1",
 			Inputs: []workflow.Input{{Key: "b", Head: "h0"}, {Key: "c", Head: "h2"}}}}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[workflow.Report]()) {
