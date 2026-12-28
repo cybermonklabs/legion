@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -147,7 +148,7 @@ func (m MessagePost) Posted(id int64) string {
 }
 
 func (m MessagePost) RawPost(id int64) string {
-	return dispatchbody.LineFeeds(m.Body + messageSeparator + MessageMarker(id))
+	return lineending.ToLF(m.Body + messageSeparator + MessageMarker(id))
 }
 
 func LongestPost(body string) string {

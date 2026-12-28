@@ -1,8 +1,13 @@
 package cievents
 
 import (
+	"fmt"
+	"maps"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,7 +34,7 @@ func laneOwed(t *testing.T, pool *store.Pool, c contracts.CILaneControl, seq uin
 // A lane control that applies decides whether any head reads whole: a suspension starts the lane's
 // own gap of every name (GapLaneSuspended) and an activation ends it, though no fact of any head
 // changes. MarkOwed then marks owed every issue that holds an open pull request, whatever its head,
-// as an intake's take-over does, so the settler reads each head's record again; a repeat of the
+// as the bind of an intake does, so the settler reads each head's record again; a repeat of the
 // same control applies nothing and marks nothing.
 //
 // Mutant: MarkOwed reads no lane change (the issue is unmarked after the suspension; fails).
@@ -51,5 +56,59 @@ func TestALaneControlMarksEveryOpenHeadOwed(t *testing.T) {
 	laneOwed(t, w.pool, contracts.CILaneControl{Op: contracts.LaneActivate, Generation: 3, ID: "again", Evidence: laneEvidence()}, 22)
 	if got := w.owed("GVUP-91"); got == 0 {
 		t.Errorf("after the activation GVUP-91 holds no mark, want its open head marked owed")
+	}
+}
+
+func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.openHead(testRepo, 91, headSHA(91))
+	w.mergedHead(testRepo, 92, headSHA(92), time.Now())
+	w.openHead("acme/..", 93, headSHA(93))
+	w.openHead("acme/renamed", 94, headSHA(94))
+	want := map[string]int{}
+	for i, link := range []struct {
+		url   string
+		marks int
+	}{
+		{"https://github.com/" + testRepo + "/pull/91", 1},
+		{"HTTPS://GitHub.com/" + strings.ToUpper(testRepo) + "/pull/91", 1},
+		{"http://github.com/" + testRepo + "/pull/91", 0},
+		{"https://github.com/" + testRepo + "/PULL/91", 0},
+		{"https://github.com/" + testRepo + "/pull/91/files", 0},
+		{"https://github.com/" + testRepo + "/pull/91?w=1", 0},
+		{"https://github.com/" + testRepo + "/pull/091", 0},
+		{"https://github.com/" + testRepo + "/issues/91", 0},
+		{"https://github.com.example.com/" + testRepo + "/pull/91", 0},
+		{"https://example.com/https://github.com/" + testRepo + "/pull/91", 0},
+		{"https://github.com/" + testRepo + "/pull/92", 0},
+		{"https://github.com/acme/../pull/93", 0},
+		{"https://github.com/acme/former-name/pull/94", 0},
+	} {
+		key := fmt.Sprintf("GVUP-%d", 201+i)
+		w.issue(key)
+		w.exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, key, link.url)
+		want[link.url] = link.marks
+	}
+	w.issue("GVUP-94")
+	w.exec(`update pull_request_heads set issue_key = 'GVUP-94' where number = 94`)
+	w.exec(`insert into issue_external_links (issue_key, url, kind) values ('GVUP-94', 'https://github.com/acme/renamed/pull/94', 'url')`)
+	want["https://github.com/acme/renamed/pull/94"] = 1
+	w.exec(`delete from check_states_owed`)
+	if err := MarkOpenHeadsOwed(t.Context(), w.pool); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := w.pool.Query(t.Context(), `select l.url, count(o.id)::int from issue_external_links l left join check_states_owed o using (issue_key) group by l.url`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	var url string
+	var marks int
+	if _, err := pgx.ForEachRow(rows, []any{&url, &marks}, func() error { got[url] = marks; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the marks by link are %v, want %v", got, want)
 	}
 }
