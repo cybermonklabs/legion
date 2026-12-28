@@ -1458,7 +1458,7 @@ const (
 // host, and one of a way that signs or exchanges, whose credential does not come from a
 // placeholder.
 func unswappedCredential(holdsPlaceholder bool, way string, github bool, header http.Header) string {
-	if holdsPlaceholder || !github || (way != proxyrules.WaySwap && way != proxyrules.WayMint) {
+	if holdsPlaceholder || !github || way != proxyrules.WaySwap {
 		return ""
 	}
 	for _, value := range header.Values("Authorization") {
