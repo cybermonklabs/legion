@@ -153,6 +153,44 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	return m.launchAfter(ctx, false, exempt, requested, place, noEnd)
 }
 
+// MoveToIssueTree admits a queued claim again, as a start does, when its issue is now in another tree, so the
+// store moves the claim to that tree (Store.AdmitClaim) and the claim's next process starts there.
+func (m *Machine) MoveToIssueTree(ctx context.Context, tree string) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.Tree == tree || m.claim.State != StateQueued || !m.claim.Launched() {
+		return nil
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	if err := m.writeCarried(ctx); err != nil {
+		return err
+	}
+	c := m.stored()
+	bound, err := m.deps.Store.AdmitClaim(ctx, c)
+	switch {
+	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),
+		errors.Is(err, treelifecycle.ErrLifecycleClosed):
+		return err
+	case err != nil:
+		m.recorded(ctx, err)
+		return m.writeFailed("AdmitClaim", err)
+	}
+	m.confirmWork(c.WorkAdvance)
+	m.rowState, m.claim.Over = bound.State, bound.Over
+	m.settleOwedWrite(ctx, "AdmitClaim")
+	m.recorded(ctx, nil)
+	if m.claim.Tree != bound.Tree {
+		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
+	}
+	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
+	return nil
+}
+
 func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
 	return otherAgent(c.SessionAgent, agent)
 }

@@ -136,6 +136,21 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	return c, nil
 }
 
+// IssueTree reads the tree the issue is in now, the tree AdmitClaim moves a queued claim of the issue to.
+func (s *Store) IssueTree(ctx context.Context, project, issue string) (string, error) {
+	var tree string
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, issue, project).Scan(&tree)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the tree of %s: %w", issue, err)
+	}
+	return tree, nil
+}
+
 func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil

@@ -641,6 +641,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		launch.RecoveryNotice = c.Pending.ID
 	}
+	if held := m.View().Claim; recoverNotice == nil && !adoptQueued && !outsideTask && held.Tree != issue {
+		current, err := w.bootStore.IssueTree(ctx, held.Project, issue)
+		if err != nil {
+			return err
+		}
+		if current != "" {
+			if err := m.MoveToIssueTree(ctx, current); err != nil {
+				return err
+			}
+		}
+	}
 	starting := withTaskLaunch(ctx, launchSpec)
 	if recoverNotice == nil {
 		err = m.StartTaskProcess(starting, prepare)
