@@ -33,6 +33,10 @@ sources = (
     "scripts/e2e/nats-callout-sessions.sh",
     "scripts/e2e/dispatch-compose-credential.sh",
     "scripts/e2e/lib/dispatch-compose-credential.sh",
+    "scripts/e2e/lib/docker-call.py",
+    "scripts/e2e/lib/docker-call.sh",
+    "scripts/e2e/lib/docker-path/docker",
+    "scripts/e2e/lib/docker-path/docker-compose",
     "scripts/e2e/lib/codex-host.sh",
     "scripts/e2e/lib/host-tools.sh",
     "scripts/e2e/lib/loopback-dsn.py",
@@ -106,7 +110,7 @@ with tempfile.TemporaryDirectory(
     for name in sources:
         target = checkout / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, target)
+        shutil.copy(root / name, target)
     package = checkout / "packages/pi-envoy/node_modules/nats/package.json"
     package.parent.mkdir(parents=True)
     package.write_text("{}\n")
@@ -140,11 +144,18 @@ ctypes.CDLL = observed_library
 ''')
     recorder = f"#!{bash}\n" + '''set +x
 name=${0##*/}
+if [[ $name = docker && $* = "version --format {{.Server.Version}}" ]]; then
+  printf '29.1.0\\n'
+  exit 0
+fi
 if [[ $name = docker && $* = "compose version" ]]; then
   printf 'Docker Compose version v0.0.0-preflight\\n'
   exit 0
 fi
 printf '%s\\n' "$name" >>"$PREFLIGHT_OPERATIONS"
+if [[ $name = docker && ${LEGION_CALL_OWNER:-} = "$PPID" ]]; then
+  printf 'bounded-docker\\n' >>"$PREFLIGHT_OPERATIONS"
+fi
 if [[ -v PGHOSTADDR || -v PGSERVICE || -v PGSERVICEFILE ]]; then
   printf 'ambient-pg\\n' >>"$PREFLIGHT_OPERATIONS"
 fi
@@ -266,6 +277,8 @@ exit 79
         if controlled[entry] not in observation["observed"]:
             errors.append(f"reached {observation['observed']!r}, not {controlled[entry]}; last trace: " +
                           " | ".join(observation["trace"])[:300])
+        if entry == "compose-credential" and "bounded-docker" not in observation["observed"]:
+            errors.append("the Docker build did not run under the bounded supervisor")
         if "ambient-pg" in observation["observed"]:
             errors.append("PGHOSTADDR, PGSERVICE or PGSERVICEFILE reached the client")
         if "argv-marker" in observation["observed"]:

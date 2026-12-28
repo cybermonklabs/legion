@@ -251,6 +251,11 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.backend = DockerTransport(self.root)
         self.backend.proof = self.proof
         mock.patch.object(LIVE.subprocess, "run", side_effect=self.backend.run).start()
+        self.real_run_docker = self.proof.run_docker
+        mock.patch.object(
+            self.proof, "run_docker",
+            lambda _what, arguments, environment, bound: self.backend.run(arguments, env=environment, timeout=bound),
+        ).start()
         self.proof.stage_path = str(self.root / "daemon-stage")
         self.proof.stage_parent = self.proof.stage_path
         self.proof.token_directory = self.proof.stage_parent + "/nats-token"
@@ -282,6 +287,21 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.prepare_until_databases()
         self.proof.dispatch_dsn = "postgres://postgres:synthetic@127.0.0.1:5432/dispatch"
         self.proof.nats_url = "nats://127.0.0.1:4222"
+
+    def test_docker_and_compose_run_under_the_bounded_supervisor(self):
+        self.configure_compose()
+        client = '#!/bin/sh\n[ "${LEGION_CALL_OWNER:-}" = "$PPID" ] || exit 83\nprintf "supervised fixture\\n"\n'
+        for name in ("docker", "compose"):
+            executable = self.root / name
+            executable.write_text(client, encoding="utf-8")
+            executable.chmod(0o700)
+        with mock.patch.object(self.proof, "run_docker", self.real_run_docker):
+            self.assertEqual(self.proof.docker("probing Docker", "version").stdout, "supervised fixture\n")
+            self.assertEqual(self.proof.compose("rendering Compose", "config").stdout, "supervised fixture\n")
+        logs = LIVE.ContainerLogs(self.proof, "fixture")
+        self.assertEqual(logs.process.wait(timeout=2), 0)
+        logs.close()
+        self.assertEqual(logs.snapshot(), "supervised fixture\n")
 
     def test_conflicting_container_survives_cleanup(self):
         name = self.proof.project + "-collision"

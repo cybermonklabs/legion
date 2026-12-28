@@ -146,6 +146,7 @@ tool_harness_test(
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
         "//packages/envoy/deploy/scripts:compose-refusal.sh",
         "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "//scripts/e2e/lib:callout_helpers",
         "//scripts/e2e/lib:credential_guard",
         "//scripts/e2e/lib:dispatch_credential_settings",
@@ -166,6 +167,7 @@ tool_harness_test(
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
         "//packages/envoy/deploy/scripts:compose-refusal.sh",
         "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "//scripts/e2e/lib:credential_guard",
         "//scripts/e2e/lib:dispatch_credential_settings",
     ],
@@ -191,6 +193,7 @@ harness_test(
         "e2e/dispatch-compose-credential-live.py",
         "e2e/dispatch_compose_credential_ownership_test.py",
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "//scripts/e2e/lib:dispatch_credential_settings",
     ],
 )
@@ -203,6 +206,7 @@ tool_harness_test(
     data = [
         "//packages/envoy:callout_binaries",
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "//scripts/e2e/lib:dispatch_credential_settings",
     ],
     env = {

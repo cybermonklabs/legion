@@ -19,6 +19,13 @@ import urllib.parse
 import urllib.request
 
 
+DOCKER_RUNNER = Path(__file__).absolute().parent / "lib/docker-call.py"
+
+
+def bounded_argv(seconds, arguments, control="-"):
+    return [sys.executable, str(DOCKER_RUNNER), str(seconds), str(control), "", *arguments]
+
+
 class ProofFailure(Exception):
     pass
 
@@ -117,7 +124,7 @@ class ContainerLogs:
         self.no_credential = 0
         self.refusals = collections.deque(maxlen=16)
         self.process = subprocess.Popen(
-            ["docker", "logs", "--follow", container],
+            bounded_argv(proof.remaining(), ["docker", "logs", "--follow", container]),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=proof.environment,
@@ -189,7 +196,7 @@ class ContainerLogs:
         if self.process.poll() is None:
             self.process.terminate()
         try:
-            self.process.wait(timeout=0.2)
+            self.process.wait(timeout=0.6)
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait(timeout=0.2)
@@ -281,21 +288,46 @@ class CredentialProof:
         content = json.dumps(value, indent=2, sort_keys=True) + "\n"
         (self.evidence / (name + ".json")).write_text(self.sanitize(content), encoding="utf-8")
 
+    def run_docker(self, what, arguments, environment, bound):
+        with tempfile.TemporaryDirectory(prefix="docker-call-", dir=self.work) as control:
+            command = bounded_argv(bound, arguments, control)
+            with subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=environment, text=True, encoding="utf-8", errors="replace",
+            ) as process:
+                try:
+                    stdout, stderr = process.communicate()
+                except BaseException:
+                    if process.poll() is None:
+                        process.terminate()
+                    process.communicate()
+                    raise
+            identity = Path(control).name
+            result = Path(control) / "result"
+            record = result.read_text(encoding="ascii") if result.is_file() else ""
+            if process.returncode == 137 and record.startswith(f"v1 {identity} deadline "):
+                raise subprocess.TimeoutExpired(arguments, bound)
+            require(
+                record == f"v1 {identity} exit complete {process.returncode} yes\n",
+                what + " did not complete with both output streams",
+            )
+            return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
+
     def run(self, what, arguments, *, environment=None, check=True, private=False, cap=None):
         bound = self.remaining()
         if cap is not None:
             bound = min(bound, cap)
         try:
-            result = subprocess.run(
-                [str(argument) for argument in arguments],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=self.environment if environment is None else environment,
-                timeout=bound,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
+            environment = self.environment if environment is None else environment
+            is_docker = arguments[0] == "docker" or arguments[0] == getattr(self, "compose_binary", None)
+            arguments = [str(argument) for argument in arguments]
+            if is_docker:
+                result = self.run_docker(what, arguments, environment, bound)
+            else:
+                result = subprocess.run(
+                    arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=environment, timeout=bound, text=True, encoding="utf-8", errors="replace",
+                )
         except subprocess.TimeoutExpired:
             raise ProofFailure(what + " exceeded the remaining budget") from None
         except OSError:
@@ -472,7 +504,8 @@ class CredentialProof:
         self.compose_file = root / "packages/envoy/deploy/compose/dispatch.compose.yml"
         self.writer = root / "scripts/e2e/lib/dispatch-compose-credential.sh"
         require(self.compose_file.is_file() and self.writer.is_file(), "the production Compose file or shared writer is absent from runfiles")
-        self.docker("checking the isolated Docker daemon", "version", "--format", "{{.Server.Version}}")
+        version = self.docker("checking the isolated Docker daemon", "version", "--format", "{{.Server.Version}}")
+        require(version.stdout.strip(), "the isolated Docker daemon returned no server version")
         self.run("checking pinned Compose", [self.compose_binary, "version", "--short"])
         self.port_low, self.port_high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
         require(0 < self.port_low <= self.port_high < 65536, "the host local-port range is unusable")

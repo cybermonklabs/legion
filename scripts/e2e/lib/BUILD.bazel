@@ -684,6 +684,17 @@ filegroup(
 )
 
 filegroup(
+    name = "bounded_docker_runner",
+    srcs = [
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "dispatch_credential_settings",
     srcs = ["dispatch-compose-credential.sh"],
     visibility = ["//scripts:__pkg__"],

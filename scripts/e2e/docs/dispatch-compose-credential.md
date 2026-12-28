@@ -24,7 +24,7 @@ The listener-identity token is staged outside that directory.
 The live assertions require a new authenticated `dispatch/` connection and `/healthz` with `"nats": true` for the admitted start.
 The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a new broker `no_credential` refusal.
 The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
-Its overall deadline leaves time for teardown within Bazel's 60-second timeout.
+The bounded Docker runner gives Docker and pinned Compose commands the remaining proof budget with time reserved for teardown within Bazel's 60-second timeout.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
 The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.
@@ -51,6 +51,8 @@ Read the label's result at the exact tested commit; guard or render tests do not
 
 The manual proof uses the full `dev-stack.sh --callout` stack and builds the checkout's Envoy image.
 It needs a Linux host with Docker Compose, Go, Bun with the checkout's dependencies installed, psql, curl, jq and Python 3.
+The proof requires a Docker server-version reply before it starts the stack or builds the image.
+The bounded Docker runner gives the image build 20 minutes and other Docker and Compose commands 30 seconds each.
 Its directory binds require the Docker daemon to see that host's paths.
 The Docker daemon must also be able to run a command in a container whose main process is not root: Dispatch runs as `envoy`, and the proof reads its environment with `docker exec`.
 Run it from a checkout of the head it proves:
