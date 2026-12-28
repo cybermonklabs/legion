@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -235,13 +236,8 @@ func oweAgain(t *testing.T, database *store.Store, key string) int64 {
 
 func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	for _, step := range []struct {
+	ctx := testwait.Context(t)
+	steps := []struct {
 		what, sql string
 		args      []any
 	}{
@@ -258,15 +254,18 @@ func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
 		{"stamp each count", `
 			insert into issue_task_progress_rules (issue_key, counted_version, rule)
 			select 'TP-' || g, 1, $2 from generate_series(1, $1::int) g`, []any{n, TaskProgressRule}},
-	} {
-		if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
-			t.Fatalf("%s: %v", step.what, err)
+	}
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, step := range steps {
+			if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+				return fmt.Errorf("%s: %w", step.what, err)
+			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the counted issues: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the counted issues: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `analyze issues, artifacts, artifact_versions, issue_task_progress_rules`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze issues, artifacts, artifact_versions, issue_task_progress_rules`); err != nil {
 		t.Fatalf("read the statistics of the counted issues: %v", err)
 	}
 	keys := make([]string, n)
@@ -304,7 +303,10 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	t.Helper()
 	logs, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service, logs
 }
 
@@ -313,7 +315,10 @@ func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *c
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service, fake
 }
 
@@ -368,9 +373,9 @@ func runServedTaskProgress(t *testing.T, service *Service, owed, membership <-ch
 
 func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	t.Helper()
-	testwait.Until(t, what, func() (int, bool) {
-		rounds := readWorker(t, l.service).Rounds
-		return rounds, rounds >= n
+	testwait.Until(t, what, func() (readOrError[int], bool) {
+		state, err := l.service.ReadTaskProgressWorker()
+		return readOrError[int]{Read: state.Rounds, Err: err}, err == nil && state.Rounds >= n
 	})
 }
 
@@ -529,10 +534,14 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 		conn.Release()
 	}
 
+	bounds := publishBoundsOff(testwait.UntilGiveUp(t))
 	synctest.Test(t, func(t *testing.T) {
-		service, fake := newTaskProgressServiceOn(t, traced)
+		fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+		_, logger := testLogger(slog.LevelInfo)
+		service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		var waited, armed bool
-		service.taskProgressTest = &taskProgressTest{waiting: func(_ time.Time, ok bool) {
+		service.taskProgressTest = &taskProgressTest{bounds: bounds, waiting: func(_ time.Time, ok bool) {
 			if state, _ := service.ReadTaskProgressWorker(); state.Rounds == 0 {
 				return
 			}
@@ -795,6 +804,7 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	moved, kept := keys[0], keys[1]
 	rig := newLifetimeRig(t, database)
+	rig.test.bounds = publishBoundsOff(taskProgressLimits.transaction)
 	count, nextCount := newParkOnce(t), newParkOnce(t)
 	calls := 0
 	rig.test.inCount = func(context.Context, []string) {
@@ -825,6 +835,7 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	appendSpecVersion(t, database, moved, 2, threeOfAll)
 	count.free()
 	testwait.Receive(t, "the next batch to park after the first publish", nextCount.parked)
+	rig.requireFirstPublishCommitted(t)
 	requireUncounted(t, database, moved)
 	requireCounted(t, database, kept, 2, 3, 1)
 	nextCount.free()
@@ -835,6 +846,28 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	rig.requireEndedInTime(t, "a parked count")
 	requireCounted(t, database, moved, 3, 3, 2)
 	requireCounted(t, database, kept, 2, 3, 1)
+}
+
+func publishBoundsOff(transaction time.Duration) *taskProgressBounds {
+	bounds := taskProgressLimits
+	bounds.idle = 0
+	bounds.transaction, bounds.statement = transaction, transaction
+	return &bounds
+}
+
+func (r *lifetimeRig) requireFirstPublishCommitted(t *testing.T) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, record := range r.records {
+		if record.phase == "publish" {
+			if record.err != nil {
+				t.Fatalf("the first publish ended with %v, want it committed", record.err)
+			}
+			return
+		}
+	}
+	t.Fatal("the worker recorded no publish before its next batch")
 }
 
 // A count the snapshot took is discarded where, by the publish, the issue's version moved under
@@ -851,6 +884,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	var mu sync.Mutex
 	var publishes []taskProgressTransaction
 	service.taskProgressTest = &taskProgressTest{
+		bounds:  publishBoundsOff(testwait.UntilGiveUp(t)),
 		inCount: func(context.Context, []string) { count.park(0) },
 		afterTransaction: func(record taskProgressTransaction) {
 			if record.phase == "publish" {

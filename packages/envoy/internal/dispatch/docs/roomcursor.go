@@ -46,6 +46,14 @@ func (s *Service) beginRoomLoad(room string) *roomLoad {
 	return load
 }
 
+func (s *Service) currentLoad(room string) *roomLoad {
+	value, ok := s.roomLoads.Load(room)
+	if !ok {
+		return nil
+	}
+	return value.(*roomLoad)
+}
+
 func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
