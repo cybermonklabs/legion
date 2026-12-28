@@ -463,7 +463,7 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
     }
     if (frame.kind === "tool-result") {
       shownResults += 1;
-      if (!Bun.deepEquals(results[frame.result.toolCallId], frame.result)) {
+      if (!Object.values(results).some((result) => Bun.deepEquals(result, frame.result))) {
         return `delivered result ${frame.result.toolCallId} is not shown`;
       }
       continue;
@@ -1602,7 +1602,9 @@ function journalWalk(
       previous = index;
     }
     expect(actual.conversation.messages).toEqual(turns);
-    expect(actual.conversation.results).toEqual(results);
+    expect(Object.values(actual.conversation.results).sort((a, b) => a.at - b.at)).toEqual(
+      Object.values(results).sort((a, b) => a.at - b.at)
+    );
   }
 
   function deliverReply(indices: readonly number[]) {

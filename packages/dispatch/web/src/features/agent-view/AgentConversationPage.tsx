@@ -276,6 +276,7 @@ export function AgentConversationPage({
   ) {
     setStopPress({ ...stopPress, ended: true });
   }
+  const stopPending = stopPress !== null && stopPress.result === undefined;
   const stopOutcome =
     stopPress?.result === null
       ? stopPress.ended
@@ -544,11 +545,10 @@ export function AgentConversationPage({
                     stopTurn === null
                       ? undefined
                       : {
-                          busy:
-                            (stopPress !== null && stopPress.result === undefined) || stopEnding,
+                          busy: stopPending || stopEnding,
                           press: () => void onStop(stopTurn),
                         },
-                  outcome: stopOutcome,
+                  outcome: stopPending && stopTurn === null ? "Stopping…" : stopOutcome,
                   unavailable: stopUnavailable,
                 }}
                 stored={stored.data}

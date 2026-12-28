@@ -1,11 +1,12 @@
-import type { ToolCallMessagePartProps } from "@assistant-ui/react";
+import { type ToolCallMessagePartProps, useAuiState } from "@assistant-ui/react";
 import type { AgentStreamToolKind } from "@legion/contracts";
 import { type ReactNode, useContext, useMemo } from "react";
 
 import { textMutedOnCanvas } from "../../../theme/classes";
 import type { AgentToolArtifact } from "../conversation";
+import { turnKey } from "../dispatch-marks";
 import { callQuestions } from "../native-question";
-import { callMember, type RunsStore } from "../thread-runs";
+import { callMember, type RunMember, type RunsStore } from "../thread-runs";
 import { type Held, XS_LINE_PX } from "../turn-frames";
 import {
   CALL_BOX_WORDS_INDENT,
@@ -22,6 +23,7 @@ import { CodeDiff } from "./code-diff";
 import { LeftOut } from "./left-out";
 import { FormWords } from "./question-form";
 import { TerminalBlock } from "./terminal-block";
+import { ToolApproval } from "./tool-approval";
 import { ToolFallback, ToolFallbackResult } from "./tool-fallback";
 import { HELD_RUN_LINE, RunMemberBox } from "./tool-group";
 
@@ -77,9 +79,9 @@ const HELD_CALL_LINE = { className: "my-1", down: 8 } as const;
 
 function HeldToolPart({
   artifact: raw,
-  toolCallId,
+  member,
   toolName,
-}: Pick<ToolCallMessagePartProps, "artifact" | "toolCallId" | "toolName">): ReactNode {
+}: Pick<ToolCallMessagePartProps, "artifact" | "toolName"> & { member: RunMember }): ReactNode {
   const opens = useContext(AgentReadsContext)?.openSubagent !== undefined;
   const artifact = artifactOf(raw);
   const choice = callChoice(artifact);
@@ -96,7 +98,7 @@ function HeldToolPart({
   const indent =
     choice.kind === "plan" || choice.kind === "subagent" ? ROW_WORDS_INDENT : CALL_BOX_WORDS_INDENT;
   return (
-    <RunMemberBox held member={callMember(toolCallId)}>
+    <RunMemberBox held member={member}>
       <p className={`${HELD_CALL_LINE.className} ${indent} truncate text-xs ${textMutedOnCanvas}`}>
         {words}
       </p>
@@ -105,13 +107,15 @@ function HeldToolPart({
 }
 
 export function heldCall(
+  turn: string,
   part: Pick<ToolCallMessagePartProps, "artifact" | "toolCallId" | "toolName">,
   runs: RunsStore
 ): Held {
-  const view = runs.view(callMember(part.toolCallId));
+  const member = callMember(turn, part.toolCallId);
+  const view = runs.view(member);
   const line = view?.first === true ? HELD_RUN_LINE.down : 0;
   const own = view?.open === false ? 0 : HELD_CALL_LINE.down + XS_LINE_PX;
-  return { children: <HeldToolPart {...part} />, height: line + own };
+  return { children: <HeldToolPart {...part} member={member} />, height: line + own };
 }
 
 interface CallProps {
@@ -179,9 +183,19 @@ function EditBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
 export function ToolPart(
   props: Pick<ToolCallMessagePartProps, "argsText" | "artifact" | "toolCallId" | "toolName">
 ): ReactNode {
+  const reads = useContext(AgentReadsContext);
+  const turn = useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
+  const approvals = artifactOf(props.artifact).approvals;
   return (
-    <RunMemberBox member={callMember(props.toolCallId)}>
+    <RunMemberBox member={callMember(turn, props.toolCallId)}>
       <ToolCall {...props} />
+      {approvals?.map((approval) => (
+        <ToolApproval
+          approval={approval}
+          key={`${approval.turnId}:${approval.id}`}
+          sessionId={reads?.sessionId}
+        />
+      ))}
     </RunMemberBox>
   );
 }

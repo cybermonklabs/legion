@@ -92,6 +92,34 @@ export function compareAgentStreamHistoryPosition<T extends AgentStreamHistoryPo
   return 1;
 }
 
+export type AgentStreamApprovalAck = "submitted" | "refused" | "unavailable";
+
+type ApprovalPerson = { readonly kind: "person"; readonly name: string };
+
+export interface AgentStreamApprovalDecision {
+  readonly requestId: string;
+  readonly turnId: string;
+  readonly decision: "approve" | "deny";
+  readonly reason?: string;
+  readonly actor: ApprovalPerson;
+}
+
+export type AgentStreamToolApproval = {
+  readonly id: string;
+  readonly turnId: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly input: unknown;
+  readonly acceptsReason?: true;
+} & (
+  | { readonly state: "pending" | "cancelled" | "unknown"; readonly decider?: never; readonly reason?: never }
+  | {
+      readonly state: "approved" | "denied";
+      readonly decider?: ApprovalPerson | { readonly kind: "terminal" };
+      readonly reason?: string;
+    }
+);
+
 export type AgentStreamPart =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "reasoning"; readonly text: string }
@@ -105,6 +133,7 @@ export type AgentStreamPart =
       readonly status?: AgentStreamToolStatus;
       readonly startedAt?: number;
       readonly view?: AgentStreamToolCallView;
+      readonly approvals?: readonly AgentStreamToolApproval[];
     };
 
 export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
@@ -239,6 +268,7 @@ export interface AgentStreamToolResult {
   readonly status?: AgentStreamToolStatus;
   readonly endedAt?: number;
   readonly view?: AgentStreamToolResultView;
+  readonly approvals?: readonly AgentStreamToolApproval[];
   readonly images?: readonly AgentStreamImage[];
   readonly imagesOmitted?: number;
 }
@@ -375,6 +405,7 @@ export interface AgentStreamControlMessage {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly type: "replay" | "watch";
   readonly frames?: readonly AgentStreamStateFrameName[];
+  readonly approvals?: true;
 }
 
 export const AGENT_STREAM_HISTORY_PROBE = "probe" as const;
@@ -430,6 +461,47 @@ function isBoundedStopText(value: unknown, limit: number): value is string {
     if (chars > limit) return false;
   }
   return true;
+}
+
+function isApprovalPerson(actor: unknown): actor is ApprovalPerson {
+  return isWireObject(actor) && actor["kind"] === "person" &&
+    typeof actor["name"] === "string" && actor["name"].trim() !== "";
+}
+
+export function parseAgentStreamApprovalDecision(
+  value: unknown,
+  sessionId: string
+): AgentStreamApprovalDecision | null {
+  if (!isWireObject(value) || value["v"] !== AGENT_STREAM_PROTOCOL ||
+      value["type"] !== "tool-approval" || value["sessionId"] !== sessionId) return null;
+  const { actor, decision, requestId, turnId, reason } = value;
+  if (!isApprovalPerson(actor) || (decision !== "approve" && decision !== "deny") ||
+      typeof requestId !== "string" || !isBoundedStopText(requestId, AGENT_STREAM_LIMITS.turnIdChars) ||
+      typeof turnId !== "string" || !isBoundedStopText(turnId, AGENT_STREAM_LIMITS.turnIdChars) ||
+      (reason !== undefined && (decision !== "deny" || typeof reason !== "string"))) return null;
+  return { actor, decision, requestId, turnId, ...(reason === undefined ? {} : { reason }) };
+}
+
+export function readAgentStreamApprovals(value: unknown): readonly AgentStreamToolApproval[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const ids = new Set<string>();
+  for (const item of value) {
+    if (!isWireObject(item)) return undefined;
+    const { id, turnId, toolCallId, toolName, state, input, decider, acceptsReason, reason } = item;
+    if (typeof id !== "string" || id === "" || ids.has(id) ||
+        typeof turnId !== "string" || turnId === "" ||
+        typeof toolCallId !== "string" || toolCallId === "" ||
+        typeof toolName !== "string" || toolName === "" || input === undefined ||
+        (acceptsReason !== undefined && acceptsReason !== true)) return undefined;
+    ids.add(id);
+    if (state === "approved" || state === "denied") {
+      if (decider !== undefined && !isApprovalPerson(decider) &&
+          !(isWireObject(decider) && decider["kind"] === "terminal")) return undefined;
+      if (reason !== undefined && (typeof reason !== "string" || state !== "denied")) return undefined;
+    } else if ((state !== "pending" && state !== "cancelled" && state !== "unknown") ||
+               decider !== undefined || reason !== undefined) return undefined;
+  }
+  return value;
 }
 
 export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurnFrame {

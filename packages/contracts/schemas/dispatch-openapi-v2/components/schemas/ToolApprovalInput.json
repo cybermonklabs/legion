@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "decision": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "turn_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "turn_id",
+    "decision"
+  ],
+  "type": "object"
+}

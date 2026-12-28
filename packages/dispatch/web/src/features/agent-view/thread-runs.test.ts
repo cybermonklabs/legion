@@ -34,7 +34,9 @@ test("the members of a run read whether it is open from one reading of the run, 
   store.take(threadRuns(messages), messages);
   const has = spyOn(Set.prototype, "has");
   try {
-    const views = Array.from({ length: calls }, (_, index) => store.view(callMember(`r${index}`)));
+    const views = Array.from({ length: calls }, (_, index) =>
+      store.view(callMember(`a${index}`, `r${index}`))
+    );
     expect(views.filter((view) => view?.open === false)).toHaveLength(calls);
     expect(has.mock.calls.length).toBeLessThanOrEqual(calls);
   } finally {

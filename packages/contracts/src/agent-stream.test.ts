@@ -15,6 +15,7 @@ import {
   isAgentStreamHistoryTie,
   isAgentStreamTurnFrame,
   isTypableCommandName,
+  parseAgentStreamApprovalDecision,
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
@@ -297,3 +298,22 @@ for (const { name, valid, value } of stop.interruptAnswers) {
     expect<unknown>(parseAgentStreamInterruptAnswer(value)).toEqual(valid ? value : null);
   });
 }
+
+test("a tool decision is for one session, original request and authenticated person", () => {
+  const actor = { kind: "person", name: "alex" } as const;
+  const decision = { actor, decision: "deny", reason: "Wrong directory", requestId: "R", turnId: "T" } as const;
+  const wire = { ...decision, sessionId: "session", type: "tool-approval", v: 1 };
+  expect(parseAgentStreamApprovalDecision(wire, "session")).toEqual(decision);
+  for (const changed of [
+    { sessionId: "other" },
+    { type: "interrupt" },
+    { v: 2 },
+    { requestId: "" },
+    { turnId: "" },
+    { actor: { kind: "terminal" } },
+    { decision: "approve" },
+    { decision: "always" },
+  ]) {
+    expect(parseAgentStreamApprovalDecision({ ...wire, ...changed }, "session")).toBeNull();
+  }
+});

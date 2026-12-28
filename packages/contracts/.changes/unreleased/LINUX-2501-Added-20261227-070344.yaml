@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Agent stream tool calls and results can carry native approval requests and their outcomes. A compatible viewer announces support with its subscription. Older viewers can still read the same conversation.
+time: 2026-12-27T07:03:44Z
+custom:
+    Issue: LINUX-2501

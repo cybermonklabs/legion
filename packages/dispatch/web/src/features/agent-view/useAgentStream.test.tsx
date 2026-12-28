@@ -418,7 +418,7 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
   rerender({ id: REVIEWER });
   expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: planner }]);
   expect(socket.subscribed("agent").view).toEqual({
-    frames: AGENT_STREAM_STATE_FRAMES,
+    frames: [...AGENT_STREAM_STATE_FRAMES, "tool-approvals"],
     kind: "agent",
     session_id: REVIEWER,
   });
@@ -433,7 +433,7 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
 
   rerender({ id: PLANNER });
   expect(socket.subscribed("agent").view).toEqual({
-    frames: AGENT_STREAM_STATE_FRAMES,
+    frames: [...AGENT_STREAM_STATE_FRAMES, "tool-approvals"],
     kind: "agent",
     session_id: PLANNER,
   });

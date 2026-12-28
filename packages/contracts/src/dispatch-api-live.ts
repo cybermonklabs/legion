@@ -64,7 +64,7 @@ export interface EventsLiveView {
 export interface AgentLiveView {
   readonly kind: "agent";
   readonly session_id: string;
-  readonly frames?: readonly AgentStreamStateFrameName[];
+  readonly frames?: readonly (AgentStreamStateFrameName | "tool-approvals")[];
 }
 export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
 

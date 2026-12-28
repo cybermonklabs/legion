@@ -48,6 +48,12 @@ describe("a replay or watch request", () => {
     });
   });
 
+  test("only an explicit approval capability opens the response path", () => {
+    const watch = { type: "watch", v: 1 } as const;
+    expect(parseAgentStreamControlMessage({ ...watch, approvals: "true" })).toEqual(watch);
+    expect(parseAgentStreamControlMessage({ ...watch, approvals: true })?.approvals).toBe(true);
+  });
+
   test("refuses another type or version", () => {
     expect(parseAgentStreamControlMessage({ type: "history", v: 1 })).toBeNull();
     expect(parseAgentStreamControlMessage({ type: "replay", v: 2 })).toBeNull();

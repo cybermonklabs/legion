@@ -569,7 +569,12 @@ export function parseAgentStreamControlMessage(value: unknown): AgentStreamContr
   const type = value["type"];
   if (type !== "replay" && type !== "watch") return null;
   const frames = type === "replay" ? readAgentStreamStateFrameNames(value["frames"]) : undefined;
-  return { type, v: AGENT_STREAM_PROTOCOL, ...(frames === undefined ? {} : { frames }) };
+  return {
+    type,
+    v: AGENT_STREAM_PROTOCOL,
+    ...(frames === undefined ? {} : { frames }),
+    ...(value["approvals"] === true && { approvals: true as const }),
+  };
 }
 
 export function capAgentStreamList<T>(
