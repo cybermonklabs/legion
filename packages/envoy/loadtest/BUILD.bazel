@@ -18,6 +18,16 @@ _COPY_ORIGIN_CASES = [
     "TestACopyHoldsNoActorOriginOfAPublicProject",
 ]
 
+_COPY_TITLE_CHECK_CASES = [
+    "TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub",
+    "TestTheTitleCheckStopsACopyThatKeepsASessionTitleUntilItsColumnIsAccepted",
+    "TestTheTitleCheckCannotRunOnACopyWhoseShiftScrubbedItsSample",
+    "TestTheTitleCheckSkipsOnlyASeedCopyWhoseSampleIsEmpty",
+    "TestTheTitleCountMatchesEachFormOfAValue",
+    "TestTheCopyRefusesToEndWithItsScratchSchemaLeft",
+    "TestTheCopyFlagAcceptsNamedColumnsOnly",
+]
+
 _MIX_TARGET_IDENTITY_CASES = [
     "TestReplayResultsExcludeDetachedAncestors",
     "TestReplayAnswerFamiliesSurviveSpentOriginals",
@@ -91,6 +101,7 @@ _MIX_TARGET_CASES = [
 _PART_CASES = (
     _COPY_PROTOCOL_CASES +
     _COPY_ORIGIN_CASES +
+    _COPY_TITLE_CHECK_CASES +
     _MIX_TARGET_IDENTITY_CASES +
     _SEED_CASES +
     _SEED_PHASE_CASES +
@@ -163,6 +174,7 @@ go_library(
         "copy_rules.go",
         "copy_scrub.go",
         "copy_steps.go",
+        "copy_title_check.go",
         "copy_version_forms.go",
         "copy_version_text.go",
         "copy_vocabulary.go",
@@ -1191,6 +1203,7 @@ go_test(
 # gazelle:exclude seed_test.go
 # gazelle:exclude server_routes_test.go
 # gazelle:exclude copy_marked_seed_test.go
+# gazelle:exclude copy_title_check_test.go
 # keep
 go_test(
     name = "loadtest_mix_test",
@@ -1202,6 +1215,7 @@ go_test(
         "copy_protocol_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "copy_title_check_test.go",
         "delivery_settings_test.go",
         "families_test.go",
         "go_source_test.go",
@@ -1312,6 +1326,19 @@ go_test_part(
         anchored(_COPY_ORIGIN_CASES),
     ],
     deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_title_check_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_TITLE_CHECK_CASES),
+    ],
+    deadline = 180,
     shared = True,
 )
 
