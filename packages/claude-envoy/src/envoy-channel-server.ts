@@ -131,6 +131,7 @@ import {
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
+import { CARD_HEAD, pluginWords } from "./agent-stream-claude"
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
 import {
@@ -382,46 +383,40 @@ function receiptEntryMatch(
   answer: DeliveryReceiptAnswer,
   content: string,
 ): boolean {
-  const timeline = claudeTimelineRow(data, sessionId)
+  const timeline = deliveredRow(data, sessionId)
   if (timeline === undefined) return false
-  if (timeline.compaction !== undefined) return false
-  if (data["isMeta"] === true && !isPluginRow(data)) return false
-  if (data["isCompactSummary"] === true) return false
-  const type = data["type"]
-  if (type !== "attachment" && type !== "user") return false
   if (answer.as === "row") {
     return timeline.uuid === answer.uuid && pluginDeliveryContainsText(data, content)
   }
   return timeline.type === "user" && pluginDeliveryContainsText(data, content)
 }
 
-/**
- * Whether Claude Code names this plugin as the row's writer. Before 2.1.326 that is all that tells
- * such a row from a person's: it is a `user` row, marked `isMeta`, with its text in the message.
- */
-function isPluginRow(data: Record<string, unknown>): boolean {
-  const origin = data["origin"]
-  return (
-    typeof origin === "object" &&
-    origin !== null &&
-    "kind" in origin &&
-    origin.kind === "plugin" &&
-    "name" in origin &&
-    origin.name === MOD_PLUGIN_NAME
-  )
+function pluginRowWords(data: Record<string, unknown>): string | undefined {
+  const { origin, message } = data
+  if (typeof origin !== "object" || origin === null) return undefined
+  const { kind, name, asUser } = origin as Record<string, unknown>
+  if (kind !== "plugin" || name !== MOD_PLUGIN_NAME || asUser === true) return undefined
+  if (typeof message !== "object" || message === null || !("content" in message)) return undefined
+  const { content } = message
+  const text = Array.isArray(content) ? content[0]?.text : content
+  return typeof text === "string" ? pluginWords(text) : undefined
+}
+
+function deliveredRow(
+  data: Record<string, unknown>,
+  sessionId: string,
+): ReturnType<typeof claudeTimelineRow> {
+  const { type } = data
+  if (type !== "attachment" && type !== "user") return undefined
+  if (data["isCompactSummary"] === true) return undefined
+  if (data["isMeta"] === true && pluginRowWords(data) === undefined) return undefined
+  const timeline = claudeTimelineRow(data, sessionId)
+  return timeline?.compaction === undefined ? timeline : undefined
 }
 
 function pluginDeliveryContainsText(data: Record<string, unknown>, text: string): boolean {
-  const message = data["message"]
-  if (
-    isPluginRow(data) &&
-    typeof message === "object" &&
-    message !== null &&
-    "content" in message &&
-    fieldContainsText(message.content, text)
-  ) {
-    return true
-  }
+  const words = pluginRowWords(data)
+  if (words?.startsWith(text) || (words?.startsWith(CARD_HEAD) && words.includes(text))) return true
   const attachment = data["attachment"]
   if (typeof attachment === "object" && attachment !== null && "content" in attachment) {
     if (fieldContainsText(attachment.content, text)) return true
@@ -660,25 +655,8 @@ async function findDurableEventInTranscript(
           if (line.includes(eventId)) {
             const data = parseLine(line)
             if (data !== undefined) {
-              const type = data["type"]
-              if (type !== "attachment" && type !== "user") {
-                from = nl + 1
-                continue
-              }
-              if (data["isCompactSummary"] === true) {
-                from = nl + 1
-                continue
-              }
-              if (data["isMeta"] === true && !isPluginRow(data)) {
-                from = nl + 1
-                continue
-              }
-              const timeline = claudeTimelineRow(data, sessionId)
-              if (
-                timeline !== undefined &&
-                timeline.compaction === undefined &&
-                pluginDeliveryContainsText(data, needle)
-              ) {
+              const timeline = deliveredRow(data, sessionId)
+              if (timeline !== undefined && pluginDeliveryContainsText(data, needle)) {
                 const answer: DeliveryReceiptAnswer =
                   timeline.type === "user" ? { as: "prompt" } : { as: "row", uuid: timeline.uuid }
                 return {
@@ -720,11 +698,6 @@ export function claudeFindDurableEvent(configDir: string, sessionId: string): Fi
   }
 }
 
-/**
- * Gives each message the notifier of the session that this process serves as the message comes,
- * since that session's transcript is where its row lands: `/clear` and `/resume` change the session
- * under a running process. A message on its way keeps the notifier it began with.
- */
 function notifierPerSession(
   sessionId: () => string,
   notifierOf: (sessionId: string) => ChannelNotifier,

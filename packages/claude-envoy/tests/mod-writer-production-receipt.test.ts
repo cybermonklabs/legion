@@ -716,28 +716,29 @@ test("multi-byte UTF-8 character split at 256 KiB chunk boundary", async () => {
   })
 })
 
-/** A plugin's row as Claude Code 2.1.311 stores it. */
-function olderRow(uuid: string, plugin: string): string {
-  return row({
-    type: "user",
-    uuid,
-    isMeta: true,
-    origin: { kind: "plugin", name: plugin },
-    message: { role: "user", content: [{ type: "text", text: renderedEnvoy(EVENT_A, "hello") }] },
-  })
-}
+const CARD = renderedEnvoy(EVENT_A, "hello")
+const HEADED = `The claude-envoy plugin sent a message:\n${CARD}`
+const QUOTED = `What does this mean?\n${CARD}`
+const OURS = { kind: "plugin", name: "claude-envoy" }
+const PARTS = (text: string) => [{ type: "text", text }]
 
 test.each([
-  { plugin: "claude-envoy", found: true },
-  { plugin: "another", found: false },
-])("an older Claude Code's row of the plugin $plugin is found on disk: $found", async ({ plugin, found }) => {
+  { name: "a card during a turn", origin: OURS, isMeta: true, content: PARTS(CARD), found: true },
+  { name: "a card to an idle session", origin: OURS, content: CARD, found: true },
+  { name: "a card under Claude Code's line", origin: OURS, isMeta: true, content: PARTS(HEADED), found: true },
+  { name: "another plugin's card", origin: { ...OURS, name: "another" }, isMeta: true, content: PARTS(CARD), found: false },
+  { name: "a person's message that quotes the card during a turn", origin: OURS, isMeta: true, content: PARTS(QUOTED), found: false },
+  { name: "a person's message that quotes the card to an idle session", origin: { ...OURS, asUser: true }, content: QUOTED, found: false },
+])("$name, as Claude Code 2.1.311 stores it, is the card on disk: $found", async (stored) => {
+  const { origin, isMeta, content, found } = stored
   await withTranscript(async (configDir, transcript) => {
-    await writeFile(transcript, `${olderRow("older-uuid", plugin)}\n`)
+    const line = row({ type: "user", uuid: "stored", origin, isMeta, message: { role: "user", content } })
+    await writeFile(transcript, `${line}\n`)
     const scan = await claudeFindDurableEvent(configDir, SESSION)(EVENT_A)
     expect(scan.answer !== undefined).toBe(found)
 
     const receipt = claudeDeliveryReceipt(configDir, SESSION, new AbortController().signal, 200)
-    const checked = receipt({ as: "row", uuid: "older-uuid" }, renderedEnvoy(EVENT_A, "hello"))
+    const checked = receipt({ as: "row", uuid: "stored" }, CARD)
     if (found) await checked
     else await expect(checked).rejects.toThrow("timed out")
   })
