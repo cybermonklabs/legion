@@ -270,7 +270,7 @@ The Job applies the table to every Envoy package, even where its Bazel targets d
 For a whole package, the selections from the two database servers together are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
 It leaves out opt-in tests and tests that another CI build declares but this Job build does not.
-The Job queries Bazel in the tested checkout and uses the CI Go target resolver to identify tests selected only by by-hand entry points or legacy targets tagged `ci-excluded`.
+The Job queries Bazel in the tested checkout and uses the CI Go target resolver to identify tests selected only by by-hand entry points or by targets that an older checkout tags `ci-excluded`.
 The client prints `NOT RUN BY CI` with the opt-in target for those tests.
 An opt-in skip does not change a whole-package verdict.
 An explicitly named opt-in test that skips makes the verdict fail, even when it is the only selected test.

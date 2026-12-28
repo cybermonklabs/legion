@@ -1568,7 +1568,8 @@ def main() -> str | None:
                     if not left or shared_registry_map_test(package, name, label, part):
                         continue
                     problems.append(f"{label}: its -test.skip does not take {', '.join(left)}, which {part} runs by its "
-                                    "-test.run in the same build: take it in the skip, or out of the part's list")
+                                    "-test.run in the same build, so CI runs it in both: take it in the skip, or out of "
+                                    "the part's list")
         for first, second in itertools.combinations(parts, 2):
             if run_of(rules[first]) == run_of(rules[second]) and not other_servers(rules[first], rules[second]):
                 for name in sorted(runs[first] & runs[second]):
@@ -1578,7 +1579,7 @@ def main() -> str | None:
                                          selections_of[second][name], flag_value(rules[second].args, "-test.skip")):
                         continue
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
-                                    "run it in the same build: take it out of one of the lists")
+                                    "run it in the same build, so CI runs it twice: take it out of one of the lists")
     return given.get("--findings")
 
 
