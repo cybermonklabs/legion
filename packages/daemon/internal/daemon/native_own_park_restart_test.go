@@ -32,7 +32,7 @@ func TestAPersonsOwnWriteParkThatDispatchCommittedBeforeTheRestartStillHolds(t *
 		holds bool
 	}{
 		{name: "a person asked for the backlog", holds: true,
-			asker: record.OwnWriteAsker{Issue: root, ReadingSeq: 7, Status: "backlog", Person: "smoke", Operation: "legion:set_status:" + root + ":person"}},
+			asker: record.OwnWriteAsker{Issue: root, ReadingSeq: 7, Status: "backlog", Requester: record.RequesterPerson, Person: "smoke", Operation: "legion:set_status:" + root + ":person"}},
 		{name: "control: the architect's backlog, whose asker names no person",
 			asker: record.OwnWriteAsker{Issue: root, ReadingSeq: 7, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:set_status:" + root + ":architect"}},
 	} {
