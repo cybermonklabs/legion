@@ -52,6 +52,7 @@ func reportWakes(t *testing.T, d *listenerDeps) *natsgo.Subscription {
 	lifetime, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	d.wakes = newWakeReporter(lifetime, d.client)
+	d.wakes.clock = heldBoundsToTheGiveUp(t)
 	return subscribeWakes(t, d.client.Conn)
 }
 

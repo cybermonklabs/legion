@@ -20,7 +20,7 @@ const noSourceSessionSendRefusal = "; nothing was kept, because the send names n
 
 func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, answeredPublishes(t))
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
 	wakes := reportWakes(t, rig.deps)

@@ -357,7 +357,7 @@ func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.
 
 func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *testing.T) {
 	t.Parallel()
-	rig, _ := newRelayRigOnFakeClock(t)
+	rig, _ := newRelayRigOnFakeClockWith(t, answeredPublishes(t))
 	withPublishRoute(t, rig.deps)
 	const sender, firstLine = "ses_band_keep_sender", "a kept message\n"
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())

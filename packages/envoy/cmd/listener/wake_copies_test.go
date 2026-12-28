@@ -626,10 +626,11 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		client := setupPublishTestClient(t)
 		ctx, stop := context.WithCancel(t.Context())
 		logs := &lockedBuffer{}
+		began := time.Now()
 		startListenerReadyReports(ctx, client, logging.NewWithWriter("test", logs), time.Hour)
 		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to complete", start), func() (string, bool) {
 			shown := logs.String()
-			return shown, strings.Contains(shown, "legion wake report published")
+			return shown, len(linesIn(shown, "legion wake report published", nil)) == 1 || readyReportFoundStored(shown, began)
 		})
 		stop()
 	}
@@ -648,6 +649,17 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 			t.Errorf("the listener_ready report %v is not stored under a key of its own (legion.wake.<id>) with the event id made of it", report)
 		}
 	}
+}
+
+func readyReportFoundStored(logs string, began time.Time) bool {
+	for _, line := range linesIn(logs, "legion wake report was already stored", nil) {
+		logged, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["time"]))
+		attempts, counted := line["attempts"].(float64)
+		if err == nil && counted && attempts > 1 && logged.Sub(began) >= wakeReportAttempt {
+			return true
+		}
+	}
+	return false
 }
 
 func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {

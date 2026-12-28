@@ -508,13 +508,15 @@ func takeoverSubjectCounts(ctx context.Context, client *bus.Client) (map[string]
 // newTakeoverRace opens the two listeners on the rig, has holder claim the role, opens the
 // known-session store on each listener with the previous session and the successor registered as
 // one principal, and stores lsfRoleMessages role messages on the previous session's subject as the
-// role lane forwards them (roleForward, forwardAndWait).
+// role lane forwards them (roleForward, forwardAndWait). Its listeners run on the machine's clock, as
+// production does, because these trials state that a send gives up after takeoverRecordWindow.
 func newTakeoverRace(t *testing.T, rig *lastseqfault.Rig, subject, holder string) *takeoverRace {
 	t.Helper()
 	first := lastSeqListener(t, rig.ContenderURL(1), lastSeqFirstListener)
 	second := lastSeqListener(t, rig.ContenderURL(2), lastSeqSecondListener)
 	claimRoleWith(t, first, holder, lsfTakenRole, liveRoleActEntry)
 	race := &takeoverRace{subject: subject, first: first.config, second: second.config}
+	race.first.clock, race.second.clock = nil, nil
 	race.first.known = openKnownSessionsOn(t, first.client.Conn, time.Now)
 	race.second.known = openKnownSessionsOn(t, second.client.Conn, time.Now)
 	registerAs(t, race.first.known, lsfPrincipal, lsfPrevious, lsfSuccessor)

@@ -63,8 +63,8 @@ func TestTheKnownSessionStoresMarkerPassRunsOnItsTimerClock(t *testing.T) {
 		if subjects == chunks && len(unpurged) == 0 {
 			return read, true
 		}
-		if !strings.Contains(rig.logs.String(), "could not purge the markers of its replaced chunks") {
-			t.Fatalf("a marker pass that logged no failure left %s, want %d live chunks and no due marker", read, chunks)
+		if !rig.known.markerPurgeFailed.Swap(false) {
+			t.Fatalf("a marker pass that ended without an error left %s, want %d live chunks and no due marker", read, chunks)
 		}
 		rig.timers.Advance(kvchunk.MarkerGrace)
 		return read, false
