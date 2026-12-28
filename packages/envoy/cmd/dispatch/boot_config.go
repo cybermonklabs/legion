@@ -70,6 +70,7 @@ type bootConfig struct {
 	NATSReplicas                  int
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
+	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
