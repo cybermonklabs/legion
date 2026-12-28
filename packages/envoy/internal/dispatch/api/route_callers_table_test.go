@@ -171,6 +171,7 @@ type callerMountAnswers struct {
 	Hooks            string            `json:"hooks"`
 	IssueCreateScope string            `json:"issue_create_scope,omitempty"`
 	Projects         string            `json:"projects,omitempty"`
+	CapturedAtCommit string            `json:"captured_at_commit,omitempty"`
 	Answers          map[string]string `json:"answers"`
 }
 
