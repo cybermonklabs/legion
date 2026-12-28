@@ -399,7 +399,8 @@ build_key() {
   BUILD_KEY=${sha:0:16}
   [[ $BUILD_KEY =~ ^[0-9a-f]{16}$ ]] || die "$build's dispatch_binary_sha256 '$sha' is not a sha256"
   BUILD_COMMIT=$(jq -r .dispatch_commit "$build")
-  BUILD_MIGRATION=$(jq -er .newest_migration "$build")
+  BUILD_MIGRATION=$(jq -er .newest_migration "$build") ||
+    die "cannot read the newest migration in the Dispatch build record $build; run stack.sh setup again"
 }
 
 # shellcheck disable=SC2016

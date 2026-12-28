@@ -1,6 +1,8 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags testhooks
+
 # keep
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",

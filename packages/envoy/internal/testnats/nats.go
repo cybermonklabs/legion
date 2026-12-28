@@ -299,9 +299,16 @@ type Server struct {
 
 	mu        sync.Mutex
 	srv       *natsserver.Server
+	stopping  *serverStop
 	jetStream bool
 	monitor   string
 	started   time.Time
+}
+
+type shutdownServer interface {
+	Shutdown()
+	LameDuckShutdown()
+	WaitForShutdown()
 }
 
 func (s *Server) URL() string { return s.url }
@@ -324,70 +331,76 @@ func (s *Server) Connz() (*natsserver.Connz, error) {
 	return srv.Connz(&natsserver.ConnzOptions{})
 }
 
+// Stop shuts the server down and keeps its store and URL for Start. A repeated stop joins any
+// unfinished shutdown. A shutdown unfinished when every wait for a fact gives up fails t.
 func (s *Server) Stop(t testing.TB) {
 	t.Helper()
 	s.stop(t)
 }
 
-func (s *Server) stop(t testing.TB) {
+func (s *Server) stop(t testing.TB) bool {
 	t.Helper()
-	stopBeforeGivingUp(t, []*Server{s})
+	return stopBeforeGivingUp(t, []*Server{s})
 }
 
-func stopInCleanup(t testing.TB, servers []*Server) {
+func stopInCleanup(t testing.TB, servers []*Server) bool {
 	t.Helper()
-	stopCleanup(t, servers, false)
+	return stopCleanup(t, servers, false)
 }
 
-func stopClusterInCleanup(t testing.TB, servers []*Server) {
+func stopClusterInCleanup(t testing.TB, servers []*Server) bool {
 	t.Helper()
-	stopCleanup(t, servers, true)
+	return stopCleanup(t, servers, true)
 }
 
-func stopCleanup(t testing.TB, servers []*Server, live bool) {
+func stopCleanup(t testing.TB, servers []*Server, live bool) bool {
 	t.Helper()
 	if _, shared := t.(*sharedTB); shared {
-		stopBeforeGivingUp(t, servers)
-		return
+		return stopBeforeGivingUp(t, servers)
 	}
 	end, description, bounded := testwait.BeforeDeadline(t)
-	stopInTurn(t, servers, end, bounded, "at "+description, live)
+	return stopInTurn(t, servers, end, bounded, "at "+description, live)
 }
 
-func stopBeforeGivingUp(t testing.TB, servers []*Server) {
+func stopBeforeGivingUp(t testing.TB, servers []*Server) bool {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
-	stopInTurn(t, servers, end, bounded, "when every wait for a fact gives up", false)
+	return stopInTurn(t, servers, end, bounded, "when every wait for a fact gives up", false)
 }
 
 type serverStop struct {
 	server *Server
+	srv    shutdownServer
 	began  time.Time
 	shut   chan struct{}
 	down   chan struct{}
 	took   time.Duration
 }
 
-func startStop(server *Server) *serverStop {
-	return startStopOn(server, server.detach(), time.Now(), (*natsserver.Server).Shutdown)
+func newServerStop(server *Server, srv shutdownServer) *serverStop {
+	return &serverStop{server: server, srv: srv, shut: make(chan struct{}), down: make(chan struct{})}
 }
 
-func startStopOn(server *Server, srv *natsserver.Server, began time.Time, shutdown func(*natsserver.Server)) *serverStop {
-	if srv == nil {
-		return nil
-	}
-	stop := &serverStop{server: server, began: began, shut: make(chan struct{}), down: make(chan struct{})}
+func (s *serverStop) begin(shutdown func(shutdownServer)) {
+	s.began = time.Now()
 	go func() {
-		shutdownBegan := time.Now()
-		shutdown(srv)
-		srv.WaitForShutdown()
-		took := time.Since(shutdownBegan)
-		close(stop.shut)
+		shutdown(s.srv)
+		s.srv.WaitForShutdown()
+		took := time.Since(s.began)
+		close(s.shut)
 		awaitConsumerSaves(took)
-		stop.took = time.Since(stop.began)
-		close(stop.down)
+		s.took = time.Since(s.began)
+		close(s.down)
 	}()
-	return stop
+}
+
+func (s *serverStop) ended() bool {
+	select {
+	case <-s.down:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *serverStop) endedBy(end time.Time, bounded bool) bool {
@@ -397,16 +410,15 @@ func (s *serverStop) endedBy(end time.Time, bounded bool) bool {
 		defer timer.Stop()
 		expired = timer.C
 	}
+	return s.join(expired)
+}
+
+func (s *serverStop) join(expired <-chan time.Time) bool {
 	select {
 	case <-s.down:
 		return true
 	case <-expired:
-	}
-	select {
-	case <-s.down:
-		return true
-	default:
-		return false
+		return s.ended()
 	}
 }
 
@@ -421,11 +433,11 @@ func (s *serverStop) late() string {
 		s.server.label(), s.server.store, what, time.Since(s.began).Round(time.Millisecond))
 }
 
-func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string, live bool) {
+func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string, live bool) bool {
 	t.Helper()
-	pending := slices.DeleteFunc(slices.Clone(servers), func(server *Server) bool { return !server.running() })
+	pending := slices.DeleteFunc(slices.Clone(servers), (*Server).down)
 	if len(pending) == 0 {
-		return
+		return true
 	}
 	var expired <-chan time.Time
 	if bounded {
@@ -440,10 +452,11 @@ func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cu
 		if live {
 			observation, unresolved := awaitClusterStop(pending, end, bounded, expired)
 			if len(unresolved) > 0 {
-				if reportLate(t, nil, stopped, pending, cutoff) {
+				late := reportLate(t, nil, stopped, pending, cutoff)
+				if late {
 					t.Errorf("the NATS cluster's live stream dependencies were unresolved %s: %s", cutoff, strings.Join(unresolved, "; "))
 				}
-				return
+				return !late
 			}
 			i, handles = observation.next, observation.handles
 		} else {
@@ -452,35 +465,30 @@ func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cu
 			select {
 			case i = <-order:
 			case <-expired:
-				reportLate(t, nil, stopped, pending, cutoff)
-				return
+				return !reportLate(t, nil, stopped, pending, cutoff)
 			}
 		}
 		var observed *natsserver.Server
 		if live {
 			observed = handles[i]
 		}
-		srv, began, admission := pending[i].admitStop(observed, live, end, bounded)
+		stop, admission := pending[i].admitStop(observed, live, end, bounded)
 		switch admission {
 		case stopChanged:
 			continue
 		case stopRefused:
-			reportLate(t, nil, stopped, pending, cutoff)
-			return
+			return !reportLate(t, nil, stopped, pending, cutoff)
 		}
-		stop := startStopOn(pending[i], srv, began, (*natsserver.Server).Shutdown)
 		pending = slices.Delete(pending, i, i+1)
-		if stop == nil {
+		if admission == stopAbsent {
 			continue
 		}
-		select {
-		case <-stop.down:
-			stopped = append(stopped, stop)
-		case <-expired:
-			reportLate(t, stop, stopped, pending, cutoff)
-			return
+		if !stop.endedBy(end, bounded) {
+			return !reportLate(t, stop, stopped, pending, cutoff)
 		}
+		stopped = append(stopped, stop)
 	}
+	return true
 }
 
 func nextToStop(servers []*Server) int {
@@ -676,21 +684,24 @@ func observeClusterStop(servers []*Server) clusterStopObservation {
 
 func reportLate(t testing.TB, current *serverStop, stopped []*serverStop, unbegun []*Server, cutoff string) bool {
 	t.Helper()
-	var waiting []string
+	var waiting, earlier []string
 	for _, server := range unbegun {
-		if startStop(server) != nil {
-			waiting = append(waiting, fmt.Sprintf("%s (store %s)", server.label(), server.store))
+		running := server.running()
+		if server.beginShutdown(false) == nil {
+			continue
+		}
+		named := fmt.Sprintf("%s (store %s)", server.label(), server.store)
+		if running {
+			waiting = append(waiting, named)
+		} else {
+			earlier = append(earlier, named)
 		}
 	}
-	if current != nil {
-		select {
-		case <-current.down:
-			stopped = append(stopped, current)
-			current = nil
-		default:
-		}
+	if current != nil && current.ended() {
+		stopped = append(stopped, current)
+		current = nil
 	}
-	if current == nil && len(waiting) == 0 {
+	if current == nil && len(waiting) == 0 && len(earlier) == 0 {
 		return false
 	}
 	others := ""
@@ -702,15 +713,26 @@ func reportLate(t testing.TB, current *serverStop, stopped []*serverStop, unbegu
 		others = "; of the others of its stop, these shut down: " + strings.Join(names, ", ")
 	}
 	if current == nil {
-		subject, verb := "the NATS server", "had not begun its stop"
-		if len(waiting) > 1 {
-			subject, verb = "the NATS servers", "had not begun their stop"
+		late, subject, verb := waiting, "the NATS server", "had not begun its stop"
+		if len(waiting) == 0 {
+			late, earlier, verb = earlier, nil, "had not finished an earlier stop"
+		} else if len(waiting) > 1 {
+			verb = "had not begun their stop"
 		}
-		t.Errorf("%s %s %s %s%s", subject, strings.Join(waiting, ", "), verb, cutoff, others)
+		if len(late) > 1 {
+			subject = "the NATS servers"
+		}
+		if len(earlier) > 0 {
+			others += "; these had not finished an earlier stop: " + strings.Join(earlier, ", ")
+		}
+		t.Errorf("%s %s %s %s%s", subject, strings.Join(late, ", "), verb, cutoff, others)
 		return true
 	}
 	if len(waiting) > 0 {
 		others += "; these had not begun their stop: " + strings.Join(waiting, ", ")
+	}
+	if len(earlier) > 0 {
+		others += "; these had not finished an earlier stop: " + strings.Join(earlier, ", ")
 	}
 	t.Errorf("%s, %s%s", current.late(), cutoff, others)
 	return true
@@ -723,13 +745,37 @@ func (s *Server) label() string {
 	return s.url
 }
 
-func (s *Server) detach() *natsserver.Server {
+func (s *Server) down() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	srv := s.srv
+	return s.srv == nil && s.unfinishedLocked() == nil
+}
+
+func (s *Server) unfinishedLocked() *serverStop {
+	if s.srv != nil || s.stopping == nil || s.stopping.ended() {
+		return nil
+	}
+	return s.stopping
+}
+
+func (s *Server) beginShutdown(lameDuck bool) *serverStop {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.beginOrJoinLocked(lameDuck)
+}
+
+func (s *Server) beginOrJoinLocked(lameDuck bool) *serverStop {
+	if s.srv == nil {
+		return s.unfinishedLocked()
+	}
 	s.srv = nil
 	s.monitor = ""
-	return srv
+	if lameDuck {
+		s.stopping.begin(shutdownServer.LameDuckShutdown)
+	} else {
+		s.stopping.begin(shutdownServer.Shutdown)
+	}
+	return s.stopping
 }
 
 type stopAdmission uint8
@@ -741,28 +787,27 @@ const (
 	stopRefused
 )
 
-func (s *Server) admitStop(observed *natsserver.Server, live bool, end time.Time, bounded bool) (*natsserver.Server, time.Time, stopAdmission) {
+func (s *Server) admitStop(observed *natsserver.Server, live bool, end time.Time, bounded bool) (*serverStop, stopAdmission) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	matches := !live || s.srv == observed
-	began := time.Now()
-	if bounded && !began.Before(end) {
-		return nil, began, stopRefused
+	if bounded && !time.Now().Before(end) {
+		return nil, stopRefused
 	}
-	if !matches {
-		return nil, began, stopChanged
+	if live && s.srv != observed {
+		return nil, stopChanged
 	}
-	if s.srv == nil {
-		return nil, began, stopAbsent
+	stop := s.beginOrJoinLocked(false)
+	if stop == nil {
+		return nil, stopAbsent
 	}
-	srv := s.srv
-	s.srv = nil
-	s.monitor = ""
-	return srv, began, stopAdmitted
+	return stop, stopAdmitted
 }
 
+// LameDuck shuts the server down over its lame-duck window and keeps its store and URL for Start.
+// A stop already in progress is joined rather than started again. A stop still not down when every wait
+// for a fact gives up is an error.
 func (s *Server) LameDuck() error {
-	stop := startStopOn(s, s.detach(), time.Now(), (*natsserver.Server).LameDuckShutdown)
+	stop := s.beginShutdown(true)
 	if stop == nil {
 		return nil
 	}
@@ -772,6 +817,8 @@ func (s *Server) LameDuck() error {
 	return nil
 }
 
+// Start runs the server again on its store and configuration, at the same URL. It fails t if the
+// previous instance's shutdown is unfinished.
 func (s *Server) Start(t testing.TB) {
 	t.Helper()
 	s.mu.Lock()
@@ -920,62 +967,77 @@ func awaitServed(t testing.TB, srv *natsserver.Server, end waitEnd) error {
 	return nil
 }
 
+// Restart stops the server and starts it with config on the same store and URL. An unfinished
+// shutdown fails t without replacing config or launching another instance.
 func (s *Server) Restart(t testing.TB, config string) {
 	t.Helper()
-	s.stop(t)
-	if err := os.WriteFile(s.configPath, []byte(config), 0o600); err != nil {
-		t.Fatalf("write the new configuration: %v", err)
+	s.whileStopped(t, func() {
+		if err := os.WriteFile(s.configPath, []byte(config), 0o600); err != nil {
+			t.Fatalf("write the new configuration: %v", err)
+		}
+	})
+}
+
+func (s *Server) whileStopped(t testing.TB, change func()) {
+	t.Helper()
+	if !s.stop(t) {
+		return
 	}
-	s.launch(t)
+	change()
+	s.Start(t)
 }
 
 func (s *Server) Log() string { return s.log.String() }
 
+// CutStream stops the server, cuts stream's first block to keep's size, removes its index, and
+// starts the server again. An unfinished shutdown fails t without calling keep or changing files,
+// and returns zero for both sizes.
 func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) int64) (before, after int64) {
 	t.Helper()
 	s.awaitConsumersStored(t, stream)
-	s.Stop(t)
-	messages := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs")
-	block, index := filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db")
-	stat, err := os.Stat(block)
-	if err != nil {
-		t.Fatalf("the stream's first message block: %v", err)
-	}
-	if _, err := os.Stat(index); err != nil {
-		t.Fatalf("the stream's index: %v", err)
-	}
-	before, after = stat.Size(), keep(stat.Size())
-	if err := os.Truncate(block, after); err != nil {
-		t.Fatalf("cut the stream's first message block: %v", err)
-	}
-	if err := os.Remove(index); err != nil {
-		t.Fatalf("remove the stream's index: %v", err)
-	}
-	s.Start(t)
+	s.whileStopped(t, func() {
+		messages := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs")
+		block, index := filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db")
+		stat, err := os.Stat(block)
+		if err != nil {
+			t.Fatalf("the stream's first message block: %v", err)
+		}
+		if _, err := os.Stat(index); err != nil {
+			t.Fatalf("the stream's index: %v", err)
+		}
+		before, after = stat.Size(), keep(stat.Size())
+		if err := os.Truncate(block, after); err != nil {
+			t.Fatalf("cut the stream's first message block: %v", err)
+		}
+		if err := os.Remove(index); err != nil {
+			t.Fatalf("remove the stream's index: %v", err)
+		}
+	})
 	return before, after
 }
 
 // FlipStored restarts s with one byte of each body changed in the stream's first message block on s's
-// own disk, so that s can read none of them, or, the second time, with each whole again.
+// own disk, so that s can read none of them, or, the second time, with each whole again. An
+// unfinished shutdown fails t without changing files.
 func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 	t.Helper()
-	s.Stop(t)
-	path := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs", "1.blk")
-	block, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the stream's first message block: %v", err)
-	}
-	for _, body := range bodies {
-		at := bytes.Index(block, body[1:])
-		if at < 1 {
-			t.Fatalf("the stream's first message block holds no %s", body)
+	s.whileStopped(t, func() {
+		path := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs", "1.blk")
+		block, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the stream's first message block: %v", err)
 		}
-		block[at-1] ^= 0xff
-	}
-	if err := os.WriteFile(path, block, 0o640); err != nil {
-		t.Fatalf("write the stream's first message block: %v", err)
-	}
-	s.Start(t)
+		for _, body := range bodies {
+			at := bytes.Index(block, body[1:])
+			if at < 1 {
+				t.Fatalf("the stream's first message block holds no %s", body)
+			}
+			block[at-1] ^= 0xff
+		}
+		if err := os.WriteFile(path, block, 0o640); err != nil {
+			t.Fatalf("write the stream's first message block: %v", err)
+		}
+	})
 }
 
 func (s *Server) address() (string, error) {
@@ -1076,10 +1138,12 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	registerServer(address, server)
 	t.Cleanup(func() {
 		unregisterServer(address)
-		stopInCleanup(t, []*Server{server})
+		stopped := stopInCleanup(t, []*Server{server})
 		server.relay.Close(t)
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("remove the test NATS server's directory: %v", err)
+		if stopped {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Errorf("remove the test NATS server's directory: %v", err)
+			}
 		}
 	})
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
@@ -1194,6 +1258,12 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	requireKnownServer(t)
+	s.mu.Lock()
+	unfinished := s.unfinishedLocked()
+	s.mu.Unlock()
+	if unfinished != nil {
+		t.Fatal("start a NATS server whose previous shutdown has not completed")
+	}
 	began := observeBegin()
 	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication, startSettings{
 		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
@@ -1214,13 +1284,17 @@ func (s *Server) launch(t testing.TB) startTimes {
 		defer close(returned)
 		srv.Start()
 	}()
+	stop := newServerStop(s, srv)
 	launched := false
 	defer func() {
 		if launched {
 			return
 		}
-		end, description, bounded := testwait.BeforeDeadline(t)
-		if stop := startStopOn(s, srv, time.Now(), (*natsserver.Server).Shutdown); !stop.endedBy(end, bounded) {
+		s.mu.Lock()
+		s.stopping = stop
+		stop.begin(shutdownServer.Shutdown)
+		s.mu.Unlock()
+		if end, description, bounded := testwait.BeforeDeadline(t); !stop.endedBy(end, bounded) {
 			t.Errorf("%s, at %s", stop.late(), description)
 		}
 	}()
@@ -1242,6 +1316,7 @@ func (s *Server) launch(t testing.TB) startTimes {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.srv = srv
+	s.stopping = stop
 	s.started = started
 	launched = true
 	s.jetStream = opts.JetStream
