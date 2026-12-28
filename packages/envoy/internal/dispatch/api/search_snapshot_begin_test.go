@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -234,79 +234,33 @@ func openerOf(t *testing.T, seen []searchBeginStatement, at int, name string) se
 	return seen[opener]
 }
 
-var (
-	transactionSettings   = []string{"transaction", "transaction_read_only", "transaction_isolation", "transaction_deferrable", "characteristics"}
-	transactionBoundaries = []string{"begin", "start", "commit", "end", "rollback", "abort"}
-)
-
-func sqlCode(sql string) string {
-	var code strings.Builder
-	depth := 0
-	for at := 0; at < len(sql); at++ {
-		switch rest := sql[at:]; {
-		case depth > 0 && strings.HasPrefix(rest, "*/"):
-			depth--
-			at++
-			code.WriteByte(' ')
-		case strings.HasPrefix(rest, "/*"):
-			depth++
-			at++
-		case depth > 0:
-		case strings.HasPrefix(rest, "--"):
-			end := strings.IndexAny(rest, "\r\n")
-			if end < 0 {
-				end = len(rest)
-			}
-			at += end
-			code.WriteByte(' ')
-		case rest[0] == '\'':
-			end := 1
-			for end < len(rest) && (rest[end] != '\'' || strings.HasPrefix(rest[end:], "''")) {
-				if rest[end] == '\'' {
-					end++
-				}
-				end++
-			}
-			at += end
-			code.WriteByte(' ')
-		default:
-			code.WriteByte(sql[at])
-		}
-	}
-	return code.String()
-}
-
-func sqlCommandWords(sql string) [][]string {
-	var commands [][]string
-	for _, command := range strings.Split(sqlCode(strings.ToLower(sql)), ";") {
-		words := strings.FieldsFunc(command, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
-		words = slices.DeleteFunc(words, func(word string) bool { return word == "local" || word == "session" })
-		if len(words) > 0 {
-			commands = append(commands, words)
-		}
-	}
-	return commands
-}
+var transactionBoundaries = []string{"begin", "start", "commit", "end", "abort"}
 
 func endsOrSetsATransaction(sql string) bool {
-	for _, words := range sqlCommandWords(sql) {
-		switch {
-		case slices.Contains(transactionBoundaries, words[0]):
-			if !slices.Contains(words, "to") {
-				return true
-			}
-		case words[0] == "set" || words[0] == "prepare":
-			if len(words) > 1 && slices.Contains(transactionSettings, words[1]) {
-				return true
-			}
+	if pgmigrate.LeavesReadOnly(sql) != "" {
+		return true
+	}
+	tokens := pgmigrate.Tokens(sql)
+	first, opener := true, ""
+	for token := tokens.Next(); token.Kind != pgmigrate.TokenEnd; token = tokens.Next() {
+		if token.Kind == pgmigrate.TokenSemicolon && token.Depth == 0 {
+			first, opener = true, ""
+			continue
 		}
+		word := ""
+		if token.Kind == pgmigrate.TokenWord {
+			word = strings.ToLower(sql[token.Start:token.End])
+		}
+		if first && slices.Contains(transactionBoundaries, word) || opener == "prepare" && word == "transaction" {
+			return true
+		}
+		opener = ""
+		if first {
+			opener = word
+		}
+		first = false
 	}
 	return false
-}
-
-func opensATransaction(sql string) bool {
-	commands := sqlCommandWords(sql)
-	return len(commands) > 0 && (commands[0][0] == "begin" || commands[0][0] == "start")
 }
 
 func (s *searchBeginTrace) methodBegin(t *testing.T, method string, begin func(context.Context) (pgx.Tx, error)) string {
@@ -323,7 +277,7 @@ func (s *searchBeginTrace) methodBegin(t *testing.T, method string, begin func(c
 	}
 	var begins []searchBeginStatement
 	for _, statement := range s.statements()[from:] {
-		if statement.method && statement.conn == conn && statement.txStatus == 'I' && opensATransaction(statement.sql) {
+		if statement.method && statement.conn == conn && statement.txStatus == 'I' && searchTransactionBegins(statement.sql) {
 			begins = append(begins, statement)
 		}
 	}
@@ -366,4 +320,41 @@ func searchParametersOf(t *testing.T, served *server, query url.Values) searchPa
 func searchStatementUnknown(parameters searchParameters, response *httptest.ResponseRecorder) string {
 	return fmt.Sprintf("the statement was built for kinds %d, missing indexes %d and builtin ranker %t as read before the search; the route answered %d %s",
 		parameters.kinds, parameters.missingIndexes, parameters.builtin, response.Code, response.Body.String())
+}
+
+// The check that no statement between a route's BEGIN and its search statement ends that
+// transaction or changes its mode finds each statement that does, read as Postgres reads it, and
+// passes the statements the search's own transactions send between the two.
+func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		sql  string
+		ends bool
+	}{
+		{strings.Join(searchScanSettings(searchMeaningScan, searchStatementBound), "; "), false},
+		{strings.Join(searchScanSettings(searchKeywordScan, searchStatementBound), "; "), false},
+		{searchBM25ReadPlanSettings, false},
+		{"set local transaction_timeout = 5", false},
+		{"savepoint s; set local statement_timeout = 1000", false},
+		{"rollback to savepoint s; release savepoint s", false},
+		{"select 'a; commit ;b'", false},
+		{"/* a /* b */ commit; */ select 1", false},
+		{"select 1 -- why\r", false},
+		{"select $$; set transaction read write$$", false},
+		{"rollback", true},
+		{"commit; begin isolation level repeatable read read write", true},
+		{"/* retry */ commit and chain", true},
+		{"prepare transaction 'p'", true},
+		{"set /* outer /* inner */ still a comment */ transaction read write", true},
+		{"set -- why\r transaction read write", true},
+		{"set session characteristics as transaction read write", true},
+		{"set transaction_read_only=off", true},
+		{"select $$'$$; set transaction read write", true},
+		{`select E'\''; set transaction read write`, true},
+		{`select 1 as "it's"; set transaction read write`, true},
+	} {
+		if got := endsOrSetsATransaction(row.sql); got != row.ends {
+			t.Errorf("endsOrSetsATransaction(%q) = %t, want %t", row.sql, got, row.ends)
+		}
+	}
 }
