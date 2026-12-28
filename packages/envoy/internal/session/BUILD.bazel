@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:exclude known_memory_test.go
 
@@ -13,6 +13,8 @@ go_library(
         "known.go",
         "known_cache.go",
         "known_chunks.go",
+        "known_expiry.go",
+        "known_expiry_rule.go",
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
@@ -64,6 +66,8 @@ go_test(
         "jetstream_twins_test.go",
         "known_chunk_rewrites_test.go",
         "known_chunks_test.go",
+        "known_expiry_orders_test.go",
+        "known_expiry_test.go",
         "known_grant_test.go",
         "known_holder_transition_test.go",
         "known_move_run_over_test.go",
@@ -120,6 +124,7 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -130,6 +135,10 @@ go_test(
     name = "session_memory_test",
     size = "small",
     srcs = ["known_memory_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestKnownSessionsMemoryForAHundredThousandRecords"]),
+    ],
     embed = [":session"],
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],

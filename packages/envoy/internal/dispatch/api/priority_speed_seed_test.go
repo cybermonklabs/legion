@@ -179,7 +179,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 		t.Fatalf("analyze the speed corpus: %v", err)
 	}
 	assertSpeedCorpus(t, database)
-	seedPeople(t, database, "alice", "bob")
+	seedPeople(t, database, testServerPeople...)
 	settleSpeedCorpus(t, database)
 
 	trace := &speedTrace{}
