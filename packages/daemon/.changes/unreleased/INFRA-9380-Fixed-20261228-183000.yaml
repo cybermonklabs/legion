@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  After a start, one new Dispatch event that keeps failing no longer holds the roots that the start's listing named, with `scoped_nats_intake` off as well.
+  The daemon counted its Dispatch consumer as behind until that event ended, for up to an hour, although the consumer had handled every event from before the start.
+  An open event from before the start still holds them, and so does one that only an earlier process of the daemon was given.
+  A hold that began while the daemon read its consumer as idle now waits for the next reading, so an event that came with the hold is applied first.
+  An event is no longer given up after its handling ended, where a start stopped right after it had made a lost consumer again, or where the daemon stopped between the acknowledgement of an event it no longer follows and the end of its failure.
+time: 2026-12-28T18:30:00Z
+custom:
+  Issue: INFRA-9380
