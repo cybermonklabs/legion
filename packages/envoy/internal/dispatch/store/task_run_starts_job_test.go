@@ -2,8 +2,6 @@ package store_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,465 +9,17 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const (
-	runStartsMalformed  = ":::unknown\nThe plan_task history cannot be parsed.\n:::\n"
-	runStartsMarkerless = ":::unknown\nHistorical content.\n:::\n"
-
-	runStartsSelection  = "join public.task_run_starts_fill_unreadable u on u.version_id = p.id"
-	runStartsTextRead   = "with ordinality as t (artifact_id, number, at)"
-	runStartsValueWrite = "insert into public.artifact_version_forms (version_id, task_run_starts)"
-
-	runStartsSelectionCost = 10 * time.Millisecond
-
-	runStartsRecordedLine = "record a version whose task run starts cannot be read"
-	runStartsSlowLine     = "a task run starts pass ended while it read one version alone"
-)
-
-type runStartsKind int
-
-const (
-	runStartsTasks runStartsKind = iota
-	runStartsNoTask
-	runStartsWithoutMarker
-	runStartsEmpty
-	runStartsUnparsed
-	runStartsCorrupt
-	runStartsBinary
-	runStartsNewer
-)
-
-var runStartsKindNames = [...]string{"tasks", "no-task", "markerless", "empty", "unparsed", "corrupt", "binary", "newer"}
-
-type runStartsVersion struct {
-	kind   runStartsKind
-	tasks  []string
-	stored string
-}
-
-func runStartsTask(ids ...string) runStartsVersion {
-	return runStartsVersion{kind: runStartsTasks, tasks: ids}
-}
-
-func (v runStartsVersion) holding(stored string) runStartsVersion {
-	v.stored = stored
-	return v
-}
-
-func (v runStartsVersion) text() string {
-	switch v.kind {
-	case runStartsTasks, runStartsCorrupt, runStartsNewer:
-		var text strings.Builder
-		for _, id := range v.tasks {
-			fmt.Fprintf(&text, ":::plan_task{#%s steps=\"tester\"}\nReview %s.\n:::\n", id, id)
-		}
-		return text.String()
-	case runStartsNoTask:
-		return "No tasks.\n"
-	case runStartsWithoutMarker:
-		return runStartsMarkerless
-	case runStartsUnparsed:
-		return runStartsMalformed
-	}
-	return ""
-}
-
-func (v runStartsVersion) String() string {
-	shown := runStartsKindNames[v.kind]
-	if len(v.tasks) != 0 {
-		shown += "(" + strings.Join(v.tasks, ",") + ")"
-	}
-	if v.stored != "" {
-		shown += "=" + v.stored
-	}
-	return shown
-}
-
-func runStartsDoc(n int) string {
-	return fmt.Sprintf("00000000-0000-0000-0000-%012d", n)
-}
-
-func runStartsExec(t *testing.T, db *store.Store, sql string, args ...any) {
-	t.Helper()
-	if _, err := db.Pool.Exec(testwait.Context(t), sql, args...); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-}
-
-func runStartsRead[T any](t *testing.T, db *store.Store, sql string, args ...any) T {
-	t.Helper()
-	var value T
-	if err := db.Pool.QueryRow(testwait.Context(t), sql, args...).Scan(&value); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-	return value
-}
-
-func runStartsOwed(t *testing.T, db *store.Store) bool {
-	t.Helper()
-	owed, err := store.TaskRunStartsOwed(testwait.Context(t), db.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return owed
-}
-
-func runStartsVersionID(t *testing.T, db *store.Store, artifactID string, number int) string {
-	t.Helper()
-	return runStartsRead[string](t, db, `select id::text from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number)
-}
-
-func seedRunStartsHistory(t *testing.T, db *store.Store, artifactID string, history []runStartsVersion) {
-	t.Helper()
-	if runStartsRead[int](t, db, `select count(*) from issues where key = 'RUN-1'`) == 0 {
-		runStartsExec(t, db, `insert into projects (key, name, default_assignee) values ('RUN', 'RUN', 'alice@d.example')`)
-		runStartsExec(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
-			values ('RUN-1', 'RUN', 1, 'Plans', '{"kind":"user","id":"alice"}', 'U')`)
-	}
-	runStartsExec(t, db, `insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1::uuid, 'RUN-1', 'RUN', $1::text, $1::text || '.md', 'doc', false, '{"kind":"user","id":"alice"}')`, artifactID)
-	for i, version := range history {
-		addRunStartsVersion(t, db, artifactID, i+1, version)
-	}
-	for i, version := range history {
-		storeRunStartsForm(t, db, artifactID, i+1, version)
-	}
-}
-
-func addRunStartsVersion(t *testing.T, db *store.Store, artifactID string, number int, version runStartsVersion) {
-	t.Helper()
-	if version.kind == runStartsBinary {
-		runStartsExec(t, db, `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-			values ($1, $2, '\x0102', 'application/octet-stream', 2, 'abcd', '[]')`, artifactID, number)
-		return
-	}
-	runStartsExec(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, $2, $3)`, artifactID, number, version.text())
-}
-
-func storeRunStartsForm(t *testing.T, db *store.Store, artifactID string, number int, version runStartsVersion) {
-	t.Helper()
-	var stored any
-	if version.stored != "" {
-		stored = version.stored
-	}
-	switch {
-	case version.kind == runStartsCorrupt:
-		sum := sha256.Sum256([]byte(version.text()))
-		runStartsExec(t, db, `
-			with form as (
-				insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length, task_run_starts)
-				select id, 2, $3, '{}'::jsonb, $4, $5, $6::jsonb from artifact_versions where artifact_id = $1 and number = $2
-				returning version_id
-			)
-			update artifact_versions v set markdown = null from form where v.id = form.version_id`,
-			artifactID, number, number+1, sum[:], len(version.text()), stored)
-	case version.kind == runStartsNewer:
-		runStartsExec(t, db, `insert into artifact_version_forms (version_id, schema_version, task_run_starts)
-			select id, $3, $4::jsonb from artifact_versions where artifact_id = $1 and number = $2`,
-			artifactID, number, pmdoc.SchemaVersion()+1, stored)
-	case version.stored != "":
-		runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
-			select id, $3::jsonb from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number, version.stored)
-	}
-}
-
-type runStartsOutcome struct {
-	starts     map[string]int
-	unreadable bool
-}
-
-func (o runStartsOutcome) String() string {
-	switch {
-	case o.unreadable:
-		return "unreadable"
-	case o.starts == nil:
-		return "none"
-	}
-	encoded, _ := json.Marshal(o.starts)
-	return string(encoded)
-}
-
-func decodeRunStarts(text string) map[string]int {
-	starts := map[string]int{}
-	if err := json.Unmarshal([]byte(text), &starts); err != nil {
-		panic(err)
-	}
-	return starts
-}
-
-func expectedRunStarts(history []runStartsVersion, written map[int]string) []runStartsOutcome {
-	out := make([]runStartsOutcome, len(history))
-	for i, version := range history {
-		number := i + 1
-		stored := version.stored
-		if other, ok := written[number]; ok {
-			stored = other
-		}
-		switch {
-		case stored != "":
-			out[i].starts = decodeRunStarts(stored)
-		case version.kind == runStartsBinary || version.kind == runStartsNewer:
-		case version.kind == runStartsUnparsed || version.kind == runStartsCorrupt:
-			out[i].unreadable = true
-		case version.kind != runStartsTasks || len(version.tasks) == 0:
-			out[i].starts = map[string]int{}
-		default:
-			var previous map[string]int
-			switch {
-			case number == 1:
-				previous = map[string]int{}
-			case out[i-1].starts != nil:
-				previous = out[i-1].starts
-			case out[i-1].unreadable || history[i-1].kind == runStartsBinary:
-				previous = map[string]int{}
-			default:
-				continue
-			}
-			starts := map[string]int{}
-			for _, id := range version.tasks {
-				starts[id] = previous[id]
-				if starts[id] == 0 {
-					starts[id] = number
-				}
-			}
-			out[i].starts = starts
-		}
-	}
-	return out
-}
-
-func runStartsOutcomes(t *testing.T, db *store.Store, artifactID string) []runStartsOutcome {
-	t.Helper()
-	rows, err := db.Pool.Query(testwait.Context(t), `
-		select f.task_run_starts::text, u.version_id is not null
-		from artifact_versions v
-		left join artifact_version_forms f on f.version_id = v.id
-		left join task_run_starts_fill_unreadable u on u.version_id = v.id
-		where v.artifact_id = $1 order by v.number`, artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcomes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (runStartsOutcome, error) {
-		var outcome runStartsOutcome
-		var starts *string
-		if err := row.Scan(&starts, &outcome.unreadable); err != nil {
-			return outcome, err
-		}
-		if starts != nil {
-			outcome.starts = decodeRunStarts(*starts)
-		}
-		return outcome, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return outcomes
-}
-
-func requireRunStarts(t *testing.T, db *store.Store, artifactID string, history []runStartsVersion, written map[int]string, about string) {
-	t.Helper()
-	want, got := expectedRunStarts(history, written), runStartsOutcomes(t, db, artifactID)
-	equal := len(want) == len(got)
-	for i := 0; equal && i < len(want); i++ {
-		equal = want[i].unreadable == got[i].unreadable && (want[i].starts == nil) == (got[i].starts == nil) && maps.Equal(want[i].starts, got[i].starts)
-	}
-	if !equal {
-		t.Errorf("%s: document %s holds %v, want %v (the oracle's): history %v, values others stored %v", about, artifactID, got, want, history, written)
-	}
-}
-
-type runStartsTrace struct {
-	mu         sync.Mutex
-	statements []pgx.TraceQueryStartData
-	onStart    func(pgx.TraceQueryStartData)
-}
-
-func (r *runStartsTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	r.mu.Lock()
-	r.statements = append(r.statements, data)
-	onStart := r.onStart
-	r.mu.Unlock()
-	if onStart != nil {
-		onStart(data)
-	}
-	return ctx
-}
-
-func (r *runStartsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *runStartsTrace) watch(onStart func(pgx.TraceQueryStartData)) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.onStart = onStart
-	return len(r.statements)
-}
-
-func (r *runStartsTrace) since(mark int) []pgx.TraceQueryStartData {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.statements[mark:])
-}
-
-type runStartsPosition struct {
-	artifactID string
-	number     int
-}
-
-func runStartsTextReads(statements []pgx.TraceQueryStartData) []runStartsPosition {
-	var read []runStartsPosition
-	for _, data := range statements {
-		if strings.Contains(data.SQL, runStartsTextRead) {
-			numbers := data.Args[1].([]int)
-			for i, artifactID := range data.Args[0].([]string) {
-				read = append(read, runStartsPosition{artifactID, numbers[i]})
-			}
-		}
-	}
-	return read
-}
-
-func runStartsSelections(statements []pgx.TraceQueryStartData) []int {
-	var limits []int
-	for _, data := range statements {
-		if strings.Contains(data.SQL, runStartsSelection) {
-			limits = append(limits, data.Args[4].(int))
-		}
-	}
-	return limits
-}
-
-func tracedRunStarts(t *testing.T, db *store.Store) (*store.Store, *runStartsTrace) {
-	t.Helper()
-	trace := &runStartsTrace{}
-	return store.TracedTestStoreForTest(t, db, trace), trace
-}
-
-func fillRunStarts(t *testing.T, ctx context.Context, filler *store.TaskRunStartsFiller, db *store.Store) (store.TaskRunStartsFill, error) {
-	t.Helper()
-	return filler.Fill(ctx, db.Pool, time.Now, time.Time{})
-}
-
-type runStartsClock struct {
-	fake  *clocktest.Fake
-	bound time.Duration
-	cost  func(position runStartsPosition) time.Duration
-}
-
-func newRunStartsClock(bound time.Duration, cost func(runStartsPosition) time.Duration) runStartsClock {
-	return runStartsClock{fake: clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), bound: bound, cost: cost}
-}
-
-func (c runStartsClock) charge(data pgx.TraceQueryStartData) {
-	switch {
-	case strings.Contains(data.SQL, runStartsSelection):
-		c.fake.Advance(runStartsSelectionCost)
-	case strings.Contains(data.SQL, runStartsTextRead):
-		var took time.Duration
-		for _, position := range runStartsTextReads([]pgx.TraceQueryStartData{data}) {
-			took += c.cost(position)
-		}
-		c.fake.Advance(took)
-	}
-}
-
-func (c runStartsClock) pass(t *testing.T, filler *store.TaskRunStartsFiller, traced *store.Store, trace *runStartsTrace, also func(pgx.TraceQueryStartData)) (store.TaskRunStartsFill, []pgx.TraceQueryStartData, error) {
-	t.Helper()
-	deadline := c.fake.Now().Add(c.bound)
-	ctx, cancel := c.fake.WithTimeout(testwait.Context(t), c.bound)
-	defer cancel()
-	mark := trace.watch(func(data pgx.TraceQueryStartData) {
-		c.charge(data)
-		if also != nil {
-			also(data)
-		}
-	})
-	fill, err := filler.Fill(ctx, traced.Pool, c.fake.Now, deadline)
-	trace.watch(nil)
-	return fill, trace.since(mark), err
-}
-
-func runStartsHeld(t *testing.T, db *store.Store) map[runStartsPosition]bool {
-	t.Helper()
-	rows, err := db.Pool.Query(testwait.Context(t), `
-		select v.artifact_id::text, v.number from artifact_versions v
-		left join artifact_version_forms f on f.version_id = v.id
-		where f.task_run_starts is not null
-		   or exists (select from task_run_starts_fill_unreadable u where u.version_id = v.id)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := map[runStartsPosition]bool{}
-	positions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (runStartsPosition, error) {
-		var position runStartsPosition
-		err := row.Scan(&position.artifactID, &position.number)
-		return position, err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, position := range positions {
-		held[position] = true
-	}
-	return held
-}
-
-func repeatRunStarts(count int, version runStartsVersion) []runStartsVersion {
-	history := make([]runStartsVersion, count)
-	for i := range history {
-		history[i] = version
-	}
-	return history
-}
-
-func generateRunStartsHistory(random *rand.Rand) []runStartsVersion {
-	taskSets := [][]string{{"review"}, {"merge"}, {"review", "merge"}}
-	history := make([]runStartsVersion, 1+random.IntN(24))
-	for i := range history {
-		var version runStartsVersion
-		switch pick := random.IntN(100); {
-		case pick < 40:
-			version = runStartsTask(taskSets[random.IntN(len(taskSets))]...)
-		case pick < 50:
-			version.kind = runStartsNoTask
-		case pick < 58:
-			version.kind = runStartsWithoutMarker
-		case pick < 65:
-			version.kind = runStartsEmpty
-		case pick < 75:
-			version.kind = runStartsUnparsed
-		case pick < 83:
-			version = runStartsVersion{kind: runStartsCorrupt, tasks: taskSets[random.IntN(len(taskSets))]}
-		case pick < 88:
-			version.kind = runStartsBinary
-		default:
-			version = runStartsVersion{kind: runStartsNewer, tasks: taskSets[random.IntN(len(taskSets))]}
-		}
-		if random.IntN(100) < 15 {
-			version.stored = [...]string{`{}`, fmt.Sprintf(`{"review": %d}`, 1+random.IntN(len(history))),
-				fmt.Sprintf(`{"merge": %d, "review": %d}`, 1+random.IntN(len(history)), 1+random.IntN(len(history)))}[random.IntN(3)]
-		}
-		history[i] = version
-	}
-	for i, version := range history {
-		if version.kind == runStartsCorrupt && (i == len(history)-1 || history[i+1].kind == runStartsBinary || history[i+1].kind == runStartsCorrupt) {
-			history[i].kind = runStartsUnparsed
-		}
-	}
-	return history
-}
 
 func TestTheTaskRunStartsFillStoresWhatASaveStoresOverGeneratedHistories(t *testing.T) {
 	t.Parallel()
@@ -505,7 +55,7 @@ func TestTheTaskRunStartsFillStoresWhatASaveStoresOverGeneratedHistories(t *test
 			filler := &store.TaskRunStartsFiller{}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			trace.watch(func(data pgx.TraceQueryStartData) {
-				if strings.Contains(data.SQL, runStartsValueWrite) {
+				if runStartsValueWrite.sent(data) {
 					cancel()
 				}
 			})
@@ -642,27 +192,6 @@ func TestATaskRunStartsPassStoresEveryOwedVersionItsTimeCovers(t *testing.T) {
 	}
 }
 
-func requireEveryPassMoves(t *testing.T, db *store.Store, clock runStartsClock, filler *store.TaskRunStartsFiller, limit int) [][]runStartsPosition {
-	t.Helper()
-	traced, trace := tracedRunStarts(t, db)
-	var reads [][]runStartsPosition
-	for pass := 1; ; pass++ {
-		if pass > limit {
-			t.Fatalf("the fill had not ended after %d passes", limit)
-		}
-		held, owed := runStartsHeld(t, db), runStartsOwed(t, db)
-		fill, statements, _ := clock.pass(t, filler, traced, trace, nil)
-		reads = append(reads, runStartsTextReads(statements))
-		after := runStartsHeld(t, db)
-		if owed && len(after) == len(held) {
-			t.Fatalf("pass %d, which started while a version was owed, stored and recorded no version that no earlier pass had (fill %+v)", pass, fill)
-		}
-		if fill.Ended {
-			return reads
-		}
-	}
-}
-
 func TestATaskRunStartsPassWhoseSecondReadOutlastsItStillStoresItsFirst(t *testing.T) {
 	t.Parallel()
 	db := store.OpenLatestMigratedTestStore(t)
@@ -681,23 +210,30 @@ func TestATaskRunStartsPassWhoseSecondReadOutlastsItStillStoresItsFirst(t *testi
 func TestATaskRunStartsPassThatRunsOutOfTimeInABatchRollsItBackAndTheProcessStoresItLater(t *testing.T) {
 	t.Parallel()
 	db := store.OpenLatestMigratedTestStore(t)
+	document := runStartsDoc(1)
 	history := repeatRunStarts(8, runStartsTask("review"))
-	seedRunStartsHistory(t, db, runStartsDoc(1), history)
+	seedRunStartsHistory(t, db, document, history)
 	clock := newRunStartsClock(30*time.Second, func(position runStartsPosition) time.Duration {
 		if position.number <= 4 {
 			return 100 * time.Millisecond
 		}
 		return 20 * time.Second
 	})
-	reads := requireEveryPassMoves(t, db, clock, &store.TaskRunStartsFiller{}, 12)
-	firstPass := reads[0]
-	if !slices.Contains(firstPass, runStartsPosition{runStartsDoc(1), 3}) {
-		t.Fatalf("the first pass read %v, want versions 2 and 3 read in a batch after version 1's", firstPass)
+	filler := &store.TaskRunStartsFiller{}
+	traced, trace := tracedRunStarts(t, db)
+	fill, statements, err := clock.pass(t, filler, traced, trace, nil)
+	if read := runStartsTextReads(statements); !slices.Contains(read, runStartsPosition{document, 3}) {
+		t.Fatalf("the first pass read %v, want versions 2 and 3 read in a batch after version 1's", read)
 	}
-	requireRunStarts(t, db, runStartsDoc(1), history, nil, "after the passes")
-	if len(reads) < 3 {
-		t.Errorf("the fill ended after %d passes, want the first pass's second batch rolled back and stored by later passes", len(reads))
+	if err == nil || fill != (store.TaskRunStartsFill{Batches: 1, Filled: 1}) {
+		t.Errorf("the first pass returned %+v, %v; want its deadline with version 1's batch alone counted", fill, err)
 	}
+	after := runStartsShown(runStartsOutcomes(t, db, document))
+	if want := append([]string{`{"review":1}`}, slices.Repeat([]string{"none"}, 7)...); !slices.Equal(after, want) {
+		t.Errorf("after the first pass the document holds %v, want %v: the batch its deadline cut stored nothing", after, want)
+	}
+	requireEveryPassMoves(t, db, clock, filler, 12)
+	requireRunStarts(t, db, document, history, nil, "after the passes")
 }
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read the warning.
@@ -742,6 +278,108 @@ func TestAVersionWhoseReadAloneOutlastsAPassStaysOwedAndTheOtherDocumentsAreFill
 	}
 }
 
+func TestAVersionThatWaitsForTheValueBeforeItTakesNoLaterPassesFirstRead(t *testing.T) {
+	t.Parallel()
+	db := store.OpenLatestMigratedTestStore(t)
+	waiting, behind := runStartsDoc(1), runStartsDoc(2)
+	seedRunStartsHistory(t, db, waiting, []runStartsVersion{{kind: runStartsNewer, tasks: []string{"review"}}, runStartsTask("review")})
+	seedRunStartsHistory(t, db, behind, []runStartsVersion{runStartsTask("review")})
+	clock := newRunStartsClock(30*time.Second, func(position runStartsPosition) time.Duration {
+		if position.artifactID == waiting {
+			return 10 * time.Second
+		}
+		return 21 * time.Second
+	})
+	traced, trace := tracedRunStarts(t, db)
+	filler := &store.TaskRunStartsFiller{}
+	fill, statements, _ := clock.pass(t, filler, traced, trace, nil)
+	if read, want := runStartsTextReads(statements), []runStartsPosition{{waiting, 2}, {behind, 1}}; fill.Filled != 0 || !slices.Equal(read, want) {
+		t.Fatalf("the first pass returned %+v and read %v; want nothing filled and %v read: the waiting version first, then the 21 s read past the pass's end", fill, read, want)
+	}
+	fill, statements, err := clock.pass(t, filler, traced, trace, nil)
+	if read, want := runStartsTextReads(statements), []runStartsPosition{{behind, 1}}; err != nil || fill.Filled != 1 || fill.Ended || !slices.Equal(read, want) {
+		t.Fatalf("the second pass returned %+v, %v and read %v; want %v read first and filled, the version that still waits left unread, and no end", fill, err, read, want)
+	}
+	if got := runStartsShown(runStartsOutcomes(t, db, behind)); !slices.Equal(got, []string{`{"review":1}`}) {
+		t.Errorf("the document behind the waiting version holds %v, want its value", got)
+	}
+	if got := runStartsShown(runStartsOutcomes(t, db, waiting)); !slices.Equal(got, []string{"none", "none"}) {
+		t.Errorf("the document whose version 2 waits for version 1's value holds %v, want no value and no record", got)
+	}
+}
+
+func TestAVersionThatWaitsForTheValueBeforeItIsFilledByTheNextPassOnceThatValueIsStored(t *testing.T) {
+	t.Parallel()
+	db := store.OpenLatestMigratedTestStore(t)
+	document := runStartsDoc(1)
+	seedRunStartsHistory(t, db, document, []runStartsVersion{{kind: runStartsNewer, tasks: []string{"review"}}, runStartsTask("review")})
+	filler := &store.TaskRunStartsFiller{}
+	if fill, err := fillRunStarts(t, testwait.Context(t), filler, db); err != nil || fill.Ended || fill.Filled != 0 {
+		t.Fatalf("the first pass returned %+v, %v; want nothing filled and no end while version 2 waits for version 1's value", fill, err)
+	}
+	runStartsExec(t, db, `update artifact_version_forms set task_run_starts = '{"review": 1}' where version_id = $1`, runStartsVersionID(t, db, document, 1))
+	if fill, err := fillRunStarts(t, testwait.Context(t), filler, db); err != nil || !fill.Ended || fill.Filled != 1 {
+		t.Fatalf("the pass after another writer stored version 1's value returned %+v, %v; want version 2 filled and the end", fill, err)
+	}
+	if got := runStartsShown(runStartsOutcomes(t, db, document)); !slices.Equal(got, []string{`{"review":1}`, `{"review":1}`}) {
+		t.Errorf("values %v, want version 2 continuing from the value another writer stored for version 1", got)
+	}
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read that no slow read is logged.
+func TestADeadlineAtAPassesFirstWriteCutsItsBatchAndPassesOverNoDocument(t *testing.T) {
+	db := store.OpenLatestMigratedTestStore(t)
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
+	document := runStartsDoc(1)
+	history := []runStartsVersion{runStartsTask("review")}
+	seedRunStartsHistory(t, db, document, history)
+	runStartsExec(t, db, `insert into artifact_version_forms (version_id) select id from artifact_versions where artifact_id = $1`, document)
+	ctx := testwait.Context(t)
+	locker, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = locker.Rollback(context.WithoutCancel(ctx)) }()
+	var holder int32
+	if err := locker.QueryRow(ctx, `select pg_backend_pid() from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+		where v.artifact_id = $1 for update of f`, document).Scan(&holder); err != nil {
+		t.Fatalf("hold version 1's form row: %v", err)
+	}
+	clock := newRunStartsClock(10*time.Second, func(runStartsPosition) time.Duration { return time.Second })
+	traced, trace := tracedRunStarts(t, db)
+	filler := &store.TaskRunStartsFiller{}
+	type passed struct {
+		fill store.TaskRunStartsFill
+		err  error
+	}
+	done := make(chan passed, 1)
+	go func() {
+		fill, _, err := clock.pass(t, filler, traced, trace, nil)
+		done <- passed{fill, err}
+	}()
+	testwait.Until(t, "the first pass's value write to wait on the held form row", func() (bool, bool) {
+		var waits bool
+		err := db.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where $1::integer = any(pg_blocking_pids(pid)))`, holder).Scan(&waits)
+		return waits, err == nil && waits
+	})
+	clock.fake.Advance(clock.bound)
+	first := testwait.Receive(t, "the first pass to end at its deadline", done)
+	if first.err == nil || first.fill != (store.TaskRunStartsFill{}) {
+		t.Fatalf("the first pass, whose deadline came while its value write waited, returned %+v, %v; want its deadline with nothing counted", first.fill, first.err)
+	}
+	if err := locker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fill, _, err := clock.pass(t, filler, traced, trace, nil); err != nil || !fill.Ended || fill.Filled != 1 {
+		t.Fatalf("the pass after the form row was released returned %+v, %v; want the document filled and the end", fill, err)
+	}
+	requireRunStarts(t, db, document, history, nil, "after a deadline at the first write")
+	if warned := logs.Lines(runStartsSlowLine); warned != "" {
+		t.Errorf("a deadline at the write was logged as a slow read: %q", warned)
+	}
+}
+
 func TestAValueAnotherWriterStoresBetweenTheFillsSelectionAndItsCommitStaysAsDoEarlierBuildsValues(t *testing.T) {
 	t.Parallel()
 	db := store.OpenLatestMigratedTestStore(t)
@@ -752,7 +390,7 @@ func TestAValueAnotherWriterStoresBetweenTheFillsSelectionAndItsCommitStaysAsDoE
 	traced, trace := tracedRunStarts(t, db)
 	stored := false
 	trace.watch(func(data pgx.TraceQueryStartData) {
-		if stored || !strings.Contains(data.SQL, runStartsValueWrite) || !slices.Contains(data.Args[0].([]string), third) {
+		if stored || !runStartsValueWrite.sent(data) || !slices.Contains(data.Args[0].([]string), third) {
 			return
 		}
 		stored = true
@@ -768,17 +406,57 @@ func TestAValueAnotherWriterStoresBetweenTheFillsSelectionAndItsCommitStaysAsDoE
 		t.Fatal("the fill sent no value write for version 3")
 	}
 	got := runStartsOutcomes(t, db, document)
-	if want := []string{`{"review":1}`, `{"review":9}`, `{"review":7}`, `{"review":9}`}; !slices.Equal(runStartsShown(got), want) {
-		t.Errorf("values %v, want %v: the earlier build's 9 and the other writer's 7 unchanged, version 4 from the fill's version 3", runStartsShown(got), want)
+	if want := []string{`{"review":1}`, `{"review":9}`, `{"review":7}`, `{"review":7}`}; !slices.Equal(runStartsShown(got), want) {
+		t.Errorf("values %v, want %v: the earlier build's 9 and the other writer's 7 unchanged, and version 4 continuing from the 7", runStartsShown(got), want)
 	}
 }
 
-func runStartsShown(outcomes []runStartsOutcome) []string {
-	shown := make([]string, len(outcomes))
-	for i, outcome := range outcomes {
-		shown[i] = outcome.String()
+func TestAValueAnotherWriterStoresBeforeTheFillsCommitForAVersionWithNoValueIsContinuedFrom(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		history  []runStartsVersion
+		recorded bool
+	}{
+		{"a version the batch reads as unreadable",
+			[]runStartsVersion{runStartsTask("review"), {kind: runStartsUnparsed}, runStartsTask("review")}, false},
+		{"a version an earlier pass recorded unreadable",
+			[]runStartsVersion{runStartsTask("review").holding(`{"review": 1}`), {kind: runStartsUnparsed}, runStartsTask("review")}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db := store.OpenLatestMigratedTestStore(t)
+			document := runStartsDoc(1)
+			seedRunStartsHistory(t, db, document, row.history)
+			if row.recorded {
+				recordRunStartsUnreadable(t, db, document, 2)
+			}
+			second, third := runStartsVersionID(t, db, document, 2), runStartsVersionID(t, db, document, 3)
+			traced, trace := tracedRunStarts(t, db)
+			stored := false
+			trace.watch(func(data pgx.TraceQueryStartData) {
+				if stored || !runStartsValueWrite.sent(data) || !slices.Contains(data.Args[0].([]string), third) {
+					return
+				}
+				stored = true
+				if _, err := db.Pool.Exec(testwait.Context(t), `insert into artifact_version_forms (version_id, task_run_starts) values ($1, '{"review": 7}')`, second); err != nil {
+					t.Errorf("store version 2's value as another writer: %v", err)
+				}
+			})
+			fill, err := fillRunStarts(t, testwait.Context(t), &store.TaskRunStartsFiller{}, traced)
+			trace.watch(nil)
+			if err != nil || !fill.Ended || fill.Unreadable != 0 {
+				t.Fatalf("the fill returned %+v, %v; want its end with no version recorded", fill, err)
+			}
+			if !stored {
+				t.Fatal("the fill sent no value write for version 3")
+			}
+			seven := map[string]int{"review": 7}
+			if got := runStartsOutcomes(t, db, document); !maps.Equal(got[1].starts, seven) || !maps.Equal(got[2].starts, seven) {
+				t.Errorf("version 2 holds %v and version 3 %v, want 7 for both: version 3 continues from the 7 another writer stored for version 2 before the fill committed", got[1].starts, got[2].starts)
+			}
+		})
 	}
-	return shown
 }
 
 func TestAnUnreadableVersionWithNoValueIsRecordedAndTheNextVersionStartsAgain(t *testing.T) {
@@ -787,15 +465,17 @@ func TestAnUnreadableVersionWithNoValueIsRecordedAndTheNextVersionStartsAgain(t 
 		name     string
 		history  []runStartsVersion
 		recorded []int
+		classes  string
 	}{
 		{"a plan_task text that does not parse, the next version in its batch",
-			[]runStartsVersion{runStartsTask("review"), {kind: runStartsUnparsed}, runStartsTask("review"), {kind: runStartsUnparsed}, {kind: runStartsNoTask}}, nil},
+			[]runStartsVersion{runStartsTask("review"), {kind: runStartsUnparsed}, runStartsTask("review"), {kind: runStartsUnparsed}, {kind: runStartsNoTask}}, nil,
+			"outside Proof schema,outside Proof schema"},
 		{"a plan_task text that does not parse, read in an earlier batch than the next version",
-			[]runStartsVersion{{kind: runStartsUnparsed}, runStartsTask("review")}, nil},
+			[]runStartsVersion{{kind: runStartsUnparsed}, runStartsTask("review")}, nil, "outside Proof schema"},
 		{"a text the build cannot get",
-			[]runStartsVersion{runStartsTask("review"), {kind: runStartsCorrupt, tasks: []string{"review"}}, runStartsTask("review")}, nil},
+			[]runStartsVersion{runStartsTask("review"), {kind: runStartsCorrupt, tasks: []string{"review"}}, runStartsTask("review")}, nil, "XX001"},
 		{"recorded by an earlier pass",
-			[]runStartsVersion{runStartsTask("review").holding(`{"review": 1}`), {kind: runStartsUnparsed}, runStartsTask("review")}, []int{2}},
+			[]runStartsVersion{runStartsTask("review").holding(`{"review": 1}`), {kind: runStartsUnparsed}, runStartsTask("review")}, []int{2}, "unreadable"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -803,13 +483,16 @@ func TestAnUnreadableVersionWithNoValueIsRecordedAndTheNextVersionStartsAgain(t 
 			document := runStartsDoc(1)
 			seedRunStartsHistory(t, db, document, row.history)
 			for _, number := range row.recorded {
-				runStartsExec(t, db, `insert into task_run_starts_fill_unreadable (version_id, artifact_id, number, error)
-					select id, artifact_id, number, 'unreadable' from artifact_versions where artifact_id = $1 and number = $2`, document, number)
+				recordRunStartsUnreadable(t, db, document, number)
 			}
 			if fill, err := fillRunStarts(t, testwait.Context(t), &store.TaskRunStartsFiller{}, db); err != nil || !fill.Ended {
 				t.Fatalf("the fill returned %+v, %v; want its end with the unreadable versions recorded and not counted", fill, err)
 			}
 			requireRunStarts(t, db, document, row.history, nil, row.name)
+			classes := runStartsRead[string](t, db, `select string_agg(error, ',' order by number) from task_run_starts_fill_unreadable where artifact_id = $1`, document)
+			if classes != row.classes {
+				t.Errorf("the unreadable versions' records hold the classes %q, want %q", classes, row.classes)
+			}
 			if runStartsOwed(t, db) {
 				t.Error("TaskRunStartsOwed reads true with only recorded unreadable versions holding no value")
 			}
@@ -835,8 +518,7 @@ func TestAnOwedVersionAfterAnUnreadableVersionThatHoldsAValueContinuesFromThatVa
 			history := []runStartsVersion{runStartsTask("review").holding(`{"review": 1}`), row.unreadable, runStartsTask("review")}
 			seedRunStartsHistory(t, db, document, history)
 			if row.recorded {
-				runStartsExec(t, db, `insert into task_run_starts_fill_unreadable (version_id, artifact_id, number, error)
-					select id, artifact_id, number, 'unreadable' from artifact_versions where artifact_id = $1 and number = 2`, document)
+				recordRunStartsUnreadable(t, db, document, 2)
 			}
 			if fill, err := fillRunStarts(t, testwait.Context(t), &store.TaskRunStartsFiller{}, db); err != nil || !fill.Ended || fill.Filled != 1 {
 				t.Fatalf("the fill returned %+v, %v; want its end with version 3 filled", fill, err)
@@ -915,7 +597,7 @@ func TestTheTaskRunStartsEndReadSaysOwedForVersionsWrittenBehindThePassAndAfterT
 	var saved map[string]int
 	wrote := false
 	trace.watch(func(data pgx.TraceQueryStartData) {
-		if wrote || !strings.Contains(data.SQL, runStartsValueWrite) || !slices.Contains(data.Args[0].([]string), third) {
+		if wrote || !runStartsValueWrite.sent(data) || !slices.Contains(data.Args[0].([]string), third) {
 			return
 		}
 		wrote = true
@@ -984,57 +666,6 @@ func TestTheTaskRunStartsEndReadSaysOwedForVersionsWrittenBehindThePassAndAfterT
 	}
 }
 
-func runStartsFirstOwed(t *testing.T, db *store.Store) map[string]int {
-	t.Helper()
-	rows, err := db.Pool.Query(testwait.Context(t), `
-		select v.artifact_id::text, min(v.number) from artifact_versions v
-		left join artifact_version_forms f on f.version_id = v.id
-		where f.task_run_starts is null and (v.markdown is not null or f.text_form is not null)
-		  and coalesce(f.schema_version, 0) <= $1
-		  and not exists (select from task_run_starts_fill_unreadable u where u.version_id = v.id)
-		group by v.artifact_id`, pmdoc.SchemaVersion())
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := map[string]int{}
-	for rows.Next() {
-		var artifactID string
-		var number int
-		if err := rows.Scan(&artifactID, &number); err != nil {
-			t.Fatal(err)
-		}
-		first[artifactID] = number
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return first
-}
-
-func runStartsSnapshot(t *testing.T, db *store.Store) map[runStartsPosition]string {
-	t.Helper()
-	rows, err := db.Pool.Query(testwait.Context(t), `
-		select v.artifact_id::text, v.number, coalesce(f.task_run_starts::text, 'unreadable')
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where f.task_run_starts is not null or exists (select from task_run_starts_fill_unreadable u where u.version_id = v.id)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot := map[runStartsPosition]string{}
-	for rows.Next() {
-		var position runStartsPosition
-		var value string
-		if err := rows.Scan(&position.artifactID, &position.number, &value); err != nil {
-			t.Fatal(err)
-		}
-		snapshot[position] = value
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return snapshot
-}
-
 func TestATaskRunStartsFillCancelledInABatchKeepsEveryCommittedValueAndReadsOnlyOwedText(t *testing.T) {
 	t.Parallel()
 	for seed := uint64(1); seed <= 4; seed++ {
@@ -1067,14 +698,14 @@ func TestATaskRunStartsFillCancelledInABatchKeepsEveryCommittedValueAndReadsOnly
 				before, owed := runStartsSnapshot(t, db), runStartsFirstOwed(t, db)
 				shape, at := runStartsValueWrite, 2
 				if run > 1 {
-					shapes := []string{runStartsTextRead, runStartsValueWrite, runStartsSelection}
+					shapes := []runStartsStatement{runStartsTextRead, runStartsValueWrite, runStartsSelection}
 					shape, at = shapes[random.IntN(len(shapes))], 1+random.IntN(4)
 				}
 				ctx, cancel := context.WithCancel(testwait.Context(t))
 				var cut []string
 				seen := 0
 				mark := trace.watch(func(data pgx.TraceQueryStartData) {
-					if strings.Contains(data.SQL, shape) {
+					if shape.sent(data) {
 						if seen++; seen == at {
 							if shape == runStartsValueWrite {
 								cut = data.Args[0].([]string)
@@ -1152,7 +783,7 @@ func TestATaskRunStartsBatchReadsEveryPageBeforeItWritesAndCarriesEachRunAcrossT
 	reached, release := make(chan struct{}), make(chan struct{})
 	reads := 0
 	trace.watch(func(data pgx.TraceQueryStartData) {
-		if strings.Contains(data.SQL, runStartsTextRead) {
+		if runStartsTextRead.sent(data) {
 			if reads++; reads == 3 {
 				close(reached)
 				<-release
@@ -1253,8 +884,7 @@ func TestTaskRunStartsOwedCountsAVersionWithATextThisBuildReadsAndNoValue(t *tes
 	if !runStartsOwed(t, db) {
 		t.Fatal("TaskRunStartsOwed reads false with an unreadable version not yet recorded")
 	}
-	runStartsExec(t, db, `insert into task_run_starts_fill_unreadable (version_id, artifact_id, number, error)
-		select id, artifact_id, number, 'unreadable' from artifact_versions where artifact_id = $1 and number = 2`, document)
+	recordRunStartsUnreadable(t, db, document, 2)
 	if runStartsOwed(t, db) {
 		t.Fatal("TaskRunStartsOwed reads true with only a recorded unreadable version, a version with no text and a newer-schema version holding no value")
 	}

@@ -16,10 +16,6 @@ func taskIDs(markdown string) ([]string, error) {
 	if !strings.Contains(markdown, PlanTaskBlockType) {
 		return nil, nil
 	}
-	return parseTaskIDs(markdown)
-}
-
-func parseTaskIDs(markdown string) ([]string, error) {
 	blocks, err := pmdoc.VersionSource(markdown)
 	if err != nil {
 		return nil, err

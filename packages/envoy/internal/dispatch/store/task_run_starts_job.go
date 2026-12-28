@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,7 @@ const (
 	taskRunStartsFillBatch    = 128
 	taskRunStartsFillMargin   = 5 * time.Second
 	taskRunStartsFillReadSize = 16
+	taskRunStartsUnclassified = "unclassified"
 )
 
 const taskRunStartsOwedVersions = `
@@ -29,11 +31,54 @@ const taskRunStartsOwedVersions = `
 	  and coalesce(f.schema_version, 0) <= $1
 	  and not exists (select from public.task_run_starts_fill_unreadable u where u.version_id = v.id)`
 
+var taskRunStartsSelectionStatement = `
+		select v.id::text, v.artifact_id::text, v.number, coalesce(f.schema_version, 0),
+		       exists (select from artifact_versions p
+		               join public.task_run_starts_fill_unreadable u on u.version_id = p.id
+		               left join public.artifact_version_forms pf on pf.version_id = p.id
+		               where p.artifact_id = v.artifact_id and p.number = v.number - 1
+		                 and pf.task_run_starts is null)` + taskRunStartsOwedVersions + `
+		  and (v.artifact_id, v.number) > ($2::uuid, $3::integer)
+		  and v.artifact_id <> all($4::uuid[])`
+
 var taskRunStartsTextsStatement = `
 	select t.at, ` + versions.TextOf("v") + `
 	from unnest($1::uuid[], $2::integer[]) with ordinality as t (artifact_id, number, at)
 	join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.number
 	order by t.at`
+
+const taskRunStartsValueWrite = `
+	insert into public.artifact_version_forms (version_id, task_run_starts)
+	select id, starts from unnest($1::uuid[], $2::jsonb[]) as v(id, starts)
+	on conflict (version_id) do update set task_run_starts = excluded.task_run_starts
+	where artifact_version_forms.task_run_starts is null`
+
+const taskRunStartsStillBlocked = `
+	select v.id::text
+	from artifact_versions v
+	join artifact_versions p on p.artifact_id = v.artifact_id and p.number = v.number - 1
+	left join public.artifact_version_forms pf on pf.version_id = p.id
+	where v.id = any($1::uuid[]) and pf.task_run_starts is null`
+
+const taskRunStartsHoldRestarts = `
+	insert into public.artifact_version_forms (version_id)
+	select v.id from unnest($1::uuid[], $2::integer[]) as t (artifact_id, number)
+	join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.number
+	order by v.id
+	on conflict (version_id) do nothing
+	returning version_id::text`
+
+const taskRunStartsLockRestarts = `
+	select f.task_run_starts is not null
+	from unnest($1::uuid[], $2::integer[]) as t (artifact_id, number)
+	join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.number
+	join public.artifact_version_forms f on f.version_id = v.id
+	order by f.version_id
+	for share of f`
+
+const taskRunStartsDropHeld = `delete from public.artifact_version_forms where version_id = any($1::uuid[])`
+
+var errTaskRunStartsChanged = errors.New("another writer stored a value that the batch's values depend on")
 
 // TaskRunStartsOwed reports whether any stored document version owes its task run starts. A
 // version owes them while it has a text, an empty one included, artifact_version_forms holds no
@@ -63,20 +108,24 @@ type TaskRunStartsFill struct {
 }
 
 // TaskRunStartsFiller is one process's background fill of the task run starts that document
-// versions owe. Its zero value is ready. It keeps in memory, for the life of the process, each
-// document whose owed version a pass ended in while it read that version alone, and its later
-// passes leave that document out, so that the other documents are filled; the version stays
-// owed. Use it from one goroutine at a time.
+// versions owe. Its zero value is ready. It keeps two things in memory for the life of the
+// process. One is each document whose owed version a pass ended in during the pass's first read,
+// which takes that version alone and stores it before the next read; its later passes leave that
+// document out, so that the other documents are filled, and the version stays owed. The other is
+// each version that it read and that stores no value because the version before it has a text and
+// no value; its later passes leave that version out, without reading its text, while the version
+// before it still holds no value. Use it from one goroutine at a time.
 type TaskRunStartsFiller struct {
 	passedOver []string
+	blocked    map[string]bool
 }
 
 // Fill runs one pass of the fill. It stores the task run starts of each owed version (see
 // TaskRunStartsOwed) in the order of their document and number, each the value a save of that
 // version stores (versions.TaskRunStartsForWrite), and never over a stored value. A version whose
 // text cannot be reconstructed, or whose tasks cannot be parsed, is recorded unreadable with the
-// class of its error, never its text; the next version starts its runs again. A deadline or a
-// cancel records nothing.
+// class of its error, never its text; the next version starts its runs again while the unreadable
+// version holds no value. A deadline or a cancel records nothing.
 //
 // The pass keeps its position in memory only. Its first read takes one version and its batch
 // commits before the second read starts. After that a read takes twice as many versions as the
@@ -84,13 +133,15 @@ type TaskRunStartsFiller struct {
 // 128 versions and commits its values and unreadable records in one transaction, before a read
 // that would leave less than 5 s and the pass's longest read before deadline; from then on each
 // read takes one version and commits alone, until deadline ends the pass. A zero deadline never
-// ends it. The caller ends ctx at deadline. A batch a deadlock ended runs again.
+// ends it. The caller ends ctx at deadline. A batch a deadlock ended runs again, and so does a
+// batch in which another writer gave a value, before the batch committed, to a version of the batch
+// or to a version after which the batch started a version's runs again.
 //
 // The pass ends once it has read the last owed version, and then reads TaskRunStartsOwed: Ended
 // is whether that read found no version owed.
 func (f *TaskRunStartsFiller) Fill(ctx context.Context, pool *Pool, now func() time.Time, deadline time.Time) (TaskRunStartsFill, error) {
-	if f.passedOver == nil {
-		f.passedOver = []string{}
+	if f.blocked == nil {
+		f.blocked = map[string]bool{}
 	}
 	p := &taskRunStartsPass{filler: f, pool: pool, now: now, deadline: deadline, size: 1, key: taskRunStartsFirstKey}
 	for {
@@ -118,12 +169,12 @@ func FillTaskRunStartsOfDocument(ctx context.Context, tx pgx.Tx, artifactID stri
 	b := newTaskRunStartsBatch()
 	after := taskRunStartsKey{artifactID: artifactID}
 	for {
-		owed, err := selectOwedTaskRunStarts(ctx, tx, after, []string{}, artifactID, taskRunStartsFillBatch)
+		owed, err := selectOwedTaskRunStarts(ctx, tx, after, nil, artifactID, taskRunStartsFillBatch)
 		if err != nil {
 			return err
 		}
 		if len(owed) != 0 {
-			if err := b.compute(ctx, tx, owed); err != nil {
+			if _, err := b.compute(ctx, tx, owed); err != nil {
 				return err
 			}
 		}
@@ -160,18 +211,14 @@ type unreadableTaskRunStarts struct {
 	class   string
 }
 
-type taskRunStartsPredecessor struct {
-	starts     map[string]int
-	unreadable bool
-}
-
 type taskRunStartsBatch struct {
-	computed   map[taskRunStartsKey]taskRunStartsPredecessor
-	versionIDs []string
-	values     []json.RawMessage
-	unreadable []unreadableTaskRunStarts
-	read       int
-	reads      int
+	computed       map[taskRunStartsKey]map[string]int
+	restartedAfter []taskRunStartsKey
+	versionIDs     []string
+	values         []json.RawMessage
+	unreadable     []unreadableTaskRunStarts
+	read           int
+	reads          int
 }
 
 type taskRunStartsPass struct {
@@ -190,7 +237,7 @@ type taskRunStartsPass struct {
 }
 
 func newTaskRunStartsBatch() *taskRunStartsBatch {
-	return &taskRunStartsBatch{computed: map[taskRunStartsKey]taskRunStartsPredecessor{}}
+	return &taskRunStartsBatch{computed: map[taskRunStartsKey]map[string]int{}}
 }
 
 func (p *taskRunStartsPass) fits() bool {
@@ -226,12 +273,16 @@ func (p *taskRunStartsPass) batch(ctx context.Context) (bool, error) {
 			filled, recorded, err = b.write(ctx, tx)
 			return err
 		})
-		if isDeadlock(err) {
+		switch {
+		case isDeadlock(err):
 			slog.Info("dispatch: task run starts fill batch was ended by a deadlock with a version write of its document, running the batch again",
 				"batches", p.fill.Batches)
 			continue
-		}
-		if err != nil {
+		case errors.Is(err, errTaskRunStartsChanged):
+			slog.Info("dispatch: another writer stored a value that a task run starts fill batch's values depend on, running the batch again",
+				"batches", p.fill.Batches)
+			continue
+		case err != nil:
 			return false, err
 		}
 		p.committed(filled, recorded)
@@ -246,29 +297,76 @@ func (p *taskRunStartsPass) readBatch(ctx context.Context, tx pgx.Tx, b *taskRun
 		}
 		size := min(p.readSize(), taskRunStartsFillBatch-b.read)
 		started := p.now()
-		owed, err := selectOwedTaskRunStarts(ctx, tx, p.key, p.filler.passedOver, "", size)
+		selected, err := selectOwedTaskRunStarts(ctx, tx, p.key, p.filler.passedOver, "", size)
 		if err != nil {
 			return false, err
 		}
-		if len(owed) == 0 {
+		if len(selected) == 0 {
 			return true, nil
 		}
-		if !p.started {
-			p.alone, p.aloneAt = &owed[0], started
-		}
-		if err := b.compute(ctx, tx, owed); err != nil {
+		p.key = selected[len(selected)-1].key
+		owed, err := p.filler.unblocked(ctx, tx, selected)
+		if err != nil {
 			return false, err
 		}
-		b.reads++
-		b.read += len(owed)
-		p.key = owed[len(owed)-1].key
-		p.longest = max(p.longest, p.now().Sub(started))
-		p.grow()
-		if len(owed) < size {
+		if len(owed) != 0 {
+			if err := p.readOwed(ctx, tx, b, owed, started); err != nil {
+				return false, err
+			}
+		}
+		if len(selected) < size {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (p *taskRunStartsPass) readOwed(ctx context.Context, tx pgx.Tx, b *taskRunStartsBatch, owed []owedTaskRunStarts, started time.Time) error {
+	if !p.started {
+		p.alone, p.aloneAt = &owed[0], started
+	}
+	blocked, err := b.compute(ctx, tx, owed)
+	if err != nil {
+		return err
+	}
+	p.alone = nil
+	for _, id := range blocked {
+		p.filler.blocked[id] = true
+	}
+	b.reads++
+	b.read += len(owed)
+	p.longest = max(p.longest, p.now().Sub(started))
+	p.grow()
+	return nil
+}
+
+func (f *TaskRunStartsFiller) unblocked(ctx context.Context, tx pgx.Tx, selected []owedTaskRunStarts) ([]owedTaskRunStarts, error) {
+	var remembered []string
+	for _, version := range selected {
+		if f.blocked[version.id] && !version.afterUnreadable {
+			remembered = append(remembered, version.id)
+		}
+	}
+	if len(remembered) == 0 {
+		return selected, nil
+	}
+	rows, err := tx.Query(ctx, taskRunStartsStillBlocked, remembered)
+	if err != nil {
+		return nil, fmt.Errorf("read which versions still follow a version with a text and no task run starts: %w", err)
+	}
+	stillBlocked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which versions still follow a version with a text and no task run starts: %w", err)
+	}
+	owed := make([]owedTaskRunStarts, 0, len(selected))
+	for _, version := range selected {
+		if slices.Contains(stillBlocked, version.id) {
+			continue
+		}
+		delete(f.blocked, version.id)
+		owed = append(owed, version)
+	}
+	return owed, nil
 }
 
 func (p *taskRunStartsPass) endedAlone(ctx context.Context) {
@@ -281,7 +379,7 @@ func (p *taskRunStartsPass) endedAlone(ctx context.Context) {
 }
 
 func (p *taskRunStartsPass) committed(filled int64, recorded []unreadableTaskRunStarts) {
-	p.started, p.alone = true, nil
+	p.started = true
 	if filled > 0 || len(recorded) > 0 {
 		p.fill.Batches++
 	}
@@ -297,15 +395,10 @@ func (p *taskRunStartsPass) committed(filled int64, recorded []unreadableTaskRun
 }
 
 func selectOwedTaskRunStarts(ctx context.Context, q Queryer, after taskRunStartsKey, passedOver []string, artifactID string, limit int) ([]owedTaskRunStarts, error) {
-	statement := `
-		select v.id::text, v.artifact_id::text, v.number, coalesce(f.schema_version, 0),
-		       exists (select from artifact_versions p
-		               join public.task_run_starts_fill_unreadable u on u.version_id = p.id
-		               left join public.artifact_version_forms pf on pf.version_id = p.id
-		               where p.artifact_id = v.artifact_id and p.number = v.number - 1
-		                 and pf.task_run_starts is null)` + taskRunStartsOwedVersions + `
-		  and (v.artifact_id, v.number) > ($2::uuid, $3::integer)
-		  and v.artifact_id <> all($4::uuid[])`
+	if passedOver == nil {
+		passedOver = []string{}
+	}
+	statement := taskRunStartsSelectionStatement
 	args := []any{pmdoc.SchemaVersion(), after.artifactID, after.number, passedOver, limit}
 	if artifactID != "" {
 		statement += `
@@ -366,81 +459,129 @@ func readTaskRunStartsTextsOf(ctx context.Context, tx pgx.Tx, owed []owedTaskRun
 	return texts, nil
 }
 
-func (b *taskRunStartsBatch) compute(ctx context.Context, tx pgx.Tx, owed []owedTaskRunStarts) error {
+func (b *taskRunStartsBatch) compute(ctx context.Context, tx pgx.Tx, owed []owedTaskRunStarts) ([]string, error) {
 	texts, err := readTaskRunStartsTextsOf(ctx, tx, owed)
 	if err != nil {
-		return fmt.Errorf("read the text of %d versions from version %d of document %s: %w", len(owed), owed[0].key.number, owed[0].key.artifactID, err)
+		return nil, fmt.Errorf("read the text of %d versions from version %d of document %s: %w", len(owed), owed[0].key.number, owed[0].key.artifactID, err)
 	}
+	var blocked []string
 	for _, text := range texts {
-		if err := b.computeOne(ctx, tx, text); err != nil {
-			return fmt.Errorf("compute the task run starts of version %d of document %s: %w", text.version.key.number, text.version.key.artifactID, err)
+		waits, err := b.computeOne(ctx, tx, text)
+		if err != nil {
+			return nil, fmt.Errorf("compute the task run starts of version %d of document %s: %w", text.version.key.number, text.version.key.artifactID, err)
+		}
+		if waits {
+			blocked = append(blocked, text.version.id)
 		}
 	}
-	return nil
+	return blocked, nil
 }
 
-func (b *taskRunStartsBatch) computeOne(ctx context.Context, tx pgx.Tx, read taskRunStartsText) error {
+func (b *taskRunStartsBatch) computeOne(ctx context.Context, tx pgx.Tx, read taskRunStartsText) (bool, error) {
 	version := read.version
 	if read.readErr != nil {
-		b.recordUnreadable(version, read.readErr)
-		return nil
+		b.recordUnreadable(version, ReadSQLState(read.readErr).code)
+		return false, nil
 	}
 	stored := versions.Stored{Number: version.key.number, Text: read.text, SchemaVersion: version.schemaVersion}
 	if err := stored.Admit(); err != nil {
-		b.computed[version.key] = taskRunStartsPredecessor{}
-		return nil
+		b.computed[version.key] = nil
+		return false, nil
 	}
 	starts, err := versions.TaskRunStartsForWrite(ctx, taskRunStartsReads{tx}, version.key.artifactID, version.key.number, read.text, b.pending(version))
 	if _, fromDatabase := errors.AsType[taskRunStartsReadError](err); fromDatabase || err != nil && ctx.Err() != nil {
-		return err
+		return false, err
 	}
 	if err != nil {
-		b.recordUnreadable(version, err)
-		return nil
+		b.recordUnreadable(version, taskRunStartsParseClass(err))
+		return false, nil
 	}
-	b.computed[version.key] = taskRunStartsPredecessor{starts: starts}
+	b.computed[version.key] = starts
 	if starts == nil {
-		return nil
+		return true, nil
 	}
 	encoded, err := json.Marshal(starts)
 	if err != nil {
-		return err
+		return false, err
 	}
 	b.versionIDs, b.values = append(b.versionIDs, version.id), append(b.values, encoded)
-	return nil
+	return false, nil
 }
 
 func (b *taskRunStartsBatch) pending(version owedTaskRunStarts) *map[string]int {
-	predecessor, inBatch := b.computed[taskRunStartsKey{version.key.artifactID, version.key.number - 1}]
-	switch {
-	case inBatch && !predecessor.unreadable:
-		return &predecessor.starts
-	case inBatch || version.afterUnreadable:
+	previous := taskRunStartsKey{version.key.artifactID, version.key.number - 1}
+	if starts, inBatch := b.computed[previous]; inBatch {
+		return &starts
+	}
+	if version.afterUnreadable {
+		b.restartedAfter = append(b.restartedAfter, previous)
 		return &map[string]int{}
 	}
 	return nil
 }
 
-func (b *taskRunStartsBatch) recordUnreadable(version owedTaskRunStarts, err error) {
-	b.computed[version.key] = taskRunStartsPredecessor{unreadable: true}
-	b.unreadable = append(b.unreadable, unreadableTaskRunStarts{version: version, class: cmp.Or(pmdoc.RefusalClass(err), err.Error())})
+func taskRunStartsParseClass(err error) string {
+	return cmp.Or(pmdoc.RefusalClass(err), taskRunStartsUnclassified)
+}
+
+func (b *taskRunStartsBatch) recordUnreadable(version owedTaskRunStarts, class string) {
+	b.computed[version.key] = map[string]int{}
+	b.restartedAfter = append(b.restartedAfter, version.key)
+	b.unreadable = append(b.unreadable, unreadableTaskRunStarts{version: version, class: class})
 }
 
 func (b *taskRunStartsBatch) write(ctx context.Context, tx pgx.Tx) (int64, []unreadableTaskRunStarts, error) {
 	var filled int64
 	if len(b.values) != 0 {
-		tag, err := tx.Exec(ctx, `
-			insert into public.artifact_version_forms (version_id, task_run_starts)
-			select id, starts from unnest($1::uuid[], $2::jsonb[]) as v(id, starts)
-			on conflict (version_id) do update set task_run_starts = excluded.task_run_starts
-			where artifact_version_forms.task_run_starts is null`, b.versionIDs, b.values)
+		tag, err := tx.Exec(ctx, taskRunStartsValueWrite, b.versionIDs, b.values)
 		if err != nil {
 			return 0, nil, fmt.Errorf("store task run starts: %w", err)
 		}
-		filled = tag.RowsAffected()
+		if filled = tag.RowsAffected(); filled < int64(len(b.versionIDs)) {
+			return 0, nil, errTaskRunStartsChanged
+		}
+	}
+	if err := b.holdRestarts(ctx, tx); err != nil {
+		return 0, nil, err
 	}
 	recorded, err := recordUnreadableTaskRunStarts(ctx, tx, b.unreadable)
 	return filled, recorded, err
+}
+
+func (b *taskRunStartsBatch) holdRestarts(ctx context.Context, tx pgx.Tx) error {
+	if len(b.restartedAfter) == 0 {
+		return nil
+	}
+	artifacts, numbers := make([]string, len(b.restartedAfter)), make([]int, len(b.restartedAfter))
+	for i, key := range b.restartedAfter {
+		artifacts[i], numbers[i] = key.artifactID, key.number
+	}
+	rows, err := tx.Query(ctx, taskRunStartsHoldRestarts, artifacts, numbers)
+	if err != nil {
+		return fmt.Errorf("hold the form rows of the versions after which the batch starts runs again: %w", err)
+	}
+	created, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("hold the form rows of the versions after which the batch starts runs again: %w", err)
+	}
+	rows, err = tx.Query(ctx, taskRunStartsLockRestarts, artifacts, numbers)
+	if err != nil {
+		return fmt.Errorf("lock the form rows of the versions after which the batch starts runs again: %w", err)
+	}
+	valued, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return fmt.Errorf("lock the form rows of the versions after which the batch starts runs again: %w", err)
+	}
+	if slices.Contains(valued, true) {
+		return errTaskRunStartsChanged
+	}
+	if len(created) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, taskRunStartsDropHeld, created); err != nil {
+		return fmt.Errorf("delete the empty form rows the batch held: %w", err)
+	}
+	return nil
 }
 
 func recordUnreadableTaskRunStarts(ctx context.Context, tx pgx.Tx, found []unreadableTaskRunStarts) ([]unreadableTaskRunStarts, error) {
