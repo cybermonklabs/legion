@@ -1,0 +1,57 @@
+cb-totals	api	TestSearchCountsItsMatchesUpToAThousandOnBothVersions	a 1,001-match test
+cb-totals	api	TestTheCountCapCountsOnlyRowsItsReaderMayRead	a 1,001-match test
+cb-totals	api	TestSearchPagesTheFusedOrderAndCountsEveryMatch	named
+cb-totals	api	TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut	named
+cb-totals	api	TestAPastTimeSearchFindsNoPostDeletedAfterTheCut	named
+cb-totals	api	TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel	named
+cb-create	api	TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue	unchanged
+cb-create	api	TestCreateIssueDuplicateRefusesANearCopyWhileTheWorkAfterTheCommitIsStopped	test (1)
+cb-create	api	TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterTheCommitIsStopped	test (2)
+cb-create	api	TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommitIsStopped	test (3)
+cb-create	api	TestANearCopyInAListedProjectWithinTheBoundIsRefused	test (4)
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	the twin walk, the keyword readers (a, h)
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers	the twin walk, the full searches
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers	the twin walk, the meaning lists
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers	the twin walk, the check, the answerer, the gate, the pick and the replays (g)
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute	the twin walk, the keyword readers, the results route
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped	the twin walk, the keyword readers, the worker stopped
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute	the twin walk, the full searches, the results route
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped	the twin walk, the full searches, the worker stopped
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes	the twin walk, the meaning lists, the other routes
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped	the twin walk, the meaning lists, the worker stopped
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped	the twin walk, the check, the answerer, the gate, the pick and the replays, the worker stopped
+cb-hidden-rows	api	TestHiddenRowsMadeReadableAppearInTheReadersAnswers	control of the twin walks: the hidden rows, made readable, are answered
+cb-hidden-rows	api	TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth	the depth fixture (b)
+cb-hidden-rows	api	TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepth	the depth fixture, rows deleted while readable
+cb-hidden-rows	api	TestACrowdMadeReadableFillsAKindsKeywordDepth	control of the depth fixture: the crowd, made readable, fills the depth
+cb-hidden-rows	api	TestHiddenRowsChangeNoCountPastAKindsKeywordDepth	the depth fixture past the depth
+cb-hidden-rows	api	TestTheCountCapCountsOnlyRowsItsReaderMayRead	the cap fixture (b)
+cb-hidden-rows	api	TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead	the gate, a near copy in another project (c)
+cb-hidden-rows	api	TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy	the gate, a create into a project its creator may not read
+cb-hidden-rows	api	TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead	the replay of each keyed route (d)
+cb-hidden-rows	api	TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed	the replay of a create
+cb-hidden-rows	api	TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead	the replay of a kept 409
+cb-hidden-rows	api	TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead	the replay of a create let in unchecked
+cb-hidden-rows	api	TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte	the replay's other bytes
+cb-hidden-rows	api	TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows	the pick's counts, a project created after the migration (n)
+cb-hidden-rows	api	TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead	the pick's counts, a project the reader may not read
+cb-hidden-rows	api	TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt	the pick's counts, a listed project
+cb-hidden-rows	api	TestALongQueueNamesNoHiddenItem	the long queue (j)
+cb-hidden-rows	api	TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow	main's meaning statements (a)
+cb-hidden-rows	api	TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt	the names in a status comment: what the check matches
+cb-hidden-rows	api	TestTheRelatedCheckOffersAStatusCommentInItsReadersText	the names in a status comment: the text that the check offers (x)
+cb-hidden-rows	api	TestStoredStatusChangeCommentsConcealPrivateChildDetails	the names in a status comment: what a search of the present matches, counts and shows (x)
+cb-hidden-rows	api	TestStatusCommentSearchAtACutUsesVisibleText	the names in a status comment: a search at a past time (x)
+cb-hidden-rows	api	TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt	the refusal names the word counts (u)
+cb-hidden-rows	api	TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor	the refusal at the server's start (u)
+cb-hidden-rows	access	TestEachItemClausePassesAProjectRowByItsProjectAlone	the five item clauses (v)
+cb-hidden-rows	api	TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead	an existing test the check names
+cb-hidden-rows	api	TestBM25ReadRejectsPrivateCandidates	an existing test the check names
+cb-hidden-rows	api	TestBM25PrivateCrowdTakesNoCandidatePlace	an existing test the check names
+cb-hidden-rows	api	TestBM25NamedKeyChecksAccess	an existing test the check names
+cb-hidden-rows	api	TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor	an existing test the check names
+cb-keyword-upkeep	api	TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone	missing-input refresh
+cb-keyword-upkeep	api	TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep	document removal
+cb-keyword-upkeep	api	TestOnePassDrainsAQueueDeeperThanOneBatch	2000-write queue
+cb-keyword-upkeep	api	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	fixed as-of search
+cb-index-swap	store	TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName	(1), (3)
