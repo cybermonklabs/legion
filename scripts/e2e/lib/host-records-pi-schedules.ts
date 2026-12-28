@@ -26,6 +26,7 @@ import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
 import { legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
+import { chaos, copies } from "./host-records-tester";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -50,6 +51,32 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "handled", name: "later-attempts", placement: ["local"], run: laterAttempts },
   { case: "handled", name: "nats-restore", placement: ["local"], run: streamRestored },
   { case: "handled", name: "outage-line", placement: ["local"] },
+  {
+    case: "handled",
+    name: "tester-chaos",
+    placement: ["local"],
+    run: async (scenarios, dir) => {
+      const host = scenarios.pi(dir);
+      await host.start();
+      const probe = scenarios.probe(host);
+      probe.topic = `notifications.team.host-records-chaos-${crypto.randomUUID()}`;
+      await scenarios.follow(host, probe.topic);
+      await chaos(probe, 9, ["session", "topic", "steer", "aside"]);
+    },
+  },
+  {
+    case: "handled",
+    name: "tester-copies",
+    placement: ["local"],
+    run: async (scenarios, dir) => {
+      const host = scenarios.pi(dir);
+      await host.start();
+      await copies(scenarios.probe(host), async () => {
+        const { busy } = await scenarios.busyTurn(host);
+        return () => scenarios.model.release(busy);
+      });
+    },
+  },
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "database-stall", placement: ["local"], run: modelWaitsForLine },

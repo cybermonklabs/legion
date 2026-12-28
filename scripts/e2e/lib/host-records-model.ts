@@ -46,6 +46,11 @@ export class Model {
         const hold = [...this.held].find(([marker]) => words.includes(marker))?.[1];
         const tools: Json[] = input.tools ?? [];
         const setup = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE):(\S+)/.exec(text(prompt?.content));
+        const assignment = /HOST-RECORDS-SUBAGENT:(\S+)/.exec(text(prompt?.content))?.[1];
+        const agentTool =
+          assignment && !isToolResult(last)
+            ? tools.find((item: Json) => item.name === "Agent" || item.name === "Task")
+            : undefined;
         const { tool: wanted, args } = envoyCall(setup?.[1], setup?.[2] ?? "");
         const isWanted = (name = ""): boolean => name === wanted || name.endsWith(`__${wanted}`);
         const result = isToolResult(last);
@@ -63,10 +68,16 @@ export class Model {
           setup && !result && !topicTool
             ? tools.find((item: Json) => item.name === "ToolSearch")
             : undefined;
-        const tool = topicTool ?? searchTool;
+        const tool = agentTool ?? topicTool ?? searchTool;
         const reply = "HOST-RECORDS-MODEL-ACK";
         const toolId = `toolu_${randomUUID()}`;
-        const toolInput = topicTool
+        const toolInput = agentTool
+          ? {
+              description: "Report done",
+              prompt: `Assignment ${assignment}`,
+              subagent_type: "general-purpose",
+            }
+          : topicTool
           ? args
           : { query: `select:mcp__legion__${wanted}`, max_results: 5 };
         const block = tool

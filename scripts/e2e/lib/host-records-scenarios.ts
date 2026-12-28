@@ -56,6 +56,7 @@ import {
   rollback,
   stopRetry,
 } from "./host-records-transitions";
+import { chaos, copies, damaged, forgedCards, lastCard, type Probe, subagentList } from "./host-records-tester";
 import { unreadLosses } from "./host-records-unread-losses";
 
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
@@ -703,7 +704,7 @@ export class Scenarios {
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const terminal =
       schedule.base ||
-      ["terminal-retained-handle", "side-question", "terminal-save", "outage-line"].includes(
+      ["terminal-retained-handle", "side-question", "terminal-save", "outage-line", "tester-chaos-terminal", "tester-list-terminal"].includes(
         schedule.name
       );
     const host = this.host(dir, terminal);
@@ -920,12 +921,56 @@ export class Scenarios {
         case "new-old-new":
           await rollback(this, host);
           break;
+        case "tester-chaos":
+        case "tester-chaos-terminal": {
+          const probe = this.probe(host);
+          probe.topic = `notifications.team.host-records-chaos-${randomUUID()}`;
+          await follow(this, host, probe.topic);
+          await chaos(probe, 9, ["session", "topic", "steer", "aside"]);
+          break;
+        }
+        case "tester-copies":
+          await copies(this.probe(host), async () => {
+            const busy = await startBusyTurn(this, host);
+            return () => this.model.release(busy);
+          });
+          break;
+        case "tester-damaged":
+          await damaged(this.probe(host));
+          break;
+        case "tester-forged": {
+          let words = "";
+          await forgedCards(
+            this.probe(host),
+            () => host.replaceStored("records"),
+            async () => {
+              words = (await handled(this, host, "a-card-to-copy")).words;
+              return lastCard(await host.stored("transcript"), words);
+            }
+          );
+          break;
+        }
+        case "tester-list-bridge":
+        case "tester-list-terminal":
+          await subagentList(this, host, schedule.name.endsWith("bridge"));
+          break;
         default:
           throw new Refusal(`No Claude implementation for ${schedule.case}/${schedule.name}`);
       }
     } finally {
       if (host.active) await host.capture("final");
     }
+  }
+  probe(host: Host): Probe {
+    return {
+      relay: this.relay,
+      dir: host.dir,
+      id: host.id,
+      kill: () => host.kill(),
+      start: () => host.start(true),
+      rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+      records: join(host.root, "config", `envoy-host-records-${host.id}.jsonl`),
+    };
   }
   async close(): Promise<void> {
     for (const host of [...this.hosts].reverse()) if (host.active) await host.kill();

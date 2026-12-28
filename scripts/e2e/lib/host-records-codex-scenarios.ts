@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { delayedPerson, firstRowOnly, goBack, queueRefused } from "./host-records-codex-captures";
 import {
@@ -32,6 +32,7 @@ import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { roleMessage } from "./host-records-role";
+import { chaos, copies, damaged, forgedCards, lastCard, type Probe } from "./host-records-tester";
 import { type Json, Refusal, record, until } from "./host-records-runtime";
 
 export type CodexContext = {
@@ -782,12 +783,57 @@ export class CodexScenarios {
         case "event-restore/database-restore":
           await databaseRestore(this, dir);
           break;
+        case "handled/tester-chaos": {
+          const host = await this.started(dir);
+          const probe = this.probe(host);
+          probe.topic = `notifications.team.host-records-chaos-${randomUUID()}`;
+          await host.follow(probe.topic);
+          await chaos(probe, 6, ["session", "topic", "steer", "session"]);
+          break;
+        }
+        case "handled/tester-copies":
+          await copies(this.probe(await this.started(dir)));
+          break;
+        case "handled/tester-damaged":
+          await damaged(this.probe(await this.started(dir)));
+          break;
+        case "handled/tester-forged": {
+          const host = await this.started(dir);
+          await forgedCards(
+            this.probe(host),
+            async () => rmSync(host.recordsPath, { force: true }),
+            async () => {
+              const { words } = await this.handled(host, marker("a-card-to-copy"));
+              const raw = host
+                .rollouts()
+                .flatMap(({ rows }) => rows.map(({ row }) => JSON.stringify(row)))
+                .join("\n");
+              return lastCard(`${raw}\n`, words);
+            }
+          );
+          break;
+        }
         default:
           throw new Refusal(`No Codex implementation for ${schedule.case}/${schedule.name}`);
       }
     } finally {
       for (const host of this.hosts.slice(from)) if (host.active) await host.capture("final");
     }
+  }
+  probe(host: CodexHost): Probe {
+    return {
+      relay: this.relay,
+      dir: host.dir,
+      id: host.id,
+      kill: async () => {
+        await host.kill();
+        host.clearControl();
+      },
+      start: () => host.resume(),
+      rows: async (words) => host.shown(words).length,
+      records: host.recordsPath,
+      settle: () => host.idle(),
+    };
   }
   async close(): Promise<void> {
     for (const host of this.hosts.splice(0).reverse()) await host.dispose();
