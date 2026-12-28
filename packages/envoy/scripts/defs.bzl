@@ -21,7 +21,8 @@ No test depends on another having run, and no two write one directory.
 
 dispatch_release_build: builds the pinned source archive and frozen Bun install from
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
-verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
+verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network. Its
+server, web app and command bundle are an action each, so none reserves the memory of all three.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
@@ -202,17 +203,23 @@ def _is_commit(text):
 
 DispatchReleaseSourceInfo = provider(
     doc = "The pinned release inputs for an offline build.",
-    fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar."},
+    fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar.", "proxy": "The Go proxy files."},
 )
 
-def _release_build_resources(_os, _inputs_size):
-    return {"cpu": 3, "memory": 7200}
+def _release_web_resources(_os, _inputs_size):
+    return {"cpu": 1, "memory": 6600}
+
+# One CPU, though go uses every CPU it sees: a step that reserves more starts only while fewer CPUs
+# are in use, so small steps overtake it.
+def _release_server_resources(_os, _inputs_size):
+    return {"cpu": 1, "memory": 3800}
 
 def _dispatch_release_inputs_impl(ctx):
-    files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
+    proxy = depset(ctx.files.proxy)
+    files = depset([ctx.file.archive, ctx.file.install], transitive = [proxy])
     return [
         DefaultInfo(files = files),
-        DispatchReleaseSourceInfo(archive = ctx.file.archive, commit = ctx.attr.commit, files = files, install = ctx.file.install),
+        DispatchReleaseSourceInfo(archive = ctx.file.archive, commit = ctx.attr.commit, files = files, install = ctx.file.install, proxy = proxy),
     ]
 
 dispatch_release_inputs = rule(
@@ -228,20 +235,16 @@ dispatch_release_inputs = rule(
 
 _RELEASE_COMMAND = """
 set -euo pipefail
-bun=$(readlink -f "$1")
-go=$(readlink -f "$2")
-build=$PWD/$3
+build=$PWD/$1
+program=$2
+commit=$3
 archive=$PWD/$4
-commit=$5
-output=$PWD/$6
-install=$PWD/$7
+output=$PWD/$5
+work=$PWD/$6
+bun=$(readlink -f "$7")
+install=$PWD/$8
+go=${9:+$(readlink -f "$9")}
 proxy=${archive%/*}/goproxy
-# A fixed path, the output's with .work added, never mktemp's: Bun writes each bundled module's path,
-# relative to the directory it runs in (this action's), into dispatch.js as a comment, and with a
-# random name two builds of one commit differed in those comments alone, so a rebuild changed the
-# key of every test that holds the build. The output's path is the target's own, so no two release
-# builds share it.
-work=$output.work
 chmod -R u+w -- "$work" 2>/dev/null || true
 rm -rf -- "$work"
 mkdir -p "$work"
@@ -249,15 +252,31 @@ mkdir -p "$work"
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp"
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
-ln -s "$go" "$work/bin/go"
+[ -z "$go" ] || ln -s "$go" "$work/bin/go"
 PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
   GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" CGO_ENABLED=0 GOTOOLCHAIN=local \\
   GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
   DO_NOT_TRACK=1 NO_COLOR=1 \\
-  "$build" --commit "$commit" --archive "$archive" --node-modules "$install" --out "$work/out" >&2
+  "$build" --commit "$commit" --archive "$archive" --node-modules "$install" "--$program-only" --out "$work/out" >&2
 mkdir -p "$output"
 cp -R "$work/out/." "$output/"
 """
+
+def _release_program(ctx, program, work, resources = None, go = None, go_inputs = []):
+    """The directory build-dispatch-build.sh writes for one program of the release: web, cli or server."""
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    output = ctx.actions.declare_directory("%s.%s" % (ctx.label.name, program))
+    ctx.actions.run_shell(
+        command = _RELEASE_COMMAND,
+        arguments = [ctx.file._build_script.path, program, source.commit, source.archive.path, output.path, work, ctx.file._bun.path, source.install.path] + ([go.path] if go else []),
+        inputs = depset([ctx.file._build_script, source.archive, ctx.file._bun, source.install] + ([go] if go else []), transitive = go_inputs),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleaseProgram",
+        resource_set = resources,
+        progress_message = "Building Dispatch's %s at %s for %%{label}" % (program, source.commit),
+    )
+    return output
 
 def _dispatch_release_build_impl(ctx):
     source = ctx.attr.source[DispatchReleaseSourceInfo]
@@ -265,18 +284,27 @@ def _dispatch_release_build_impl(ctx):
         fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
+
+    # A fixed path, never mktemp's: Bun writes each bundled module's path, relative to the directory
+    # it runs in (the action's), into dispatch.js as a comment, and with a random name two builds of
+    # one commit differed in those comments alone, so a rebuild changed the key of every test that
+    # holds the build. The path is the target's own and the program's, so no two builds share it.
+    programs = [
+        _release_program(ctx, "web", output.path + ".web.work", _release_web_resources),
+        _release_program(ctx, "cli", output.path + ".work"),
+        _release_program(ctx, "server", output.path + ".server.work", _release_server_resources, sdk.go, [
+            source.proxy,
+            depset([sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        ]),
+    ]
     ctx.actions.run_shell(
-        command = _RELEASE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path],
-        inputs = depset(
-            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
-            transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
-        ),
+        command = 'output=$1 && shift && mkdir -p "$output" && for program in "$@"; do cp -R "$program/." "$output/" || exit; done',
+        arguments = [output.path] + [program.path for program in programs],
+        inputs = programs,
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchReleaseBuild",
-        resource_set = _release_build_resources,
-        progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
+        progress_message = "Laying out Dispatch at %s for %%{label}" % source.commit,
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
