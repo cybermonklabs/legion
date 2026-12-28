@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -574,6 +575,6 @@ func closeCheckVerdicts(checks []displaymodel.CheckBlock) (failed, pending close
 func closeSight(ctx context.Context) func(string) bool {
 	viewer, held := viewerFrom(ctx)
 	return func(project string) bool {
-		return !held || viewerSeesEveryRow(viewer) || viewerReads(viewer, project)
+		return !held || access.SeesEveryRow(viewer) || viewerReads(viewer, project)
 	}
 }

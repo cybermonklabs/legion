@@ -22,6 +22,10 @@ type ChangePlace struct {
 	WaitsSince *time.Time
 	Request    *Request
 	Carry      *VersionCarry
+	// Pending names the heads a counted read found an open pull request of the issue still holds.
+	// StartNextChange does not carry their live reasons unless its reasons name them. Only the
+	// change the engine starts on a read sets it; a requested change carries every live reason.
+	Pending []string
 }
 
 func ChangeInPlace(issue record.Issue) ChangePlace {
@@ -65,7 +69,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	for _, reason := range reasons {
 		ids = append(ids, reason.ID)
 	}
-	carried, err := e.store.CarryNextChangeDefects(ctx, tx, issue.Key, next, ids)
+	carried, err := e.store.CarryNextChangeDefects(ctx, tx, issue.Key, next, ids, place.Pending)
 	if err != nil {
 		return nil, err
 	}
@@ -199,9 +203,19 @@ func changeReasons(issue record.Issue, view closeView) []record.Defect {
 		if defect.Kind == record.DefectKindCheck && !failedInRead(view, defect.Check) {
 			continue
 		}
+		// The counterpart for a head: a counted read that no longer reports the head as unmerged has
+		// answered the reason, so the next change does not take it. An unread or failed read reports
+		// no heads at all and leaves every one of them standing.
+		if defect.Kind == record.DefectKindUnmergedHead && !view.wait.Unread && !unmergedInRead(view, defect.Head) {
+			continue
+		}
 		reasons = append(reasons, defect)
 	}
 	return reasons
+}
+
+func unmergedInRead(view closeView, head string) bool {
+	return slices.ContainsFunc(view.wait.Unmerged, func(unmerged record.UnmergedHead) bool { return unmerged.Head == head })
 }
 
 func failedInRead(view closeView, check string) bool {
@@ -564,7 +578,13 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
-	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	place := ChangeInPlace(*issue)
+	// A head an open pull request of the issue still holds is not this change's work, though the
+	// change opens for another reason.
+	for _, pending := range view.wait.InFlight {
+		place.Pending = append(place.Pending, pending.Head)
+	}
+	started, err := e.StartNextChange(ctx, tx, *issue, reasons, place)
 	return started != nil, err
 }
 

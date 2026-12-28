@@ -440,7 +440,7 @@ func callerMounts(t *testing.T) []callerMount {
 }
 
 type callerRuleCheck struct {
-	decided   func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
+	decided   func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
 	judge     func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
 	witnesses func() []callerWitness
 	unreached func(run *callerRun, witness callerWitness)
@@ -534,7 +534,9 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 	if callerRuleChecks != nil {
 		public := want
 		public.Projects = callerServer{public: true}.projectsSetting()
-		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, got.reply(), run.baseOf(want), run.baseOf(public)); decided {
+		backlinks := want
+		backlinks.Method, backlinks.Pattern = http.MethodGet, backlinksPattern
+		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, got.reply(), run.baseOf(want), run.baseOf(public), run.baseOf(backlinks)); decided {
 			if got.reply() != expected {
 				run.fail(passBase, "%s answered %s; the base answered %s, which %s changes to %s", where, got.reply(), want.reply(), decision, expected)
 				return callerReply{}, false

@@ -782,8 +782,9 @@ Dispatch read them, delete the files, then install every App from
   raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That
   disk is the pod's own: Kubernetes creates its claim with the pod, names it `<pod>-issue`, and
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
-  and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
-  conversation, which the session database holds.
+  and no longer. What outlives a pod is what was pushed to the issue's branch and each Oh My Pi or
+  Claude Code agent's conversation, which the session database holds. A Codex role's session home
+  is on the issue's disk, so it outlives the pod only where that disk does.
   Ordinary issue teardown can delete the pod without reading its workspace.
   A separate cleanup pass for a departed child's pod still standing while its tree runs on requires a clean workspace read or, when no path can read the disk, a valid recorded confirmation for that exact pod, subject to the close's pod and turn checks.
   The daemon saves and restores no workspace.
@@ -792,6 +793,9 @@ Dispatch read them, delete the files, then install every App from
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
   container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
+  but no launch deletes it; the same page says what a changed storage class or size does instead,
+  and a person's reset deletes it as it deletes any kept volume.
 - **Pod Security.** Pods run under the `restricted` profile: user 1000, no privilege escalation, all
   capabilities dropped, the `RuntimeDefault` seccomp profile, and no automounted API token.
 - **A ServiceAccount for the agents' pods**, named in `runtime.kubernetes.pod.service_account`
@@ -1362,6 +1366,10 @@ What each part is for:
   of the token
   ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/configuration.md#configuration)
   in docs/kubernetes/configuration.md).
+  The broker's auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`,
+  nonempty space- or comma-separated lists of the hub's project keys and configured listener machine ids.
+  Use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
+  Render both before deploying a broker that requires them; a missing, malformed, repeated or inconsistent list refuses its start.
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -2436,13 +2444,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
-  them was stored (`oldest unknown` when that message could not be read). A message is handled
+  them was stored (`oldest unknown` when that message is not known). A message is handled
   once the daemon acknowledged it, or terminated it once it gave the message up; a message put
   back to retry is not.
   `STALLED: none handled for <d>` ends the line when messages wait and the daemon has handled
   none of that consumer's for 60 seconds, since the last it handled (named) or, before the first,
-  since the daemon started. `unavailable: <error>` names what NATS did not answer in time (two
-  seconds for the consumer, one of them for its oldest message), or refused: alone on the line
+  since the daemon started. `unavailable: <reason>` names what NATS did not answer in time (two
+  seconds for the consumer, one of them for its oldest message), or refused, or says that the
+  daemon is still to receive the oldest message: alone on the line
   when the consumer's info could not be read, since nothing else is known then. A daemon with no
   workflow prints `durable consumers: none`.
   [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) says what each means
@@ -2532,9 +2541,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
   `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
-  stream time of the oldest waiting message and its age in whole seconds, both null when nothing
-  waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and
-  `unavailable`, present only when a NATS read failed),
+  stream time of the oldest waiting message and its age in whole seconds, never an estimate: both
+  are null when nothing waits or that message is not known; `lastHandledAt`, null before the first;
+  `stalled`; and `unavailable`, present only when a NATS read failed or the oldest waiting message
+  is not known, and saying which),
   `intakeGiveUps` (`consumers`, each consumer with an open give-up as `name`, `open` and
   `newestSeq`, and `newest`, the 50 open give-ups given up last, latest first, each with `id`,
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not
@@ -2682,7 +2692,7 @@ the controller does through its `legion` tool's `set_status`. Read the issue fir
 reading, and pass its `last_seq` as `--sequence`:
 
 ```sh
-dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
+dispatch api --path '/api/v1/issues/WIDGETS-12?referenced_by_count=none' | jq '{status, last_seq}'
 legion issue status WIDGETS-12 backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
 ```
 

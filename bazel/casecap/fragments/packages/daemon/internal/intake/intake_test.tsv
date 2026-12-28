@@ -194,7 +194,6 @@
 ["TestConsumeTermsPoisonMessagesOnce"]	300
 ["TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead"]	300
 ["TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor60Seconds"]	300
-["TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer"]	300
 ["TestConsumerLagNamesWhatNATSDidNotAnswer"]	300
 ["TestDecodeADequeuedPullRequest"]	300
 ["TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther"]	300

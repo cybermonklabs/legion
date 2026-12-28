@@ -105,6 +105,7 @@ type Options struct {
 	GateRegistrationRead func(ctx context.Context, issue string)
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
+	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
 	StatusWriteRead      func(ctx context.Context, route, issue string)
@@ -192,6 +193,7 @@ type server struct {
 	statusWriteRead          func(ctx context.Context, route, issue string)
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
+	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
 	completions              workflowcore.CompletionRunner
 	issueLocks               *issuelock.Locks
 	reviewSubmissions        issuelock.Locks
@@ -282,6 +284,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
+		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
