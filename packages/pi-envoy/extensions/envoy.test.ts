@@ -24727,7 +24727,6 @@ describe("envoy OMP extension", () => {
     if (whoami === undefined) throw new Error("envoy_whoami was not registered");
 
     process.env.ENVOY_MACHINE_ID = "machine-under-test";
-    process.env.AGENTBOX_HOST = "box-under-test";
     const named = await whoami.execute("", {}, undefined, undefined, context);
 
     expect(JSON.parse(named.content[0]?.text ?? "")).toMatchObject({
@@ -24737,15 +24736,6 @@ describe("envoy OMP extension", () => {
     });
 
     delete process.env.ENVOY_MACHINE_ID;
-    const inABox = await whoami.execute("", {}, undefined, undefined, context);
-
-    expect(JSON.parse(inABox.content[0]?.text ?? "")).toMatchObject({
-      session_id: "ses_whoami",
-      machine_id: "box-under-test",
-      dir: "/tmp/envoy-omp-test",
-    });
-
-    delete process.env.AGENTBOX_HOST;
     const unnamed = await whoami.execute("", {}, undefined, undefined, context);
 
     expect(JSON.parse(unnamed.content[0]?.text ?? "")).toMatchObject({

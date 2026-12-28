@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { hostname } from "node:os";
 import { machineID, machineLabel } from "../machine";
 
-const KEYS = ["HOSTNAME", "ENVOY_MACHINE_ID", "AGENTBOX_HOST", "ENVOY_MACHINE_LABEL"] as const;
+const KEYS = ["HOSTNAME", "ENVOY_MACHINE_ID", "ENVOY_MACHINE_LABEL"] as const;
 
 describe("machineID", () => {
   let saved: Partial<Record<(typeof KEYS)[number], string>>;
@@ -29,18 +29,7 @@ describe("machineID", () => {
 
   test("honors the listener's logical machine name when ENVOY_MACHINE_ID is set", () => {
     process.env.ENVOY_MACHINE_ID = "logical-machine-name";
-    process.env.AGENTBOX_HOST = "example-host-devbox";
     expect(machineID()).toBe("logical-machine-name");
-  });
-
-  test("inside an agent box, names the machine the box runs on, not the container's hostname", () => {
-    process.env.AGENTBOX_HOST = "example-host-devbox";
-    expect(machineID()).toBe("example-host-devbox");
-  });
-
-  test("an empty AGENTBOX_HOST falls back to the kernel hostname", () => {
-    process.env.AGENTBOX_HOST = "";
-    expect(machineID()).toBe(hostname());
   });
 
   test("the machine label is the launch's ENVOY_MACHINE_LABEL, trimmed, and never the machine id", () => {

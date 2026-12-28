@@ -2,7 +2,7 @@ import { hostname } from "node:os";
 
 export function machineID(): string {
   // biome-ignore lint/complexity/useLiteralKeys: ProcessEnv exposes this key through an index signature.
-  return process.env["ENVOY_MACHINE_ID"] || process.env["AGENTBOX_HOST"] || hostname();
+  return process.env["ENVOY_MACHINE_ID"] || hostname();
 }
 
 export function machineLabel(): string | undefined {

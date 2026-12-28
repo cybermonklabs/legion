@@ -1439,7 +1439,7 @@ func killGitGC(t *testing.T, cache string) {
 	command := exec.Command("/usr/bin/git", "--git-dir="+cache, "gc", "--prune=now")
 	command.Dir = cache
 	environment := without(setupEnvironment(), "PATH")
-	for _, key := range []string{"OMP_SESSION_ID", "PI_SESSION_FILE", "PI_TOOL_BRIDGE_URL", "AGENTBOX_SESSION"} {
+	for _, key := range []string{"OMP_SESSION_ID", "PI_SESSION_FILE", "PI_TOOL_BRIDGE_URL"} {
 		environment = without(environment, key)
 	}
 	command.Env = append(environment, "PATH=/usr/bin:/bin")

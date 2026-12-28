@@ -3,7 +3,6 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 const callerSettings: readonly string[] = [
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
   "ACTIONS_ID_TOKEN_REQUEST_URL",
-  "AGENTBOX_HOST",
   "CLAUDE_CONFIG_DIR",
   "DISPATCH_BROKER_DPOP_KEY_FILE",
   "DISPATCH_BROKER_TOKEN_FILE",

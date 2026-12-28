@@ -114,7 +114,6 @@ const originalDispatchUrl = process.env.DISPATCH_URL;
 const originalDispatchToken = process.env.DISPATCH_TOKEN;
 const originalDispatchTokenFile = process.env.DISPATCH_TOKEN_FILE;
 const originalMachineID = process.env.ENVOY_MACHINE_ID;
-const originalAgentboxHost = process.env.AGENTBOX_HOST;
 const originalTmux = process.env.TMUX;
 const originalTmuxPane = process.env.TMUX_PANE;
 const originalDispatchSessionId = process.env.DISPATCH_SESSION_ID;
@@ -288,7 +287,6 @@ function resetFileState(): void {
     ["DISPATCH_SESSION_ID", originalDispatchSessionId],
     ["DISPATCH_HOST", originalDispatchHost],
     ["DISPATCH_STATE_DIR", originalDispatchStateDir],
-    ["AGENTBOX_HOST", originalAgentboxHost],
     ["XDG_STATE_HOME", originalXdgStateHome],
   ] as const) {
     if (value === undefined) delete process.env[name];
@@ -331,7 +329,6 @@ export function useExtensionHarness(): void {
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",
     "ENVOY_MACHINE_LABEL",
-    "AGENTBOX_HOST",
     "ENVOY_SESSION_ROLE",
     "ENVOY_SESSION_ROLE_SESSION",
     "BUN_RUNTIME_TRANSPILER_CACHE_PATH",

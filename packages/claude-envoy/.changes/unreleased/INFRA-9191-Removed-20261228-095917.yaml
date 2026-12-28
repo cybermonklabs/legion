@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+    A session's Envoy machine id no longer falls back to `AGENTBOX_HOST`: it is `ENVOY_MACHINE_ID`
+    when that is set and not empty, and the kernel's hostname otherwise. Only the agent box launcher
+    set `AGENTBOX_HOST`, so a session in an agent box now names its container's hostname unless its
+    launcher sets `ENVOY_MACHINE_ID`. The Codex plugin no longer hands its Envoy server
+    `AGENTBOX_HOST`.
+time: 2026-12-28T09:59:17Z
+custom:
+    Issue: INFRA-9191
