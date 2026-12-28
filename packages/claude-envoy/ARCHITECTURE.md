@@ -84,9 +84,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
-  It waits at most 3 s from its start: a post can take 60 s, and a Legion worker has 5 s to end.
+  It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 5 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
+  The wait comes after the deregistration, so a process that is killed in it loses only that answer or its record.
   It does not wait for a command or a side question that still runs.
-  Once the stop has ended, the session writes no take and no turn state, since a late write would make a removed state directory again.
+  In Claude Code the stop first closes the mod link, which ends such a run with an error, so there it waits, within the same 3 s, for the post that says so.
+  An answer that comes after the stop is still posted and recorded while the process lives, as when one thread of a shared Codex server ends: without its record, the thread that opens again would not know the message.
 
 - In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
   The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.

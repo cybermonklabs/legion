@@ -70,11 +70,7 @@ export interface UserTurnState {
   idle(): Promise<void>
 }
 
-export function userTurnState(
-  file: string,
-  restored: UserTurnStateFile,
-  ended: () => boolean = () => false,
-): UserTurnState {
+export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const handled = new Set(restored.handled)
   const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
   const refusing = new Map<string, Promise<boolean>>()
@@ -97,8 +93,7 @@ export function userTurnState(
     settled = run.catch(() => undefined)
     return run
   }
-  const write = (): Promise<void> =>
-    ended() ? Promise.resolve() : afterWrites(() => writeAtomicStateFile(file, snapshot()))
+  const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
 
   return {
     handled: (key) => handled.has(key),

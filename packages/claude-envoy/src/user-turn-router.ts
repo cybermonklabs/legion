@@ -155,14 +155,11 @@ export function answerBtw(
   taken: () => void,
   answering: (answer: Promise<void>) => Promise<void>,
 ): void {
-  const post = async (
-    result: { readonly body: string } | { readonly error: string },
-  ): Promise<void> => {
-    if ("error" in result) return reply(delivery, result)
+  const post = async (body: string): Promise<void> => {
     let answerPosted = false
     try {
       await postThenRecordTake(
-        () => reply(delivery, result),
+        () => reply(delivery, { body }),
         () => {
           answerPosted = true
           taken()
@@ -174,13 +171,13 @@ export function answerBtw(
     }
   }
   void (async () => {
-    let result: { readonly body: string } | { readonly error: string }
+    let body: string
     try {
-      result = { body: await ask(delivery.body) }
+      body = await ask(delivery.body)
     } catch (error) {
-      result = { error: messageFor(error) }
+      return answering(reply(delivery, { error: messageFor(error) }))
     }
-    await answering(post(result))
+    await answering(post(body))
   })().catch((error: unknown) => {
     warn(btwAnswerWarning(delivery.id, error))
   })

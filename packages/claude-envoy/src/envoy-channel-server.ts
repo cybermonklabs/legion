@@ -1496,7 +1496,6 @@ interface ChannelSessionStateOf<Routing> {
   routing: Routing | undefined
   heldRole: string | undefined
   shuttingDown: boolean
-  stopped: boolean
   registryWrites: Promise<unknown>
   stateWriter: ReplayStateWriter | undefined
   handoffDeliveryPending: boolean
@@ -1524,7 +1523,6 @@ function newChannelSessionState(
     routing: undefined,
     heldRole: undefined,
     shuttingDown: initial.shuttingDown,
-    stopped: false,
     registryWrites: Promise.resolve(),
     stateWriter: undefined,
     handoffDeliveryPending: false,
@@ -1592,21 +1590,18 @@ function terminalModOf(context: TerminalModContext): ModStopSession | undefined 
 interface PersonTurnSetupContext {
   readonly options: Pick<DispatchSessionOptions, "stateDirectory">
   readonly sessionStderr: (line: string) => void
-  readonly vars: Pick<ChannelSessionState, "stopped">
 }
 
 function personTurnSetup(context: PersonTurnSetupContext) {
-  const { options, sessionStderr, vars } = context
+  const { options, sessionStderr } = context
   const landing = pendingWrites()
   const routers = new Set<UserTurnRouting["router"]>()
-  const taken = (take: TakenMessage): Promise<void> => {
-    if (vars.stopped) return Promise.resolve()
-    return landing.track(
+  const taken = (take: TakenMessage): Promise<void> =>
+    landing.track(
       recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
-  }
   return { landing, routers, taken }
 }
 
@@ -1698,7 +1693,7 @@ function installChannelSetup<Host extends object, Mod>(
   )
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
   const terminalMod = turnStopParts?.terminalMod({ options })
-  const { landing, routers, taken } = personTurnSetup({ options, sessionStderr, vars })
+  const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
@@ -1888,7 +1883,7 @@ function installTurnRestore(
     for (const row of restored.rows) {
       taken({ sessionId: identity.id, messageId: row.message_id })
     }
-    vars.routing = route(userTurnState(file, restored, () => vars.stopped))
+    vars.routing = route(userTurnState(file, restored))
   }
 
   return { restoreTurns }
@@ -2791,10 +2786,10 @@ interface DispatchIdleContext {
   readonly landing: PersonTurnSetup["landing"]
 }
 
-async function dispatchIdle(context: DispatchIdleContext): Promise<void> {
+function* dispatchIdles(context: DispatchIdleContext): Generator<Promise<void>> {
   const { routers, landing } = context
-  for (const router of routers) await router.idle()
-  await landing.idle()
+  for (const router of routers) yield router.idle()
+  yield landing.idle()
 }
 
 export async function startChannelSession(options: DispatchSessionOptions): Promise<ChannelSession>
@@ -3228,9 +3223,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         Math.max(0, answersBy - Date.now()),
       )
       await vars.stateWriter?.idle()
-      await dispatchIdle({ routers, landing })
-      vars.stopped = true
-      await dispatchIdle({ routers, landing })
+      for (const idle of dispatchIdles({ routers, landing })) await idle
     },
   }
 }
