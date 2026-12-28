@@ -33,10 +33,10 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 
 ## Activations and suspensions
 
-An activation (INFRA-7179 spec v25) is the moment from which every listener replica that takes GitHub's webhooks publishes the copies, and the CI intake reads them.
+An activation is the moment from which every listener replica that takes GitHub's webhooks publishes the copies, and the CI intake reads them.
 You record it with `ci-lane activate` once that holds.
 Until the first activation is recorded, the CI record reads no head whole (gap `lane_not_active`).
-After each activation, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it (INFRA-7179 spec v26; [CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
+After each activation, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it ([CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
 
 Record an activation when the copies are first turned on, and again at the end of each interval in which the lane did not carry every delivery:
 

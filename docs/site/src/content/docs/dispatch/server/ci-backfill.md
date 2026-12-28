@@ -108,7 +108,7 @@ ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed,
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
 
-After an activation of the CI lane, the record holds what it cannot prove was made after the activation (INFRA-7179 spec v26).
+After an activation of the CI lane, the record holds what it cannot prove was made after the activation.
 A stored fact counts as made after only when GitHub's time for it is more than 5 minutes past the activation's time:
 a status's `created_at`, a check run's suite's `created_at` (never the run's `started_at`, which its App sets), a suite's `created_at`, and a workflow run or job's own attempt's `run_started_at`;
 a fact with no such time counts as before.
