@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -113,6 +114,14 @@ var storedReads = []storedRead{
 		return client.LastStoredSequence(ctx, subject)
 	}},
 }
+
+var storedSubjectsRead = storedRead{"StoredSubjects", bustest.LastRead, true, func(ctx context.Context, client *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
+	subjects, last, err := client.StoredSubjects(ctx, subject)
+	if len(subjects) == 0 {
+		return 0, err
+	}
+	return last, err
+}}
 
 func requireUnreadable(t *testing.T, what string, seq uint64, err error, subject string) {
 	t.Helper()
@@ -334,7 +343,7 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 		t.Fatalf("connect through the relays: %v", err)
 	}
 	t.Cleanup(client.Close)
-	writer, err := bus.Connect([]string{url})
+	writer, err := bus.Connect([]string{url}, answeredToTheGiveUp(t)...)
 	if err != nil {
 		t.Fatalf("connect the records' writer beside the relays: %v", err)
 	}
@@ -446,7 +455,7 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 
 func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 	t.Parallel()
-	for _, row := range storedReads {
+	for _, row := range append(slices.Clone(storedReads), storedSubjectsRead) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			url := testnats.URL(t)
@@ -475,7 +484,7 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("subscribe the authority fixture: %v", err)
 			}
-			if err := responder.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the authority fixture: %v", err)
 			}
 			for _, authority := range []struct {
@@ -495,14 +504,14 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 					listed bool
 				}{{name: "empty"}, {name: "listed", listed: true}} {
 					t.Run(authority.name+"/"+ending.name, func(t *testing.T) {
-						count := 0
+						count, subjects := 0, map[string]int{}
 						if ending.listed {
-							count = 1
+							count, subjects[subject] = 1, 1
 						}
 						answer, err := json.Marshal(map[string]any{
 							"type":    "io.nats.jetstream.api.v1.stream_info_response",
 							"config":  map[string]any{"name": bus.Stream},
-							"state":   map[string]any{"messages": count, "first_seq": stored, "last_seq": stored},
+							"state":   map[string]any{"messages": count, "first_seq": stored, "last_seq": stored, "subjects": subjects},
 							"total":   count,
 							"cluster": json.RawMessage(authority.cluster),
 						})
@@ -581,7 +590,7 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe the timestamp fixture: %v", err)
 	}
-	if err := direct.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := direct.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the timestamp fixture: %v", err)
 	}
 	reads.Fail(bustest.SinceRead, subject, -1)

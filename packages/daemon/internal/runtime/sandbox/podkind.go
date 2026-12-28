@@ -58,9 +58,17 @@ func keptVolume(kind podKind, microVM *MicroVM, virtual bool) bool {
 
 func (l launch) keepsVolume() bool { return keptVolume(l.kind, l.microVM, l.virtual != nil) }
 
+const labelScopedVolume = "legion.dev/scoped-issue-volume"
+
 func keptTemplate(name, volume string) bool { return name == issueVolume && volume == volumeKept }
 
 func ownsKeptVolume(s *sandbox) bool { return holdsKeptVolume(s.Spec.VolumeClaimTemplates) }
+
+func ownsScopedVolume(s *sandbox) bool {
+	return slices.ContainsFunc(s.Spec.VolumeClaimTemplates, func(t volumeClaimTemplate) bool {
+		return keptTemplate(t.Metadata.Name, t.Metadata.Labels[labelVolume]) && t.Metadata.Labels[labelScopedVolume] == "true"
+	})
+}
 
 func holdsKeptVolume(templates []volumeClaimTemplate) bool {
 	return slices.ContainsFunc(templates, func(t volumeClaimTemplate) bool {
@@ -68,7 +76,18 @@ func holdsKeptVolume(templates []volumeClaimTemplate) bool {
 	})
 }
 
-func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
+func storedOwnsKeptVolume(u *unstructured.Unstructured) bool { return storedKeptTemplate(u) != nil }
+
+func storedOwnsScopedVolume(u *unstructured.Unstructured) bool {
+	kept := storedKeptTemplate(u)
+	scoped, _, _ := unstructured.NestedString(kept, "metadata", "labels", labelScopedVolume)
+	return scoped == "true"
+}
+
+func storedKeptTemplate(u *unstructured.Unstructured) map[string]any {
+	if u == nil {
+		return nil
+	}
 	field, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "volumeClaimTemplates")
 	templates, _ := field.([]any)
 	for _, template := range templates {
@@ -79,10 +98,10 @@ func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
 		name, _, _ := unstructured.NestedString(object, "metadata", "name")
 		volume, _, _ := unstructured.NestedString(object, "metadata", "labels", labelVolume)
 		if keptTemplate(name, volume) {
-			return true
+			return object
 		}
 	}
-	return false
+	return nil
 }
 
 type issuePod struct{}
@@ -125,7 +144,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		err = r.takeAgentSlots(reading, l, planned)
 	}
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and its update round adds that slot once they read again",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and the start of such an agent waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
 	if err := r.takeClaimSlots(ctx, l); err != nil {
@@ -255,6 +274,9 @@ func (issuePod) labels(project string, l launch) map[string]string {
 func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.VolumeSource) {
 	if l.keepsVolume() {
 		templates := keptVolumeTemplates(r.project, labelValue(l.spec.Issue), r.diskSpec(l))
+		if l.spec.KeepIssueVolume {
+			templates[0].Metadata.Labels[labelScopedVolume] = "true"
+		}
 		return templates, corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 			ClaimName: IssueClaimName(l.spec.Claim),
 		}}

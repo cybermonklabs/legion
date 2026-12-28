@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Two tests of the known-session store now hold the store's clock where they check that it answers at
-  once: `WaitForCacheReady` over a bucket that its user may not open, and a `Rewatch` whose run ends
-  while the background retry holds the lock. A store that sleeps on its own clock there never answers,
-  and the test fails by name.
-time: 2026-12-27T16:15:00Z
-custom:
-    Issue: INFRA-8445

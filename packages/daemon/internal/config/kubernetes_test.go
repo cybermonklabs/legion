@@ -191,6 +191,58 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 	}
 }
 
+func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
+	const helper = "registry.example.com/workdisk@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const microVM = "    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n"
+	const work = "        block_work: {image: " + helper
+	const issue = ", issues: [LEGSMOKE-9]"
+	const gitCache = ", git_cache: 'https://git-cache.example.test'}\n"
+	for _, tc := range []struct {
+		name, sandbox, want string
+	}{
+		{"missing helper", microVM + "        block_work: {}\n", "block_work.image is required"},
+		{"tagged helper", microVM + "        block_work: {image: registry.example.com/workdisk:latest}\n", "block_work.image must be pinned by digest"},
+		{"tagged worker", microVM + work + ", worker_image: registry.example.com/worker:latest}\n", "block_work.worker_image must be pinned by digest"},
+		{"empty selection", microVM + work + ", issues: []}\n", "block_work.issues must be omitted or name at least one issue"},
+		{"invalid issue", microVM + work + ", issues: [legsmoke-9]}\n", "is not an issue key"},
+		{"duplicate issue", microVM + work + ", issues: [LEGSMOKE-9, LEGSMOKE-9]}\n", "names LEGSMOKE-9 twice"},
+		{"gVisor issue", "    sandbox:\n      type: gvisor\n      microvm:\n" + work + issue + "}\n", "whose pod runs in gVisor"},
+		{"kept volume", microVM + "        keep_volume: true\n" + work + issue + "}\n", "keep_volume"},
+		{"virtual issue", microVM + work + issue + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
+		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
+		{"implicit selection includes virtual repositories", microVM + work + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
+			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.virtual.repositories"},
+		{"not a mapping", microVM + "        block_work: " + helper + "\n", "block_work must be a mapping"},
+		{"unknown key", microVM + work + ", sidecar: true}\n", "sidecar"},
+		{"worker image not a string", microVM + work + ", worker_image: [registry.example.com/worker]}\n", "block_work.worker_image must be a string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.sandbox), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("LoadForValidation = %v, want a refusal containing %q", err, tc.want)
+			}
+		})
+	}
+
+	valid := microVM + work + ", worker_image: " + workerImage + issue + "}\n      virtual: {issues: [LEGSMOKE-8]" + gitCache
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+valid), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &BlockWorkConfig{Image: helper, WorkerImage: workerImage, Issues: []string{"LEGSMOKE-9"}}
+	if got := cfg.Runtime.Kubernetes.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, want) {
+		t.Errorf("block work = %+v, want %+v", got, want)
+	}
+
+	cfg, err = LoadForValidation(writeConfigFile(t, kubernetesFile+microVM+work+"}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("omitting issues in a project without virtual workspaces: %v", err)
+	}
+	if got := cfg.Runtime.Kubernetes.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, &BlockWorkConfig{Image: helper}) {
+		t.Errorf("block work with omitted issues and worker image = %+v, want just image %q", got, helper)
+	}
+}
+
 func TestLoadForValidationSetsAShareReadOnlyAtItsSourceUnlessAMountWritesIt(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+`    pod:
       volumes:

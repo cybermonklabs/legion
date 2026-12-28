@@ -3,7 +3,7 @@
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
-load("//bazel/sh:defs.bzl", "docker_refusal")
+load("//bazel/sh:defs.bzl", "docker_refusal", "test_tags")
 load("//bazel/tools:defs.bzl", "tools_refusal")
 
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
@@ -43,6 +43,13 @@ def _declaration_test_impl(ctx):
         (["go", "go_stdlib"], True),
     ]:
         asserts.equals(env, accepted, not tools_refusal(tools), "tools %r" % tools)
+    for tags, local_only in [
+        (["requires-docker"], True),
+        (["requires-userns"], True),
+        (["requires-ptrace"], True),
+        (["no-remote-exec"], False),
+    ]:
+        asserts.equals(env, local_only, "no-remote-exec" in test_tags(tags), "test_tags %r" % tags)
     return unittest.end(env)
 
 _declaration_test = unittest.make(_declaration_test_impl)
