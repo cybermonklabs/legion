@@ -12,6 +12,14 @@ var (
 	leanOwnAtoms       = map[string]bool{"//": true, "<-": true}
 )
 
+type leanQuotationParsers uint8
+
+var leanQuotationParserNames = map[string]leanQuotationParsers{
+	"app":       1 << 0,
+	"paren":     1 << 1,
+	"simpLemma": 1 << 2,
+}
+
 type leanGrammar struct {
 	raw           bool
 	rewrites      bool
@@ -25,6 +33,8 @@ type leanGrammar struct {
 	startsType    bool
 	parserType    string
 	quotationOpen bool
+	quotedParsers leanQuotationParsers
+	namedParsers  leanQuotationParsers
 }
 
 func (g *leanGrammar) read(token leanToken, rest []byte) {
@@ -46,7 +56,12 @@ func (g *leanGrammar) read(token leanToken, rest []byte) {
 	}
 	switch {
 	case g.parsers.refers(token, g.last, rest, g.command != "") || token.kind == leanRaw:
-		g.raw = g.raw || !atQuotationStart || !g.parserQuotationCategory(token, rest)
+		var parser leanQuotationParsers
+		if atQuotationStart {
+			parser = g.parserQuotationCategory(token, rest)
+		}
+		g.quotedParsers |= parser
+		g.raw = g.raw || parser == 0
 	case (token.kind == leanGrammarCommand || token.kind == leanAttributeRegistration) && !token.inAttribute:
 		starts := token.beginsLine && g.last.kind != leanBar || leanCommandAttach[string(g.last.text)]
 		if g.last.kind == leanModifier {
@@ -75,29 +90,43 @@ func (g *leanGrammar) read(token leanToken, rest []byte) {
 	g.last = token
 }
 
-func (g *leanGrammar) parserQuotationCategory(token leanToken, rest []byte) bool {
+func (g *leanGrammar) parserQuotationCategory(token leanToken, rest []byte) leanQuotationParsers {
 	if token.kind != leanName || g.rewritesPlaceholder(token) {
-		return false
+		return 0
 	}
 	name := strings.TrimPrefix(string(leanPlainName(token.text)), "_root_.")
-	if !strings.HasPrefix(name, "Lean.Parser.") {
-		return false
+	// These toolchain parsers use the ordinary token table. A repository
+	// syntax declaration with the same final name can shadow them.
+	switch name {
+	case "Lean.Parser.Term.app", "Lean.Parser.Term.paren", "Lean.Parser.Tactic.simpLemma":
+	default:
+		return 0
 	}
 	lexer := leanLexer{rest: rest}
 	separator, _, _ := lexer.word()
-	return separator == "|" && !bytes.HasPrefix(lexer.rest, []byte(">"))
+	if separator != "|" || bytes.HasPrefix(lexer.rest, []byte(">")) {
+		return 0
+	}
+	return leanQuotationParserNames[string(leanLastPart([]byte(name)))]
 }
 
 func (g *leanGrammar) declare(ended bool) {
 	command, tokens := g.command, g.declaration
 	g.command, g.declaration = "", nil
 	abbreviates := command == "syntax" && len(tokens) > 1 && tokens[1].kind == leanDefine
+	if abbreviates {
+		g.recordQuotationParserName(tokens[0])
+	}
 	if n := len(tokens); command == "syntax" && !abbreviates {
 		ended = ended && n > 2 && string(tokens[n-2].text) == ":" && tokens[n-1].isName()
 	}
 	g.raw = g.raw || !ended
 	interpolates := false
-	for _, token := range tokens {
+	for i, token := range tokens {
+		if i > 0 && i+2 < len(tokens) && string(tokens[i-1].text) == "(" &&
+			string(token.text) == "name" && tokens[i+1].kind == leanDefine {
+			g.recordQuotationParserName(tokens[i+2])
+		}
 		switch {
 		case token.kind == leanString:
 			atom, plain := leanAtom(token)
@@ -116,6 +145,12 @@ func (g *leanGrammar) declare(ended bool) {
 		g.interpolators = append(g.interpolators, word)
 	} else {
 		g.raw = true
+	}
+}
+
+func (g *leanGrammar) recordQuotationParserName(token leanToken) {
+	if token.isName() {
+		g.namedParsers |= leanQuotationParserNames[string(leanLastPart(leanPlainName(token.text)))]
 	}
 }
 

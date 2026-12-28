@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -80,11 +81,13 @@ type leanSource struct {
 	interpolators []string
 	declarations  []sourceDeclaration
 	parserTypes   leanParserTypes
+	quotedParsers leanQuotationParsers
+	namedParsers  leanQuotationParsers
 }
 
 func readLean(text []byte, interpolators map[string]bool) leanSource {
 	source := readLeanDeclarations(text, interpolators)
-	source.resolveParserTypes(nil)
+	source.resolveParsers(leanScope{})
 	return source
 }
 
@@ -96,8 +99,8 @@ func readLeanDeclarations(text []byte, interpolators map[string]bool) leanSource
 	return source
 }
 
-func (s *leanSource) resolveParserTypes(imported map[string]bool) {
-	s.raw = s.raw || s.parserTypes.mayBeRaw(imported, true)
+func (s *leanSource) resolveParsers(scope leanScope) {
+	s.raw = s.raw || s.parserTypes.mayBeRaw(scope.parserTypes, true) || s.quotedParsers&scope.namedParsers != 0
 	s.certain = s.certain && !s.raw
 }
 
@@ -126,6 +129,9 @@ func scanLean(text []byte, interpolators map[string]bool, declarations *leanDecl
 			continue
 		}
 		grammar.read(token, lexer.rest)
+		if grammar.parserType != "" && lexer.parserTakesArgument() {
+			grammar.parserType = ""
+		}
 		if reader != nil && !inInterpolation {
 			if reader.parserTypes != nil {
 				reader.observeParserType(token, lexer.rest, &grammar)
@@ -145,6 +151,8 @@ func scanLean(text []byte, interpolators map[string]bool, declarations *leanDecl
 		switch token.kind {
 		case leanEnd:
 			source.raw, source.rewrites, source.interpolators = source.raw || grammar.raw, grammar.rewrites, grammar.interpolators
+			source.quotedParsers, source.namedParsers = grammar.quotedParsers, grammar.namedParsers
+			source.raw = source.raw || source.quotedParsers&source.namedParsers != 0
 			if reader != nil && reader.parserTypes != nil {
 				source.parserTypes.incomplete = reader.uncertain || !plain || !known
 			}
@@ -448,6 +456,17 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 		l.last, l.beforeLast, l.linesUsed = token.kind, l.last, l.line+1
 	}
 	return token
+}
+
+func (l leanLexer) parserTakesArgument() bool {
+	// Keep the original distinction between a bare Parser and an application.
+	l.openBraces = slices.Clone(l.openBraces)
+	for token := l.next(false); ; token = l.next(false) {
+		if token.kind == leanBlank {
+			continue
+		}
+		return !token.opensLine && (token.isName() || token.kind == leanOther && strings.Contains("(_⟨", string(token.text)))
+	}
 }
 
 func (l *leanLexer) header() (imports []string, plain, known bool) {

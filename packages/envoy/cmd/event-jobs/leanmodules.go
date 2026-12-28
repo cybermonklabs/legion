@@ -20,12 +20,15 @@ type leanModule struct {
 	rewrites      bool
 	interpolators []string
 	parserTypes   leanParserTypes
+	quotedParsers leanQuotationParsers
+	namedParsers  leanQuotationParsers
 }
 
 type leanScope struct {
 	unknown       string
 	interpolators map[string]bool
 	parserTypes   map[string]bool
+	namedParsers  leanQuotationParsers
 }
 
 type leanModules struct {
@@ -56,6 +59,7 @@ func (s *leanScope) add(other *leanScope) {
 		s.unknown = other.unknown
 	}
 	s.parserTypes = mergeLeanParserBindings(s.parserTypes, other.parserTypes)
+	s.namedParsers |= other.namedParsers
 	if len(s.interpolators) == 0 {
 		s.interpolators = other.interpolators
 		return
@@ -92,7 +96,7 @@ func (m *leanModules) scope(module string) *leanScope {
 		imports := m.scopeOf(source.imports)
 		if source.rewrites {
 			scope.unknown = "module " + module + " can rewrite the placeholder"
-		} else if source.raw || source.parserTypes.mayBeRaw(imports.parserTypes, !m.auditPackages) {
+		} else if source.raw || source.parserTypes.mayBeRaw(imports.parserTypes, !m.auditPackages) || source.quotedParsers&imports.namedParsers != 0 {
 			scope.unknown = "module " + module + " may declare a grammar that reads raw text"
 		}
 		if len(source.interpolators) > 0 {
@@ -102,6 +106,7 @@ func (m *leanModules) scope(module string) *leanScope {
 			}
 		}
 		scope.add(&imports)
+		scope.namedParsers |= source.namedParsers
 		scope.parserTypes = mergeLeanParserBindings(scope.parserTypes, source.parserTypes.exportedBindings())
 	}
 	m.scopes[module] = scope
@@ -168,7 +173,8 @@ func (m *leanModules) load() error {
 			source := scanLean(text, nil, nil)
 			m.sources[blobs[from+i]] = &leanModule{
 				imports: source.imports, raw: source.raw, rewrites: source.rewrites, interpolators: source.interpolators,
-				parserTypes: source.parserTypes,
+				parserTypes:   source.parserTypes,
+				quotedParsers: source.quotedParsers, namedParsers: source.namedParsers,
 			}
 		}
 	}

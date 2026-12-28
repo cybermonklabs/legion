@@ -133,7 +133,7 @@ func (s *leanParserScope) assignsParserField(token, last leanToken, name, rest [
 	}
 	lexer := leanLexer{rest: rest}
 	next, _, _ := lexer.word()
-	return next == ":="
+	return next == ":=" || string(name) == "fn" && (next == "," || next == "}" || next == ":")
 }
 
 func (s *leanParserScope) bracket(token, last leanToken) {

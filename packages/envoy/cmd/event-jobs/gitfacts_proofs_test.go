@@ -1319,6 +1319,9 @@ func TestLeanParserTypeInItsOwnNamespace(t *testing.T) {
 		{"open_Lean_Parser", parser + "open Lean.Parser\n" + entry, ""},
 		{"open_Lean", parser + "open Lean\n" + entry, ""},
 		{"wrapped_open_Lean", parser + "open Lean in\n" + entry, ""},
+		{"wrapped_open_Lean_Parser", parser + "open Lean.Parser in\n" + entry, ""},
+		{"selective_open_Lean", parser + "open Lean (Parser)\n" + entry, ""},
+		{"renamed_open_Lean_Parser", parser + "open Lean.Parser renaming Parser → Engine\n" + entry, ""},
 		{"export", "export Lean.Parser (Parser)\n" + entry, ""},
 		{"export_with_a_declaration", parser + "export Lean.Parser (Parser)\n" + entry, ""},
 		{"abbrev", "abbrev Parser := Lean.Parser.Parser\n" + entry, ""},
@@ -1327,7 +1330,8 @@ func TestLeanParserTypeInItsOwnNamespace(t *testing.T) {
 		{"rooted_Lean", parser + "def parse : _root_.Lean.Parser.Parser := sorry\n", ""},
 		{"parenthesized", parser + "def parse : (((Lean.«Parser».«Parser»))) := sorry\n", ""},
 		{"bare_unknown", entry, ""},
-		{"unknown_applied_type", "def read : Other.Parser Nat := sorry\n", ""},
+		{"applied_repository_type", "inductive Parser (α : Type) where\n  | item (value : α)\nnamespace Reader\ndef read : Parser Nat := .item 1\nend Reader\n", "Demo.Src.Reader.read"},
+		{"unknown_applied_type", "def read : Other.Parser Nat := sorry\n", "Demo.Src.read"},
 		{"local_name", parser + "def read (Parser : Type) : Parser := sorry\n", ""},
 		{"forward_declaration", entry + parser, ""},
 		{"enclosing_namespace_only", parser + "namespace Nested\n" + entry + "end Nested\n", ""},
@@ -1350,6 +1354,18 @@ func TestLeanParserTypeInItsOwnNamespace(t *testing.T) {
 			decl := got.declarations[len(got.declarations)-1]
 			if decl.Kind != "def" || describeDeclarationName(decl.Name) != row.declaration {
 				t.Errorf("last declaration = %s %s; want def %s", decl.Kind, describeDeclarationName(decl.Name), row.declaration)
+			}
+		})
+	}
+}
+
+func TestLeanParserTypeInLeanNamespace(t *testing.T) {
+	t.Parallel()
+	for namespace, annotation := range map[string]string{"Lean": "Parser.Parser", "Lean.Parser": "Parser"} {
+		t.Run(namespace, func(t *testing.T) {
+			text := "import Lean\nnamespace " + namespace + "\ndef chosen : " + annotation + " := sorry\nend " + namespace + "\n"
+			if got := readLean([]byte(text), nil); !got.raw || got.certain {
+				t.Errorf("raw = %t, certain = %t; want raw and uncertain", got.raw, got.certain)
 			}
 		})
 	}
@@ -1383,6 +1399,8 @@ func TestLeanParserTypeThroughRepositoryImports(t *testing.T) {
 		{"closer_definition", sourceName + " Demo.CloserDef", parser + closeSource, parse, false},
 		{"local_prefix", sourceName, parser + closeSource, strings.Replace(parse, "(k : Nat)", "(Src : Config) (k : Nat)", 1), false},
 		{"abbrev_in_import", sourceName, "namespace " + namespace + "\nabbrev Parser := Lean.Parser.Parser\n" + closeSource, parse, false},
+		{"def_in_import", sourceName, "namespace " + namespace + "\ndef Parser := Lean.Parser.Parser\n" + closeSource, parse, false},
+		{"export_in_transitive_import", "Demo.Middle", "namespace " + namespace + "\nexport Lean.Parser (Parser)\n" + closeSource, parse, false},
 		{"private_type_in_import", sourceName, strings.Replace(parser, "inductive", "private inductive", 1) + closeSource, parse, false},
 		{"non_plain_module", sourceName, parser + closeSource, parse, false},
 		{"pinned_package", "Iris", parser + closeSource, strings.Replace(parse, "Src.Parser", "Iris.Parser", 1), false},
@@ -1535,7 +1553,7 @@ func TestLeanGrammarReadsAParserWhereverItIsNamed(t *testing.T) {
 		"open Lean\ndef a := b.isOfKind ``Lean.Parser.Term.matchAlts":                    false,
 		"open Lean\ndef a (fn : Nat → Nat) := (fn 1)":                                    false,
 		"structure Parser (a : Type) where\n  fn : a\ndef b : (Parser c) := { fn := d }": false,
-		"def a : X.Parser b := X.Parser.mk c\nopen Lean":                                 true,
+		"def a : X.Parser b := X.Parser.mk c\nopen Lean":                                 false,
 		"def a := many (b.next c) error":                                                 false,
 		"open Lean Parser" + strings.Repeat(" A Term", 40) + "\ndef a := matchAlts":      true,
 		"open Lean.Parser.Tactic\ndef a := f many ctor":                                  false,
@@ -1554,9 +1572,9 @@ func TestLeanGrammarReadsAParserWhereverItIsNamed(t *testing.T) {
 		"attribute [simp] a\ndef b := [Lean.Parser.Term.hole]":                           true,
 		"def a := (Lean.Parser.ident.fn)":                                                true,
 		"def a := Lean.Parser.Term.hole.info":                                            true,
-		"namespace A.Parser\ndef a : Parser B := Parser.run b\nend A.Parser":             true,
+		"namespace A.Parser\ndef a : Parser B := Parser.run b\nend A.Parser":             false,
 		"def a : (Parser) := b":                                                          true,
-		"def a : ((Parser b)) := c":                                                      true,
+		"def a : ((Parser b)) := c":                                                      false,
 		"instance : Monad (Parser) := b":                                                 false,
 		"namespace Lean.Parser.Term\ndef a := matchAlts b":                               true,
 		"namespace Lean\nnamespace Parser\ndef a := b":                                   false,

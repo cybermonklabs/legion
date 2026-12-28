@@ -14,7 +14,9 @@ func TestLeanParserQuotationCategory(t *testing.T) {
 		{"nested category", "def sample := `(term| $(← `(Lean.Parser.Term.app| g y)))", false, false, 0},
 		{"prechecked category", "def sample := ``(Lean.Parser.Term.app| g y)", false, false, 0},
 		{"comment before separator", "def sample := `(Lean.Parser.Term.app/- left -/ | g y)", false, false, 0},
-		{"placeholder body", "def sample := `(Lean.Parser.Term.app| f sorry)", false, true, 1},
+		{"sorry in quotation body", "def sample : Lean.MacroM Lean.Syntax := do\n  let node ← `(Lean.Parser.Term.paren| (sorry))\n  pure node.raw", false, true, 1},
+		{"admit in quotation body", "def sample : Lean.MacroM Lean.Syntax := do\n  let node ← `(Lean.Parser.Term.paren| (by admit))\n  pure node.raw", false, true, 1},
+		{"repository parser category", "def sample : Lean.MacroM Lean.Syntax := do\n  let node ← `(Lean.Parser.Tactic.ownerControl| owner_control)\n  pure node.raw", true, false, 0},
 		{"term placeholder category", "def sample := `(Lean.Parser.Term.sorry| x)", true, true, 0},
 		{"tactic sorry category", "def sample := `(Lean.Parser.Tactic.tacticSorry| x)", true, true, 0},
 		{"tactic admit category", "def sample := `(Lean.Parser.Tactic.tacticAdmit| x)", true, true, 0},
@@ -56,4 +58,17 @@ func TestGitFactsCountsFileImportingAParserQuotation(t *testing.T) {
 		path: "import Linux.QuotedShape\ntheorem fact : True := by trivial\n",
 	})
 	wantProofs(t, h.only(3, sha), "declarations_complete", proofFile{NewPath: path, Status: "added", After: countOf(0), Complete: 1})
+}
+
+func TestGitFactsCountsFileImportingAParserQuotationWithShadow(t *testing.T) {
+	t.Parallel()
+	const path = "Linux/UseQuotedShape.lean"
+	h := newProofHistory(t, proofRepo, map[string]string{
+		"Linux/QuotedShape.lean": "import Lean\nnamespace Toy.Lean.Parser.Term\nsyntax (name := paren) \"toy_leaf\" : term\nend Toy.Lean.Parser.Term\n",
+		"Linux/Bridge.lean":      "import Linux.QuotedShape\n",
+	})
+	sha := h.landed("Quote a parser defined in an imported namespace", map[string]string{
+		path: "import Linux.Bridge\nnamespace Toy\ndef quoted : _root_.Lean.MacroM _root_.Lean.Syntax := do\n  let node ← `(Lean.Parser.Term.paren| toy_leaf)\n  pure node.raw\nend Toy\n",
+	})
+	wantProofs(t, h.only(3, sha), "declarations_incomplete", proofFile{NewPath: path, Status: "added"})
 }

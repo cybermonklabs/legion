@@ -62,6 +62,7 @@ var readByHand = map[string]bool{"Iris.Std.DelabRule": true}
 var leanPackageAudit string
 
 const rawGrammarMark = "raw"
+const quotationParserMark = "parser:"
 
 //go:embed lean*.go leanparsers.txt leantoolchain.txt
 var leanScanSources embed.FS
@@ -90,6 +91,10 @@ var auditedModules = sync.OnceValue(func() map[string]leanScope {
 		for _, found := range fields[1:] {
 			if found == rawGrammarMark {
 				scope.unknown = "module " + fields[0] + " reads raw text or can rewrite the placeholder, by the audit of its package"
+				continue
+			}
+			if name, ok := strings.CutPrefix(found, quotationParserMark); ok {
+				scope.namedParsers |= leanQuotationParserNames[name]
 				continue
 			}
 			if scope.interpolators == nil {
@@ -171,6 +176,11 @@ func auditLeanPackages(out io.Writer, checkout string) error {
 	for _, module := range slices.Sorted(maps.Keys(modules)) {
 		scope := m.scope(module)
 		line := append([]string{module}, slices.Sorted(maps.Keys(scope.interpolators))...)
+		for _, name := range slices.Sorted(maps.Keys(leanQuotationParserNames)) {
+			if scope.namedParsers&leanQuotationParserNames[name] != 0 {
+				line = append(line, quotationParserMark+name)
+			}
+		}
 		if scope.unknown != "" {
 			line = append(line, rawGrammarMark)
 		}

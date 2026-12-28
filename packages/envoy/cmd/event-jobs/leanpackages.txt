@@ -14,12 +14,13 @@
 # The toolchain theorem-labs/lean4 at 2a14131aee4428ebb5fa4265d3249ddd21b29f72 has no use of rawIdent
 # or of a raw-text parser that leanprover/lean4 at ba40183e5ad35439ab699f42b4c3842c95080985 lacks.
 #
-# Each line below is a module, the words that start an interpolating form it reaches, and raw where it
-# reaches a grammar that may read raw text or rewrite a placeholder. Run vendor/fetch-packages.sh in a checkout, then
+# Each line lists a module and the interpolating forms it reaches. A parser: name can shadow a
+# toolchain quotation parser. A raw mark means a reachable grammar can read raw text or rewrite a placeholder.
+# Run vendor/fetch-packages.sh in a checkout, then
 #   event-jobs audit-lean-packages <checkout>
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
 # (lean*.go and leantoolchain.txt) and of the lines that follow. A test fails when either has changed.
-# audit aa8ca96ad25011de6c675ea60b96d5c9568528b0d855e91c5eb915dd1643a9d5
+# audit 978eb532938df6a76c22ecc7a2073784b4e411e1897be5cbb758fc4567400800
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw

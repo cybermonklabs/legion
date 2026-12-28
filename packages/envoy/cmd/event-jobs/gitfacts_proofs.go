@@ -348,7 +348,7 @@ func (j *gitFactsJob) proofSource(ctx context.Context, read *repoRead, commit st
 			if len(scope.interpolators) > 0 {
 				source = readLeanDeclarations(text, scope.interpolators)
 			}
-			source.resolveParserTypes(scope.parserTypes)
+			source.resolveParsers(scope)
 			if scope.unknown != "" {
 				source.certain, unknown = false, scope.unknown
 			}
