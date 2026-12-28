@@ -28,6 +28,8 @@ func TestTheClientShapeComparisonSeesWhatAClientReads(t *testing.T) {
 		{"a bound", `{"type":"integer","minimum":1}`, `{"type":"integer","minimum":0}`, "/minimum"},
 		{"a length bound", `{"type":"string","maxLength":10}`, `{"type":"string"}`, "/maxLength"},
 		{"description", `{"type":"string","description":"The key."}`, `{"type":"string","description":"A key."}`, "/description"},
+		{"default", `{"type":"integer","default":50}`, `{"type":"integer"}`, "/default"},
+		{"dependentRequired", `{"type":"object","dependentRequired":{"a":["b"]}}`, `{"type":"object"}`, "/dependentRequired"},
 		{"x-discriminator", `{"x-discriminator":{"propertyName":"kind"}}`, `{"x-discriminator":{"propertyName":"type"}}`, "/x-discriminator"},
 	}
 	for _, c := range differing {
