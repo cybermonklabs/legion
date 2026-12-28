@@ -28,6 +28,37 @@ type NotificationStreamState struct {
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 
+// StreamEpochFromLeader asks for the info of stream and returns its epoch, StreamEpoch of its
+// creation time, or 0 where the stream does not exist.
+func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) (int64, error) {
+	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+	if err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
+	return streamEpochAnswer(stream, reply.Data)
+}
+
+func streamEpochAnswer(stream string, data []byte) (int64, error) {
+	var answer struct {
+		Created time.Time              `json:"created"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
+	if answer.Error != nil {
+		if answer.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
+	}
+	if epoch := StreamEpoch(answer.Created); epoch > 0 {
+		return epoch, nil
+	}
+	return 0, fmt.Errorf("bus: the info of %s has no valid creation time", stream)
+}
+
 func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, lastSeq uint64, maxAge time.Duration, err error) {
 	info, err := c.JS().StreamInfo(Stream, nats.Context(ctx))
 	if err != nil {

@@ -16,12 +16,13 @@ import (
 )
 
 // WithCICopies enables the dedicated CI copy and receipt streams. epoch reads a
-// cached stream identity; refresh is called when the copy publish fails.
-func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) GitHubOption {
+// cached stream identity; read asks the server for it and stores the answer
+// where epoch reads it.
+func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
 	return func(o *githubOptions) {
-		o.ciCopyEpoch, o.refreshCICopyEpoch = nil, nil
+		o.ciCopyEpoch, o.readCICopyEpoch = nil, nil
 		if on {
-			o.ciCopyEpoch, o.refreshCICopyEpoch = epoch, refresh
+			o.ciCopyEpoch, o.readCICopyEpoch = epoch, read
 		}
 	}
 }
@@ -81,8 +82,8 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	// epoch before publishing: a concurrent refresh after the acknowledgement
 	// must not give this sequence the identity of a replacement stream.
 	epoch := o.ciCopyEpoch()
-	if epoch <= 0 && o.refreshCICopyEpoch != nil {
-		o.refreshCICopyEpoch(ctx)
+	if epoch <= 0 && o.readCICopyEpoch != nil {
+		_, _ = o.readCICopyEpoch(ctx)
 		epoch = o.ciCopyEpoch()
 	}
 	if epoch <= 0 {
@@ -95,8 +96,8 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
 	}
 	if err != nil {
-		if o.refreshCICopyEpoch != nil {
-			o.refreshCICopyEpoch(ctx)
+		if o.readCICopyEpoch != nil {
+			_, _ = o.readCICopyEpoch(ctx)
 		}
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false

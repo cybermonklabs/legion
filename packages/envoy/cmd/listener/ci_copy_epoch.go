@@ -68,12 +68,13 @@ func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 	return c.read(ctx)
 }
 
-func (c *ciCopyEpoch) Refresh(ctx context.Context) {
+func (c *ciCopyEpoch) Read(ctx context.Context) (int64, error) {
 	if !c.mu.TryLock() {
-		return // A refresh or connection bind is already in progress.
+		return c.epoch.Load(), nil // A refresh or connection bind is already in progress.
 	}
 	defer c.mu.Unlock()
 	c.logRefreshError(c.read(context.WithoutCancel(ctx)))
+	return c.epoch.Load(), nil
 }
 
 func (c *ciCopyEpoch) read(ctx context.Context) error {
