@@ -21,6 +21,7 @@ import { MarginSlotProvider, useMarginDrawerState } from "../issue-page/margin-s
 import { AppProviders, stubReads, stubViewRowReads } from "../issue-page/slots/stage-fixtures";
 import { DocumentList } from "../project/DocumentList";
 import { Margin } from "./Margin";
+import { documentPage } from "../../__tests__/document-page";
 import { issue, specArtifact } from "./margin-fixture";
 
 const WHOLE_PAGES = {
@@ -77,7 +78,7 @@ export function openWholePage(
   const rereads = {
     artifacts: [
       spyOn(api, "listArtifacts").mockResolvedValue(of.artifacts ?? []),
-      spyOn(api, "listProjectArtifacts").mockResolvedValue([document]),
+      spyOn(api, "listProjectArtifacts").mockResolvedValue(documentPage([document])),
     ],
     comments: [
       spyOn(api, "listArtifactComments").mockResolvedValue(comments),

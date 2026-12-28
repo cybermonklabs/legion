@@ -24,6 +24,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { documentPage } from "./document-page";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
 beforeAll(async () => {
@@ -549,7 +550,7 @@ function answerGoToPages(): void {
   api.getSignIns = async () => ({ signins: [] });
   api.listAgentTokens = async () => [];
   api.listArchitectureSources = async () => [];
-  api.listProjectArtifacts = async () => [];
+  api.listProjectArtifacts = async () => documentPage([]);
   api.listProjectDefaultAssignees = async () => [];
 }
 
