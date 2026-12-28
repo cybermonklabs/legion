@@ -2,7 +2,7 @@
 # host-go.sh: makes the Go SDK Bazel already uses the job's host go, what actions/setup-go does
 # with the same Go and no download of its own.
 #
-# rules_go's go_sdk extension takes its version from go.work (`MODULE.bazel#go_sdk.from_file`) and
+# rules_go's go_sdk extension takes its version from the checkout's Go metadata and
 # fetches that go.dev archive into Bazel's output base, from the repository cache setup-bazel
 # restored before this step. The extension also writes the repository go_host_compatible_sdk_label,
 # whose defs.bzl names the first SDK that runs on the host (rules_go's go/private/extensions.bzl,
@@ -19,7 +19,7 @@
 # contents cache moves to a new directory with each entry, and GOROOT is in each test's key
 # (.bazelrc's test:ci --test_env=GOROOT), so the keys would change with each entry.
 #
-# The SDK must be the Go go.work names (go-version.sh reads it): a repository map that names no
+# The SDK must be the Go the checkout metadata names (go-version.sh reads it): a repository map that names no
 # repository it should, a defs.bzl that names no SDK, an SDK whose bin/go is no executable go, or a
 # go of another version fails the step, naming what it found.
 set -euo pipefail
@@ -67,7 +67,7 @@ goroot="$output_base/external/$sdk"
 go="$goroot/bin/go"
 [ -f "$go" ] && [ -x "$go" ] || fail "Bazel's Go SDK $sdk holds no executable bin/go at $go"
 have=$(GOTOOLCHAIN=local "$go" env GOVERSION) || fail "$go env GOVERSION failed"
-[ "$have" = "go$want" ] || fail "Bazel's Go SDK at $go is ${have:-no Go version}, and go.work names go$want"
+[ "$have" = "go$want" ] || fail "Bazel's Go SDK at $go is ${have:-no Go version}, and the checkout metadata names go$want"
 resolved=$(GOTOOLCHAIN=local "$go" env GOROOT)
 gopath=$(GOTOOLCHAIN=local "$go" env GOPATH)
 [ "$resolved/bin/go" -ef "$go" ] || fail "$go env GOROOT is $resolved, whose bin/go is not $go"

@@ -25,6 +25,8 @@ built() { jq -cn --argjson rows "$1" '{step_exit_codes: [0, 1], build_dispatch: 
 # shellcheck disable=SC2034 # The callers read base, server_sha and row.
 daemon_go_verdict_fixture() {
   daemon_go_script_repo
+  mkdir -p "$repo/packages/envoy"
+  printf 'module example.test/mod\n' >"$repo/packages/envoy/go.mod"
   daemon_go_commit
   daemon_go_settings "$scratch/settings.json"
   base=cd99d1b266d76f2a70d85011d826b839708d2be0

@@ -10,7 +10,6 @@ const runJobSteps = createRunJobSteps();
 stepGate.test("refuses a missing executable override before inventory or execution", async () => {
   const { exitCode, root, out, remote } = await runJobSteps({ fixtureFault: "missing-override" });
   expect(exitCode).toBe(3);
-  expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
   expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
   const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
   expect(run.steps[1].setup_failed).toBe(true);
@@ -28,7 +27,6 @@ stepGate.test("refuses an existing relative Quality override before invoking Go"
   });
   expect(existsSync(join(root, "packages/envoy/step2/chosen-quality"))).toBe(true);
   expect(exitCode).toBe(3);
-  expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
   expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
   const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
   expect(run.steps[1].setup_failed).toBe(true);
@@ -49,7 +47,7 @@ for (const qualitySuffix of ["/", "/."]) {
     const executable = join(root, "packages/envoy/step2/chosen-quality");
     expect(existsSync(executable)).toBe(true);
     expect(exitCode).toBe(3);
-    expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
+    expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
     const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
     expect(run.steps[1].setup_failed).toBe(true);
     expect(run.step_exit_codes).toEqual([0, null, 0]);

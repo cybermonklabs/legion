@@ -12,7 +12,8 @@ daemon_go_origin
 daemon_go_go_faults
 daemon_go_runner_fixture
 
-runner_config '{"dir": "mod", "packages": ["."], "whole_package": true, "tests": [], "pg_stat_tests": []}' >"$scratch/whole.json"
+runner_config '{"dir": "mod", "packages": ["."], "whole_package": true, "tests": [], "pg_stat_tests": [],
+  "product": "ordinary", "package_metadata": {".": {"dir": "mod", "import_path": "example.test/mod"}}}' >"$scratch/whole.json"
 FAKE_GO_TESTS=TestWhole MALFORMED_GO=1 runner malformed "$scratch/whole.json"
 dest=$scratch/malformed-dest
 expect 'a whole-package Go step whose output does not parse: the runner has no verdict' "$runner_status" 3

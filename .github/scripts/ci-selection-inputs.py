@@ -9,9 +9,10 @@ shared prints each path changed between BASE and HEAD that shapes how every test
 while no target declares it, so a change to it must select every target: any *.bazelrc and the
 files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, MODULE.bazel,
 MODULE.bazel.lock and module includes (toolchain registration can change the compiler without
-changing a target's hash), go.work (the Go SDK version), the workflows that run the tests and
-the files their steps read outside Bazel: the setup-bazel action, the CI tool pins and their reader,
-the platform identity, the isolated test Docker, the staged change base and the selector helpers.
+changing a target's hash), go.work and root go.mod (the Go SDK version), the workflows that run
+the tests and the files their steps read outside Bazel: the setup-bazel action, the CI tool pins
+and their reader, the platform identity, the isolated test Docker, the staged change base and
+the selector helpers.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
@@ -39,6 +40,7 @@ SHARED_FILES = {
     'WORKSPACE',
     'WORKSPACE.bazel',
     'WORKSPACE.bzlmod',
+    'go.mod',
     'go.work',
     '.github/workflows/ci.yaml',
     '.github/workflows/main-cache.yaml',

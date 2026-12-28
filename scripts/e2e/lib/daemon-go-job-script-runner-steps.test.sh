@@ -17,7 +17,8 @@ daemon_go_settings "$scratch/settings.json"
 jq -n --arg first "$first" '{
   steps: [
     {script: "scripts/e2e/probe.sh", tests: ["scripts/e2e/probe.sh"], tools: ["bash"], cases: ["the-probe-case"]},
-    {dir: "mod", packages: ["."], tests: ["TestRun", "TestCI"]}
+    {dir: "mod", packages: ["."], tests: ["TestRun", "TestCI"], product: "ordinary",
+      package_metadata: {".": {dir: "mod", import_path: "example.test/mod"}}}
   ],
   build_dispatch: [{name: "DISPATCH_BIN", commit: $first}],
   postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"],

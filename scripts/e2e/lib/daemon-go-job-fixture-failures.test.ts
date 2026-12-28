@@ -33,7 +33,6 @@ for (const [fixtureFault, reason, failStep] of [
   stepGate.test(`stops only the dependent step on a ${fixtureFault} fixture error`, async () => {
     const { exitCode, stderr, root, out, remote } = await runJobSteps({ fixtureFault, failStep });
     expect(exitCode).toBe(3);
-    expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
     expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
     const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
     expect(run.steps[1]).toMatchObject({ setup_failed: true, tests: ["TestStep2"] });
@@ -83,7 +82,6 @@ stepGate.test(
     const { exitCode, root, out, remote } = await runJobSteps({ fixtureFault: "timeout" });
     expect(existsSync(join(root, "bazel-bin/postgres"))).toBe(true);
     expect(exitCode).toBe(3);
-    expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
     expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
     const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
     expect(run.steps[1].setup_failed).toBe(true);

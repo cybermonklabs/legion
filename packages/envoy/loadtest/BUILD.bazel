@@ -589,7 +589,7 @@ go_test(
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "stack_test",
     size = "small",
     src = "stack.test.sh",
@@ -597,6 +597,11 @@ harness_test(
         "testdata/build-record-before-migrate-step.json",
         "testdata/build-record-migrate-step.json",
         ":common_scripts",
+    ],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+        "jq",
     ],
 )
 
@@ -646,6 +651,7 @@ tool_harness_test(
         "open-docs-2026-11-30.json",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
+        "//scripts/e2e/lib:target_go",
     ],
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
@@ -653,7 +659,11 @@ tool_harness_test(
     shard_count = 7,
     tags = ["x86_64"],
     tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
         "helm",
+        "jq",
         "tar",
     ],
 )

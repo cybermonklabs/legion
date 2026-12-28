@@ -309,6 +309,13 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
         dir: "packages/envoy",
         packages: [`./step${n}`],
         tests: n === 3 ? ["TestStep3", "TestUnprovided"] : [`TestStep${n}`],
+        product: "envoy",
+        package_metadata: {
+          [`./step${n}`]: {
+            dir: `packages/envoy/step${n}`,
+            import_path: `example.test/job/step${n}`,
+          },
+        },
         ...(n === 2 && (legionOverride || qualityOverride)
           ? { whole_package: true, pg_stat_tests: [] }
           : {}),
@@ -321,9 +328,7 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
     join(bin, "go"),
     `#!${bash}
 set -euo pipefail
-printf '%s\\n' "\${3-\${1-no-args}}" >>"$TEST_ROOT/go-commands"
 case "\${3-}" in
-  mod) printf '%s\\n' '{"Module":{"Path":"example.test/job"}}' ;;
   test)
     package=\${!#}
     n=\${package#./step}

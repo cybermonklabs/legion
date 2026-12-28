@@ -44,18 +44,18 @@ def wrapped_cli(env=CLI_ENV, data=CLI_DATA):
 
 
 class StepPackagesTest(unittest.TestCase):
-    def test_resolves_an_import_path_from_go_list(self):
+    def test_resolves_an_import_path_from_recorded_metadata(self):
         package = "example.org/project/database"
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            database = root / "database"
-            database.mkdir()
-            command = ["go", "-C", ".", "list", "-find", "-f", "{{.Dir}}", package]
-            result = subprocess.CompletedProcess(command, 0, stdout=f"{database}\n")
-            with chdir(root), mock.patch.object(subprocess, "run", return_value=result) as go:
-                groups = fixtures.step_packages([{"dir": ".", "packages": [package]}])
-            self.assertEqual([call.args[0] for call in go.call_args_list], [command])
+        step = {"dir": ".", "packages": [package], "product": "ordinary",
+                "package_metadata": {package: {"dir": "database", "import_path": package}}}
+        with mock.patch.object(subprocess, "run", side_effect=AssertionError("go list ran")):
+            groups = fixtures.step_packages([step])
         self.assertEqual(groups, [{package: "//database"}])
+
+    def test_gives_the_root_package_the_root_bazel_package(self):
+        step = {"dir": ".", "packages": ["."], "product": "ordinary",
+                "package_metadata": {".": {"dir": "", "import_path": "example.org/project"}}}
+        self.assertEqual(fixtures.step_packages([step]), [{".": "//"}])
 
 
 class FixtureLabelsTest(unittest.TestCase):
@@ -451,11 +451,16 @@ class PrepareTest(unittest.TestCase):
         with mock.patch.object(fixtures, "downloader_flags", return_value=[]):
             fixtures.prepare(self.evidence, {"steps": steps}, helper)
 
+    @staticmethod
+    def go_step(directory, package, package_dir, product):
+        return {"dir": directory, "packages": [package], "product": product,
+                "package_metadata": {package: {"dir": package_dir, "import_path": f"example.test/{package_dir}"}}}
+
     def test_does_not_query_a_go_package_without_a_bazel_build_file(self):
         (self.root / "go_only").mkdir()
         (self.root / "go_only" / "go_only.go").write_text("package go_only\n")
         with mock.patch.object(fixtures.RuleGraph, "load", return_value=fixtures.RuleGraph(())) as load:
-            self.prepare([{"dir": ".", "packages": ["./go_only"]}])
+            self.prepare([self.go_step(".", "./go_only", "go_only", "ordinary")])
         load.assert_not_called()
         self.assertEqual(json.loads((self.evidence / "1.routes").read_text()), {"./go_only": None})
 
@@ -473,7 +478,7 @@ class PrepareTest(unittest.TestCase):
             (directory / "BUILD.bazel").touch()
             records.append(rule(f"//packages/{package}:test", "go_test",
                                 {key: f"$(rlocationpath {label})"}, [label]))
-            steps.append({"dir": f"packages/{package}", "packages": ["."]})
+            steps.append(self.go_step(f"packages/{package}", ".", f"packages/{package}", package))
         with mock.patch.dict(os.environ), \
                 mock.patch.object(fixtures.RuleGraph, "load", return_value=fixtures.RuleGraph(records)), \
                 mock.patch.object(fixtures, "build_outputs", return_value=({label: output}, self.root)):
@@ -483,6 +488,49 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual((self.evidence / "1.env").read_bytes(),
                          expected + b"LEGION_TEST_NATS_IMAGE_HELPER=tools/natsimage\0")
         self.assertEqual((self.evidence / "2.env").read_bytes(), expected)
+
+    def test_rebases_the_daemon_helper_onto_a_relative_fixture_for_each_daemon_package(self):
+        key = "LEGION_TEST_POSTGRES16"
+        label = "//fixtures:postgres"
+        output_base = self.root / "output-base"
+        output_base.mkdir()
+        (output_base / "postgres").touch(mode=0o755)
+        helper = self.root / "job" / "bin" / "natsimage"
+        helper.parent.mkdir(parents=True)
+        helper.touch(mode=0o755)
+        records = []
+        steps = []
+        for directory, package, package_dir, product in (
+            ("packages/daemon/internal/sub", ".", "packages/daemon/internal/sub", "daemon"),
+            (".", "./packages/daemon/internal/other", "packages/daemon/internal/other", "daemon"),
+            ("packages/daemon", "../envoy/internal/sub", "packages/envoy/internal/sub", "envoy"),
+            (".", "./tools/sub", "tools/sub", "ordinary"),
+        ):
+            (self.root / package_dir).mkdir(parents=True)
+            (self.root / package_dir / "BUILD.bazel").touch()
+            records.append(rule(f"//{package_dir}:test", "go_test",
+                                {key: f"$(rlocationpath {label})"}, [label]))
+            steps.append(self.go_step(directory, package, package_dir, product))
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(fixtures.RuleGraph, "load", return_value=fixtures.RuleGraph(records)), \
+                mock.patch.object(fixtures, "build_outputs",
+                                  return_value=({label: output_base / "postgres"}, output_base)):
+            os.environ.pop(key, None)
+            self.prepare(steps, str(helper))
+        for n, product in enumerate(("daemon", "daemon", "envoy", "ordinary"), start=1):
+            with self.subTest(step=n, product=product):
+                fixture = dict(entry.split("=", 1)
+                               for entry in (self.evidence / f"{n}.env").read_text().split("\0") if entry)
+                self.assertEqual(fixture["RUNFILES_DIR"], str(output_base))
+                if product != "daemon":
+                    self.assertNotIn("LEGION_TEST_NATS_IMAGE_HELPER", fixture)
+                    continue
+                env = {"RUNFILES_DIR": str(helper.parent), "LEGION_TEST_NATS_IMAGE_HELPER": helper.name, **fixture}
+                found = Path(env["RUNFILES_DIR"]) / env["LEGION_TEST_NATS_IMAGE_HELPER"]
+                self.assertTrue(found.is_file() and os.access(found, os.X_OK), found)
+                self.assertTrue(found.samefile(helper))
+                self.assertFalse((Path(env["RUNFILES_DIR"]) / helper.name).exists(),
+                                 "the runner's own helper name resolves under the fixture's RUNFILES_DIR")
 
     def test_records_an_environment_write_failure_and_prepares_the_next_step(self):
         blocked = self.evidence / "1.env"

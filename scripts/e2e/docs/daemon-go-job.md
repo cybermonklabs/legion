@@ -46,6 +46,13 @@ That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi'
 Tests on the `pg_stat` server still use port 5433.
 When packages declare different database requirements, `config.json` keeps one step and lists the invocations in `runs`.
 The Job combines these invocations under that step number.
+The client takes each package's product from the checkout directory that `go list` resolves it to, not from the step's working directory: a package in `packages/envoy` or beneath it is Envoy's, a package in `packages/daemon` or beneath it is the daemon's, and any other package is ordinary.
+The NATS image helpers and the Envoy database skip check below follow that product.
+The client splits a step by product first, in the order in which its packages first name each product, and each product's part keeps only the requested tests that its own packages hold.
+Within one product, the client then groups packages as above: packages that hold different requested tests still become separate steps, unless their database requirements differ, in which case they share one step with `runs`.
+So a step that mixes products changes the step numbers in `config.json`, `run.json` and `verdict.tsv`.
+`config.json` records the product of each Go step in `product`, and the checkout directory and import path of each of its packages in `package_metadata`.
+The Job stops before its first step, and the client exits 3, when a Go step lacks its `product` or the `package_metadata` of one of its packages.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `bazel/tools/prepush-strace/install.sh` makes, as CI does.
@@ -93,7 +100,7 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 ```
 
 Repeat `--step` to run steps in order in one pod.
-Each Go step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`; a script step is `script:scripts/e2e/<name>.sh` ([Script steps](#script-steps)).
+Each Go step is `<working directory>:<comma-separated packages>:<comma-separated top-level test names>`; a script step is `script:scripts/e2e/<name>.sh` ([Script steps](#script-steps)).
 A named step is one argument, which Linux caps at 128 KiB, so a longer explicit list must be split across steps.
 To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api:*'`.
 This form names one package, not a package pattern.
@@ -101,7 +108,8 @@ The Job reads the inventory of tests, fuzz seeds and examples that `go test -lis
 It does not run benchmarks.
 It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
-The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
+The directory is relative to the repository root; optional `.` and empty path components do not change the working directory, and its nearest owning `go.mod` comes from the selected tree without searching above that tree.
+Package queries and test-name discovery use the nearest `go.work` inside that checkout, or `GOWORK=off` when it has none; a workspace above the checkout does not govern the run.
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 It also builds the change-base migration fixtures of the Dispatch store (`DISPATCH_MIGRATION_BASE_STATE`) and the daemon store (`DAEMON_MIGRATION_BASE_STATE`), and the Legion executable declared by the stream tests.
@@ -172,12 +180,12 @@ If the Job cannot measure the cache misses, it warns and omits both fields.
 The client prints the count and list, or `Go module cache misses: not reported` if it cannot read them.
 Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
-Daemon steps use the Job's bundled image helper, whether or not the tested tree has a Go helper.
+Steps of the daemon's packages use the Job's bundled image helper, whether or not the tested tree has a Go helper.
 The bundled helper gives each request a separate loopback server, configuration and storage directory.
 It appends to a supplied log path, uses a private log when that path is empty, and refuses a release other than the staged one without invoking Docker.
-For other steps, the runner can build the tested tree's Go helper if it supports running a staged binary as a process (`packages/envoy/internal/testnats/cmd/natsimage/process.go`).
+Steps of Envoy's packages can use the tested tree's Go helper if it supports running a staged binary as a process (`packages/envoy/internal/testnats/cmd/natsimage/process.go`).
 The runner sets `LEGION_TEST_NATS_IMAGE_HELPER` to that helper and `TESTNATS_SERVER_<release>` to the absolute path of the staged binary.
-The NATS server is the client's build of the nats-server the tested tree's `packages/envoy/go.mod` names (below), which it keeps under `out/builds/<project>/nats-server/<key>/`, one per build: the key hashes all that shapes the build, which is the text of the client's `daemon_go_nats_copy` and the runner's `daemon_go_nats_build`, the Go release the build selects in that tree (`go env GOVERSION` there with `GOWORK=off`, so the `toolchain` line of `go.mod` and the client's own Go both count), and that `go.mod` and `go.sum`.
+The NATS server is the client's build of the nats-server the selected tree's nearest owning `go.mod` for `packages/envoy` names (below), which it keeps under `out/builds/<project>/nats-server/<key>/`, one per build: the key hashes all that shapes the build, which is the text of the client's `daemon_go_nats_copy` and the runner's `daemon_go_nats_build`, the Go release the build selects in that tree (`go env GOVERSION` there with `GOWORK=off`, so the `toolchain` line of `go.mod` and the client's own Go both count), and that `go.mod` and `go.sum`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the jj row; the build uses `CGO_ENABLED=0`, so the binary runs on the worker image whatever its C library.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
 The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
@@ -199,7 +207,7 @@ The run's own inputs (its pack, tools, configuration and patch) and its outputs 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
-The NATS server is the nats-server that the commit's `packages/envoy/go.mod` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
+The NATS server is the nats-server that the commit's nearest owning `go.mod` for `packages/envoy` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
 A commit without it gets the release its `require` names, or v2.15.4, the daemon's NATS test release, where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), or where its `go.mod` requires no nats-server: an older `require` can be below the oldest server the daemon's NATS test pool accepts, and with no `require` the build would take whatever release the module proxy calls newest.
 `lib/daemon-go-job-run.sh`'s `daemon_go_nats_build` builds the server with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `CGO_ENABLED=0`, `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises or adds the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
 The client runs it before it uploads the run's inputs, where the bucket holds no copy of that build, and a node that is not x86_64 runs it before the first step.
@@ -264,7 +272,8 @@ When the Job stops sooner, as when Go's output does not parse or Go cannot list 
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name of a Go step, `PASS script:<path>` or `FAIL script:<path> exit <status>, its output in <out>/step-<n>.log` for each script step, and a final `VERDICT pass|fail|skip`.
 For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
 `run.json` records nonzero subtest skip counts by step and test.
-For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
+For a step of Envoy's packages, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
+It reads the allowances and opt-in targets of each package in that package's own directory, whatever directory the step runs in.
 The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result or holds each test as a bare word where this tree holds JSON.
 The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
 For a whole package, the selections from the two database servers together are the inventory of that build.
@@ -297,6 +306,7 @@ A reported test with that mark is `NOT_RUN` only if its parent test finished wit
 A failed test or subtest still makes the verdict fail.
 A mark does not count as a terminal event for an unfinished parent.
 A whole-package step requires one terminal result per inventoried test from Go's own package import path, except tests recorded as CI-only in `run.json`.
+When Go lists the package under an import path other than the one `package_metadata` records, the Job stops before it runs the package's tests, without a verdict.
 An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
 The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.
 The package list names the packages that emitted a result, or the packages that did not run a CI-only test.

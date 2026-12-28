@@ -27,7 +27,7 @@ It turns the shell's xtrace off for itself (`local -`) before it reads the file,
 [`approved-version-news.sh`](../approved-version-news.md#approved-version-newssh) calls it in its `key-leak` check, for a key file's key alone.
 
 `build_daemon_driver OUT [STAMP]` builds every proof's driver, the daemon package's `-tags e2e` test binary, from `root`'s `packages/daemon` into `OUT` (`go test -c -tags e2e ./internal/daemon`).
-With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it adds `-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=<STAMP>"`; with none, or an empty one, it adds no flag and the binary numbers its entries by id.
+With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it resolves `./internal/api` with Go from that tree's unchanged `packages/daemon` directory and stamps that package's `contractOrder`; with none, or an empty stamp, it adds no flag and the binary numbers its entries by id.
 The `driver` check builds with it, and so does a caller that builds the driver before the run and hands it over as `DRIVER`.
 
 `require_test_pg_dsn` and `require_nats_server` are the two parts of `prerequisites` that [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run makes too, so both runs make them in the same words.

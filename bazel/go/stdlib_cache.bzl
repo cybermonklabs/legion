@@ -30,6 +30,7 @@ files=$4
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 """, """"$GOROOT/bin/go" build std
+"$GOROOT/bin/go" build -trimpath encoding/json
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
 "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"

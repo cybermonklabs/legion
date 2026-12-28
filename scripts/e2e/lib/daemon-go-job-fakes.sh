@@ -128,9 +128,6 @@ case "$1 ${3:-}" in
   '-C list')
     [[ $# == 6 && $4 == -find && $5 == -json=Dir,ImportPath && $6 == . ]]
     jq -cn --arg dir "$(realpath "$2")" '{Dir:$dir, ImportPath:"example.test/mod"}' ;;
-  '-C mod')
-    [[ $# == 5 && $4 == edit && $5 == -json ]]
-    jq -cn '{Module: {Path: "example.test/mod"}}' ;;
   '-C build')
     source=$2/cmd/dispatch/main.go
     [ -f "$source" ] || { echo "no ./cmd/dispatch in $2" >&2; exit 1; }

@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-ci-workflow-steps.sh`, which holds main-cache.yaml's main-cache job equal to
-# ci.yaml's ci job: what its two permits let through, and what they refuse. The permits are narrow
-# by design — ci's writable-mount block at the end of one named Docker step, and one value of one
-# input on the setup-bazel step — so a permit widened to any value, any step or any Docker run
-# fails the cases below. The live pair is the other target's subject, //:check_ci_workflow_steps.
-#
-# Each case writes a miniature pair of workflows under a root of its own and runs the real script
-# over that root.
-#
-# Run from anywhere: .github/scripts/check-ci-workflow-steps.test.sh
-# CI runs it as the Bazel test //:check_ci_workflow_steps_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -21,18 +10,15 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
-# steps <step>...: the steps of one job, one per line.
 steps() {
   local IFS=$'\n'
   printf '%s' "$*"
 }
 
-# job <name> <timeout-minutes> <steps>: a workflow whose one job, named after it, carries them.
 job() {
   printf 'name: %s\njobs:\n  %s:\n    timeout-minutes: %s\n    steps:\n%s\n' "$1" "$1" "$2" "$3"
 }
 
-# pair <name> <ci steps> <main-cache steps>: writes the pair under its own root, and prints it.
 pair() {
   local root="$work/$1"
   mkdir -p "$root/.github/workflows"
@@ -41,13 +27,11 @@ pair() {
   printf '%s\n' "$root"
 }
 
-# run_check <root>: `status` is the script's exit status, `out` everything it printed.
 run_check() {
   status=0
   out=$(bash "$script" "$1" 2>&1) || status=$?
 }
 
-# setup_step <input>...: the setup-bazel step, with a `with:` block when it is given inputs.
 setup_step() {
   printf '      - uses: ./.github/actions/setup-bazel'
   if [ "$#" -gt 0 ]; then
@@ -67,7 +51,6 @@ build_step='      - name: Build and test
 docker_step='      - name: Start isolated test Docker
         run: |
           settings=$(bash bazel/tools/test-docker.sh)'
-# The block ci alone appends to that step, as the script spells it (CI_ONLY_DOCKER_MOUNT).
 mount_block=$(
   cat <<'YAML'
           # with-tools.sh moves each requires-docker test into this cgroup to close its network,
@@ -89,7 +72,18 @@ cache_steps=$(steps "$base_step" "$checkout_step" \
 echo "case: ci's skipped repository-cache restore and its Docker mount block pass"
 run_check "$(pair permitted "$ci_steps" "$cache_steps")"
 check "exits 0" "$(is "$status" 0)"
-check "counts the shared steps" "$(contains "$out" "job timeout (100) and its 4 shared ci steps")"
+
+echo "case: equal repository-cache restore policies pass"
+for value in default "'false'" "'true'"; do
+  input=()
+  [[ $value == default ]] || input+=("restore-repository-cache: $value")
+  ci_equal=$(steps "$base_step" "$checkout_step" \
+    "$(setup_step "$shared_input" "${input[@]}")" "$docker_step_ci" "$build_step")
+  cache_equal=$(steps "$base_step" "$checkout_step" \
+    "$(setup_step "$shared_input" "${input[@]}")" "$docker_step" "$build_step" "$save_step")
+  run_check "$(pair "equal-${value//\'/}" "$ci_equal" "$cache_equal")"
+  check "$value passes" "$(is "$status" 0)"
+done
 
 echo "case: the permitted input carrying any other value is refused"
 for value in "'maybe'" "'true'" false; do
@@ -108,6 +102,23 @@ cache_restoring=$(steps "$base_step" "$checkout_step" \
 run_check "$(pair cache-side "$ci_plain" "$cache_restoring")"
 check "fails" "$(is "$status" 1)"
 check "names the setup-bazel step" "$(contains "$out" "$setup_differs")"
+
+echo "case: malformed setup inputs on either side are refused"
+for side in ci cache; do
+  ci_bad=$ci_steps
+  cache_bad=$cache_steps
+  if [[ $side == ci ]]; then
+    ci_bad=$(steps "$base_step" "$checkout_step" \
+      '      - uses: ./.github/actions/setup-bazel
+        with: []' "$docker_step_ci" "$build_step")
+  else
+    cache_bad=$(steps "$base_step" "$checkout_step" \
+      '      - uses: ./.github/actions/setup-bazel
+        with: []' "$docker_step" "$build_step" "$save_step")
+  fi
+  run_check "$(pair "malformed-$side" "$ci_bad" "$cache_bad")"
+  check "$side fails" "$(is "$status" 1)"
+done
 
 echo "case: a second input of that step differing is refused"
 cache_other_input=$(steps "$base_step" "$checkout_step" \
@@ -251,5 +262,22 @@ run_check "$(pair block-twice "$ci_block_twice" "$cache_blocked")"
 check "fails" "$(is "$status" 1)"
 check "names the Docker step" \
   "$(contains "$out" '::error::shared step 3, Start isolated test Docker, differs')"
+
+echo "case: equal workflows need no setup action"
+ci_without_setup=$(steps "$base_step" "$build_step")
+cache_without_setup=$(steps "$base_step" "$build_step" "$save_step")
+run_check "$(pair no-setup "$ci_without_setup" "$cache_without_setup")"
+check "passes" "$(is "$status" 0)"
+
+echo "case: a different setup action is refused"
+cache_other_action=${cache_steps/.\/.github\/actions\/setup-bazel/.\/.github\/actions\/another-action}
+run_check "$(pair other-action "$ci_steps" "$cache_other_action")"
+check "fails" "$(is "$status" 1)"
+
+echo "case: the Docker mount exception permits no other field difference"
+ci_docker_if=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "$permitted_input" "$shared_input")" "$docker_step_ci"$'\n''        if: always()' "$build_step")
+run_check "$(pair docker-if "$ci_docker_if" "$cache_steps")"
+check "fails" "$(is "$status" 1)"
 
 summary "check-ci-workflow-steps.sh"

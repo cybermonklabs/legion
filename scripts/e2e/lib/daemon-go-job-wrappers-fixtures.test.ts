@@ -290,7 +290,17 @@ async function prepareFixtures(
     config,
     JSON.stringify({
       race,
-      steps: [{ dir: ".", packages: [`./${packageDir}`], tests: ["TestFixture"] }],
+      steps: [
+        {
+          dir: ".",
+          packages: [`./${packageDir}`],
+          tests: ["TestFixture"],
+          product: "daemon",
+          package_metadata: {
+            [`./${packageDir}`]: { dir: packageDir, import_path: `example.test/job/${packageDir}` },
+          },
+        },
+      ],
     })
   );
   writeFileSync(
@@ -784,7 +794,9 @@ def build_outputs(bazel, flags, targets, notices, output_base=None):
 scope.update(RuleGraph=Graph, build_outputs=build_outputs, downloader_flags=lambda: [])
 directory = Path.cwd() / 'fixtures'
 directory.mkdir()
-steps = [{'dir': '.', 'packages': [f'./{name}'], 'tests': ['TestBase']} for name in json.loads(sys.argv[2])]
+steps = [{'dir': '.', 'packages': [f'./{name}'], 'tests': ['TestBase'], 'product': 'ordinary',
+          'package_metadata': {f'./{name}': {'dir': name, 'import_path': f'example.test/{name}'}}}
+         for name in json.loads(sys.argv[2])]
 scope['prepare'](directory, {'steps': steps}, '')
 print(json.dumps([json.loads((directory / f'{n}.fixtures.json').read_text())['errors']
                   for n in range(1, len(steps) + 1)]))

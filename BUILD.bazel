@@ -239,6 +239,38 @@ tool_harness_test(
 
 # keep
 harness_test(
+    name = "go_version_test",
+    size = "small",
+    timeout = "short",
+    src = ".github/actions/setup-bazel/go-version.test.sh",
+    data = [
+        ".github/actions/setup-bazel/go-version.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+tool_harness_test(
+    name = "release_plan_envoy_infra_test",
+    size = "small",
+    src = ".github/scripts/release-plan-envoy-infra.test.sh",
+    data = [
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "jq",
+    ],
+)
+
+# keep
+harness_test(
     name = "bazel_cache_reuse_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",

@@ -2,13 +2,24 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { ASK_ORACLE_ARGS, type AskOracleForm, askOracleSources } from "./ask-oracle";
 import { dispatchBlocksBuild } from "./dispatch-blocks";
+import {
+  BUILD_ENVIRONMENT,
+  environmentOf,
+  envoyImportPrefix,
+  physicalFile,
+} from "./dispatch-blocks-environment";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
 const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
@@ -42,21 +53,24 @@ function plan(program: string, sources: readonly PlannedSource[], args: readonly
 }
 
 function planParser(module: string, commit: string, program: string): void {
-  const { replace, args } = dispatchBlocksBuild(module, commit);
-  const sources = Object.entries(replace).map(([at, source]) => ({
-    at: path.relative(module, at),
-    name: path.basename(source),
-    text: readFileSync(source, "utf8"),
-  }));
-  plan(program, sources, args);
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "served-parsers-overlay-"));
+  try {
+    const { replace, args } = dispatchBlocksBuild(module, commit, scratch);
+    const sources = Object.entries(replace).map(([at, source]) => ({
+      at: path.relative(module, at),
+      name: path.basename(source),
+      text: readFileSync(source, "utf8"),
+    }));
+    plan(program, sources, args);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
-function planAskOracle(program: string, form: AskOracleForm): void {
-  const sources = Object.entries(askOracleSources(form)).map(([at, text]) => ({
-    at,
-    name: path.basename(at),
-    text,
-  }));
+function planAskOracle(module: string, program: string, form: AskOracleForm): void {
+  const sources = Object.entries(askOracleSources(form, envoyImportPrefix(module))).map(
+    ([at, text]) => ({ at, name: path.basename(at), text })
+  );
   plan(program, sources, ASK_ORACLE_ARGS);
 }
 
@@ -75,22 +89,41 @@ for (const pair of served) {
     process.exit(2);
   }
   const module = path.join(source, "packages", "envoy");
-  if (!existsSync(path.join(module, "go.mod"))) {
-    console.error(`served-parsers.ts: ${source} holds no packages/envoy/go.mod of ${commit}`);
+  let sourceRoot: string;
+  let moduleFile: string;
+  try {
+    sourceRoot = realpathSync(source);
+    const selected = goOutputSync(["env", "GOMOD"], {
+      cwd: module,
+      env: { ...environmentOf(BUILD_ENVIRONMENT), GOWORK: "off" },
+      quiet: true,
+    }).trim();
+    if (path.basename(selected) !== "go.mod" || !existsSync(selected))
+      throw new Error(`${module} has no owning go.mod`);
+    moduleFile = physicalFile(selected);
+    const relative = path.relative(sourceRoot, moduleFile);
+    if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`))
+      throw new Error(`${moduleFile} is outside the selected source ${sourceRoot}`);
+  } catch (error) {
+    console.error(
+      `served-parsers.ts: ${source} has no owning Go module inside its selected source at ${commit}: ${error instanceof Error ? error.message : String(error)}`
+    );
     process.exit(2);
   }
   if (repository) {
     const builds = repositoryBuilds(out);
     planParser(module, REPOSITORY_BUILD, builds.parser);
-    planAskOracle(builds.askOracleNodes, "nodes");
+    planAskOracle(module, builds.askOracleNodes, "nodes");
     continue;
   }
   const builds = servedBuilds(out, commit);
   planParser(module, commit, builds.parser);
-  planAskOracle(builds.askOracle, "attributes");
+  planAskOracle(module, builds.askOracle, "attributes");
   const kept = path.join(builds.checkout, "packages", "envoy");
   mkdirSync(kept, { recursive: true });
-  copyFileSync(path.join(module, "go.mod"), path.join(kept, "go.mod"));
+  const keptModule = path.join(builds.checkout, path.relative(sourceRoot, moduleFile));
+  mkdirSync(path.dirname(keptModule), { recursive: true });
+  copyFileSync(moduleFile, keptModule);
   for (const relative of READ_PACKAGES) {
     mkdirSync(path.join(kept, relative), { recursive: true });
     for (const name of readdirSync(path.join(module, relative))) {

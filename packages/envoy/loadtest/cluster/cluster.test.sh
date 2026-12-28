@@ -2,7 +2,7 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -20,6 +20,373 @@ if [ "$#" -ne 1 ] || ! "$part_known"; then
       'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
   } >&2
   exit 2
+fi
+
+part_module_archives() (
+  local test_here repo root real_go layout reader commit expected_module expected_mod expected_sum
+  local nested_commit root_commit no_sum_commit missing_commit linked_commit linked_sum_commit refusal
+  local status failed=0 archive_root module_file package_path
+  test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  real_go=$(command -v go)
+  root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-module-archives.XXXXXX")
+  root=$(cd -- "$root" && pwd -P)
+  trap 'rm -rf -- "$root"' EXIT
+  repo=$root/repo
+  mkdir -p "$repo/packages/envoy/cmd/dispatch" "$repo/packages/envoy/internal/identity" \
+    "$repo/packages/envoy/internal/dispatch/store/migrations" "$repo/outside-sentinel" "$repo/tools" "$root/bin"
+  export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
+  unset LOADTEST_DISPATCH_SRC LOADTEST_DISPATCH_COMMIT
+  git -C "$repo" init -q
+  git -C "$repo" config user.email reader-fixture@example.invalid
+  git -C "$repo" config user.name reader-fixture
+  git -C "$repo" config commit.gpgsign false
+  printf 'outside the selected source slice\n' >"$repo/outside-sentinel/keep"
+  printf 'module example.invalid/outside\n\ngo 1.21\n' >"$repo/tools/go.mod"
+  printf 'go 1.21\n\nuse ./packages/envoy\n' >"$repo/go.work"
+  printf 'module github.com/sjawhar/envoy\n\ngo 1.21\n' >"$repo/packages/envoy/go.mod"
+  printf '\n' >"$repo/packages/envoy/go.sum"
+  printf 'package identity\n\nconst Revision = "nested"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+  cat >"$repo/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+package main
+
+import "github.com/sjawhar/envoy/internal/identity"
+
+func main() { println(identity.Revision) }
+EOF
+  printf 'package main\n' >"$repo/packages/envoy/cmd/dispatch/pprof.go"
+  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
+  : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+  cp "$repo/packages/envoy/go.mod" "$root/nested.mod"
+  cp "$repo/packages/envoy/go.sum" "$root/nested.sum"
+  git -C "$repo" add .
+  git -C "$repo" commit -qm nested
+  nested_commit=$(git -C "$repo" rev-parse HEAD)
+
+  rm -- "$repo/go.work" "$repo/packages/envoy/go.mod" "$repo/packages/envoy/go.sum"
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$repo/go.mod"
+  printf '\n\n' >"$repo/go.sum"
+  printf 'package identity\n\nconst Revision = "root"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+  cat >"$repo/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+package main
+
+import "github.com/cybermonklabs/legion/packages/envoy/internal/identity"
+
+func main() { println(identity.Revision) }
+EOF
+  cp "$repo/go.mod" "$root/root.mod"
+  cp "$repo/go.sum" "$root/root.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm root
+  root_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm root-without-sum
+  no_sum_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.mod"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm missing-metadata
+  missing_commit=$(git -C "$repo" rev-parse HEAD)
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$root/outside.mod"
+  ln -s -- "$root/outside.mod" "$repo/go.mod"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm linked-metadata
+  linked_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.mod"
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$repo/go.mod"
+  printf '\n' >"$root/outside.sum"
+  ln -s -- "$root/outside.sum" "$repo/go.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm linked-sum
+  linked_sum_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.mod" "$repo/go.sum"
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n\n// checkout-only metadata\n' >"$repo/go.mod"
+  printf 'package identity\n\nconst Revision = "checkout"\n' >"$repo/packages/envoy/internal/identity/identity.go"
+
+  source "$test_here/cluster.sh"
+  export LOADTEST_SRC=$repo LOADTEST_ROOT=$root/stack LOADTEST_PG_BINDIR=$root/pgbin
+  source "$test_here/../stack.sh"
+  REPO_DIR=$repo
+  mkdir -p "$BIN"
+  go() {
+    if [[ ${1:-} == build ]]; then
+      archive_root=${PWD%/packages/envoy}
+      module_file=$(GOWORK=off "$real_go" env GOMOD) || return 1
+      [[ $module_file == "$archive_root/$expected_module" ]] || {
+        printf 'FAIL: selected %s instead of archived %s\n' "$module_file" "$expected_module" >&2
+        return 1
+      }
+      cmp -s "$expected_mod" "$module_file" || return 1
+      if [[ -n $expected_sum ]]; then
+        cmp -s "$expected_sum" "${module_file%.mod}.sum" || return 1
+      else
+        [[ ! -e ${module_file%.mod}.sum ]] || return 1
+      fi
+      [[ ! -e $archive_root/outside-sentinel && ! -e $archive_root/tools && ! -e $archive_root/go.work ]] || {
+        printf 'FAIL: the partial archive included files outside its source and module inputs\n' >&2
+        return 1
+      }
+      package_path=$(GOWORK=off "$real_go" list -f '{{.ImportPath}}' ./cmd/dispatch) || return 1
+      case $layout in
+        nested) [[ $package_path == github.com/sjawhar/envoy/cmd/dispatch ]] || return 1 ;;
+        *) [[ $package_path == github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch ]] || return 1 ;;
+      esac
+    fi
+    "$real_go" "$@"
+  }
+
+  for layout in nested root root-without-sum; do
+    case $layout in
+      nested)
+        commit=$nested_commit expected_module=packages/envoy/go.mod
+        expected_mod=$root/nested.mod expected_sum=$root/nested.sum
+        ;;
+      root)
+        commit=$root_commit expected_module=go.mod
+        expected_mod=$root/root.mod expected_sum=$root/root.sum
+        ;;
+      root-without-sum)
+        commit=$no_sum_commit expected_module=go.mod
+        expected_mod=$root/root.mod expected_sum=""
+        ;;
+    esac
+    for reader in cluster stack; do
+      set +e
+      (
+        set -e
+        if [[ $reader == cluster ]]; then
+          build_at_commit "$commit" ./cmd/dispatch "$root/bin/$reader-$layout"
+        else
+          build_dispatch_at "$commit" "$root/bin/$reader-$layout"
+          jq -e --arg commit "$commit" --arg tree "$(git -C "$repo" rev-parse "$commit:packages/envoy")" \
+            '.dispatch_commit == $commit and .dispatch_tree == $tree and .build_dirty == false and .dispatch_pprof_overlay == false' \
+            "$root/bin/$reader-$layout.json" >/dev/null
+        fi
+        [[ $("$root/bin/$reader-$layout" 2>&1) == "${layout%%-without-sum}" ]]
+      ) >"$root/build.log" 2>&1
+      status=$?
+      set -e
+      if ((status)); then
+        printf 'FAIL: %s builds selected %s metadata (exit %s)\n' "$reader" "$layout" "$status" >&2
+        cat "$root/build.log" >&2
+        failed=1
+      else
+        printf 'PASS: %s builds selected %s metadata without unrelated files\n' "$reader" "$layout"
+      fi
+    done
+  done
+  unset -f go
+  printf 'module example.invalid/enclosing\n\ngo 1.21\n' >"$root/go.mod"
+  for layout in missing linked linked-sum; do
+    refusal='no in-tree Go module for packages/envoy'
+    case $layout in
+      missing) commit=$missing_commit ;;
+      linked) commit=$linked_commit ;;
+      linked-sum) commit=$linked_sum_commit refusal="$refusal: its go.sum is no regular file inside the export" ;;
+    esac
+    for reader in cluster stack stack-cached; do
+      if [[ $reader == stack-cached && ! -f $ROOT/dispatch-src/$commit/.complete ]]; then
+        printf 'FAIL: stack kept no export of the selected %s commit to build again\n' "$layout" >&2
+        failed=1
+        continue
+      fi
+      set +e
+      (
+        set -e
+        if [[ $reader == cluster ]]; then
+          build_at_commit "$commit" ./cmd/dispatch "$root/bin/$reader-$layout"
+        else
+          build_dispatch_at "$commit" "$root/bin/$reader-$layout"
+        fi
+      ) >"$root/refused.out" 2>"$root/refused.err"
+      status=$?
+      set -e
+      if ((status == 0)) || [[ -e $root/bin/$reader-$layout ]] || ! grep -qF "$refusal" "$root/refused.err"; then
+        printf 'FAIL: %s built a selected commit with %s module metadata from outside its archive (exit %s)\n' "$reader" "$layout" "$status" >&2
+        cat "$root/refused.out" "$root/refused.err" >&2
+        failed=1
+      else
+        printf 'PASS: %s refuses a selected commit with %s module metadata beneath an enclosing module\n' "$reader" "$layout"
+      fi
+    done
+  done
+  exit "$failed"
+)
+
+if [[ $cluster_test_part == module-archives ]]; then
+  part_module_archives
+  exit
+fi
+
+part_stored_order_overlays() (
+  local test_here root real_go layout source_layout tree metadata other_metadata selected_module other_module source_prefix
+  local selected overlay linked output printed status failed=0 builds tool tool_first="" sentinel
+  test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  real_go=$(command -v go)
+  root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-stored-order.XXXXXX")
+  root=$(cd -- "$root" && pwd -P)
+  trap 'rm -rf -- "$root"' EXIT
+  mkdir -p "$root/bin" "$root/sentinel"
+  export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
+  source "$test_here/cluster.sh"
+  tool=$root/bin/.target-go/target-go
+  go() {
+    [[ " $* " != *" -o target-go "* ]] || printf '%s\n' "$PWD" >>"$root/target-go-builds"
+    "$real_go" "$@"
+  }
+  subcommand_table() {
+    printf '%s\n' 'package main' '' 'type subcommand struct {' $'\tname string' $'\trun  func([]string)' '}' '' \
+      'var subcommands = []subcommand{' "$@" '}'
+  }
+
+  for layout in old root; do
+    tree=$root/$layout
+    if [[ $layout == old ]]; then
+      source_layout=root metadata=packages/envoy/go.mod other_metadata=go.mod
+      selected_module=github.com/sjawhar/envoy other_module=github.com/cybermonklabs/legion
+      source_prefix=$other_module/packages/envoy
+    else
+      source_layout=old metadata=go.mod other_metadata=packages/envoy/go.mod
+      selected_module=github.com/cybermonklabs/legion other_module=github.com/sjawhar/envoy
+      source_prefix=$other_module
+    fi
+    mkdir -p "$tree/packages/envoy/internal/identity" "$tree/packages/envoy/internal/dispatch/docs" \
+      "$tree/packages/envoy/cmd/dispatch"
+    git -C "$tree" init -q
+    git -C "$tree" config user.email reader-fixture@example.invalid
+    git -C "$tree" config user.name reader-fixture
+    git -C "$tree" config commit.gpgsign false
+    printf 'module %s\n\ngo 1.21\n' "$selected_module" >"$tree/$metadata"
+    printf 'package identity\n\nconst Tree = "selected-stored-order"\n' >"$tree/packages/envoy/internal/identity/identity.go"
+    cat >"$tree/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+package main
+
+import "os"
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Exit(2)
+	}
+	for _, entry := range subcommands {
+		if entry.name == os.Args[1] {
+			entry.run(os.Args[2:])
+			return
+		}
+	}
+	os.Exit(2)
+}
+EOF
+    subcommand_table >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
+    git -C "$tree" add -A
+    git -C "$tree" commit -qm selected
+    selected=$(git -C "$tree" rev-parse HEAD)
+
+    rm -- "$tree/$metadata"
+    printf 'module %s\n\ngo 1.21\n' "$other_module" >"$tree/$other_metadata"
+    printf 'package identity\n\nconst Tree = "source-not-selected"\n' >"$tree/packages/envoy/internal/identity/identity.go"
+    cat >"$tree/packages/envoy/internal/dispatch/docs/storedorder.go" <<EOF
+package docs
+
+import m "$source_prefix/internal/identity"
+
+//go:generate echo "$source_prefix/internal/identity"
+const Literal = "$source_prefix/internal/identity"
+
+func Selected() string { return m.Tree }
+EOF
+    cat >"$tree/packages/envoy/cmd/dispatch/storedorder.go" <<EOF
+package main
+
+import (
+	"fmt"
+
+	d "$source_prefix/internal/dispatch/docs"
+)
+
+func storedOrder(_ []string) { fmt.Println(d.Selected(), d.Literal) }
+EOF
+    subcommand_table $'\t{"stored-order", func(args []string) {' $'\t\tstoredOrder(args)' $'\t}},' \
+      >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
+    git -C "$tree" add -A
+    git -C "$tree" commit -qm overlay-source
+    overlay=$(git -C "$tree" rev-parse HEAD)
+
+    REPO_DIR=$tree
+    output=$root/bin/dispatch-$layout
+    set +e
+    (
+      set -e
+      build_at_commit "$selected" ./cmd/dispatch "$output" "$overlay"
+    ) >"$root/build.log" 2>&1
+    status=$?
+    set -e
+    if ((status)); then
+      printf 'FAIL: a stored-order overlay of %s-layout source does not build in the %s-layout selected archive (exit %s)\n' \
+        "$source_layout" "$layout" "$status" >&2
+      cat "$root/build.log" >&2
+      failed=1
+      continue
+    fi
+    if [[ $layout == old ]]; then
+      tool_first=$(stat -c '%i %y' -- "$tool" 2>/dev/null) || tool_first=""
+    fi
+    printed=$("$output" stored-order 2>&1) || true
+    status=0
+    "$output" unknown-command >/dev/null 2>&1 || status=$?
+    if [[ $printed != "selected-stored-order $source_prefix/internal/identity" ]]; then
+      printf 'FAIL: the %s-layout overlay build printed %s, not the selected identity beside the untouched source literal\n' \
+        "$layout" "$printed" >&2
+      failed=1
+    elif ((status != 2)); then
+      printf 'FAIL: the %s-layout overlay build exits %s on an unknown command, not 2\n' "$layout" "$status" >&2
+      failed=1
+    elif [[ -e $tree/packages/daemon ]]; then
+      printf 'FAIL: the %s-layout overlay build created packages/daemon in the fixture\n' "$layout" >&2
+      failed=1
+    else
+      printf 'PASS: a stored-order overlay of %s-layout source compiles in the %s-layout selected archive\n' "$source_layout" "$layout"
+    fi
+  done
+
+  builds=0
+  [[ ! -f $root/target-go-builds ]] || builds=$(wc -l <"$root/target-go-builds")
+  if [[ $builds != 1 || $(<"$root/target-go-builds") != "$root/bin/.target-go" || -z $tool_first ||
+    $(stat -c '%i %y' -- "$tool") != "$tool_first" ]]; then
+    printf 'FAIL: the two overlay builds did not share one target-go rewriter in %s (%s builds)\n' "$root/bin/.target-go" "$builds" >&2
+    cat "$root/target-go-builds" >&2 2>/dev/null || true
+    failed=1
+  else
+    printf 'PASS: overlay builds into one output directory build the target-go rewriter once and reuse it\n'
+  fi
+
+  sentinel=$root/sentinel/storedorder.go
+  mv -- "$tree/packages/envoy/internal/dispatch/docs/storedorder.go" "$sentinel"
+  cp -- "$sentinel" "$root/sentinel.want"
+  ln -s -- "$sentinel" "$tree/packages/envoy/internal/dispatch/docs/storedorder.go"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm linked-overlay-source
+  linked=$(git -C "$tree" rev-parse HEAD)
+  output=$root/bin/dispatch-linked
+  set +e
+  (
+    set -e
+    build_at_commit "$selected" ./cmd/dispatch "$output" "$linked"
+  ) >"$root/linked.log" 2>&1
+  status=$?
+  set -e
+  if ((status == 0)) || [[ -e $output ]] || ! cmp -s -- "$root/sentinel.want" "$sentinel" ||
+    ! grep -qE '^target-go: overlay source "[^"]*/packages/envoy/internal/dispatch/docs/storedorder\.go" is not a regular file$' "$root/linked.log"; then
+    printf 'FAIL: build_at_commit followed a linked overlay file out of the archive (exit %s)\n' "$status" >&2
+    cat "$root/linked.log" >&2
+    failed=1
+  else
+    printf 'PASS: build_at_commit refuses an overlay file that links out of the archive and leaves the file it names unchanged\n'
+  fi
+  exit "$failed"
+)
+
+if [[ $cluster_test_part == stored-order-overlays ]]; then
+  part_stored_order_overlays
+  exit
 fi
 
 part_render() (
@@ -924,6 +1291,19 @@ case ${1:-} in
         ;;
       *) exit 1 ;;
     esac
+    ;;
+  ls-tree)
+    shift
+    [ "${1:-}" != --name-only ] || shift
+    sha=$1
+    shift
+    [ "${1:-}" != -- ] || shift
+    [ -f "$FAKE_DIR/git-trees/$sha" ] || exit 128
+    for path in "$@"; do
+      if grep -qxF -- "$path" "$FAKE_DIR/git-trees/$sha"; then
+        printf '%s\n' "$path"
+      fi
+    done
     ;;
   archive)
     [ -f "$FAKE_DIR/git-trees/$2" ] || {
