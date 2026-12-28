@@ -1,0 +1,8 @@
+# Test cases that may run longer than 60 s, each up to its Bazel target's limit. bazel/slow_tests.py
+# refuses a Go or Bun case over 60 s that no row names, and bazel/test-inventory.sh refuses any row a
+# change adds. The one row a change may add is a move, once per removed row: a renamed case, whose
+# note reads `moved from <label> <case>` and whose old row the same change removes; or a new test
+# that takes over the limit of a test above 60 s that the same change removes or cuts, with case -
+# and the note `moved from <label>`. Remove a row once its case runs in 60 s or less. The note names
+# the repair under way.
+# label	case	note
