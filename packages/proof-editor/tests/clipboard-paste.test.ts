@@ -302,8 +302,8 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
         expect(cellDom.querySelectorAll("a img")).toHaveLength(link === null ? 0 : 1);
         const image = cellDom.querySelector("img");
         expect(image?.getAttribute("src")).toBe("https://image.example/chart.png");
-        expect(image?.closest("a")?.getAttribute("href") ?? "").toBe(link);
-        expect(image?.closest("a")?.getAttribute("title") ?? "").toBe(linkTitle);
+        expect(image?.closest("a")?.getAttribute("href") ?? null).toBe(link);
+        expect(image?.closest("a")?.getAttribute("title") ?? null).toBe(linkTitle);
         expect(
           Array.from(cellDom.querySelectorAll("a"))
             .filter((anchor) => anchor.querySelector("img") === null)

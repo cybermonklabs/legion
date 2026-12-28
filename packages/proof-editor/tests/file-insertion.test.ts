@@ -250,7 +250,7 @@ for (const outcome of ["refusal and Retry", "PDF settlement"] as const) {
           .children.slice(1)
           .map((node) => node.toJSON());
         expect(others).toHaveLength(2);
-        const check = (expected: Record<string, string>[], question: string) => {
+        const check = (expected: Record<string, string | null>[], question: string) => {
           for (const doc of [
             alice.state.doc,
             bob.state.doc,

@@ -125,11 +125,6 @@ export function DispatchPicture({
       {caption}
     </>
   ) : (
-    <BlockPicture
-      caption={caption}
-      linked={linked}
-      onError={() => setFailedSrc(src)}
-      src={src}
-    />
+    <BlockPicture caption={caption} linked={linked} onError={() => setFailedSrc(src)} src={src} />
   );
 }
