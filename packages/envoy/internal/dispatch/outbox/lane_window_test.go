@@ -190,7 +190,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene := newLaneScene(t)
 		written := scene.append(t, 20, 0, 5, 0)
 		bustest.SetStreamMaxMsgSize(t, scene.conn, 4096)
-		run := scene.scanHandingOff(t, 16)
+		run := scene.scanHandingOff(t, 40)
 		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent < 16 {
 			t.Fatalf("the batch the stream refused part-way = %+v, want stopped with the 8th event handed off", call.outcome)
 		}
@@ -262,7 +262,7 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 			written := scene.append(t, 20, 0, 0, 0)
 			held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
 			defer held.Drop()
-			run := scene.scanHandingOff(t, 16, held)
+			run := scene.scanHandingOff(t, min(row.window, 40), held)
 			testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
 			call := scene.firstBatch(t, run)
 			scene.assertStored(t, written[:4], "")
