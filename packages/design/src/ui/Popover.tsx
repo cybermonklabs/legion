@@ -11,6 +11,7 @@ import {
   usePopupLayer,
 } from "./layers";
 import { POPUP_SURFACE } from "./list-row";
+import { usePaletteMark } from "./PaletteScope";
 
 const PopoverFocus = createContext<BasePopover.Popup.Props["finalFocus"]>(undefined);
 
@@ -58,9 +59,11 @@ export function PopoverTrigger<Payload = unknown>({
   render,
   ...props
 }: PopoverTriggerProps<Payload>) {
+  const palette = usePaletteMark();
   return (
     <BasePopover.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
@@ -111,6 +114,7 @@ export function PopoverPopup({
         <BasePopover.Popup
           {...props}
           {...PANEL_MARKER}
+          {...usePaletteMark()}
           onKeyDown={(event) => {
             onKeyDown?.(event);
             stopPopupKey(event);
@@ -126,9 +130,11 @@ export function PopoverPopup({
 
 export type PopoverCloseProps = Omit<BasePopover.Close.Props, "className"> & { className?: string };
 export function PopoverClose({ className, render, ...props }: PopoverCloseProps) {
+  const palette = usePaletteMark();
   return (
     <BasePopover.Close
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("ghost", false)} ${className ?? ""}`}
