@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -127,16 +128,26 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	seeded := seededDatabase(t, ctx, migrationSubset(t, base, func(version int) bool { return version < lowestAdded }), seed)
 	deployed := [2]*Store{openTemplateCopy(t, admin, seeded), openTemplateCopy(t, admin, seeded)}
 	fresh := openTemplateCopy(t, admin, seeded)
+	// The three clones are three databases, so the runner moves them forward at once.
+	steps := []func() error{func() error {
+		if err := fresh.migrate(ctx, head); err != nil {
+			return fmt.Errorf("apply the head's set in the fresh order: %w", err)
+		}
+		return nil
+	}}
 	for _, store := range deployed {
-		if err := store.migrate(ctx, base); err != nil {
-			t.Fatalf("apply the base's set in the deployed order: %v", err)
-		}
-		if err := store.migrate(ctx, head); err != nil {
-			t.Fatalf("apply the head's set over the base's in the deployed order: %v", err)
-		}
+		steps = append(steps, func() error {
+			if err := store.migrate(ctx, base); err != nil {
+				return fmt.Errorf("apply the base's set in the deployed order: %w", err)
+			}
+			if err := store.migrate(ctx, head); err != nil {
+				return fmt.Errorf("apply the head's set over the base's in the deployed order: %w", err)
+			}
+			return nil
+		})
 	}
-	if err := fresh.migrate(ctx, head); err != nil {
-		t.Fatalf("apply the head's set in the fresh order: %v", err)
+	if err := concurrently(steps...); err != nil {
+		t.Fatal(err)
 	}
 	if hook != nil {
 		for order, stores := range map[string][]*Store{"deployed": deployed[:], "fresh": {fresh}} {
@@ -326,6 +337,33 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 	return store.migrate(ctx, subset)
 }
 
+// migrateSets moves store forward by each set in turn, passing over an empty one, as migrateSubset
+// does for one set.
+func migrateSets(ctx context.Context, store *Store, sets []fstest.MapFS) error {
+	for _, set := range sets {
+		if len(set) == 0 {
+			continue
+		}
+		if err := store.migrate(ctx, set); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// concurrently runs each step on a goroutine of its own and returns their errors, joined, once
+// every step has returned. The apply-order test gives each step a database of its own, so no step
+// reads or waits for another.
+func concurrently(steps ...func() error) error {
+	errs := make([]error, len(steps))
+	var wg sync.WaitGroup
+	for i, step := range steps {
+		wg.Go(func() { errs[i] = step() })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
 // runVaryingOf names, among tables, the columns whose values differ between first and second, two
 // databases one order built from one seeded database (runVaryingColumns).
 func runVaryingOf(ctx context.Context, first, second *Store, tables []string) (runVaryingColumns, error) {
@@ -488,18 +526,19 @@ func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, wh
 	return "The whole set differs and no pair reproduced the whole orders' difference: " + whole.summary
 }
 
-// replayApplyOrderPair applies to two copies of the seeded database the migrations below pair's
-// base file and then the pair, in the deployed order and in the fresh one. With schemaMismatch,
-// it compares their schemas alone, and where those differ it applies the remaining migrations to
-// both and compares the schemas again. Otherwise it compares them as the whole set's databases are
+// replayApplyOrderPair applies the migrations below pair's base file once, to a copy of the
+// seeded database, and then the pair to two copies of that database, in the deployed order and in
+// the fresh one, so the two differ in what the pair wrote alone. With schemaMismatch, it compares
+// their schemas alone, and where those differ it applies the remaining migrations to both and
+// compares the schemas again. Otherwise it compares them as the whole set's databases are
 // compared, each column of varying, the whole set's run-varying columns, read on whether it is
 // null. A table the whole set's databases do not hold, as one a later migration drops, has no
 // column in varying, though a migration can fill it with now() as it fills one the whole set
-// holds: where the replay's deployed-order database holds such a table, a third copy, migrated in
-// the deployed order, names its run-varying columns (runVaryingOf), as the whole set's second
-// deployed clone names those of the tables it holds. A column of a table the whole set holds is
-// still read as the whole set reads it: a clock column a later migration drops or rewrites is
-// read by value.
+// holds: where the replay's deployed-order database holds such a table, a third copy, given the
+// pair in the deployed order, names its run-varying columns (runVaryingOf), as the whole set's
+// second deployed clone names those of the tables it holds. A column of a table the whole set
+// holds is still read as the whole set reads it: a clock column a later migration drops or
+// rewrites is read by value.
 func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, wholeTables []string, schemaMismatch bool) (applyOrderEvidence, error) {
 	t.Helper()
 	added, merged := pair.added.Version, pair.base.Version
@@ -524,14 +563,14 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 			}
 		}
 	}()
-	open := func() (*Store, error) {
+	open := func(template string) (*Store, error) {
 		name, err := testdb.NewDatabaseName("dispatch_test")
 		if err != nil {
 			return nil, err
 		}
 		copies = append(copies, replayCopy{name: name})
 		if err := execOnReplayAdmin(ctx, admin, name,
-			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{seeded}.Sanitize()+" strategy file_copy",
+			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{template}.Sanitize()+" strategy file_copy",
 			testdb.WithoutJIT(name)); err != nil {
 			return nil, fmt.Errorf("create replay database: %w", err)
 		}
@@ -542,38 +581,48 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 		copies[len(copies)-1].store = withTestDeadline(t, store)
 		return copies[len(copies)-1].store, nil
 	}
-	deployed, err := open()
+	start, err := open(seeded)
 	if err != nil {
 		return applyOrderEvidence{}, err
 	}
-	fresh, err := open()
+	if err := migrateSubset(t, ctx, start, head, below); err != nil {
+		return applyOrderEvidence{}, err
+	}
+	// Postgres copies no database a session is connected to.
+	start.Pool.Close()
+	belowPair := start.Pool.Config().ConnConfig.Database
+	deployed, err := open(belowPair)
 	if err != nil {
 		return applyOrderEvidence{}, err
 	}
-	for _, step := range []struct {
-		store *Store
-		keep  func(int) bool
-	}{
-		{deployed, below},
-		{fresh, below},
-		{deployed, throughMerged},
-		{deployed, throughBoth},
-		{fresh, throughAdded},
-		{fresh, throughBoth},
-	} {
-		if err := migrateSubset(t, ctx, step.store, head, step.keep); err != nil {
-			return applyOrderEvidence{}, err
-		}
+	fresh, err := open(belowPair)
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	deployedSets := []fstest.MapFS{migrationSubset(t, head, throughMerged), migrationSubset(t, head, throughBoth)}
+	freshSets := []fstest.MapFS{migrationSubset(t, head, throughAdded), migrationSubset(t, head, throughBoth)}
+	if err := concurrently(
+		func() error { return migrateSets(ctx, deployed, deployedSets) },
+		func() error { return migrateSets(ctx, fresh, freshSets) },
+	); err != nil {
+		return applyOrderEvidence{}, err
 	}
 	if schemaMismatch {
 		prefix, err := applyOrderSchemaDifference(ctx, deployed, fresh)
 		if err != nil || prefix.summary == "" {
 			return prefix, err
 		}
+		var remaining []func() error
 		for _, store := range []*Store{deployed, fresh} {
-			if err := store.migrate(ctx, head); err != nil {
-				return applyOrderEvidence{}, fmt.Errorf("apply the remaining migrations: %w", err)
-			}
+			remaining = append(remaining, func() error {
+				if err := store.migrate(ctx, head); err != nil {
+					return fmt.Errorf("apply the remaining migrations: %w", err)
+				}
+				return nil
+			})
+		}
+		if err := concurrently(remaining...); err != nil {
+			return applyOrderEvidence{}, err
 		}
 		return applyOrderSchemaDifference(ctx, deployed, fresh)
 	}
@@ -588,14 +637,12 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 	unheld := slices.DeleteFunc(tables, func(table string) bool { return slices.Contains(wholeTables, table) })
 	var learned runVaryingColumns
 	if len(unheld) > 0 {
-		again, err := open()
+		again, err := open(belowPair)
 		if err != nil {
 			return applyOrderEvidence{}, err
 		}
-		for _, keep := range []func(int) bool{below, throughMerged, throughBoth} {
-			if err := migrateSubset(t, ctx, again, head, keep); err != nil {
-				return applyOrderEvidence{}, err
-			}
+		if err := migrateSets(ctx, again, deployedSets); err != nil {
+			return applyOrderEvidence{}, err
 		}
 		if learned, err = runVaryingOf(ctx, deployed, again, unheld); err != nil {
 			return applyOrderEvidence{}, err
