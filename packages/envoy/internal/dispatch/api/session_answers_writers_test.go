@@ -2110,6 +2110,7 @@ func otherWriterRows() []answersWriterRow {
 			}); err != nil {
 				t.Fatalf("store the expiry notice of the kept copy: %v", err)
 			}
+			wakeTheRelay(t, rig.database)
 			testwait.Until(t, "the outbox to settle the kept attempt failed at its copy's expiry", func() (string, bool) {
 				attempts := rig.attempts(t, comment.id)
 				return strings.Join(attempts, ", "), len(attempts) == 1 && strings.HasPrefix(attempts[0], model.DeliveryStateFailed)
