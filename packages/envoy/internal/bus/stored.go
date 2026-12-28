@@ -223,19 +223,15 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 	if err != nil {
 		return leaderStreamInfo{}, err
 	}
-	return readLeaderStreamInfo(what, Stream, reply.Data)
-}
-
-func readLeaderStreamInfo(what, stream string, answer []byte) (leaderStreamInfo, error) {
 	var info leaderStreamInfo
-	if err := json.Unmarshal(answer, &info); err != nil {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, stream, err)
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	if info.Error != nil {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, stream, info.Error)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, stream, err)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	return info, nil
 }

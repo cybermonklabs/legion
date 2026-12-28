@@ -6,9 +6,57 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo: a server that still starts its copy of the stream answers a stream's
+// info with "stream not found", after another one has read the stream. The hub here answers by hand.
+// Control: let readPrivacyAnswer take that answer to its second request for LeaderAbsent.
+func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
+	t.Parallel()
+	const noMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+	const noStream = `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+	const leader = `"cluster":{"name":"hub","leader":"one"}`
+	for _, row := range []struct {
+		name, get, info string
+		absent          bool
+	}{
+		{"no bucket", noStream, noStream, true},
+		{"no such key", noMessage, `{"total":0,"state":{"messages":1},` + leader + `}`, true},
+		{"no stream once the leader has answered", noMessage, noStream, false},
+		{"a copy that is not the leader", noMessage, `{"total":0,"state":{"messages":0}}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.StartConfig(t, "", nil, true)
+			hub, err := nats.Connect(url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(hub.Close)
+			for call, answer := range map[string]string{"STREAM.MSG.GET": row.get, "STREAM.INFO": row.info} {
+				if _, err := hub.Subscribe(jsAPI(call, privacyAnswerStream), func(request *nats.Msg) { _ = request.Respond([]byte(answer)) }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := hub.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			client, err := Connect([]string{url})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			entry, err := ReadPrivacyAnswer(testwait.Context(t), client)
+			if entry.Kind != LeaderAbsent || (err == nil) != row.absent {
+				t.Fatalf("read %+v, %v; want an absent answer: %t, else an error", entry, err, row.absent)
+			}
+		})
+	}
+}
 
 // TestAStoredPrivacyAnswerThatItsLeaderCannotOpenIsNoAbsentOne: a listener takes an answer that was never stored for
 // PrivacyAnswerOpen. Control: let readPrivacyAnswer answer LeaderAbsent at the leader's first "message not found".

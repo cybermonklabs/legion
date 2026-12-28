@@ -118,9 +118,9 @@ func ConsumerRepairs() []string {
 // and the address of its own machine, each other one on those that every listener in the cluster
 // shares. Host and session grants reach neither.
 //
-// They read the stored privacy answer on addresses under bus.PrivacyAnswerReplyPrefix, and Dispatch writes it on them.
-// Host, which reads it too, holds no subscription there: it shares its user with a host's sessions, and who sees such an
-// address can answer on it. Host and Edge read it on their own inboxes.
+// Each of them but Edge reads the stored privacy answer on addresses under bus.PrivacyAnswerReplyPrefix, and Dispatch
+// writes it on them. Edge reads it on its own machine's inbox, and Host on the inbox that every host's user sees: a host's
+// sessions share its user, and who sees an address can answer on it.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -542,8 +542,9 @@ func DispatchReservedDurables() []string {
 // refusal), the session-access replies and requests, the write of the privacy answer, and last the
 // control store's two leader reads (DispatchControlReads), allows with no deny beside them, so a
 // hub takes them by a reload and no deny digest changes. Subscribe: every session's agent stream
-// frames, the document-room subjects, the session-access requests and replies, and every subject
-// under Dispatch's reply prefix (DispatchReplyPrefix).
+// frames, the document-room subjects, the session-access requests and replies, the server's answers
+// about the stored privacy answer, and every subject under Dispatch's reply prefix
+// (DispatchReplyPrefix).
 // Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
 // the cluster and of each edge listener on its own subject, and publishes their replies. Its
 // co-located listener can ask the same service as one of the cluster's.

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var ownReplyRequests = map[string]func(context.Context, *Client) error{
+var ownReplyAsks = map[string]func(context.Context, *Client) error{
 	"a session access request": func(ctx context.Context, client *Client) error {
 		_, err := NewDispatchSessionAccess(client).Request(ctx, DispatchSessionAccessRequest{Session: "asking"})
 		return err
@@ -30,10 +30,7 @@ var ownReplyRequests = map[string]func(context.Context, *Client) error{
 	},
 }
 
-// ownReplySends is where a request of ownReplyRequests would leave a mark: the bucket, and a subscription to the session
-// access requests.
 type ownReplySends struct {
-	js    nats.JetStreamContext
 	asked *nats.Subscription
 }
 
@@ -55,10 +52,9 @@ func watchOwnReplySends(t *testing.T, url string) ownReplySends {
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	return ownReplySends{js: js, asked: asked}
+	return ownReplySends{asked: asked}
 }
 
-// requireNone sends one marked message to each place over client's connection, behind whatever client sent before.
 func (s ownReplySends) requireNone(t *testing.T, client *Client) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -94,7 +90,7 @@ func TestARequestWhoseCallerHasGivenUpIsNotSent(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	for range 20 {
-		for name, ask := range ownReplyRequests {
+		for name, ask := range ownReplyAsks {
 			if err := ask(ended, client); !errors.Is(err, context.Canceled) {
 				t.Fatalf("%s under a context that has ended = %v, want context.Canceled", name, err)
 			}
@@ -126,7 +122,6 @@ func TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent(t *testing.T) 
 	sends.requireNone(t, client)
 }
 
-// lookedContext closes looked once its first Err has been answered.
 type lookedContext struct {
 	context.Context
 	once   sync.Once
@@ -143,7 +138,7 @@ func (c *lookedContext) Err() error {
 // handshake. Control: call askOnce in the caller's own goroutine.
 func TestARequestOnItsOwnReplyEndsWithItsContextDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	for name, ask := range ownReplyRequests {
+	for name, ask := range ownReplyAsks {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			client, hold := heldHandshakeClient(t)

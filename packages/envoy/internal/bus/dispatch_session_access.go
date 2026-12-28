@@ -69,7 +69,8 @@ type DispatchSessionAccessRequest struct {
 // receiver, and each is empty where the item keeps its own. OmitInReplyTo is true where the item's
 // InReplyTo names what its receiver may not read; without a Payload the listener takes that reference
 // out of the item's own. An edge listener gets neither content:
-// PartHidden is true where its item is refused because one of the two would have changed it.
+// PartHidden is true where its item is refused because one of the two would have changed it. A new field stays in the
+// cluster until verdict names it.
 type DispatchSessionAccessAnswer struct {
 	Allowed        bool   `json:"allowed"`
 	Settled        bool   `json:"settled"`
@@ -80,8 +81,6 @@ type DispatchSessionAccessAnswer struct {
 	Error          string `json:"error,omitempty"`
 }
 
-// verdict is what the answer tells an edge listener. It names each field that it keeps, so a new one that holds
-// content stays in the cluster until someone adds it here.
 func (answer DispatchSessionAccessAnswer) verdict() DispatchSessionAccessAnswer {
 	changes := answer.Payload != "" || answer.PayloadSummary != ""
 	allowed := answer.Allowed && !changes
@@ -129,9 +128,6 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 	return answer, nil
 }
 
-// dispatchSessionAccessAsker reads who asks from the subject that msg itself carries, and whether its reply address is
-// one of that asker's own. The subscription that msg came on says neither: a push consumer has the server deliver a
-// stored message on any subject, under its stream subject and with an acknowledgement for a reply.
 func dispatchSessionAccessAsker(msg *nats.Msg) (atEdge, own bool) {
 	replies := DispatchSessionAccessReplyPrefix
 	if msg.Subject != DispatchSessionAccessSubject {
@@ -146,13 +142,14 @@ func dispatchSessionAccessAsker(msg *nats.Msg) (atEdge, own bool) {
 	return atEdge, own && token != "" && !strings.Contains(token, ".")
 }
 
-// sessionAccessPool names the requests that share one set of slots. The edges have slots of their own, so a broken-in
-// one keeps no listener of the cluster from an answer.
 type sessionAccessPool struct{ atEdge, item bool }
 
 // ServeDispatchSessionAccess answers requests with handle until the returned stop is called. It
 // takes client's one core subscription. A request whose subject is no asker's, or whose reply
-// address is not that asker's own, is neither judged nor answered.
+// address is not that asker's own, is neither judged nor answered. Both are read from the message:
+// a push consumer has the server deliver a stored message on any subject, under its stream subject
+// and with an acknowledgement for a reply. The edges have slots of their own, so a broken-in one
+// keeps no listener of the cluster from an answer.
 func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func(context.Context, DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error)) (func(), error) {
 	serviceCtx, cancel := context.WithCancel(ctx)
 	slots := map[sessionAccessPool]chan struct{}{}
@@ -180,8 +177,6 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		}
 		respond(msg, request.AtEdge, answer)
 	}
-	// begin serves a request in a slot of its pool, or drops it once the service has stopped. It answers false where the
-	// pool has no slot free.
 	begin := func(msg *nats.Msg, request DispatchSessionAccessRequest) bool {
 		mu.Lock()
 		defer mu.Unlock()

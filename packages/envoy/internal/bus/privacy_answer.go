@@ -20,7 +20,8 @@ const (
 )
 
 // PrivacyAnswerReplyPrefix starts each address on which the server answers Dispatch, or a listener in the cluster, about
-// the stored answer. No grant that a session's program can hold sees an address there or publishes to one.
+// the stored answer. Whoever sees an address can answer on it first, also with a direct get, whose reply no publish right
+// holds back, so no user that a session shares subscribes there.
 const PrivacyAnswerReplyPrefix = "_INBOX_envoy._privacy_answer."
 
 const (
@@ -29,44 +30,51 @@ const (
 )
 
 // ReadPrivacyAnswer reads the existing answer from the bucket's leader without creating storage. LeaderAbsent means that
-// the leader lists no answer: one that it lists and cannot read is ErrUnreadableSubject.
+// there is no bucket, or that the leader lists no answer in it: one that it lists and cannot read is an error.
 func ReadPrivacyAnswer(ctx context.Context, client *Client) (LeaderEntry, error) {
 	return readPrivacyAnswer(ctx, client, PrivacyAnswerReplyPrefix)
 }
 
 // ReadPrivacyAnswerOnOwnInbox is ReadPrivacyAnswer for a listener whose grant does not reach PrivacyAnswerReplyPrefix. An
-// edge listener's inbox is its own. A host's listener shares its user with the sessions of its host, so one of them can
-// answer in the server's place.
+// edge listener alone sees its inbox. The user of every host sees the inbox of a host's listener, so a session on any host
+// can answer in the server's place.
 func ReadPrivacyAnswerOnOwnInbox(ctx context.Context, client *Client) (LeaderEntry, error) {
-	return readPrivacyAnswer(ctx, client, "")
+	if client == nil || client.Connection() == nil {
+		return LeaderEntry{}, fmt.Errorf("read the stored privacy answer: %w", ErrReconnecting)
+	}
+	return readPrivacyAnswer(ctx, client, client.Connection().NewInbox()+".")
 }
 
 func readPrivacyAnswer(ctx context.Context, client *Client, replies string) (LeaderEntry, error) {
+	ctx, cancel := client.withinBucketRead(ctx)
+	defer cancel()
 	entry, err := readPrivacyAnswerOnce(ctx, client, replies)
-	for reread := false; errors.Is(err, nats.ErrMsgNotFound); reread = true {
-		listed, listErr := privacyAnswerListed(ctx, client, replies)
+	switch {
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return LeaderEntry{Kind: LeaderAbsent}, nil
+	case errors.Is(err, nats.ErrMsgNotFound):
+		listed, listErr := ReadSubject(ctx, JetStreamAPI{Requests: ownReplyRequests{client: client, replies: replies}}, privacyAnswerStream, privacyAnswerSubject, "")
 		switch {
 		case listErr != nil:
 			err = listErr
-		case !listed:
+		case !listed.Listed:
 			return LeaderEntry{Kind: LeaderAbsent}, nil
-		case reread:
-			err = &UnreadableSubjectError{Stream: privacyAnswerStream, Subject: privacyAnswerSubject}
 		default:
 			entry, err = readPrivacyAnswerOnce(ctx, client, replies)
 		}
 	}
-	switch {
-	case errors.Is(err, nats.ErrStreamNotFound):
-		return LeaderEntry{Kind: LeaderAbsent}, nil
-	case err != nil:
+	if err != nil {
 		return LeaderEntry{}, fmt.Errorf("read the stored privacy answer: %w", err)
 	}
 	return entry, nil
 }
 
 func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies string) (LeaderEntry, error) {
-	answer, err := askPrivacyAnswerStream(ctx, client, replies, "STREAM.MSG.GET", lastStoredMessageRequest{LastFor: privacyAnswerSubject})
+	request, err := json.Marshal(lastStoredMessageRequest{LastFor: privacyAnswerSubject})
+	if err != nil {
+		return LeaderEntry{}, err
+	}
+	answer, err := ownReplyRequests{client: client, replies: replies}.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", privacyAnswerStream), request)
 	if err != nil {
 		return LeaderEntry{}, err
 	}
@@ -86,24 +94,13 @@ func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies string) 
 	return leaderEntryOf(kvOperation(header), header, stored.Sequence, stored.Data), nil
 }
 
-func privacyAnswerListed(ctx context.Context, client *Client, replies string) (bool, error) {
-	answer, err := askPrivacyAnswerStream(ctx, client, replies, "STREAM.INFO", map[string]string{"subjects_filter": privacyAnswerSubject})
-	if err != nil {
-		return false, err
-	}
-	info, err := readLeaderStreamInfo("info", privacyAnswerStream, answer.Data)
-	if err != nil {
-		return false, err
-	}
-	return info.State.Subjects[privacyAnswerSubject] > 0, nil
+type ownReplyRequests struct {
+	client  *Client
+	replies string
 }
 
-func askPrivacyAnswerStream(ctx context.Context, client *Client, replies, call string, request any) (*nats.Msg, error) {
-	data, err := json.Marshal(request)
-	if err != nil {
-		return nil, err
-	}
-	return askOnOwnReply(ctx, client, replies, &nats.Msg{Subject: jsAPI(call, privacyAnswerStream), Data: data})
+func (r ownReplyRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return askOnOwnReply(ctx, r.client, r.replies, &nats.Msg{Subject: subject, Data: data})
 }
 
 // WritePrivacyAnswer puts an answer unconditionally when previous is nil, otherwise at exactly that revision.

@@ -87,8 +87,6 @@ var edgeAccessMachines = map[string]struct{ asks, answers string }{
 	"edge-b.example": {"dispatch.session-access.edge.edge-b%2Eexample.v1", "_INBOX_envoy._session_access_edge.edge-b%2Eexample."},
 }
 
-// edgeAccessHub is a real server with a Dispatch, a listener in the cluster and each edge of edgeAccessMachines, every
-// one under its own grant.
 type edgeAccessHub struct {
 	uri      string
 	seeds    map[string]string
@@ -221,6 +219,8 @@ func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
 	}
 }
 
+// The administrator subscribes each target, since the server starts a push consumer only once a client subscribes its
+// deliver subject to the letter.
 // shared gives the two edges back the subject that the listeners in the cluster ask on.
 func TestABrokenInEdgeReportsASessionsUseAsItselfAlone(t *testing.T) {
 	t.Parallel()
@@ -286,7 +286,6 @@ func TestABrokenInEdgeReportsASessionsUseAsItselfAlone(t *testing.T) {
 				edgeJS, err := attacker.JetStream(testnats.MaxWait(t))
 				require.NoError(t, err)
 				for index, target := range append(slices.Clone(foreign), own.asks) {
-					// The server starts a push consumer once a client subscribes its deliver subject to the letter.
 					literal, err := hub.admin.SubscribeSync(target)
 					require.NoError(t, err)
 					require.NoError(t, hub.admin.Flush())

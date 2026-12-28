@@ -430,8 +430,10 @@ NATS checks the connection and the subjects, and not the credential that a reque
 Dispatch and each listener in the cluster ask the server about it with a reply address under `_INBOX_envoy._privacy_answer.` (`bus.PrivacyAnswerReplyPrefix`), which ends in 128 random bits too.
 Whoever sees such an address can answer on it before the server's own answer arrives, even without a right to publish there: the server answers a direct get with what the asker stored, on whatever address the request names.
 So no user of a session or a host subscribes or publishes there.
-A host's listener reads the answer on its ordinary inbox, so a session of its host, which shares its user, can mislead that listener and no other.
-An edge listener reads it on its own inbox.
+An edge listener reads the answer on its own inbox, which no other user sees.
+A host's listener reads it on its ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
+Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
+A hub with `privateProjects` admits no static user, so none of its listeners does.
 
 The grants separate those operations:
 

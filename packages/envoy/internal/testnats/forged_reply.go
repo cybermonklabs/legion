@@ -21,9 +21,17 @@ type ReplyForger struct {
 // delivers for a push consumer only while a client subscribes its deliver subject to the letter, so the attacker does.
 func ForgeReplies(t testing.TB, attacker *nats.Conn, bucket, target string, body []byte, copies int) *ReplyForger {
 	t.Helper()
+	ctx := Context(t)
 	for index := range copies {
-		if err := attacker.Publish(fmt.Sprintf("$KV.%s.forged-%d", bucket, index), body); err != nil {
+		answer, err := attacker.RequestWithContext(ctx, fmt.Sprintf("$KV.%s.forged-%d", bucket, index), body)
+		if err != nil {
 			t.Fatal(err)
+		}
+		var stored struct {
+			Sequence uint64 `json:"seq"`
+		}
+		if err := json.Unmarshal(answer.Data, &stored); err != nil || stored.Sequence == 0 {
+			t.Fatalf("the server did not store a forger's message: %s", answer.Data)
 		}
 	}
 	if _, err := attacker.Subscribe(target, func(*nats.Msg) {}); err != nil {
