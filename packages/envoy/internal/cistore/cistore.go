@@ -1160,7 +1160,14 @@ func (r HeadRecord) LacksAnAttempt(verdictApp string) bool {
 			return true
 		}
 	}
-	return verdictApp != contracts.GithubActionsAppID && len(joblessWorkflows(r.state, runs)) > 0
+	return len(joblessWorkflows(r.state, runs, verdictApp)) > 0
+}
+
+// ReplacesAcrossRuns reports whether a result of one workflow run replaces another's in the record.
+// That rests on when each run's newest attempt started, and an attempt whose messages were all lost
+// can leave no trace in the record, so only a listing of the head's workflow runs confirms it.
+func (r HeadRecord) ReplacesAcrossRuns() bool {
+	return projectRuns(r.state).acrossRuns
 }
 
 // HoldsEverySuite is State.HoldsEverySuite of the record: true for a head with no record, which

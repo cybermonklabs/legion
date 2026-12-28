@@ -21,6 +21,7 @@ type projectedRun struct {
 type runView struct {
 	runs       []projectedRun
 	superseded []checkRunID
+	acrossRuns bool
 }
 
 func (s State) holdsEveryRun() bool {
@@ -89,6 +90,7 @@ func projectedOf(st State, all []Check) runView {
 	newest := map[[3]string]int{}
 	renamed := renamedRuns(st)
 	var superseded []checkRunID
+	acrossRuns := false
 	for _, run := range all {
 		conflicting, named := renamed[run.CheckRunID]
 		if run.AppID == "" || named {
@@ -128,10 +130,11 @@ func projectedOf(st State, all []Check) runView {
 		}
 		current, replaced := currentOfName(suites, selected[start:end])
 		kept, superseded = append(kept, current...), append(superseded, replaced...)
+		acrossRuns = acrossRuns || len(replaced) > 0
 		start = end
 	}
 	slices.Sort(superseded)
-	return runView{runs: kept, superseded: superseded}
+	return runView{runs: kept, superseded: superseded, acrossRuns: acrossRuns}
 }
 
 func renamedRuns(st State) map[checkRunID]bool {

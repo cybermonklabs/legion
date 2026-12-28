@@ -374,7 +374,7 @@ func TestARunThatAWorkflowPostedBelongsToNoAttempt(t *testing.T) {
 	t.Run("a later workflow run replaces the job of its name and not the posted run", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(4640)
 		firstAttempt(r, h)
-		r.record(postedReport(h, "test", 150, suite, "failure", "04:00"))
+		r.record(postedReport(h, "test", 150, suite, "failure", "02:30"))
 		r.attempt(h, "502", 1, "2026-11-19T15:10:00Z")
 		r.record(concludedRun(h, "test", 201, "502", "success", "10:10", "11:00"), completedSuite(h, "502", 1, "2026-11-19T15:12:00Z"))
 		sum := r.wantSettled(h, 1, RunCounts{Passed: 1, Failed: 1}, "a posted run and a job of one name, and a later run of the workflow")
@@ -600,10 +600,6 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 			return []contracts.CIObservation{concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, first),
 				concludedRun(h, "test", 102, older, "failure", "11:00", "13:00"), completedSuite(h, older, 1, second)}
 		}, RunCounts{Passed: 1, Failed: 2}},
-		{"a run posted before the completion is counted, and no end is on record", false, func(h head) []contracts.CIObservation {
-			return []contracts.CIObservation{concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), postedReport(h, "report", 150, older, "success", "02:30"),
-				completedSuite(h, older, 2, first), concludedRun(h, "test", 102, older, "failure", "11:00", "13:00"), completedSuite(h, older, 2, second)}
-		}, RunCounts{Passed: 2, Failed: 2}},
 		{"its first attempt had no job, so the count fits", true, func(h head) []contracts.CIObservation {
 			return []contracts.CIObservation{zero(h), concludedRun(h, "test", 102, older, "failure", "11:00", "13:00"), completedSuite(h, older, 1, second)}
 		}, RunCounts{Passed: 1, Failed: 1}},
@@ -626,4 +622,27 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 			r.wantSettled(h, 1, tc.want, "after a rerun of the older run that nothing told of")
 		})
 	}
+	t.Run("a run posted into the older run is no sign of one", func(t *testing.T) {
+		t.Parallel()
+		r, h := newMissedRig(t), missedHead(4748)
+		r.attempt(h, older, 1, "2026-11-19T15:00:00Z")
+		r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, first))
+		r.attemptEnds(h, older, 1, first)
+		r.record(postedReport(h, "report", 150, older, "success", "00:30"))
+		r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
+		r.record(concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), completedSuite(h, newer, 1, "2026-11-19T15:08:00Z"))
+		r.attemptEnds(h, newer, 1, "2026-11-19T15:08:00Z")
+		if sum := r.wantSettled(h, 1, RunCounts{Passed: 2}, "with nothing lost"); !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+			t.Fatalf("runs %v are replaced, want the older failure alone", sum.SupersededRunIDs)
+		}
+	})
+	t.Run("the newer run lacks one", func(t *testing.T) {
+		t.Parallel()
+		r, h := newMissedRig(t), missedHead(4749)
+		r.attempt(h, older, 1, "2026-11-19T15:00:00Z")
+		r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
+		r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, first),
+			concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), concludedRun(h, "test", 202, newer, "success", "11:00", "13:00"), completedSuite(h, newer, 1, second))
+		r.wantSettled(h, 1, RunCounts{Passed: 2, Failed: 1}, "after a rerun of the newer run that nothing told of")
+	})
 }

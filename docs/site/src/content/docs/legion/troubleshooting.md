@@ -2963,7 +2963,8 @@ tells nothing: that completion decides the issue.
   dropped settlements since: each remembers in memory what it logged.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
-    names each check run that has not finished, `suites` names each check suite that holds it,
+    names each check run that has not finished and holds the record, which a job of an earlier
+    attempt whose end was lost does not, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
     pull request from a first-time contributor), which GitHub reports completed with
@@ -2971,8 +2972,7 @@ tells nothing: that completion decides the issue.
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
     repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
-    and `claimed` name the other holds. It is a warning when every recorded check run has
-    finished. The listener reads the record from the bucket's
+    and `claimed` name the other holds. It is a warning when `running` is empty. The listener reads the record from the bucket's
     stream leader for this line; when that read fails, the line is a warning with
     `record_unread`, the read's error, and names the head and its holds without `running`,
     `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on

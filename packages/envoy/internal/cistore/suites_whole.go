@@ -67,8 +67,8 @@ func membershipGaps(st State, current []projectedRun, verdictApp string) []suite
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteEnd})
 		}
 	}
-	if verdictApp != contracts.GithubActionsAppID && !knownFailure(st, current) {
-		for _, id := range joblessWorkflows(st, runs) {
+	if !knownFailure(st, current) {
+		for _, id := range joblessWorkflows(st, runs, verdictApp) {
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteMissing})
 		}
 	}
@@ -76,7 +76,10 @@ func membershipGaps(st State, current []projectedRun, verdictApp string) []suite
 	return gaps
 }
 
-func joblessWorkflows(st State, runs map[string][]Check) []string {
+func joblessWorkflows(st State, runs map[string][]Check, verdictApp string) []string {
+	if verdictApp == contracts.GithubActionsAppID {
+		return nil
+	}
 	var suites []string
 	for id, facts := range st.SuiteFacts {
 		_, held := st.Suites[id]
@@ -89,21 +92,20 @@ func joblessWorkflows(st State, runs map[string][]Check) []string {
 }
 
 func lacksAttempt(st State, suite Suite, runs []Check) bool {
-	n := newestAttemptOf(st, suite.ID, runs)
-	completed, _ := readTime(suite.ObservedAt)
+	n, jobs := newestAttemptOf(st, suite.ID, runs), 0
 	ended, told := readTime(attemptOf(st.SuiteFacts[suite.ID], n).EndedAt)
-	counted := make([]Check, 0, len(runs))
 	for _, run := range runs {
-		started, _ := startOf(run)
-		if !postedRun(run) && told && started.After(ended) {
-			return true
-		}
-		if postedRun(run) && started.After(completed) {
+		if postedRun(run) {
 			continue
 		}
-		counted = append(counted, run)
+		if started, _ := startOf(run); told && started.After(ended) {
+			return true
+		}
+		if n == 1 || placedAttempt(st, run) == n {
+			jobs++
+		}
 	}
-	return suite.LatestRuns > 0 && heldInAttempt(st, suite.ID, n, counted) > suite.LatestRuns
+	return suite.LatestRuns > 0 && jobs > suite.LatestRuns
 }
 
 func knownFailure(st State, runs []projectedRun) bool {

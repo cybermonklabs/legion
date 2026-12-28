@@ -2,8 +2,12 @@ kind: Fixed
 body: |-
   Check settlements retain distinct current same-named runs, report run-level
   counts and failed-run links, and wait for hidden running jobs and incomplete
-  newest attempts. Workflow replacement requires complete groups, a workflow run that
-  started later, and strictly later recorded starts of its jobs. A record now keeps the end of each attempt of a workflow
+  newest attempts. Workflow replacement requires complete groups, a newest attempt
+  that started later, strictly later recorded starts of its jobs, and no sign of an
+  attempt that the record does not know. Dispatch's read of a head lists the
+  workflow runs where there is such a sign, where a workflow has started and has
+  neither a job nor an end, and where one workflow run's result replaces another's.
+  A record now keeps the end of each attempt of a workflow
   run, and a rerun settles only once its own end is recorded, so the late end of an
   earlier attempt no longer stands for it. A record without that end, as an earlier
   build wrote it, asks for a read of GitHub that brings it. A job that a rerun kept

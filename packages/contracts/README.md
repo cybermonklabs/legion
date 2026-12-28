@@ -353,12 +353,12 @@ Where the recorded facts of a suite show only attempt 1, neither of two runs of 
 Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when its workflow run's newest attempt started later than the other's, every replacing start is strictly later than every replaced start and the replacing group has no skipped or neutral member.
 A group in a suite that GitHub counts at zero can be replaced in the same way, where that count is the end of its own attempt.
 A job that waited for a runner can start after the jobs of a newer workflow run, and replaces nothing of it.
-A suite had a rerun that the record does not know where it holds more runs than GitHub counts, those posted after its completion apart, or a job that started after the end of its newest known attempt; until a read brings that rerun, none of the suite's groups replaces a group of another workflow run or is replaced by one.
+A suite had a rerun that the record does not know where it holds more jobs than the runs GitHub counts, or a job that started after the end of its newest known attempt; until a read brings that rerun, none of the suite's groups replaces a group of another workflow run or is replaced by one.
 Missing, equal, or overlapping starts do not establish that replacement, and a queued run has no start for it, whatever time it carries; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
 Such a run that the record holds under two names replaces no run and is replaced by none; where its copies have one time and different results, it is unresolved.
-Missing workflow facts alone ask for no GitHub read; Dispatch's own read of a commit lists the workflow runs of a suite whose facts the record lacks, or whose completion the record cannot tie to its newest attempt.
+Missing workflow facts alone ask for no GitHub read; Dispatch's own read of a commit lists its workflow runs where the record lacks a suite's facts or one of its attempts, cannot tie a suite's completion to its newest attempt, holds a started workflow with no job and no end, or lets a result of one workflow run replace another's.
 A record that an earlier listener wrote can lack part of its run census.
 One that an earlier build's full listing marked complete, while it held a run or a newer result outside its run list, counts as one of these.
 Such a settlement lists each surviving run of every App as `unresolved`, one that the rules above would replace among them, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.

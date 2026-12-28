@@ -54,6 +54,13 @@ func (h *harness) workflowsListed(workflows ...listedWorkflow) {
 	h.github.setWorkflowRuns(gitHubRepository, headSHA, runs...)
 }
 
+func startOfWorkflow(w listedWorkflow) contracts.SuiteEventObservation {
+	return contracts.SuiteEventObservation{
+		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(w.suite),
+		Event: "pull_request", Path: w.path, RunID: fmt.Sprint(w.run), Attempt: w.attempt.number, RunStartedAt: w.attempt.started,
+	}
+}
+
 func (h *harness) workflowDelivered(w listedWorkflow) {
 	h.t.Helper()
 	require := func(what string, err error) {
@@ -62,10 +69,7 @@ func (h *harness) workflowDelivered(w listedWorkflow) {
 			h.t.Fatalf("record %s of run %d: %v", what, w.run, err)
 		}
 	}
-	run := contracts.SuiteEventObservation{
-		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(w.suite),
-		Event: "pull_request", Path: w.path, RunID: fmt.Sprint(w.run), Attempt: w.attempt.number, RunStartedAt: w.attempt.started,
-	}
+	run := startOfWorkflow(w)
 	if !w.untold {
 		require("the start", h.listener.RecordSuiteEvent(h.ctx, run))
 	}
@@ -219,10 +223,7 @@ func TestAReadEndsTheWaitForAWorkflowWithNoJobWhoseEndWasLost(t *testing.T) {
 			cancelled := workflowRun(rerunRun+1, rerunSuite+1, "pull_request", ".github/workflows/lint.yaml", 1, "2026-11-05T02:30:00Z")
 			cancelled["conclusion"], cancelled["updated_at"] = "cancelled", "2026-11-05T02:32:00Z"
 			h.github.setWorkflowRuns(gitHubRepository, headSHA, ended, cancelled)
-			if err := h.listener.RecordSuiteEvent(h.ctx, contracts.SuiteEventObservation{
-				Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite + 1),
-				Event: "pull_request", Path: ".github/workflows/lint.yaml", RunID: fmt.Sprint(rerunRun + 1), Attempt: 1, RunStartedAt: "2026-11-05T02:30:00Z",
-			}); err != nil {
+			if err := h.listener.RecordSuiteEvent(h.ctx, startOfWorkflow(listedWorkflow{run: rerunRun + 1, suite: rerunSuite + 1, path: ".github/workflows/lint.yaml", attempt: attemptAt(1, "30", "32")})); err != nil {
 				t.Fatal(err)
 			}
 			h.workflowDelivered(ci)
@@ -232,5 +233,28 @@ func TestAReadEndsTheWaitForAWorkflowWithNoJobWhoseEndWasLost(t *testing.T) {
 				t.Fatalf("published %t, counting %+v; want %+v once the read brought the end of the workflow with no job", published, sum.RunCounts, want)
 			}
 		})
+	}
+}
+
+func TestAReadConfirmsAReplacementBetweenWorkflowRunsBeforeTheEvent(t *testing.T) {
+	t.Parallel()
+	h := newHarnessBeforeTheListener(t, verdictAppID)
+	h.verify = true
+	h.startListener()
+	h.pass()
+	h.listHead()
+	settlements := h.subscribe()
+	older := listedWorkflow{run: rerunRun, suite: rerunSuite, path: rerunWorkflow, attempt: attemptAt(1, "10", "13")}
+	newer := listedWorkflow{run: rerunRun + 1, suite: rerunSuite + 1, path: rerunWorkflow, attempt: attemptAt(1, "15", "42", jobAt(201, "test", "success", "40", "42", false))}
+	if err := h.listener.RecordSuiteEvent(h.ctx, startOfWorkflow(older)); err != nil {
+		t.Fatal(err)
+	}
+	older.attempt, older.untold = attemptAt(2, "20", "23", jobAt(102, "test", "failure", "21", "23", false)), true
+	h.workflowDelivered(older)
+	h.workflowDelivered(newer)
+	h.workflowsListed(older, newer)
+	sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
+	if want := (cistore.RunCounts{Passed: 1, Failed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
+		t.Fatalf("published %t, counting %+v with %v replaced; want %+v, since the older run started again after the newer one", published, sum.RunCounts, sum.SupersededRunIDs, want)
 	}
 }

@@ -22,7 +22,7 @@ The three share one module, which pins their dependency versions, and one image;
   A later attempt is complete only once its workflow run's end is on record and the suite's completion is not older, since that completion names no attempt and an earlier one's can arrive late.
   A completion up to 2 seconds older counts as its own where the end before is on record and differs (`completionMargin`), so that a small difference between GitHub's messages costs no read; it is not measured.
   A check run that a workflow posts belongs to no attempt, so no rerun replaces it.
-  Across workflow runs, a whole group replaces one of its name, workflow file, and trigger event if its run and jobs all started later, a queued job having no start, and none is skipped or neutral.
+  Across workflow runs, a whole group replaces one of its name, file, and event if its newest attempt and jobs all started later, none is skipped or neutral, and neither suite lacks an attempt.
   A group beside a count of zero can be replaced too, once that count is its attempt's own end.
   Workflow run ids never order execution, and missing workflow facts alone ask for no GitHub read.
   A settlement names the ids of the runs that these rules replaced (`superseded_run_ids`), since the projection alone holds the membership and starts that prove a replacement and no consumer can repeat it.
