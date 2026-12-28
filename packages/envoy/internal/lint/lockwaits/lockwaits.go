@@ -1,97 +1,3 @@
-// Package lockwaits holds every statement of the Dispatch server whose only work is to take a lock
-// to the rule that such a statement lifts only the session's default statement_timeout for its
-// wait and keeps any bound its transaction set of its own (cmd/dispatch/doc.go, the lock-wait
-// section): it reaches Postgres through a lock-wait helper (helperNames), or by hand, as a Queue
-// after a Queue of store.LiftDefaultStatementTimeout or a store.QueueLiftDefaultStatementTimeout,
-// on a connection that holds no transaction (docs' lockRoom and stepConn.lock).
-//
-// The rule reads every non-test Go file of a package under scopeRoots but test support (inScope),
-// with the lock functions of the server's migrations (LockFunctions). Its sites are the statements
-// package sqltext folds there (each fmt.Sprintf whose format resolves rendered too, and each chain
-// that concatenates a local the rule folds rendered once for each value the local can take) that
-// take a lock that waits (takesALockThatWaits): an advisory lock but a try, the owner lock function
-// at a level that waits, a call whose only work is a lock function of the migrations, a table lock
-// with no nowait (lock table and its names, lock and its names with a mode, its names a gap where
-// the source fills them at run time, or lock and its names that a semicolon ends; alone, after
-// another statement of the same text, or inside SQL), or a row lock with no skip locked or nowait.
-// A site is named by its file and its location - its function, by its own name, its package-level
-// value, or value.field for a function literal bound to a field of such a value (builderFields) -
-// and stands in HelperSites, or in Exemptions under an entry that names its statement by a
-// fragment of its text, with its reason, or is reported. Each lock of an exempt location must be
-// named by one entry and each entry must name one lock there (checkExemptions), so a new lock in an
-// exempt function is reported as unlisted. An entry that names no site is reported as stale, at its
-// declaration or its file's package clause, so a rename or a move within a package the vet still
-// reads is reported; an entry whose whole package is gone is read by no pass. A site in both lists
-// is reported.
-//
-// A helper site's claim is checked from the source. In a function, or a field's function literals,
-// every call whose arguments carry the text of a lock that waits (argumentTexts) is a helper,
-// called by its selector's name or a bare identifier, or a Queue after a lift of the default in the
-// same declaration (liftsTheDefault), and each statement of the site is carried by such a call or
-// returned. A statement returned makes the function a builder, as store's lockSessionOwnersSQL is,
-// and every call of it in scope gives its answer to a helper: as an argument, or as the call a range
-// runs over whose element goes only to helpers. In a package-level value that is text, every call
-// in scope that carries the value in an argument is a helper: store.QueueLockOwner queuing ownerLock
-// with b.Queue is reported. A call is matched to a builder or a value through go/types: in the
-// builder's or the value's own package directly, and in a package that imports it through the fact
-// (lockBuilder, lockValue) the declaring package's pass exports on an exported function, method or
-// value. A field's builder is called through its field, which only its own package can name, so
-// it exports no fact.
-//
-// Its reach is the fold's and two steps more. It reads a lock spelled in a literal, in a chain of
-// literals, constants and package-level string variables, or in a Sprintf, wherever it stands, so a
-// function that names a lock's constant holds that lock as a site of its own. It folds a local into
-// a chain that concatenates it where the local's function declares it once, from a literal or a
-// constant, and assigns it only from literals or constants (foldableLocals), as asks'
-// heldAnswerStatement holds its row lock in locking. And it reads a select or a perform whose only
-// work is a call of a function, in schema public or none, that the migrations define with a body
-// that does nothing but take a lock that waits (LockFunctions), as priority_members_lock does.
-// What reads a field is beyond it. A value that is not text, as
-// store's ownerLockExclusive is, holds its statements in fields (ownerLockLevel{statement:
-// ownersLock}) that lockOwnersAt reads, and no call carries their text: the claim
-// of such a site rests on review and on its package's lock-wait test. A reference to a value that is
-// no call's argument, as that field is, gives the check no call to hold to a helper, and passes. A
-// helper-listed function that passes its lock in a local the rule does not fold, a variable that
-// holds the whole statement for one, is reported, since no call there carries the text.
-//
-// These forms of a lock are beyond the rule, each for its reason (cmd/dispatch/doc.go lists them
-// too). A bare `lock` and a name, with no mode, no `table` and no `;` (or after another statement,
-// with no mode and no `table`), is missed because `lock issues` reads the same as English such as
-// `lock owners`. `"lock table " + name` with no mode renders as `lock table` and a gap, which reads
-// the same as internal/pgmigrate's own statement-kind text `lock table`. A lock clause held in a
-// variable the rule cannot fold (such as one set from a call, a parameter, a range variable, or
-// `+=`, or passed to `fmt.Sprintf`), or split across calls such as `strings.Builder` or
-// `strings.Join` rather than `+`, renders as a gap or separate literals because its text is known
-// only at run time. An advisory or row lock written without `select` or `perform` (such as `values
-// (pg_advisory_xact_lock(…))` or `table t for update`), an `owner_lock` call whose mode is not a
-// literal `'exclusive'` or `'shared'`, or a lock in a Go string literal broken by a SQL comment is
-// missed because the rule requires `select` or `perform` beside those clauses, matches only literal
-// `owner_lock` modes, and does not strip SQL comments from Go strings. The rule runs in nogo beside
-// each non-race compile of a package (//bazel/go:nogo, internal/lint/analyzers.bzl), and
-// code_rules_vet reads its findings under each linux tag set the module's build constraints derive
-// (packages/envoy/BUILD.bazel): a file those tag sets and the default build all leave out is read
-// by no pass. The migrations' own forms beyond the scan are LockFunctionsIn's (cmd/dispatch/doc.go
-// lists them): the server's migrations hold one of them, priority_members_lock_shared()
-// (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
-// else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
-// no statement the server's Go code sends takes its lock past the helpers. The server's code holds
-// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller;
-// cmd/dispatch/doc.go says more); review, not this rule, holds it and any new one to it.
-//
-// An exemption's reason is checked as far as its statement shows it (reason.problem): a row lock
-// whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
-// of a lock function; one whose caller reads whether a row answered is a row lock of a constant; a
-// lock inside a larger statement is a with; a lock that keeps a bound of its own sits beside a
-// statement that sets lock_timeout; a migration's lock wait is in internal/pgmigrate.
-//
-// Each package that holds a helper site holds a test, in a test file of the package itself, whose
-// name ends in PastTheRolesDefault, which holds that package's lock waits past a short role default
-// on a real database. nogo vets a package's library alone and, where it has test files of its own,
-// its test archive with them, so the rule judges that test only in a pass that holds the package's
-// test files: one that holds a helper site and no such test is reported at the package clause of
-// its first test file. A helper-site package with no test file of its own has no such pass and is
-// not judged; review holds it to the test. That test, and the other Postgres tests of the lock
-// waits, stay tests.
 package lockwaits
 
 import (
@@ -118,6 +24,17 @@ import (
 // lock or argument of a value of one that reaches no helper, each entry of either list that names
 // no lock, and, in a pass that holds a package's test files, each package that holds a helper site
 // and no test whose name ends in PastTheRolesDefault.
+//
+// It reads only the files that a vetted build compiles, and only lock text that it can fold from the
+// source. So it misses a lock whose clause a parameter, a call, a range variable, `+=`, fmt.Sprintf
+// on a local, strings.Builder or strings.Join gives, as in api's goingTokenCaller, unless the
+// clause's words are string literals inside an operand of `+` or an argument of a fmt.Sprintf that it
+// folds; an advisory or row lock in a text with no select or perform; an owner_lock call whose mode
+// is no literal; some locks that a SQL comment splits; and a table lock with no mode, where its
+// text has no `table` and is not `lock issues;` alone, since `lock issues` reads as English such as
+// `lock owners` does, or where its name is filled at run time. No pass reports an
+// entry whose whole package is gone, or a helper site's package with no test file of its own. Review
+// holds these.
 var Analyzer = newAnalyzer(HelperSites, Exemptions, LockFunctions)
 
 func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[string][]exemption, lockFunctions []string) *analysis.Analyzer {
@@ -171,7 +88,10 @@ const (
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
 // module-relative file and then by location: a function, a package-level value, or value.field
-// (site). Each claim is checked from the source (the package doc says how and how far).
+// (site). Each claim is checked from the source, but for a value that is not text, such as
+// ownerLockExclusive, or a text that only a field holds, such as ownersLock: review and its
+// package's lock-wait test hold that claim. A lock builder in a field is followed in its own
+// package alone, so keep such a field unexported.
 var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
@@ -255,7 +175,9 @@ type exemption struct {
 }
 
 // Exemptions are the statements that wait under the role's default statement_timeout on purpose,
-// keyed by module-relative file and then by location, each with its reason.
+// keyed by module-relative file and then by location, each with its reason. One such lock is not
+// here: api's goingTokenCaller takes its row lock's clause as a parameter, so the rule cannot see it
+// and an entry would be stale. It waits under the default because its caller reads its answer.
 var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/access/members.go": {
 		"SetMemberKind": {{"select member_kind from people where email = $1 for update", rowLockReadsItsAnswer}}},
@@ -476,6 +398,11 @@ var Exemptions = map[string]map[string][]exemption{
 // that waits. The list is sorted, and api's TestTheLockFunctionsAreTheLockWaitsAnalyzersList
 // (internal/dispatch/api/lock_wait_functions_test.go) holds it to the migrations, since nogo gives
 // an analyzer no file but its package's Go files.
+//
+// The rule sees a call only as one `select f(…)` or `perform f(…)`, with at most an alias, of an
+// unquoted name in schema public or with no schema. priority_members_lock_shared also only takes a
+// lock that waits, but its `if` keeps it off this list. Only trigger functions reach it, some through
+// priority_members_trigger_lock, so send it from Go only through a lock-wait helper.
 var LockFunctions = []string{"priority_members_lock"}
 
 var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}

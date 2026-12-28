@@ -18,7 +18,7 @@ On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 The existing libpq guard requires `DATABASE_URL` to name exactly `127.0.0.1`, `localhost` or `::1` and refuses other inputs before any directory creation or build.
 Give PostgreSQL disk-backed storage rather than the runner's small memory-backed default.
-The server README's approximately 14 GB is an older size observation, not an assertion that this fixed fixture is ten times the current production database.
+The size of about 14 GB that [A large test database](../../../docs/site/src/content/docs/dispatch/server/large-test-database.md) gives for a full `--scale 1` run is an observation, not an assertion that this fixed fixture is ten times the current production database.
 Size the disk for the actual corpus, its WAL and the fills; the proof reuses one seeded database rather than making scale-sized clones.
 Record the disk allocation and inspect the reported actual row counts and heap/TOAST pages before comparing runs.
 Keep durability enabled (`fsync`, `synchronous_commit` and `full_page_writes`) and pin `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` for a comparable measurement.
