@@ -164,11 +164,6 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 			continue
 		}
 		fields := openDocsParseLogfmt(line)
-		if isJSONLine(line) {
-			if fields, err = jsonFields(line); err != nil {
-				return routeCostReport{}, nil, fmt.Errorf("%s line %d: %w", path, n, err)
-			}
-		}
 		if fields["msg"] != accesslog.Message {
 			continue
 		}
@@ -195,10 +190,8 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if row == nil {
 			continue
 		}
-		if !isJSONLine(line) {
-			if err := routeCostCheckLogfmt(line); err != nil {
-				return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s): %w", path, n, name, err)
-			}
+		if err := routeCostCheckLogfmt(line); err != nil {
+			return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s): %w", path, n, name, err)
 		}
 		ended, err := time.Parse(time.RFC3339Nano, fields["time"])
 		if err != nil {

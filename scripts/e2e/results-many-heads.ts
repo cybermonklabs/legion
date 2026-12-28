@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
 import { connect } from "nats";
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -652,20 +651,20 @@ interface AccessLine {
 function accessLinesOf(log: string, from: number): AccessLine[] {
   if (!existsSync(log)) return [];
   const text = readFileSync(log).subarray(from).toString("utf8");
-  const results = /^\/api\/v[12]\/issues\/\{key\}\/(results|checks)$/;
-  return text.split("\n").flatMap((line): AccessLine[] => {
-    const request = dispatchRequestLine(line);
-    if (typeof request?.route !== "string" || !results.test(request.route)) return [];
-    return [
-      {
-        bytes: requestNumber(request.bytes) ?? null,
-        db_calls: requestNumber(request.db_calls) ?? null,
-        elapsed_ms: requestNumber(request.elapsed_ms) ?? null,
-        line,
-        status: requestNumber(request.status) ?? null,
-      },
-    ];
-  });
+  const field = (line: string, name: string) => {
+    const value = line.match(new RegExp(`\\b${name}=(\\d+)`))?.[1];
+    return value === undefined ? null : Number(value);
+  };
+  return text
+    .split("\n")
+    .filter((line) => /route=\/api\/v[12]\/issues\/\{key\}\/(results|checks) /.test(line))
+    .map((line) => ({
+      bytes: field(line, "bytes"),
+      db_calls: field(line, "db_calls"),
+      elapsed_ms: field(line, "elapsed_ms"),
+      line,
+      status: field(line, "status"),
+    }));
 }
 
 interface AnswerRecord {
