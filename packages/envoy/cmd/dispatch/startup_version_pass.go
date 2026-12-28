@@ -37,12 +37,17 @@ func versionPassGate(ctx context.Context, q dispatchversions.Querier) ([]string,
 	return names, nil
 }
 
-func startVersionPass(ctx context.Context, boot bootConfig, database *store.Store, logger *slog.Logger) {
-	if boot.VersionPassOff {
-		logger.Info(versionPassDeferredLine, "setting", "DISPATCH_VERSION_PASS", "value", "off")
+func (startup *startupState) startVersionPass() {
+	if !startup.runner.allows(jobVersionPass) {
 		return
 	}
-	go runVersionPass(poolguard.WithTransactionTracking(ctx), database.Pool, versionPassWaitsOf(boot), logger)
+	if startup.boot.VersionPassOff {
+		slog.Info(versionPassDeferredLine, "setting", "DISPATCH_VERSION_PASS", "value", "off")
+		return
+	}
+	startup.runner.startJob(jobVersionPass, func() {
+		runVersionPass(poolguard.WithTransactionTracking(startup.ctx), startup.database.Pool, versionPassWaitsOf(startup.boot), slog.Default())
+	})
 }
 
 func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWaits, logger *slog.Logger) {

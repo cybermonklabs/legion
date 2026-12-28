@@ -186,7 +186,7 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 
 ### The version pass
 
-Every process runs the version pass (`versions.Pass`; [Background loops](/legion/dispatch/server/background-loops/#the-version-pass) says how it runs and what it logs), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.
+Each process with the `worker` role runs the version pass (`versions.Pass`; [Background loops](/legion/dispatch/server/background-loops/#the-version-pass) says how it runs and what it logs), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.
 The newest version of each document stays whole in `markdown`.
 A run of versions with equal text keeps one body, held by the run's highest version, and each other version of the run stores one copy of that text that names the highest version as its base.
 Every other older version is a delta against the version after it, but for a whole text kept so that a read of any version reaches one within 15 steps.
