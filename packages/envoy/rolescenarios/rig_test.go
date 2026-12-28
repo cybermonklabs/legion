@@ -47,6 +47,7 @@ type replica struct {
 	r      *rig
 	series *metrics.Registry
 	engine *roleservice.Engine
+	stores *nats.Conn
 	calls  *nats.Conn
 	down   atomic.Bool
 }
@@ -99,7 +100,7 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 	for _, c := range change {
 		stores = c(stores)
 	}
-	return &replica{r: r, series: series, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
+	return &replica{r: r, series: series, stores: conn, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
 }
 
 func (p *replica) start() {
@@ -563,18 +564,42 @@ func (r *rig) inMailbox() int {
 	return copies
 }
 
-func (r *rig) pushesTo(a *agent) <-chan *nats.Msg {
-	r.t.Helper()
+func (a *agent) liveSubject() string {
+	a.r.t.Helper()
 	subject, err := native.SessionLiveSubject(a.by.identity, a.by.context)
 	if err != nil {
-		r.t.Fatal(err)
+		a.r.t.Fatal(err)
 	}
+	return subject
+}
+
+func (r *rig) pushesTo(a *agent) <-chan *nats.Msg {
+	r.t.Helper()
 	pushed := make(chan *nats.Msg, 100)
-	if _, err := r.admin.ChanSubscribe(subject, pushed); err != nil {
+	if _, err := r.admin.ChanSubscribe(a.liveSubject(), pushed); err != nil {
 		r.t.Fatal(err)
 	}
 	if err := r.admin.FlushWithContext(testwait.Context(r.t)); err != nil {
 		r.t.Fatal(err)
 	}
 	return pushed
+}
+
+// takes reads every push to the agent that a replica has sent so far. The engine does not wait for the
+// servers to take a push, so each replica sends a last message behind its own, on the connection that the
+// engine pushes with.
+func (a *agent) takes(pushed <-chan *nats.Msg) (n int) {
+	a.r.t.Helper()
+	const last = "last"
+	for _, p := range a.r.replicas {
+		if err := p.stores.Publish(a.liveSubject(), []byte(last)); err != nil {
+			a.r.t.Fatal(err)
+		}
+	}
+	for range a.r.replicas {
+		for string(testwait.Receive(a.r.t, "the last message of a replica", pushed).Data) != last {
+			n++
+		}
+	}
+	return n
 }
