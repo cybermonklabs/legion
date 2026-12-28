@@ -25,10 +25,9 @@
 -- begin;
 -- drop index if exists outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
---   where kind in ('supervise', 'issue_suspend', 'issue_bundle',
+--   where kind in ('supervise', 'issue_suspend',
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
---     'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
---     'wait_due', 'core_point');
+--     'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due', 'core_point');
 -- update run_retros set bound_at = coalesce(ended_at, opened_at) where opened_at is not null and bound_at is null;
 -- alter table run_retros drop constraint if exists run_retros_check;
 -- alter table run_retros add constraint run_retros_check check ((opened_at is null) = (bound_at is null));
@@ -66,7 +65,6 @@ create index task_retros_open_tree on task_retros (tree, issue, generation, task
 
 drop index if exists outbox_project_kind_due;
 create index outbox_project_kind_due on outbox (project, kind, next_at)
-  where kind in ('supervise', 'issue_suspend', 'issue_bundle',
+  where kind in ('supervise', 'issue_suspend',
     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
-    'task_attestation_read', 'check_wake', 'check_bound',
-    'wait_due', 'core_point');
+    'check_wake', 'check_bound', 'wait_due', 'core_point');

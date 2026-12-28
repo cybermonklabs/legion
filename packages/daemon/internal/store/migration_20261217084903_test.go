@@ -3,9 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -13,14 +12,16 @@ import (
 
 const coreRunnerVersion = 20261217084903
 
-func severalMergesRollbackResidue(line string) bool {
-	return strings.HasPrefix(line, "column task_retros.") ||
-		strings.HasPrefix(line, "constraint task_retros.") && !strings.HasPrefix(line, "constraint task_retros.task_retros_issue_generation_fkey ") ||
-		strings.HasPrefix(line, "index task_retros_pkey ") ||
-		strings.HasPrefix(line, "index task_retros_open_tree ") ||
-		line == "column plan_tasks.does_not_merge boolean NO false" ||
-		line == "constraint plan_tasks.plan_tasks_does_not_merge_not_null NOT NULL does_not_merge"
-}
+// taskWorkflowImportsVersion is the first migration that carries no way back and needs migrations
+// that have one: it makes tree fence triggers, which call legion_tree_fence (treeFenceVersion), and
+// its capture reads plan_tasks.block_id (AttestationBlockIdentityVersion). The ways back from above
+// it to a release below those leave its objects in place without them, and no store of that release
+// can take it, so the schema the release before holds with it is not one a store can be built to.
+// A comparison of the schema those ways back leave runs over the migrations below it, on both sides
+// (requireTheWaysBackBelowTheImportsLeaveTheReleaseBefore), and
+// TestTheImportsAndLaunchCustodyHoldTheirFenceAndBlockIdentityOnTheCurrentStore checks the
+// imports and the launch custody on the current store, with their dependencies.
+const taskWorkflowImportsVersion = 20261224031757
 
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
@@ -48,23 +49,43 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the outbox after the way back = %q, want %q: each row the release before cannot decode deleted, the start's three keys taken off and every other row and key kept", got, want)
 	}
+	requireTheWaysBackBelowTheImportsLeaveTheReleaseBefore(t, coreRunnerVersion-1)
+}
+
+// requireTheWaysBackBelowTheImportsLeaveTheReleaseBefore migrates a store through the migration
+// before taskWorkflowImportsVersion, runs every way back above below from there, and requires the
+// schema of the release at below with the migrations of that interval that carry no way back.
+func requireTheWaysBackBelowTheImportsLeaveTheReleaseBefore(t *testing.T, below int) {
+	t.Helper()
+	through := taskWorkflowImportsVersion - 1
+	st := emptyStore(t)
+	migrateThrough(t, st, through)
+	runTheWaysBack(t, openWayBackConn(t, st), below, through, "LEGION")
 	before := emptyStore(t)
-	migrateThrough(t, before, coreRunnerVersion-1)
-	applyNoWayBackAbove(t, before, coreRunnerVersion-1)
-	if got, want := slices.DeleteFunc(slices.DeleteFunc(schemaShape(t, st), severalMergesRollbackResidue), cancelledCloseSeqKept), schemaShape(t, before); !reflect.DeepEqual(got, want) {
+	migrateThrough(t, before, below)
+	applyNoWayBackBetween(t, before, below, through)
+	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
+		t.Fatalf("the ways back from %d to %d left a schema other than the release before's with the migrations of that interval that carry no way back: extra %q; missing %q",
+			through, below, extra, missing)
 	}
 }
 
 func applyNoWayBackAbove(t *testing.T, store *Store, version int) {
+	t.Helper()
+	applyNoWayBackBetween(t, store, version, math.MaxInt)
+}
+
+// applyNoWayBackBetween applies each migration above below and at or below through that carries
+// no way back.
+func applyNoWayBackBetween(t *testing.T, store *Store, below, through int) {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version <= version {
+		if migration.Version <= below || migration.Version > through {
 			continue
 		}
 		if _, err := migrations.WayBack(migration.Version); errors.Is(err, migrations.ErrNoWayBack) {
