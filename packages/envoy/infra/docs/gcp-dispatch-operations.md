@@ -39,7 +39,11 @@ old listener refuses fails its attempt, which the delivery records. The listener
 `dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). With
 `ownReplyInbox`, `envoy-dispatch` gets the same machine id
 ([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)).
-Both Envoy containers mount the NATS
+Dispatch's NATS user holds none of
+the session consumers' calls and no read of their selection bucket, so the listener's environment
+also carries `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, and the listener sends none of them, each of
+which the hub would refuse and log (`packages/envoy/deploy/README.md`); a listener image older than
+that variable ignores it. Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
@@ -313,6 +317,18 @@ The front door reads none of these. A region change replaces the component's net
 resources. Keep `deletionProtection` enabled outside deliberate teardown-and-rebuild work:
 deleting the Cloud SQL instance deletes its backups. A teardown therefore takes an `up` with
 `deletionProtection: false` before `destroy`.
+
+### Restoring the database
+
+Stop every Dispatch process before restoring the database.
+Restore it, then start Dispatch on a build that raises event ids at start.
+Each start raises the event sequence to the database's clock in milliseconds when it stands more than sixty seconds behind, above every lost event id, so NATS and readers do not treat new events as duplicates.
+No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build.
+A first start with the sequence ahead of its clock is outside this limit.
+If you do not know when the last start raised its ids, start Dispatch three minutes or more after the last process of Dispatch stopped.
+A start whose raise fails writes no event and exits: a raise waits at most 30 seconds for another one, and all of it ends within 45 seconds.
+Kubernetes starts a server pod again. The `migrateStep` Job has a limited number of retries, so read its log if it gives up on `raise event ids`.
+The same rule applies to repeated restores, including another restore of the same backup.
 
 ### Checking migration versions before an image update
 
