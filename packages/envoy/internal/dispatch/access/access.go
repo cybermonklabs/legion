@@ -299,7 +299,7 @@ func sessionClauseFunctionBody() string {
 	return `select coalesce((
 		select case when held.project_key is null then
 			coalesce(($2->>'open')::boolean, false) or held.id = $2->>'session'
-			or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
+			or coalesce(held.person = $2->>'person', false) and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
 		else ($2->'sees') ? held.project_key end
 		from public.agent_sessions held where held.id = $1
 	), coalesce(($2->>'open')::boolean, false))`
@@ -330,7 +330,7 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 func sessionContentFunctionBody() string {
 	return `select coalesce((
 		select (coalesce(($2->>'open')::boolean, false)
-				or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
+				or coalesce(held.person = $2->>'person', false) and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
 			and (held.project_key is null or ($2->'sees') ? held.project_key)
 			and not exists (
 				select from unnest(held.target_project_keys) project(key)
