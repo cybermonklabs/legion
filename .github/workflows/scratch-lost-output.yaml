@@ -1,0 +1,42 @@
+{
+ "name": "Scratch lost output",
+ "on": {
+  "push": {
+   "branches": [
+    "scratch/infra-6469-lost-output"
+   ]
+  }
+ },
+ "permissions": {
+  "contents": "read"
+ },
+ "jobs": {
+  "lost": {
+   "runs-on": "ubuntu-24.04",
+   "timeout-minutes": 40,
+   "steps": [
+    {
+     "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "with": {
+      "fetch-depth": 1,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Lose an output",
+     "run": "bash .github/lost-output.sh"
+    },
+    {
+     "if": "always()",
+     "name": "Keep the logs",
+     "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+     "with": {
+      "name": "lost",
+      "path": "${{ runner.temp }}/lost/*.log",
+      "retention-days": 14
+     }
+    }
+   ]
+  }
+ }
+}
