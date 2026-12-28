@@ -305,7 +305,7 @@ export function AskRecipients({
               </span>
               <button
                 className={sessionRemoveButtonClassName}
-                {...heldPress(unfollowHeld && unfollowing === follower.session_id, () =>
+                {...heldPress(unfollowHeld, () =>
                   setConfirming({ kind: "follower", sessionId: follower.session_id })
                 )}
                 type="button"
@@ -365,7 +365,7 @@ export function AskRecipients({
                 ) : subscriber.removable ? (
                   <button
                     className={sessionRemoveButtonClassName}
-                    {...heldPress(unsubscribeHeld && unsubscribing === subscriber.session_id, () =>
+                    {...heldPress(unsubscribeHeld, () =>
                       setConfirming({
                         kind: "subscriber",
                         sessionId: subscriber.session_id,

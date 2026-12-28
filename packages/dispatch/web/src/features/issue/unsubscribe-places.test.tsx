@@ -109,6 +109,8 @@ let mocks: Pick<Mock<() => unknown>, "mockRestore">[] = [];
 
 const taken = async (): Promise<Response> => new Response(null, { status: 202 });
 const lost = (): Promise<Response> => Promise.reject(new TypeError("Failed to fetch"));
+const refusedWith = (code: string, status: number) => async (): Promise<Response> =>
+  Response.json({ code, error: "refused" }, { status });
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -564,7 +566,7 @@ test.each(LISTS)(
   }
 );
 
-test.each(LISTS)("$name says that it requests for the pressed agent alone", async (place) => {
+test.each(LISTS)("$name says that it requests for the pressed agent alone, and takes no press on another until it says how that one ended", async (place) => {
   listed = [PLANNER, TESTER];
   const held = Promise.withResolvers<Response>();
   answer = () => held.promise;
@@ -583,9 +585,17 @@ test.each(LISTS)("$name says that it requests for the pressed agent alone", asyn
       "aria-disabled",
       "true"
     );
-    const other = rowOf("Tester").getByRole("button");
-    expect(other.textContent).toBe("Unsubscribe");
-    expect(other).not.toHaveAttribute("aria-disabled", "true");
+    const other = () => rowOf("Tester").getByRole("button");
+    expect(other().textContent).toBe("Unsubscribe");
+    expect(other()).toHaveAttribute("aria-disabled", "true");
+    await user.click(other());
+    expect(within(page.container).queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
+
+    listed = [TESTER];
+    await act(async () => held.resolve(await refusedWith("SUBSCRIBER_NOT_FOUND", 404)()));
+    await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+    await waitFor(() => expect(other()).not.toHaveAttribute("aria-disabled", "true"));
+    expect(sent).toHaveLength(1);
   } finally {
     await act(async () => held.resolve(await taken()));
     page.close();

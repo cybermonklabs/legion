@@ -75,7 +75,7 @@ test("AskRecipients says an unsubscribe the reader stopped may have been made, n
   }
 });
 
-test("AskRecipients says that it unfollows the pressed follower alone", async () => {
+test("AskRecipients says that it unfollows the pressed follower alone, and takes no press on another meanwhile", async () => {
   const held = Promise.withResolvers<void>();
   const page = await renderRecipients({ removeFollower: () => held.promise });
   try {
@@ -86,7 +86,7 @@ test("AskRecipients says that it unfollows the pressed follower alone", async ()
       "true"
     );
     for (const other of followers.getAllByRole("button", { name: "Unfollow" })) {
-      expect(other).not.toHaveAttribute("aria-disabled", "true");
+      expect(other).toHaveAttribute("aria-disabled", "true");
     }
   } finally {
     await act(async () => held.resolve());

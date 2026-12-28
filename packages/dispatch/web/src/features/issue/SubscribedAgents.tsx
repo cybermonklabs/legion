@@ -95,7 +95,7 @@ export function SubscribedAgents({
               <button
                 className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
                 disabled={!subscriber.removable}
-                {...heldPress(unsubscribing === subscriber.session_id, () =>
+                {...heldPress(unsubscribing !== undefined, () =>
                   setConfirming(subscriber)
                 )}
                 title={

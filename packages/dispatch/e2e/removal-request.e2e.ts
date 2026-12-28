@@ -456,7 +456,7 @@ test("a press kept over a reload is one request, however often its answer is los
   });
 });
 
-test("on a question, a press on one agent leaves the other's button as it is, and the requested agent comes first", async ({
+test("on a question, a press on one agent leaves the other's button its words and takes no press on it meanwhile, and the requested agent comes first", async ({
   browser,
 }) => {
   const seeded = await seedQuestion();
@@ -473,11 +473,12 @@ test("on a question, a press on one agent leaves the other's button as it is, an
     await pressUnsubscribe(page, view.list);
     await expect.poll(() => answers.statuses.at(0), "the press reached Dispatch").toBe(202);
     await expect(other).toHaveText("Unsubscribe");
-    await expect(other).toBeEnabled();
+    await expect(other).toBeDisabled();
     answers.letThrough();
     await expectRequested(page, view, 1);
     await expect(rows).toContainText([WORKER.title, OTHER.title]);
     await expect(other).toHaveText("Unsubscribe");
+    await expect(other).toBeEnabled();
   });
 });
 
