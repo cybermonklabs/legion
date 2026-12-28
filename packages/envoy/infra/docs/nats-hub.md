@@ -518,6 +518,89 @@ untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is 
 hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
 comes.
 
+### A session's mail path
+
+The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
+session gets its path at its first connection and keeps it, whatever the settings say later. Its
+program learns the path from its token answer, and the hub gives the connection the rights of the
+stored path. A session on `legacy` that has not connected for 31 days counts as new.
+
+Four settings of the broker, all of them optional:
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of the broker's database | `legacy` |
+| `BROKER_NATS_NATIVE_SESSIONS` | session ids parted by spaces, at most 256: `native` is offered to these alone | empty: to every session |
+| `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
+| `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one | empty |
+
+This release has no rights for a session on `native`. So a broker with `legacy,native` does not
+start, and says so. It also refuses to start with `native` offered and no install line, with new
+sessions on `native` that is not offered to every session, and with session ids named and no offer.
+
+**The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
+of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
+Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or
+`BROKER_NATS_GOOGLE_AUDIENCE`. A `session-move` entry has no rights at the hub.
+
+| Request | What it does |
+| --- | --- |
+| `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. The same request again gets the first change again and changes nothing |
+| The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
+| The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
+| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run, and each change |
+| `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
+
+The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
+left. Do not compare that time with another clock. Send the same request again until
+`from_path_ended` is `true`.
+
+**Before a stack offers `native`:**
+
+1. Each listener with `ENVOY_INBOUND=listener` reads the stored path before it opens a session's
+   relay socket, on every replica. A session that takes its mail there passes no login at the hub.
+2. The release that stores the paths has run on every auth pod for at least one token's life
+   (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
+3. Every session that the listener knows has a path: send the `"from": "none"` request for each, at
+   the earliest 10 minutes after the last older auth pod has ended. An offer that names its sessions
+   does not wait for this. The offer to every session does.
+4. The release has the rights for `native`.
+5. The broker is never rolled back below the release that stores the paths. An older one ignores a
+   stored `native` and gives the session today's rights, so its mail comes from the wrong side.
+
+Right after the offer to every session, move each actor that is stored on `legacy`: until then the
+hub refuses it.
+
+**After a restore of the broker's database** the stored paths are those of the backup. A session that
+was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
+
+1. Set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the database, also
+   while the old database still serves. No session is let in at the hub from then on. The operator and
+   the services are. Send no request of a move.
+2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
+3. Set the path of each session that the listener knows, that has a record at the move tool or that
+   has a list in the log. Take the first line that fits:
+
+   | The session | Send |
+   | --- | --- |
+   | Its newest stored change has a `place` as high as the tool's record and the log, or higher | nothing |
+   | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
+   | The tool's record has a change that was made | that change's `transfer`, `place` and path |
+   | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
+   | Every other session | nothing if it has a path, else `{"from": "none", "to": "legacy"}` |
+
+4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
+   30 seconds in that time and come back by themselves.
+
+A `place` is the broker's own count of the session's changes, so no clock is compared. A request whose
+`place` is not above the stored one changes nothing and answers the stored change.
+
+**The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
+labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. The
+digits are a keyed hash of the record's id. The key is the broker's database's own
+(`connection_label_key`), so a label tells an outsider nothing and differs from stack to stack.
+
 ## The hub's listener
 
 With `listener`, the VM runs Envoy's listener beside NATS, as machine `<h>`. It listens on the

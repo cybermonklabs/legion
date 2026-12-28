@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The auth service stores one mail path for each session, `legacy` or `native`, at the session's first
+  connection. A program that sends `envoy_paths` with its token request learns the path from the answer,
+  and `POST /v1/oauth/introspect` with `envoy_path=stored` answers the path as it is stored now. The
+  operator and a new `session-move` entry of `BROKER_NATS_SERVICES` read and change it at
+  `/v1/nats/sessions`. No stack offers `native` yet: the broker refuses to start with
+  `BROKER_NATS_SESSION_PROFILES=legacy,native`, because this release has no rights for it.
+
+  A session's login at the hub now lasts at most 10 minutes from the hub's own time of its request, and
+  each connection's user carries tags that say by which records it came in.
+time: 2026-12-28T03:15:00Z
+custom:
+    Issue: INFRA-9351
