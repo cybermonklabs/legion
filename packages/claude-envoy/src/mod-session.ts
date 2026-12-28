@@ -62,7 +62,8 @@ export interface ModSession extends ModStopSession {
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly dispatchMessageId?: string
-  }): Promise<void>
+    readonly serverVerifiedAbsent?: true
+  }): Promise<{ readonly as: "row"; readonly uuid: string } | { readonly as: "prompt" }>
   /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
   showStatus(text: string): Promise<void>
   deliver(input: {
@@ -73,6 +74,7 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    readonly waits?: () => void
   }): Promise<string | undefined>
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
   fork(prompt: string): Promise<string>
@@ -277,10 +279,16 @@ export function modSession(options: ModSessionOptions): ModSession {
     message: ModUnreadMessage | ModStatusMessage,
     content: readonly ModContentBlock[],
     eventId: string | undefined,
+    serverVerifiedAbsent?: true,
   ): Promise<ModCallResults["session.message"]> =>
     await link.request(
       "session.message",
-      { content, message, ...(eventId === undefined ? {} : { eventId }) },
+      {
+        content,
+        message,
+        ...(eventId === undefined ? {} : { eventId }),
+        ...(serverVerifiedAbsent === true ? { serverVerifiedAbsent: true as const } : {}),
+      },
       { timeoutMs: showMs },
     )
 
@@ -335,13 +343,17 @@ export function modSession(options: ModSessionOptions): ModSession {
         rememberBounded(claimedUnreadPrompts, event.uuid, CLAIMED_ROWS_MAX)
       }
     },
-    async show({ text, content, eventId, dispatchMessageId }) {
+    async show({ text, content, eventId, dispatchMessageId, serverVerifiedAbsent }) {
       const answer = await written(
         { kind: "card", text, ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) },
         content,
         eventId,
+        serverVerifiedAbsent,
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
+      return answer.as === "row"
+        ? { as: "row" as const, uuid: answer.uuid }
+        : { as: "prompt" as const }
     },
     async showStatus(text) {
       const answer = await written({ kind: "status", text }, [{ type: "text", text }], undefined)
@@ -349,7 +361,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         throw new Error(`the session refused the status line: ${answer.deny}`)
       }
     },
-    async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered }) {
+    async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered, waits }) {
       let answer: ModCallResults["session.message"]
       try {
         answer = await written(
@@ -393,6 +405,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         failed(refusal)
         return undefined
       }
+      if (answer.as === "prompt" && answer.waits === true) waits?.()
       return answer.as === "row" ? answer.uuid : undefined
     },
     appendedRow,
