@@ -62,8 +62,10 @@ A build before this one records no recipients, so this pass (`store.CatchUpRecip
 It is no release pass, because the build before keeps publishing until the roll ends, and publishes again after a rollback: each process with the role `api` runs it before it serves, and then every 5 seconds for its whole life.
 The first boot reads every published event of the types that the answers read lists, and a later one only those after the pass's cursor.
 A publish records its transaction's start as `published_at`, not its commit, so the cursor stops short of the oldest open transaction that can update `events`.
-So a long transaction, such as a concurrent index build after a boot, can delay such an item in the answers view until about a second after it ends, and a read at a past cut in that time can list the item later and not sooner.
+That delays no other event's rows: the next passes read the same events again.
+An item of such a build is listed within about six seconds of its publish, and until then a read at a past cut can miss it too.
 While the start of such a transaction is hidden from Dispatch's database role, the cursor stays where it is and the log says so; the boot still serves.
+While no cursor exists, an item whose own publish has such a hidden start waits until a pass can read every start.
 A failure of the pass at boot ends the boot, so the build before keeps serving.
 A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 
