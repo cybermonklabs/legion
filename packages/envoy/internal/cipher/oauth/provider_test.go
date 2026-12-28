@@ -434,8 +434,11 @@ func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
 		t.Fatalf("refresh with a proof 15 s ahead under a 60 s skew = %d %v, want 200", status, body)
 	}
 	next, _ := body["refresh_token"].(string)
-	if status, body := post(next, time.Now().Add(time.Hour)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
-		t.Fatalf("refresh with a proof an hour ahead = %d %v, want invalid_dpop_proof", status, body)
+	if status, body := post(next, time.Now().Add(-90*time.Second)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
+		t.Fatalf("refresh with a proof 90 s old under a 60 s skew = %d %v, want invalid_dpop_proof", status, body)
+	}
+	if status, body := post(next, time.Now().Add(3*time.Minute)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
+		t.Fatalf("refresh with a proof 3 minutes ahead under a 60 s skew = %d %v, want invalid_dpop_proof", status, body)
 	}
 }
 
