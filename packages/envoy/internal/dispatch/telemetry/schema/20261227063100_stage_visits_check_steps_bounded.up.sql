@@ -582,3 +582,5 @@ FROM (
 )
 ARRAY JOIN visits AS v, visit_keys AS keys, visit_successors AS successors
 WHERE NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1]);
+
+SELECT throwIf(count() > 1, 'plant: two replicas') FROM system.clusters WHERE cluster = 'events';
