@@ -259,9 +259,11 @@ func TestTaskCutoverRecapturesOtherProjectBeforeRepack(t *testing.T) {
 	if got := rowsAsText(t, st, title); !slices.Equal(got, []string{"Before retry"}) {
 		t.Fatalf("second project kept the stale capture: %v", got)
 	}
+	// The capture holds the outbox row as it stood at the cutover; 20261227120818_refusal_keys adds outbox.refusals
+	// after it, so the row compared leaves that later column out.
 	if got := rowsAsText(t, st, `select i.legacy->'runs'->0->'declared_wait'->>'id' from task_workflow_imports i
 		join outbox o on o.issue = i.issue and o.kind = 'supervise'
-		where i.issue = 'OTHER-1' and i.legacy->'outbox' @> jsonb_build_array(to_jsonb(o))`); !slices.Equal(got, []string{"new-wait"}) {
+		where i.issue = 'OTHER-1' and i.legacy->'outbox' @> jsonb_build_array(to_jsonb(o) - 'refusals')`); !slices.Equal(got, []string{"new-wait"}) {
 		t.Fatalf("the final capture did not include the other writer's wait and exact owed start: %v", got)
 	}
 }
