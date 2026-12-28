@@ -538,10 +538,11 @@ func TestCommandHistoryUsesOwnerAndNewestTurn(t *testing.T) {
 func TestSignedInWorkerRevisesSpec(t *testing.T) {
 	t.Parallel()
 	const structuralAfter = "Harbour access.\n\nNorth gate opens at nine.\n\nKeep the tide notice here.\n\nBring a printed tide table.\n\nBoard at pier three.\n"
-	for _, name := range []string{"suggest", "direct", "structural", "structural_later", "structural_suggestion", "suggest_and_message", "message_omitted"} {
+	for _, name := range []string{"suggest", "direct", "structural", "structural_later", "structural_suggestion", "structural_revision", "suggest_and_message", "message_omitted"} {
 		structural := strings.HasPrefix(name, "structural")
-		direct := name == "direct" || structural && name != "structural_suggestion"
-		message := name == "suggest_and_message" || name == "message_omitted"
+		revising := name == "structural_revision"
+		direct := name == "direct" || structural && name != "structural_suggestion" && !revising
+		message := name == "suggest_and_message" || name == "message_omitted" || revising
 		const body = "Please review the proposed ferry schedule."
 		words := commandDocumentWords
 		if message {
@@ -646,6 +647,38 @@ func TestSignedInWorkerRevisesSpec(t *testing.T) {
 					wantMessages = 1
 				}
 			}
+			var revisedText string
+			if revising {
+				var proposal struct {
+					ReplaceWith string `json:"replace_with"`
+				}
+				if err := json.Unmarshal(plan.Rows[0].Arguments, &proposal); err != nil ||
+					!strings.Contains(proposal.ReplaceWith, "Board at pier three.") {
+					t.Fatalf("waiting plan did not expose the proposed wording: %s (%v)", plan.Rows[0].Arguments, err)
+				}
+				revisedText = strings.Replace(proposal.ReplaceWith, "Board at pier three.", "Board at pier four.", 1)
+				previous := plan
+				request := map[string]any{
+					"plan": previous.Number, "version": previous.Version, "row": 0,
+					"replace_with": revisedText,
+				}
+				res := dispatchRequest(t, w.alice, http.MethodPost, path+"/plan-revisions", request, "")
+				requireCommandStatus(t, "save a revised waiting draft", res, http.StatusCreated)
+				plan = w.readPlan(t, path)
+				if plan.State != "waiting" || plan.Version == previous.Version || len(plan.Rows) != 2 ||
+					!strings.Contains(string(plan.Rows[0].After), "+Board at pier four.") ||
+					strings.Contains(string(plan.Rows[0].After), "+Board at pier three.") ||
+					!goingplan.SameValue(plan.Rows[1].Arguments, previous.Rows[1].Arguments) ||
+					!slices.Equal(plan.Rows[1].Needs, []int{0}) {
+					t.Fatalf("the revised proposal changed the wrong rows or diff: %+v", plan)
+				}
+				requireCommandStatus(t, "refuse approval of the predecessor", w.review(t, path, previous, ticks...), http.StatusConflict)
+				requireCommandStatus(t, "refuse a second revision of the predecessor",
+					dispatchRequest(t, w.alice, http.MethodPost, path+"/plan-revisions", request, ""), http.StatusConflict)
+				f.requireDocument(t, "after revision and stale approval", before)
+				f.requireSuggestions(t, 0, 0)
+				requireMessages(0)
+			}
 			requireCommandStatus(t, "approve the displayed revision", w.review(t, path, plan, ticks...), http.StatusOK)
 			if state := s7Wait(t, w.db, id); state != agentwire.StateDone {
 				t.Fatalf("signed-in worker did not complete the approved change: %+v", workerTLSReadRun(t, w.db, id))
@@ -684,6 +717,13 @@ func TestSignedInWorkerRevisesSpec(t *testing.T) {
 			}
 			f.requireDocument(t, "suggestion has not been accepted", before)
 			f.requireSuggestions(t, 1, 1)
+			if revising {
+				var actual string
+				if err := w.db.Pool.QueryRow(t.Context(), `select suggestion->>'replace_with' from comments
+					where anchor->>'artifact_id' = $1 and suggestion is not null`, f.artifact).Scan(&actual); err != nil || actual != revisedText {
+					t.Fatalf("stored suggestion wording = %q, want %q (%v)", actual, revisedText, err)
+				}
+			}
 			requireMessages(wantMessages)
 			undo := reverseCommand(w.alice, path)
 			requireCommandStatus(t, "undo the suggestion", undo, http.StatusOK)
