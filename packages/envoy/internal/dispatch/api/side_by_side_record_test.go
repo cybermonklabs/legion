@@ -256,7 +256,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, name string, server callerS
 	rec := &sideBySideRecording{
 		world: sidebyside.World{
 			Name: name, Writes: writes, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
-			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: testServerURL,
+			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: testServerURL, Armed: w.armed,
 		},
 		lines: json.NewEncoder(written),
 	}

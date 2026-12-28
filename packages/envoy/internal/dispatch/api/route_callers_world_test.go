@@ -199,6 +199,8 @@ type callerWorld struct {
 	signIns                        map[string]*callerWorld
 	fakes                          callerFakes
 	appKey                         string
+	// armed is each pause the world armed while it was built, which only its server's memory holds.
+	armed []string
 }
 
 // callerFakes are the addresses of the fakes a caller world's server calls. The side-by-side run's
@@ -353,20 +355,37 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive.values["definition"] = definition
 	drive.values["goingRun"] = stoppedGoingRun(t, drive.rig.handler, personalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	seedGoingPlan(t, raw, drive.values["goingRun"], drive.values["issue"])
+	var armed []string
 	if server.hooks {
-		for _, pause := range []string{"live-write-pauses/after-commit", "socket-pauses/before-token", "write-pauses/after-read"} {
-			target := "/api/v1/artifacts/" + drive.values["spec"] + "/_test/" + pause
-			if armed := dispatchRequest(t, drive.rig.handler, http.MethodPut, target, nil, "alice"); armed.Code != http.StatusNoContent {
-				t.Fatalf("arm the pause %s: status=%d body=%s", target, armed.Code, cutBody(armed.Body.String()))
-			}
-		}
+		armed = callerPauses(drive.values["spec"])
+		armSideBySidePauses(t, drive.rig.handler, armed)
 	}
 	world := &callerWorld{
 		server: server, handler: drive.rig.handler, database: raw, deps: drive.rig.deps, served: drive.rig.served,
-		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive, fakes: fakes, appKey: appKey,
+		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive, fakes: fakes, appKey: appKey, armed: armed,
 	}
 	world.equip(t, service, iap)
 	return world
+}
+
+// callerPauses are the pauses a reads world with test hooks arms on its spec: the pause reads find
+// each armed.
+func callerPauses(spec string) []string {
+	var targets []string
+	for _, pause := range []string{"live-write-pauses/after-commit", "socket-pauses/before-token", "write-pauses/after-read"} {
+		targets = append(targets, "/api/v1/artifacts/"+spec+"/_test/"+pause)
+	}
+	return targets
+}
+
+// armSideBySidePauses arms each pause of targets on the server handler serves, as alice.
+func armSideBySidePauses(t *testing.T, handler http.Handler, targets []string) {
+	t.Helper()
+	for _, target := range targets {
+		if armed := dispatchRequest(t, handler, http.MethodPut, target, nil, "alice"); armed.Code != http.StatusNoContent {
+			t.Fatalf("arm the pause %s: status=%d body=%s", target, armed.Code, cutBody(armed.Body.String()))
+		}
+	}
 }
 
 func stoppedGoingRun(t *testing.T, handler http.Handler, token string) string {

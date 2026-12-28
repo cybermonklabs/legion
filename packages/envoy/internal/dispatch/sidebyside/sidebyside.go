@@ -25,7 +25,7 @@ import (
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 2
+const Form = 3
 
 // The flags and tests of package api's test binary.
 const (
@@ -200,6 +200,9 @@ type World struct {
 	AppKey string `json:"app_key"`
 	// Origin is the server's own origin, which a DPoP proof names.
 	Origin string `json:"origin"`
+	// Armed is each test-hook pause the world's server armed while the world was built: only that
+	// server's memory holds it, so the serve mode arms it again on the server it builds.
+	Armed []string `json:"armed,omitempty"`
 }
 
 // Record is RecordFile.

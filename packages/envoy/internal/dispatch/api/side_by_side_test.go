@@ -183,6 +183,7 @@ func serveSideBySideWorld(t *testing.T, entry sidebyside.ServeWorld) (*sideBySid
 	if setting.hooks {
 		callerHookedDocuments(t, registered, &deps, served)
 	}
+	armSideBySidePauses(t, handler, entry.World.Armed)
 	world.served, world.database = registered, served
 	runRelayBesideUntil(registered, world.outbox, cleanupsOf(t))
 	for _, quiet := range quietServersOn(served.Pool.Config().ConnConfig.Database) {
