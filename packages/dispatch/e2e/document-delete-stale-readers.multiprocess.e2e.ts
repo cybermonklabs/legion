@@ -12,7 +12,7 @@ import {
   freezeDispatchAWithoutOwnerLock,
   pinnedUser,
 } from "./document-delete-processes";
-import { connectedDot, documentEditor } from "./editor";
+import { connectedDot, documentEditor, holdFirstRequest } from "./editor";
 import {
   dispatchProcesses,
   pinnedTo,
@@ -122,19 +122,22 @@ async function typingKept(open: OpenDocument): Promise<void> {
   expect(rows.length, "the rows alice's page saved of what she typed").toBeGreaterThan(0);
   for (const target of dispatchProcesses) {
     await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: target }]);
-    const answered = page
-      .waitForResponse(
-        (response) =>
-          response.request().method() === "GET" &&
-          new URL(response.url()).pathname === `/api/v1/artifacts/${id}/text`
-      )
-      .then(async (response) => ({ code: (await answerOf(response)).code, response }));
+    const { held } = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v1/artifacts/${id}/text(\\?|$)`, "u"),
+      { method: "GET" }
+    );
+    const answered = held.then(async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+      return response;
+    });
     const panel = await openKeptEditsFromInbox(page, id);
-    const { code, response } = await answered;
+    const answer = await answered;
     expect(
       {
-        code,
-        process: JSON.parse(response.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
+        code: (await answerOf(answer)).code,
+        process: JSON.parse(answer.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
           .process,
       },
       `the kept-edits panel's read of the document on ${target.toUpperCase()}`
