@@ -271,6 +271,15 @@ draft_or_prerelease_not_adopted_as_reservation() {
   npm_latest=1.1.0
 }
 
+a_new_version_passes_the_highest_merged_tag() {
+  local state
+  for state in bare draft; do
+    remote "1.0.1:$older:public" "3.0.0:$newer:$state"
+    plan_at "$next"
+    expect_release 3.0.1 1.0.1 newer next
+  done
+}
+
 npm_orphan_without_tag_bumps_past_published_version() {
   npm_latest=33.0.0
   remote "32.0.0:$older:public"
@@ -332,6 +341,7 @@ if [ "$#" -eq 0 ]; then
     coalesced_and_reordered_pushes_lose_no_change
     a_reservation_belongs_to_its_source
     draft_or_prerelease_not_adopted_as_reservation
+    a_new_version_passes_the_highest_merged_tag
     npm_orphan_without_tag_bumps_past_published_version
     exact_remote_tags_identify_releases
     unreadable_state_plans_nothing

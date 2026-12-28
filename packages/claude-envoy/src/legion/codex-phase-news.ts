@@ -13,13 +13,17 @@ import {
 } from "node:fs"
 import { lstat, mkdir, open } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { z } from "zod"
 import { retryHookTake } from "../codex/codex-inbox"
 import { threadIdShape } from "../codex/codex-thread-id"
-import { writeAtomicStateFile } from "../session-state"
+import { withStagedStateFile } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
+
+const JOURNAL_BUSY_MS = 500
+const JOURNAL_PAUSE_MS = 5
 
 export function codexPhaseNewsDirectory(home: string, threadId: string): string {
   if (!isAbsolute(home) || !threadIdShape(threadId)) {
@@ -91,7 +95,7 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
   const database = new Database(path, { strict: true })
   try {
     database.exec(`
-      PRAGMA busy_timeout = 500;
+      PRAGMA busy_timeout = ${JOURNAL_BUSY_MS};
       CREATE TABLE IF NOT EXISTS phase_input (
         sequence INTEGER PRIMARY KEY,
         claim_token TEXT NOT NULL,
@@ -258,23 +262,25 @@ async function publishWaitSubmission(
   }
 
   // Once the bridge can see the intent, its predecessor must already survive a crash.
-  database.exec("BEGIN IMMEDIATE")
-  try {
-    if (readPublishedWaitSequence(fence) !== predecessor) {
-      throw new Error("The Codex wait submission has been superseded")
-    }
-    await writeAtomicStateFile(fence, String(sequence))
-    for (const path of [fence, dirname(fence)]) {
-      const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-      try {
-        await file.sync()
-      } finally {
-        await file.close()
+  await withStagedStateFile(fence, String(sequence), (place) => {
+    database.exec("BEGIN IMMEDIATE")
+    try {
+      if (readPublishedWaitSequence(fence) !== predecessor) {
+        throw new Error("The Codex wait submission has been superseded")
       }
+      place()
+      for (const path of [fence, dirname(fence)]) {
+        const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+        try {
+          fsyncSync(file)
+        } finally {
+          closeSync(file)
+        }
+      }
+    } finally {
+      database.exec("ROLLBACK")
     }
-  } finally {
-    database.exec("ROLLBACK")
-  }
+  })
 }
 
 function readWaitDeclaration(
@@ -762,11 +768,23 @@ export async function readPreparedCodexHandoffs(
 export async function attemptManagedCodexAdmission(
   source: PhaseSource,
   clientId: string,
-  prepare: () => Promise<void>,
+  requireOpen: () => undefined,
+  place: () => undefined,
 ): Promise<void> {
   const database = await openPhaseNews(source)
   try {
-    database.exec("BEGIN IMMEDIATE")
+    const deadline = performance.now() + JOURNAL_BUSY_MS
+    database.exec("PRAGMA busy_timeout = 0")
+    while (!database.inTransaction) {
+      await delay(JOURNAL_PAUSE_MS)
+      requireOpen()
+      try {
+        database.exec("BEGIN IMMEDIATE")
+      } catch (error) {
+        if (!hasErrnoCode(error, "SQLITE_BUSY") || performance.now() >= deadline) throw error
+      }
+    }
+    database.exec(`PRAGMA busy_timeout = ${JOURNAL_BUSY_MS}`)
     const attempt = database.run(
       `
       UPDATE managed_handoff SET admission = 'attempted'
@@ -779,7 +797,7 @@ export async function attemptManagedCodexAdmission(
     if (attempt.changes !== 1)
       throw new Error("The managed Codex input cannot begin a new queue attempt")
     // A crash during receipt setup rolls back the attempt before any queue add could be sent.
-    await prepare()
+    place()
     database.exec("COMMIT")
   } finally {
     if (database.inTransaction) database.exec("ROLLBACK")

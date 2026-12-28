@@ -51,8 +51,7 @@ body: |-
   its offset and limit, their count, and the summaries of its own issues alone, and under
   `route_status` the keys and routes of its matches and no summary; every page of it reads each
   item's summary, components and `advances` relations by the item's key, and no other issue's,
-  with the answers it gave before. Once the boot's fills of `priority_members` and
-  `issue_resolved` record themselves done, a page of it that names `priority=` or `advances=`
+  with the answers it gave before. A page of it that names `priority=` or `advances=`
   reads each issue's priority from `issue_resolved` for every reader, and its `advances` entries
   from `priority_members` for a reader who sees every project and from it less what an issue it
   may not read cuts for any other reader, found by a walk down from the issues it may read whose
@@ -74,8 +73,8 @@ body: |-
   body from one snapshot, with the bytes it answered before, reading 500 rows in its first fetch
   and twice as many in each next one up to 1,000, with `work_mem` set to 16 MB for its own
   transaction so that the largest project's sort stays in memory, under `DISPATCH_ISSUE_STREAM_BOUND`
-  (default `130s`), but for the list of one priority (`advances=<id>`) once the server reads its
-  stored order, which answers whole. Component-reason trees, including the final block's, are
+  (default `130s`), but for the list of one priority (`advances=<id>`), which answers whole.
+  Component-reason trees, including the final block's, are
   shaped while the cursor's bounded transaction is held, so a cold reason borrows no connection
   after the recorded hold. A failure after its first write, a stored row it cannot
   resolve among them, ends the body early. On
