@@ -1612,6 +1612,72 @@ describe("follow filter", () => {
     }
   });
 
+  test("each per-session form naming the session is taken with no follow, and none naming another session", () => {
+    for (const subject of [
+      "notifications.dispatch.agent.PRIV.ses_a",
+      "notifications.dispatch.agent._.ses_a",
+      "notifications.github._._.merge_state.ses_a.acme.widgets.7",
+      "notifications.envoy.brokerwake.ses_a",
+      "notifications.envoy.notice.PRIV.ses_a",
+      "notifications.envoy.notice._.ses_a",
+    ]) {
+      const { delivery, handed } = setup();
+      delivery.receive(relay({ seq: 1, subject, storedAt: T0 - 60 * MINUTE }));
+
+      expect(seqs(handed), subject).toEqual([1]);
+    }
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.PRIV.ses_other",
+        "notifications.dispatch.agent._.ses_other",
+        "notifications.github._._.merge_state.ses_other.acme.widgets.7",
+        "notifications.envoy.brokerwake.ses_other",
+        "notifications.envoy.notice.PRIV.ses_other",
+        "notifications.envoy.notice._.ses_other",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
+    }
+  });
+
+  test("a malformed per-session form that names the session's own id is no session's, whatever the follows cover", () => {
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.priv.ses_a",
+        "notifications.dispatch.agent.PRIV.ses_a.x",
+        "notifications.github._._.merge_state.ses_a.acme.widgets.07",
+        "notifications.envoy.brokerwake.ses_a.x",
+        "notifications.envoy.notice.priv.ses_a",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
+    }
+  });
+
   test("a topic's follow time survives a restart, and an unfollow forgets it", () => {
     const { delivery, clock } = setup();
     delivery.setFollowed([ISSUE_TOPIC]);

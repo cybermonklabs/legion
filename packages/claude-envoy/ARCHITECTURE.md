@@ -43,8 +43,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
   Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
-  If Dispatch answers that request only with "already accepted", the message comes as a card, once. Nobody was shown it, and more tries would end in a notice with its summary.
-  A kept handoff serves only the event that it was made for. So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
+  If Dispatch answers that request only with "already accepted", the message comes as a card, once.
+  Nobody was shown it, and more tries would end in a notice with its summary.
+  A kept handoff serves only the event that it was made for.
+  So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
   Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
   Receipt setup finishes before the queue attempt becomes durable.
   Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
@@ -60,6 +62,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The lifecycle prefers the sealed target and then the declaration sequence.
   Recovery can use the exact observed wait in a zero-sequence receipt, so a later owed response cannot retarget the input.
   Queue acceptance or removal does not confirm consumption.
+
+- A step that meets a locked journal runs again from its start until the lock is gone, so everything it does before it has the lock must be safe to repeat.
+  A step that also places a file or uses the one request of an acceptance does that once: it commits nothing, or it begins with `BEGIN EXCLUSIVE`, after which its commit cannot meet a lock.
+  `retryLockedUntil` ends the repeat: with the program's input or its stop, and for a `declare_wait` that Codex cancelled, until the daemon has the wait.
+  From then on only the Legion tool's stop ends it, because the daemon's answer must be recorded.
+  The tool hook does not repeat: Codex stops a hook after 10 seconds and shows nobody what it took, so at a lock the messages go back to the inbox.
+
+- Nothing opens the journal's file beside SQLite once the file exists.
+  On Linux, a close drops every lock that the process holds on the file, so another program could write inside an open transaction, whose commit then fails.
 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch records a post nothing can show as a failed delivery rather than report it delivered.
 
@@ -102,6 +113,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 Claude Code installs a plugin without `node_modules` or an install script, so the package declares no runtime dependency: each executable is a Bun bundle inlining everything, the workspace packages among it.
 Nothing commits `dist/` or `legion/`: `scripts/verify-build.sh` builds them twice on the pinned Bun and fails when the builds differ, in pull-request CI and in the release, which packs both packages at one version, publishes them to npm and tags `claude-envoy-v<version>` (`.github/workflows/release.yaml`).
 The check that `scripts/build-inputs.txt` names every file the build reads (`tests/build-inputs.test.ts`) runs no build: it reads the record of the build's reads that `scripts/build.ts --out` writes to the file `--reads` names, in CI the record of `//packages/claude-envoy:built`, so how long a build takes plays no part in its result.
+Bazel keys each test that reads the archive of `//packages/claude-envoy:built` by the archive's bytes, so two builds of the same sources must give the same bytes on any machine, or those tests run again.
 Claude Code installs from `.claude-plugin/marketplace.json`, Codex from `.agents/plugins/marketplace.json`, and the worker image carries a build (`README.md`, "The bundle" and "Updates").
 
 ## Where to start

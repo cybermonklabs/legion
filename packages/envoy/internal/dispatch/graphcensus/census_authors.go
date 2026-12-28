@@ -3,12 +3,10 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -316,8 +314,8 @@ func storedOwners(authors string) string {
 // session an attempt reached - a comment mention's and a direct post's alike, a moved post's among
 // them, whose message's attempts are its comment's - whether the outbox's record states it
 // (outbox.deliveredGraph) or the attempt's own settle does (graphstore.QueueReached), and a
-// fallback copy the outbox published to a session's own topic
-// (outbox.fallbackDelivered); an ask a session opened, every session that follows an ask now, and
+// fallback copy the outbox published to a session's own topic or on Dispatch's form of its copy
+// (outbox.fallbackDelivered, model.SessionOfTopicSQL); an ask a session opened, every session that follows an ask now, and
 // every session an ask.follower_added event ever named (asks.Follow), so a follower added and
 // removed before the store existed is held to a node as well. A node is history and never goes,
 // so a session that once followed still owes it. The same holds of a session that asked: every
@@ -370,9 +368,9 @@ func recordedSessionsFrom(writers, authors string) string {
 		select d.session_id, null, d.created_at from comment_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select substring(f.destination from ` + strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `), null, f.created_at
+		select ` + model.SessionOfTopicSQL("f.destination") + `, null, f.created_at
 		from comment_fallback_copies f
-		where f.published and f.destination like '` + contracts.AgentTopicPrefix + `%'
+		where f.published
 		union all
 		select a.author->>'id', null, a.created_at from asks a
 		where a.author->>'kind' = 'session' and coalesce(a.author->>'id', '') <> ''
