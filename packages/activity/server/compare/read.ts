@@ -7,6 +7,7 @@ import {
   design,
   type MeasureResult,
   type Method,
+  notFinite,
   periods,
   type RouteNumber,
   reasonOf,
@@ -17,11 +18,13 @@ import {
 
 /**
  * One source of the item answer (API design, `sources`): when the server read the store for it,
- * the newest publication it read for the window, and why it is behind.
+ * the newest publication it read for the window, the instant of that publication, and why it is
+ * behind.
  */
 export interface ItemSource {
   observed_at: string | null;
   version: string | null;
+  published_at: string | null;
   reason: string | null;
 }
 
@@ -152,6 +155,13 @@ export interface ComparisonAnswer {
 const iso = (ms: number) => new Date(ms).toISOString().replace(".000Z", "Z");
 
 /**
+ * A reason as the item route gives it: empty text, text of spaces only, and anything other than text
+ * are no reason (framework, "The verdict").
+ */
+const given = (reason: unknown): string | null =>
+  typeof reason === "string" && reason.trim() !== "" ? reason : null;
+
+/**
  * Why a source does not cover a window: it was never read, its time of reading is missing or is not
  * a time, or it was read before the window's end. A source read at or after the window's end covers
  * it, however old.
@@ -168,37 +178,48 @@ function behind(source: ItemSource | undefined, to: number, what: string): strin
         : Number.isNaN(read)
           ? `come with a time of reading that is not a time, ${JSON.stringify(at)}`
           : `are read only through ${at}`;
-  return `The ${what} ${state}${source?.reason ? `: ${source.reason}` : ""}.`;
+  const note = given(source?.reason);
+  return `The ${what} ${state}${note === null ? "" : `: ${note}`}.`;
 }
 
 /**
- * A number as the item route gives it: known, or null with the route's reason, `missing` when the
- * route gives none. A member that is not a number is null too.
+ * A number as the item route gives it, for `what`: known when it is a finite number; else null.
+ * Given as null or left out, its reason is the route's reason, or a fixed text when the route gives
+ * none; given as any other value, such as Infinity, a text or true, its reason is `notFinite`
+ * (framework, "The verdict").
  */
 function routeNumber(
   n: number | null | undefined,
   reason: string | null | undefined,
-  missing: string
+  what: string
 ): RouteNumber {
-  return typeof n === "number"
-    ? { value: n, unknown: null }
-    : { value: null, unknown: reason ?? missing };
+  if (typeof n === "number" && Number.isFinite(n)) return { value: n, unknown: null };
+  if (n !== null && n !== undefined)
+    return {
+      value: null,
+      unknown: notFinite(what, n),
+    };
+  return {
+    value: null,
+    unknown: given(reason) ?? `The item route gives no ${what} and no reason.`,
+  };
 }
 
-/** The reason for a class's tool work that is unknown while the item route gives no tool reason. */
-const noToolWork = (tool: string) =>
-  `The item route gives no tool work for the class ${tool} and no reason.`;
+/** A tool flag of the item route: null, its reason, or `fixed` when it is set with no reason. */
+const flag = (reason: string | null | undefined, fixed: string) =>
+  reason === null || reason === undefined ? null : (given(reason) ?? fixed);
 
 /**
  * One window of the item answer, read once: its numbers for the measures and its numbers as the
- * answer shows them. Each number stays as read, with the reason the item route gives when it is
- * null (a fixed text when the route gives none, so that no null number goes without a reason), and
- * with the short read of its source: the session records give the agent time open, the parts, the
- * tools and each role's work; the model calls the cost; and the merge facts the delivered proofs.
- * A note of the item route beside a known number is not its reason; the answer still shows the
- * agent time's note in `open_ms_unknown`, as the route sends it. A tool item with no `work_ms`
- * member is unknown, never 0, and a class's null tool work with no reason leaves the classes' sum
- * unknown, so no tool share is known.
+ * answer shows them. Each number stays as read when it is a finite number, else it is null, with
+ * the reason the item route gives (a fixed text when the route gives none, or an empty one, so that
+ * no null number goes without a reason), and with the short read of its source: the session records
+ * give the agent time open, the parts, the tools and each role's work; the model calls the cost;
+ * and the merge facts the delivered proofs. A note of the item route beside a known number is not
+ * its reason; the answer still shows the agent time's note in `open_ms_unknown`, as the route sends
+ * it. A tool item whose `work_ms` is not a finite number is unknown, never 0, and a class's unknown
+ * tool work with no reason leaves the classes' sum unknown, so no tool share is known. A tool flag
+ * that the route sets with an empty reason gets a fixed text.
  */
 function windowOf(answer: ItemNumbers, from: number, to: number) {
   const { delivered, total, cost, sources } = answer;
@@ -206,55 +227,48 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   const calls = behind(sources.calls, to, "model calls");
   const merges = behind(sources.merges, to, "merge facts");
   const partReason = (part: string) => total.parts_unknown.find((u) => u.part === part)?.reason;
-  const noPart = (part: string) =>
-    `The item route gives no time for the part ${part} and no reason.`;
-  const work = routeNumber(total.parts.work, partReason("work"), noPart("work"));
+  const work = routeNumber(total.parts.work, partReason("work"), "agent work");
   const parts = Object.entries(total.parts).map(([part, ms]): [string, RouteNumber] => [
     part,
-    part === "work" ? work : routeNumber(ms, partReason(part), noPart(part)),
+    part === "work" ? work : routeNumber(ms, partReason(part), `time for the part ${part}`),
   ]);
   const roles = answer.roles.map((r): [string, RouteNumber] => [
     r.role,
     routeNumber(
       r.parts.work,
       r.parts_unknown.find((u) => u.part === "work")?.reason,
-      `The item route gives no work for the role ${r.role} and no reason.`
+      `work for the role ${r.role}`
     ),
   ]);
-  const nullWork = total.tools.find((t) => typeof t.work_ms !== "number");
+  const toolWork = (t: ToolTime) =>
+    routeNumber(t.work_ms, null, `tool work for the class ${t.class}`);
+  const nullWork = total.tools.find((t) => toolWork(t).value === null);
+  const toolsUnknown = flag(
+    total.tools_unknown,
+    "The item route gives no complete tool list and no reason."
+  );
+  const workUnknown = flag(
+    total.tools_work_unknown,
+    "The item route gives no tool work by class and no reason."
+  );
   const toolWorkUnknown =
-    total.tools_work_unknown ?? (nullWork === undefined ? null : noToolWork(nullWork.class));
+    workUnknown ?? (nullWork === undefined ? null : toolWork(nullWork).unknown);
   const measured: WindowNumbers = {
     from,
     to,
     proofs: {
-      ...routeNumber(
-        delivered.proofs,
-        delivered.reason,
-        "The item route gives no delivered proofs and no reason."
-      ),
+      ...routeNumber(delivered.proofs, delivered.reason, "delivered proofs"),
       short: merges,
     },
-    usd: {
-      ...routeNumber(
-        cost.usd,
-        cost.usd_unknown,
-        "The item route gives no model cost and no reason."
-      ),
-      short: calls,
-    },
+    usd: { ...routeNumber(cost.usd, cost.usd_unknown, "model cost"), short: calls },
     openMs: {
-      ...routeNumber(
-        total.open_ms,
-        total.open_ms_unknown,
-        "The item route gives no agent time and no reason."
-      ),
+      ...routeNumber(total.open_ms, total.open_ms_unknown, "agent time"),
       short: sessions,
     },
     parts: { ms: new Map(parts), short: sessions },
     tools: {
-      ms: new Map(total.tools.map((t) => [t.class, t.work_ms ?? 0])),
-      unknown: total.tools_unknown ?? toolWorkUnknown,
+      ms: new Map(total.tools.map((t) => [t.class, toolWork(t).value ?? 0])),
+      unknown: toolsUnknown ?? toolWorkUnknown,
       short: sessions,
     },
     roleWork: { ms: new Map(roles), short: sessions },
@@ -263,29 +277,29 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     from: iso(from),
     to: iso(to),
     proofs: measured.proofs.value,
-    proofs_reason: reasonOf(measured.proofs),
+    proofs_reason: reasonOf(measured.proofs, "delivered proofs"),
     work_ms: work.value,
-    work_ms_reason: reasonOf({ ...work, short: sessions }),
+    work_ms_reason: reasonOf({ ...work, short: sessions }, "agent work"),
     usd: measured.usd.value,
-    usd_reason: reasonOf(measured.usd),
+    usd_reason: reasonOf(measured.usd, "model cost"),
     open_ms: measured.openMs.value,
-    open_ms_unknown: total.open_ms_unknown ?? measured.openMs.unknown,
+    open_ms_unknown:
+      measured.openMs.value === null ? measured.openMs.unknown : given(total.open_ms_unknown),
     open_ms_reason: sessions,
-    parts: total.parts,
+    parts: { ...total.parts, ...Object.fromEntries(parts.map(([part, n]) => [part, n.value])) },
     parts_unknown: parts.flatMap(([part, n]) =>
       n.unknown === null ? [] : [{ part, reason: n.unknown }]
     ),
     parts_reason: sessions,
     parts_may_include: total.parts_may_include,
-    tools: total.tools.map((t) => (typeof t.work_ms === "number" ? t : { ...t, work_ms: null })),
-    tools_unknown: total.tools_unknown,
-    tools_work_unknown:
-      total.tools_unknown === null ? toolWorkUnknown : (total.tools_work_unknown ?? null),
+    tools: total.tools.map((t) => (toolWork(t).value === t.work_ms ? t : { ...t, work_ms: null })),
+    tools_unknown: toolsUnknown,
+    tools_work_unknown: toolsUnknown === null ? toolWorkUnknown : workUnknown,
     tools_reason: sessions,
     roles: roles.map(([role, n]) => ({
       role,
       work_ms: n.value,
-      work_ms_reason: reasonOf({ ...n, short: sessions }),
+      work_ms_reason: reasonOf({ ...n, short: sessions }, `work for the role ${role}`),
     })),
     sources,
   };

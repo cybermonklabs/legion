@@ -63,8 +63,9 @@ const formNames: Record<Form, string> = {
 export type Verdict = "real" | "too_small_to_tell" | "not_verifiable";
 
 /**
- * A number as the item route gives it for one window: known, or null with the route's reason. A
- * note that the route sends beside a known number is not a reason, so it has no place here.
+ * A number as the item route gives it for one window: known, or null with the route's reason, a
+ * text that is not empty. A note that the route sends beside a known number is not a reason, so it
+ * has no place here.
  */
 export type RouteNumber = { value: number; unknown: null } | { value: null; unknown: string };
 
@@ -176,13 +177,39 @@ export interface Comparison {
 }
 
 /**
- * Every reason that a number gives: its source's short read, then the route's reason when the
- * number is null (framework, "The verdict": for one number, the short read comes first); null when
+ * The reason for a number, `what`, that the item route gives as `n`, anything other than a finite
+ * number (framework, "The verdict"): it names the number and the value as given, a value that is
+ * not a number in JSON. read.ts gives the same text.
+ */
+export const notFinite = (what: string, n: unknown) =>
+  `The item route gives ${what} as ${typeof n === "number" ? n : JSON.stringify(n)}, which is not a finite number.`;
+
+/**
+ * Why the number `what` has no value: the route's reason when it gives the number as null, or that
+ * the number is not finite (`notFinite`); null when it has a value.
+ */
+function noValue(n: RouteNumber, what: string): string | null {
+  if (n.value === null) return n.unknown;
+  return Number.isFinite(n.value) ? null : notFinite(what, n.value);
+}
+
+/** Each text of `lists` once, as whole texts, in the order of first appearance. */
+const once = (...lists: readonly (readonly string[])[]) => [...new Set(lists.flat())];
+
+/**
+ * Every reason that the number `what` gives, each text once: its source's short read, then why it
+ * has no value (framework, "The verdict": for one number, the short read comes first). Empty when
  * the number is known and its source covers the window.
  */
-export function reasonOf(n: SourceNumber): string | null {
-  if (n.short === null) return n.unknown;
-  return n.unknown === null ? n.short : `${n.short} ${n.unknown}`;
+function reasonsOf(n: SourceNumber, what: string): string[] {
+  const missing = noValue(n, what);
+  return once(n.short === null ? [] : [n.short], missing === null ? [] : [missing]);
+}
+
+/** The reasons of the number `what` as one text (`reasonsOf`); null when it has none. */
+export function reasonOf(n: SourceNumber, what: string): string | null {
+  const reasons = reasonsOf(n, what);
+  return reasons.length === 0 ? null : reasons.join(" ");
 }
 
 /**
@@ -246,18 +273,21 @@ const less = (a: Ratio, b: Ratio) => a.n * b.d < b.n * a.d;
  */
 const nearest = (a: Ratio) => Number(a.n) / Number(a.d);
 
-type Value = { value: Ratio; reason: null } | { value: null; reason: string };
+/** A measure's input or value: exact, or unknown with each of its reasons, each a whole text. */
+type Value = { value: Ratio; reasons: null } | { value: null; reasons: readonly string[] };
+
+/** The reasons of a value as one text, in their order; null when the value is known. */
+const said = (v: Value) => (v.value === null ? v.reasons.join(" ") : null);
 
 /**
- * A number as a measure's input: unknown, with each of its reasons (`reasonOf`), when the route
- * gives it as null or its source was read short (case 4), and unknown too when it is not finite;
- * else its exact value, by `exactly`.
+ * The number `what` as a measure's input: unknown, with each of its reasons (`reasonsOf`), when the route
+ * gives it as null, when it is not finite, or when its source was read short (case 4); else its
+ * exact value, by `exactly`.
  */
-function operand(n: SourceNumber, exactly: (x: number) => Ratio = exact): Value {
-  const reason = reasonOf(n);
-  if (reason === null && n.value !== null && Number.isFinite(n.value))
-    return { value: exactly(n.value), reason: null };
-  return { value: null, reason: reason ?? `The number ${n.value} is not finite.` };
+function operand(n: SourceNumber, what: string, exactly: (x: number) => Ratio = exact): Value {
+  const reasons = reasonsOf(n, what);
+  if (reasons.length > 0 || n.value === null) return { value: null, reasons };
+  return { value: exactly(n.value), reasons: null };
 }
 
 /** `name`'s number in `split`, with the split's short read; `absent` when the split has no `name`. */
@@ -279,20 +309,30 @@ interface Operands {
   workHours: Value;
 }
 
+/**
+ * The reason for a part that a window's parts leave out: the item route gives no time for it and
+ * no reason (read.ts gives a part that is not a number the same text).
+ */
+const noPart = (part: string) => `The item route gives no time for the part ${part} and no reason.`;
+
+/**
+ * The reason for a window whose parts leave out the work: the item route gives no agent work. The
+ * share of the part work reads the same input as the measures that divide by the work.
+ */
+const noWorkGiven = "The item route gives no agent work and no reason.";
+
 function operandsOf(w: WindowNumbers): Operands {
-  const work = operand(
-    entry(w.parts, "work", { value: null, unknown: "The agent work is unknown." })
-  );
+  const work = operand(entry(w.parts, "work", { value: null, unknown: noWorkGiven }), "agent work");
   return {
     window: w,
-    proofs: operand(w.proofs),
-    usd: operand(w.usd, (usd) => ratio(BigInt(Math.round(usd * 1e6)), 1_000_000n)),
-    openMs: operand(w.openMs),
+    proofs: operand(w.proofs, "delivered proofs"),
+    usd: operand(w.usd, "model cost", (usd) => ratio(BigInt(Math.round(usd * 1e6)), 1_000_000n)),
+    openMs: operand(w.openMs, "agent time"),
     work,
     workHours:
       work.value === null
         ? work
-        : { value: ratio(work.value.n, work.value.d * BigInt(hourMs)), reason: null },
+        : { value: ratio(work.value.n, work.value.d * BigInt(hourMs)), reasons: null },
   };
 }
 
@@ -313,26 +353,18 @@ type Share = Measure & { name: TimeSplitMeasure };
 
 /**
  * `part` divided by `whole`; unknown when either is unknown or when `whole` is 0. A null `whole`
- * keeps its reason. When `part` is unknown too, the reason names both, `part`'s first, and each
- * text once: `whole`'s alone when it holds `part`'s, `part`'s alone when it holds `whole`'s, and a
- * short read (`short`) that both reasons begin with only at the start.
+ * keeps its reasons. When `part` is unknown too, the value names both: `part`'s reasons first, then
+ * each of `whole`'s that is not already there, compared as whole texts. So a short read of the
+ * source that gives both, and a reason that both give in the same words, appear once.
  */
-function over(part: Value, whole: Value, zeroReason: string, short: string | null = null): Value {
-  if (whole.value === null) {
-    if (part.value !== null || whole.reason.includes(part.reason)) return whole;
-    if (part.reason.includes(whole.reason)) return part;
-    const lead = `${short} `;
-    const rest =
-      short !== null && part.reason.startsWith(lead) && whole.reason.startsWith(lead)
-        ? whole.reason.slice(lead.length)
-        : whole.reason;
-    return { value: null, reason: `${part.reason} ${rest}` };
-  }
+function over(part: Value, whole: Value, zeroReason: string): Value {
+  if (whole.value === null)
+    return { value: null, reasons: once(part.reasons ?? [], whole.reasons) };
   if (part.value === null) return part;
-  if (whole.value.n === 0n) return { value: null, reason: zeroReason };
+  if (whole.value.n === 0n) return { value: null, reasons: [zeroReason] };
   return {
     value: ratio(part.value.n * whole.value.d, part.value.d * whole.value.n),
-    reason: null,
+    reasons: null,
   };
 }
 
@@ -359,15 +391,14 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
         name: `part_share:${part}`,
         of: (o) =>
           over(
-            operand(
-              entry(o.window.parts, part, {
-                value: null,
-                unknown: `The time of the part ${part} is unknown.`,
-              })
-            ),
+            part === "work"
+              ? o.work
+              : operand(
+                  entry(o.window.parts, part, { value: null, unknown: noPart(part) }),
+                  `time for the part ${part}`
+                ),
             o.openMs,
-            noTime,
-            o.window.parts.short
+            noTime
           ),
       })
     ),
@@ -379,11 +410,11 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
             operand(
               tools.unknown === null
                 ? { value: tools.ms.get(tool) ?? 0, unknown: null, short: tools.short }
-                : { value: null, unknown: tools.unknown, short: tools.short }
+                : { value: null, unknown: tools.unknown, short: tools.short },
+              `tool work for the class ${tool}`
             ),
             openMs,
-            noTime,
-            tools.short
+            noTime
           ),
       })
     ),
@@ -392,10 +423,12 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
         name: `role_share:${role}`,
         of: (o) =>
           over(
-            operand(entry(o.window.roleWork, role, { value: 0, unknown: null })),
+            operand(
+              entry(o.window.roleWork, role, { value: 0, unknown: null }),
+              `work for the role ${role}`
+            ),
             o.work,
-            noWork,
-            o.window.roleWork.short
+            noWork
           ),
       })
     ),
@@ -512,15 +545,17 @@ function firstReason(
 
 /**
  * Case 3 for a proof rate: each selection's delivered proofs, as read; null if both have enough.
- * Unknown proofs give each of their reasons.
+ * Unknown proofs, and a count that is not a finite number, give each of their reasons
+ * (`reasonOf`).
  */
 function proofReason(input: ComparisonInput, form: Form, d: Design): string | null {
   const smallest = d.smallestProofs[form];
   return firstReason(input, (name, w) => {
-    if (w.proofs.value === null)
-      return `The ${name} selection's delivered proofs are unknown: ${reasonOf(w.proofs)}`;
-    if (w.proofs.value < smallest)
-      return `The ${name} selection has ${w.proofs.value} delivered proofs, fewer than ${smallest}, the smallest number for the ${formNames[form]} form.`;
+    const count = w.proofs.value;
+    if (count === null || !Number.isFinite(count))
+      return `The ${name} selection's delivered proofs are unknown: ${reasonOf(w.proofs, "delivered proofs")}`;
+    if (count < smallest)
+      return `The ${name} selection has ${count} delivered proofs, fewer than ${smallest}, the smallest number for the ${formNames[form]} form.`;
     return null;
   });
 }
@@ -531,9 +566,9 @@ const hoursDown = (ms: Ratio) => Number((ms.n * 100n) / (ms.d * BigInt(hourMs)))
 /**
  * Case 3 for a time-split measure: the measure's smallest agent time open for the form
  * (with none, the measure is not verifiable), then each selection's agent time, as read; null if
- * both have enough. Unknown agent time gives each of its reasons, and an agent time that is not a
- * finite number is unknown, as in `operand`. The hours shown are rounded down to 2 places
- * (`hoursDown`), so a time just under the smallest number never shows as that number.
+ * both have enough. Unknown agent time, and an agent time that is not a finite number, give each of
+ * their reasons (`reasonOf`). The hours shown are rounded down to 2 places (`hoursDown`), so a time
+ * just under the smallest number never shows as that number.
  */
 function hoursReason(
   input: ComparisonInput,
@@ -548,10 +583,8 @@ function hoursReason(
   const leastMs = ratio(least.n * BigInt(hourMs), least.d);
   return firstReason(input, (name, w) => {
     const open = w.openMs.value;
-    if (open === null)
-      return `The ${name} selection's agent time is unknown: ${reasonOf(w.openMs)}`;
-    if (!Number.isFinite(open))
-      return `The ${name} selection's agent time is unknown: The number ${open} is not finite.`;
+    if (open === null || !Number.isFinite(open))
+      return `The ${name} selection's agent time is unknown: ${reasonOf(w.openMs, "agent time")}`;
     if (!less(exact(open), leastMs)) return null;
     return `The ${name} selection has ${hoursDown(exact(open))} hours of agent time, fewer than ${smallest}, the smallest number for ${measure} in the ${formNames[form]} form.`;
   });
@@ -573,7 +606,7 @@ function ruleOf(d: Design, form: Form): string {
   const spreadPeriods = twoSelections
     ? "the baseline's periods, then the compared selection's"
     : "the before selection's periods";
-  return `Each selection starts and ends on whole UTC hours and is cut into ${periods} equal periods of whole hours. ${spread} A difference is real only when its absolute value is larger than ${bound}; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies: ${change} (3) for a proof rate, the baseline selection's delivered proofs, as read, are unknown or fewer than ${d.smallestProofs[form]}, then the same for the compared selection; for a time-split measure, the measure has no smallest agent time open in smallest_open_hours, else the baseline selection's agent time open, as read, is unknown or under that number, then the same for the compared selection; (4) a number that the measure needs is unknown, or its source was read only to a time before the end of the window, or the number that it divides by is 0, looked at in the baseline, then the compared selection, then ${spreadPeriods}, each in time order; (5) the spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods.`;
+  return `Each selection starts and ends on whole UTC hours and is cut into ${periods} equal periods of whole hours. ${spread} A difference is real only when its absolute value is larger than ${bound}; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies: ${change} (3) for a proof rate, the baseline selection's delivered proofs, as read, are unknown or fewer than ${d.smallestProofs[form]}, then the same for the compared selection; for a time-split measure, the measure has no smallest agent time open in smallest_open_hours, else the baseline selection's agent time open, as read, is unknown or under that number, then the same for the compared selection; (4) a number that the measure needs is unknown, or its source was read only to a time before the end of the window or never read, or the number that it divides by is 0, looked at in the baseline, then the compared selection, then ${spreadPeriods}, each in time order; (5) the spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods.`;
 }
 
 /**
@@ -590,7 +623,9 @@ function spreadOf(from: Prepared[], m: Measure): Value {
       if (v.value === null)
         return {
           value: null,
-          reason: `The spread is unknown: the period from ${iso(p.window.from)} to ${iso(p.window.to)} has no value (${v.reason}).`,
+          reasons: [
+            `The spread is unknown: the period from ${iso(p.window.from)} to ${iso(p.window.to)} has no value (${said(v)}).`,
+          ],
         };
       values.push(v.value);
     }
@@ -599,7 +634,7 @@ function spreadOf(from: Prepared[], m: Measure): Value {
     const range = minus(high, low);
     if (less(spread, range)) spread = range;
   }
-  return { value: spread, reason: null };
+  return { value: spread, reasons: null };
 }
 
 /**
@@ -626,7 +661,8 @@ function judge(
     spread.value?.n === 0n
       ? "The spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods, so the periods give no size for chance."
       : null;
-  const reason = blocked ?? a.reason ?? b.reason ?? spread.reason ?? flatReason;
+  const [baselineReason, comparedReason, spreadReason] = [said(a), said(b), said(spread)];
+  const reason = blocked ?? baselineReason ?? comparedReason ?? spreadReason ?? flatReason;
   let verdict: Verdict = "not_verifiable";
   if (reason === null && difference !== null && spread.value !== null) {
     const size = difference.n < 0n ? { n: -difference.n, d: difference.d } : difference;
@@ -636,12 +672,12 @@ function judge(
   return {
     measure: m.name,
     baseline: a.value === null ? null : nearest(a.value),
-    baseline_reason: a.reason,
+    baseline_reason: baselineReason,
     compared: b.value === null ? null : nearest(b.value),
-    compared_reason: b.reason,
+    compared_reason: comparedReason,
     difference: difference === null ? null : nearest(difference),
     spread: spread.value === null ? null : nearest(spread.value),
-    spread_reason: spread.reason,
+    spread_reason: spreadReason,
     verdict,
     reason,
   };

@@ -30,12 +30,13 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 /**
  * A source as the item route sends it (API design, `sources`): read at `at` (null: never read), with the
- * newest publication an hour before, and the item route's reason.
+ * newest publication, and its instant, an hour before, and the item route's reason.
  */
 function source(at: number | null, reason: string | null = null): ItemSource {
   return {
     observed_at: at === null ? null : iso(at),
     version: at === null ? null : iso(at - hour),
+    published_at: at === null ? null : iso(at - hour),
     reason,
   };
 }
@@ -154,9 +155,9 @@ async function attempt(request: ComparisonRequest) {
 
 // The shipped design gives an hours minimum only to the share of waiting with two selections
 // (4,096 h, which a selection here holds only where a test gives it that much agent time), so a
-// test that expects a time-split verdict, or the reason of an unknown input to one, passes `met`: a
-// minimum of 40 h for each time-split measure of the item answer, which each 4-hour selection's
-// 40 h of agent time open meets exactly.
+// test that expects a time-split verdict, or the reason of an unknown input to one, passes `met`
+// (except the tests of the shipped design itself): a minimum of 40 h for each time-split measure of
+// the item answer, which each 4-hour selection's 40 h of agent time open meets exactly.
 const timeSplit = [
   "part_share:work",
   "part_share:model_work",
@@ -899,9 +900,9 @@ describe("readComparison", () => {
     // API design, "The comparison": `work_ms` is `total.parts.work`, and a role's `work_ms` is its
     // `parts.work`; an unknown work is null with its reason in `parts_unknown`. A share whose own
     // input and divisor are both null names both reasons, its own input's first.
+    // The type check holds the member: a time split without `work` is a type error.
     // @ts-expect-error: `work` is a member of every time split that the item route gives.
-    const withoutWork: ItemParts = { waiting: hour };
-    expect(withoutWork).not.toHaveProperty("work");
+    const _withoutWork: ItemParts = { waiting: hour };
     const answer = await readComparison(
       (_ref, from, to) => {
         const one = item(from, to);
@@ -951,6 +952,16 @@ describe("readComparison", () => {
     // 20 / 32 h = 0.625 both; periods 4/7.8, 5/8, 5/8, 6/8.2 vary: too small to tell.
     expect(find(answer, "proofs_per_agent_hour").baseline).toBeCloseTo(0.625, 12);
     expect(find(answer, "proofs_per_agent_hour").verdict).toBe("too_small_to_tell");
+  });
+
+  test("a change time at a minute is shown at that minute", async () => {
+    // API design: `change_at` is an RFC 3339 time "at any minute"; the answer gives it.
+    const answer = await readComparison((_ref, from, to) => Promise.resolve(item(from, to)), {
+      baseline: { ref: "x", from: t0, to: t0 + 4 * hour },
+      compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour },
+      changeAt: t0 + 6 * hour + 13 * 60_000,
+    });
+    expect([answer.form, answer.change_at]).toEqual(["before_after", "2026-12-27T06:13:00Z"]);
   });
 
   test("a role's share is its work over the whole work", async () => {
@@ -1085,10 +1096,19 @@ describe("readComparison", () => {
       beforeAfter,
       met
     );
-    for (const name of ["part_share:work", "tool_share:bash"]) {
-      expect(find(answer, name).verdict).toBe("not_verifiable");
-      expect(find(answer, name).reason).toContain(reason);
+    const shares = answer.measures.filter((m) => /^(part|tool)_share:/.test(m.measure));
+    // 4 parts and 2 tool classes.
+    expect(shares).toHaveLength(6);
+    for (const m of shares) {
+      expect([m.baseline, m.compared, m.verdict]).toEqual([null, null, "not_verifiable"]);
+      expect(m.reason).toBe(`The baseline selection's agent time is unknown: ${reason}`);
+      // A part that is null too names its own reason first.
+      expect(m.baseline_reason).toBe(
+        m.measure === "part_share:build_wait" ? `No build wait facts yet. ${reason}` : reason
+      );
     }
+    // A role share divides by the work, which is known: the implementer's 24 h of 32 h.
+    expect(find(answer, "role_share:implementer").baseline).toBeCloseTo(0.75, 12);
     expect(answer.selections[0]?.periods[0]?.open_ms).toBeNull();
     expect(answer.selections[0]?.periods[0]?.open_ms_unknown).toBe(reason);
   });
@@ -1397,10 +1417,11 @@ describe("readComparison", () => {
     expect(find(answer, "part_share:work").verdict).not.toBe("not_verifiable");
     const periods = answer.selections[0]?.periods ?? [];
     expect(periods.map((p) => p.tools_work_unknown)).toEqual([null, reason, null, null]);
-    // 01:00Z is hour 1 (f = 0): bash calls were open 4 h and edit calls 3 h.
-    expect(periods[1]?.tools.map((t) => [t.class, t.ms])).toEqual([
-      ["bash", 4 * hour],
-      ["edit", 3 * hour],
+    // 01:00Z is hour 1 (f = 0): bash calls were open 4 h with 10 starts, and edit calls 3 h with 4
+    // starts. A null work_ms leaves `ms` and `starts` known and shown (API design, `tools`).
+    expect(periods[1]?.tools.map((t) => [t.class, t.ms, t.work_ms, t.starts])).toEqual([
+      ["bash", 4 * hour, null, 10],
+      ["edit", 3 * hour, null, 4],
     ]);
   });
 
@@ -2110,6 +2131,7 @@ describe("readComparison", () => {
       const extra = {
         observed_at: iso(t0 + 50 * hour),
         version: "extra-1",
+        published_at: iso(t0 + 49 * hour),
         reason: "not read here",
       };
       const answer = await readComparison(
@@ -2148,6 +2170,794 @@ describe("readComparison", () => {
         expect(words(answer.selections[0]?.proofs_reason)).toContain("merge");
       }
     });
+
+    test("the answer, its method, each selection, period, measure, role, tool, null part and source have the members of the API design", async () => {
+      // API design, "The comparison" and `sources`: each member list, as the answer's JSON gives it.
+      const shown = JSON.parse(
+        JSON.stringify(
+          await readComparison((_ref, from, to) => Promise.resolve(item(from, to)), beforeAfter)
+        )
+      ) as ComparisonAnswer;
+      const keys = (o: object) => Object.keys(o).sort();
+      const window = [
+        "from",
+        "to",
+        "proofs",
+        "proofs_reason",
+        "work_ms",
+        "work_ms_reason",
+        "usd",
+        "usd_reason",
+        "open_ms",
+        "open_ms_unknown",
+        "open_ms_reason",
+        "parts",
+        "parts_unknown",
+        "parts_reason",
+        "parts_may_include",
+        "tools",
+        "tools_unknown",
+        "tools_work_unknown",
+        "tools_reason",
+        "roles",
+        "sources",
+      ];
+      expect(keys(shown)).toEqual(["change_at", "form", "measures", "method", "selections"]);
+      expect(keys(shown.method)).toEqual([
+        "margin",
+        "periods",
+        "rule",
+        "smallest_open_hours",
+        "smallest_proofs",
+      ]);
+      expect(shown.selections).toHaveLength(2);
+      for (const s of shown.selections) {
+        expect(keys(s)).toEqual([...window, "experiment", "periods"].sort());
+        expect(s.periods).toHaveLength(4);
+        for (const p of s.periods) expect(keys(p)).toEqual([...window].sort());
+      }
+      for (const w of windowsOf(shown)) {
+        // Each window of the fixture lists 2 roles, 2 tool classes and 1 null part.
+        expect([w.roles.length, w.tools.length, w.parts_unknown.length]).toEqual([2, 2, 1]);
+        for (const r of w.roles) expect(keys(r)).toEqual(["role", "work_ms", "work_ms_reason"]);
+        for (const t of w.tools) expect(keys(t)).toEqual(["class", "ms", "starts", "work_ms"]);
+        for (const u of w.parts_unknown) expect(keys(u)).toEqual(["part", "reason"]);
+        expect(keys(w.sources)).toEqual(["calls", "grades", "merges", "record", "sessions"]);
+        for (const s of Object.values(w.sources))
+          expect(keys(s)).toEqual(["observed_at", "published_at", "reason", "version"]);
+      }
+      expect(shown.measures).toHaveLength(10);
+      for (const m of shown.measures)
+        expect(keys(m)).toEqual([
+          "baseline",
+          "baseline_reason",
+          "compared",
+          "compared_reason",
+          "difference",
+          "measure",
+          "reason",
+          "spread",
+          "spread_reason",
+          "verdict",
+        ]);
+    });
+
+    test("a source's time of reading decides whether it covers a window, not its newest publication", async () => {
+      // Each window's sources are read at the window's end exactly, with the newest publication an
+      // hour before it: each source covers its window (framework, "The verdict"), so no number has
+      // a reason, the source's note is no reason, and both proof rates have a verdict.
+      const atEnd = (to: number): ItemSource => ({
+        observed_at: iso(to),
+        version: "v-1",
+        published_at: iso(to - hour),
+        reason: "the store is late",
+      });
+      const answer = await readComparison(
+        (_ref, from, to) =>
+          Promise.resolve(
+            item(from, to, {
+              sources: sources({ sessions: atEnd(to), calls: atEnd(to), merges: atEnd(to) }),
+            })
+          ),
+        beforeAfter
+      );
+      for (const w of windowsOf(answer))
+        expect([
+          w.proofs_reason,
+          w.work_ms_reason,
+          w.usd_reason,
+          w.open_ms_reason,
+          w.parts_reason,
+          w.tools_reason,
+        ]).toEqual([null, null, null, null, null, null]);
+      expect(find(answer, "proofs_per_agent_hour").verdict).toBe("too_small_to_tell");
+      expect(find(answer, "proofs_per_dollar").verdict).toBe("too_small_to_tell");
+    });
+
+    describe("a source read short gives its reason in the framework's words, with its note after a colon", () => {
+      // Framework, "The verdict": `The <source> are read only through <time>.`, `The <source> are
+      // never read.`, `The <source> come with no time of reading.` and `The <source> come with a
+      // time of reading that is not a time, <the value in JSON>.`, "with the source's note after a
+      // colon when the source gives one". A note that is empty or holds only spaces is no note.
+      const through = iso(t0 + 6 * hour);
+      const forms = [
+        [{ observed_at: through }, `are read only through ${through}`],
+        [{ observed_at: null }, "are never read"],
+        [{}, "come with no time of reading"],
+        [
+          { observed_at: "yesterday" },
+          'come with a time of reading that is not a time, "yesterday"',
+        ],
+        [
+          { observed_at: t0 + 48 * hour },
+          `come with a time of reading that is not a time, ${t0 + 48 * hour}`,
+        ],
+      ] as const;
+      const feeds = [
+        ["sessions", "session records", (w: WindowAnswer) => w.open_ms_reason],
+        ["calls", "model calls", (w: WindowAnswer) => w.usd_reason],
+        ["merges", "merge facts", (w: WindowAnswer) => w.proofs_reason],
+      ] as const;
+      for (const [form, state] of forms)
+        test(`the form "${state}"`, async () => {
+          for (const [name, what, shownReason] of feeds)
+            for (const note of [null, "the facts are late", "", "  ", 5, { text: "x" }, true]) {
+              const sent = {
+                version: null,
+                published_at: null,
+                ...form,
+                reason: note,
+              } as unknown as ItemSource;
+              const answer = await readComparison(
+                (_ref, from, to) =>
+                  Promise.resolve(item(from, to, { sources: sources({ [name]: sent }) })),
+                beforeAfter
+              );
+              // The compared whole, 04:00Z to 08:00Z, is short in each form.
+              // The framework, "The verdict": a note that is empty, of spaces only or not a text is no note.
+              const said = note === "the facts are late" ? `: ${note}` : "";
+              expect(shownReason(answer.selections[1])).toBe(`The ${what} ${state}${said}.`);
+            }
+        });
+    });
+
+    test("the merge facts and the model calls both read short: each number keeps its own short read, and proofs_per_dollar names both", async () => {
+      const at = t0 + 6 * hour;
+      const answer = await readComparison(
+        (_ref, from, to) =>
+          Promise.resolve(
+            item(from, to, {
+              sources: sources({
+                merges: source(at, "MERGES-LATE"),
+                calls: source(at, "CALLS-LATE"),
+              }),
+            })
+          ),
+        beforeAfter
+      );
+      const merges = `The merge facts are read only through ${iso(at)}: MERGES-LATE.`;
+      const calls = `The model calls are read only through ${iso(at)}: CALLS-LATE.`;
+      const compared = answer.selections[1];
+      expect([compared.proofs_reason, compared.usd_reason]).toEqual([merges, calls]);
+      // The measure divides the proofs by the cost: the proofs' reason first.
+      expect(find(answer, "proofs_per_dollar")).toMatchObject({
+        compared: null,
+        compared_reason: `${merges} ${calls}`,
+        verdict: "not_verifiable",
+      });
+      expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
+        compared: null,
+        compared_reason: merges,
+      });
+    });
+  });
+
+  describe("a number of the item route that is not finite is shown as null, with a reason that names it", () => {
+    // JSON has no form for such a number (it would read as null with no reason), so the answer shows
+    // null, and the reason names what the route gave and the number. Each is in the compared whole
+    // (04:00Z to 08:00Z) only; with `met`, each measure that it feeds is not verifiable.
+    interface Kind {
+      kind: string;
+      set: (one: ItemNumbers, n: number) => ItemNumbers;
+      shown: (w: WindowAnswer) => [unknown, string | null | undefined];
+      names: string[];
+      measures: string[];
+      /** Gives the number the route's reason "ROUTE-NOTE"; null where the route has no reason of its own for it. */
+      note: ((one: ItemNumbers) => ItemNumbers) | null;
+    }
+    const roleOf = (w: WindowAnswer) => w.roles.find((r) => r.role === "implementer");
+    const kinds: Kind[] = [
+      {
+        kind: "the delivered proofs",
+        set: (one, n) => ({ ...one, delivered: { proofs: n, reason: null } }),
+        shown: (w) => [w.proofs, w.proofs_reason],
+        names: ["delivered", "proofs"],
+        measures: ["proofs_per_agent_hour", "proofs_per_dollar"],
+        note: (one) => ({ ...one, delivered: { ...one.delivered, reason: "ROUTE-NOTE" } }),
+      },
+      {
+        kind: "the model cost",
+        set: (one, n) => ({ ...one, cost: { usd: n, usd_unknown: null } }),
+        shown: (w) => [w.usd, w.usd_reason],
+        names: ["model", "cost"],
+        measures: ["proofs_per_dollar"],
+        note: (one) => ({ ...one, cost: { ...one.cost, usd_unknown: "ROUTE-NOTE" } }),
+      },
+      {
+        kind: "the agent time",
+        set: (one, n) => ({ ...one, total: { ...one.total, open_ms: n } }),
+        shown: (w) => [w.open_ms, w.open_ms_unknown],
+        names: ["agent", "time"],
+        measures: ["part_share:waiting", "tool_share:bash"],
+        note: (one) => ({ ...one, total: { ...one.total, open_ms_unknown: "ROUTE-NOTE" } }),
+      },
+      {
+        kind: "a part",
+        set: (one, n) => ({
+          ...one,
+          total: { ...one.total, parts: { ...one.total.parts, waiting: n } },
+        }),
+        shown: (w) => [
+          w.parts.waiting,
+          w.parts_unknown.find((u) => u.part === "waiting")?.reason ?? null,
+        ],
+        names: ["part", "waiting"],
+        measures: ["part_share:waiting"],
+        note: (one) => ({
+          ...one,
+          total: {
+            ...one.total,
+            parts_unknown: [...one.total.parts_unknown, { part: "waiting", reason: "ROUTE-NOTE" }],
+          },
+        }),
+      },
+      {
+        kind: "the work",
+        set: (one, n) => ({
+          ...one,
+          total: { ...one.total, parts: { ...one.total.parts, work: n } },
+        }),
+        shown: (w) => [w.work_ms, w.work_ms_reason],
+        names: ["agent", "work"],
+        measures: ["part_share:work", "proofs_per_agent_hour", "role_share:implementer"],
+        note: (one) => ({
+          ...one,
+          total: {
+            ...one.total,
+            parts_unknown: [...one.total.parts_unknown, { part: "work", reason: "ROUTE-NOTE" }],
+          },
+        }),
+      },
+      {
+        kind: "a class's tool work",
+        set: (one, n) => ({
+          ...one,
+          total: {
+            ...one.total,
+            tools: one.total.tools.map((t) => (t.class === "bash" ? { ...t, work_ms: n } : t)),
+          },
+        }),
+        shown: (w) => [w.tools.find((t) => t.class === "bash")?.work_ms, w.tools_work_unknown],
+        names: ["tool", "work", "bash"],
+        measures: ["tool_share:bash", "tool_share:edit"],
+        // API design: a tool item has no reason of its own.
+        note: null,
+      },
+      {
+        kind: "a role's work",
+        set: (one, n) => ({
+          ...one,
+          roles: one.roles.map((r) =>
+            r.role === "implementer" ? { ...r, parts: { work: n } } : r
+          ),
+        }),
+        shown: (w) => [roleOf(w)?.work_ms, roleOf(w)?.work_ms_reason],
+        names: ["role", "implementer"],
+        measures: ["role_share:implementer"],
+        note: (one) => ({
+          ...one,
+          roles: one.roles.map((r) =>
+            r.role === "implementer"
+              ? { ...r, parts_unknown: [{ part: "work", reason: "ROUTE-NOTE" }] }
+              : r
+          ),
+        }),
+      },
+    ];
+    for (const k of kinds)
+      test(k.kind, async () => {
+        for (const n of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+          const answer = await readComparison(
+            (_ref, from, to) => {
+              const one = item(from, to);
+              const comparedWhole = from === t0 + 4 * hour && to === t0 + 8 * hour;
+              return Promise.resolve(comparedWhole ? k.set(one, n) : one);
+            },
+            beforeAfter,
+            met
+          );
+          const [value, reason] = k.shown(answer.selections[1]);
+          expect(value).toBeNull();
+          for (const word of [...k.names, String(n)]) expect(words(reason)).toContain(word);
+          expect(reason).toContain("not a finite number");
+          for (const name of k.measures)
+            expect(find(answer, name)).toMatchObject({
+              compared: null,
+              compared_reason: reason,
+              verdict: "not_verifiable",
+            });
+          // The baseline whole's number is known, with no reason.
+          const [known, none] = k.shown(answer.selections[0]);
+          expect([typeof known, none]).toEqual(["number", null]);
+        }
+      });
+    for (const k of kinds)
+      test(`${k.kind}, given as a text or as true`, async () => {
+        // The framework, "The verdict": a number that the route gives as anything other than a
+        // finite number is unknown, and its reason names the number and the value as given.
+        for (const [n, given] of [
+          ["12", '"12"'],
+          [true, "true"],
+        ] as const) {
+          const answer = await readComparison(
+            (_ref, from, to) => {
+              const one = item(from, to);
+              const comparedWhole = from === t0 + 4 * hour && to === t0 + 8 * hour;
+              return Promise.resolve(comparedWhole ? k.set(one, n as unknown as number) : one);
+            },
+            beforeAfter,
+            met
+          );
+          const [value, reason] = k.shown(answer.selections[1]);
+          expect(value).toBeNull();
+          for (const word of k.names) expect(words(reason)).toContain(word);
+          expect(reason).toContain(` as ${given},`);
+          expect(reason).toContain("not a finite number");
+          for (const name of k.measures)
+            expect(find(answer, name)).toMatchObject({
+              compared: null,
+              compared_reason: reason,
+              verdict: "not_verifiable",
+            });
+        }
+      });
+    for (const k of kinds) {
+      const note = k.note;
+      if (note !== null)
+        test(`${k.kind}, beside a reason of the route`, async () => {
+          // The framework, "The verdict": the reason names the number and the value as given and
+          // says that it is not a finite number; the route's reason is neither used nor added.
+          for (const [n, given] of [
+            [Number.POSITIVE_INFINITY, "Infinity"],
+            ["12", '"12"'],
+          ] as const) {
+            const answer = await readComparison(
+              (_ref, from, to) => {
+                const one = item(from, to);
+                const comparedWhole = from === t0 + 4 * hour && to === t0 + 8 * hour;
+                return Promise.resolve(
+                  comparedWhole ? note(k.set(one, n as unknown as number)) : one
+                );
+              },
+              beforeAfter,
+              met
+            );
+            const [value, reason] = k.shown(answer.selections[1]);
+            expect(value).toBeNull();
+            for (const word of k.names) expect(words(reason)).toContain(word);
+            expect(reason).toContain(` as ${given},`);
+            expect(reason).toContain("not a finite number");
+            expect(reason).not.toContain("ROUTE-NOTE");
+            for (const name of k.measures)
+              expect(find(answer, name)).toMatchObject({
+                compared: null,
+                compared_reason: reason,
+                verdict: "not_verifiable",
+              });
+          }
+        });
+    }
+    test("a tool item whose work_ms is not a finite number keeps its class, ms and starts as given, with work_ms null", async () => {
+      // API design: a tool item shows `ms` and `starts` as the route gives them; only its `work_ms`
+      // is null when the route gives it as anything other than a finite number.
+      const [from0, to0] = [t0 + 4 * hour, t0 + 8 * hour];
+      const sent = item(from0, to0).total.tools.find((t) => t.class === "bash");
+      if (sent === undefined) throw new Error("The fixture lists the class bash.");
+      expect([sent.ms > 0, sent.starts > 0]).toEqual([true, true]);
+      for (const n of [Number.POSITIVE_INFINITY, Number.NaN, "12"]) {
+        const answer = await readComparison(
+          (_ref, from, to) => {
+            const one = item(from, to);
+            const tools = one.total.tools.map((t) =>
+              t.class === "bash" ? { ...t, work_ms: n as unknown as number } : t
+            );
+            const compared = from === from0 && to === to0;
+            return Promise.resolve(compared ? { ...one, total: { ...one.total, tools } } : one);
+          },
+          beforeAfter,
+          met
+        );
+        expect(answer.selections[1].tools.find((t) => t.class === "bash")).toEqual({
+          ...sent,
+          work_ms: null,
+        });
+      }
+    });
+  });
+
+  describe("a reason of the item route that is empty, holds only spaces or is not a text is no reason", () => {
+    // The framework, "The verdict": a reason given as empty text, as text of spaces only, or as
+    // anything other than text counts as no reason. API design, "The comparison": no null number
+    // goes without its reason, so the answer is the same as with no reason, which still names one.
+    const notText: unknown[] = [5, { text: "x" }, true];
+    interface Place {
+      place: string;
+      set: (one: ItemNumbers, reason: string | null) => ItemNumbers;
+      shown: (w: WindowAnswer) => string | null | undefined;
+    }
+    const places: Place[] = [
+      {
+        place: "the delivered proofs",
+        set: (one, reason) => ({ ...one, delivered: { proofs: null, reason } }),
+        shown: (w) => w.proofs_reason,
+      },
+      {
+        place: "the model cost",
+        set: (one, reason) => ({ ...one, cost: { usd: null, usd_unknown: reason } }),
+        shown: (w) => w.usd_reason,
+      },
+      {
+        place: "the agent time",
+        set: (one, reason) => ({
+          ...one,
+          total: { ...one.total, open_ms: null, open_ms_unknown: reason },
+        }),
+        shown: (w) => w.open_ms_unknown,
+      },
+      {
+        place: "a part",
+        set: (one, reason) => ({
+          ...one,
+          total: {
+            ...one.total,
+            parts: { ...one.total.parts, waiting: null },
+            parts_unknown: [
+              ...one.total.parts_unknown,
+              ...(reason === null ? [] : [{ part: "waiting", reason }]),
+            ],
+          },
+        }),
+        shown: (w) => w.parts_unknown.find((u) => u.part === "waiting")?.reason,
+      },
+      {
+        place: "a role's work",
+        set: (one, reason) => ({
+          ...one,
+          roles: one.roles.map((r) =>
+            r.role === "implementer"
+              ? {
+                  ...r,
+                  parts: { work: null },
+                  parts_unknown: reason === null ? [] : [{ part: "work", reason }],
+                }
+              : r
+          ),
+        }),
+        shown: (w) => w.roles.find((r) => r.role === "implementer")?.work_ms_reason,
+      },
+    ];
+    const read = async (set: (one: ItemNumbers) => ItemNumbers) =>
+      JSON.stringify(
+        await readComparison(
+          (_ref, from, to) => Promise.resolve(set(item(from, to))),
+          beforeAfter,
+          met
+        )
+      );
+    for (const p of places)
+      test(`for ${p.place}`, async () => {
+        const none = await read((one) => p.set(one, null));
+        for (const w of windowsOf(JSON.parse(none) as ComparisonAnswer)) expectReason(p.shown(w));
+        for (const blank of ["", "  ", ...notText])
+          expect(await read((one) => p.set(one, blank as string))).toBe(none);
+      });
+
+    test("a tool flag set with an empty reason, one of spaces or one that is not a text still gives the fixed reason, and each tool share is null with it", async () => {
+      const fixed: Record<string, string | null> = {};
+      const flags = [
+        ["tools_unknown", ["tool", "list"]],
+        ["tools_work_unknown", ["tool", "work"]],
+      ] as const;
+      for (const [flag, named] of flags)
+        for (const blank of ["", "  ", ...notText]) {
+          const answer = await readComparison(
+            (_ref, from, to) => {
+              const one = item(from, to);
+              // The item route nulls each class's work_ms with tools_work_unknown.
+              const tools =
+                flag === "tools_work_unknown"
+                  ? one.total.tools.map((t) => ({ ...t, work_ms: null }))
+                  : one.total.tools;
+              return Promise.resolve({
+                ...one,
+                total: { ...one.total, tools, [flag]: blank as string },
+              });
+            },
+            beforeAfter,
+            met
+          );
+          for (const w of windowsOf(answer)) {
+            expectReason(w[flag]);
+            for (const word of named) expect(words(w[flag])).toContain(word);
+          }
+          const reason = answer.selections[0][flag];
+          // The fixed reason, as for an empty one (the first sent).
+          fixed[flag] ??= reason;
+          expect(reason).toBe(fixed[flag]);
+          for (const name of ["tool_share:bash", "tool_share:edit"])
+            expect(find(answer, name)).toMatchObject({
+              baseline: null,
+              baseline_reason: reason,
+              verdict: "not_verifiable",
+            });
+        }
+    });
+
+    test("a note of the item route beside a known agent time is shown as sent, and a blank one or one that is not a text as null", async () => {
+      for (const [note, shown] of [
+        ["NOTE", "NOTE"],
+        ["", null],
+        ["  ", null],
+        [5, null],
+        [{ text: "x" }, null],
+        [true, null],
+      ] as const) {
+        const answer = await readComparison(
+          (_ref, from, to) => {
+            const one = item(from, to);
+            return Promise.resolve({
+              ...one,
+              total: { ...one.total, open_ms_unknown: note as string | null },
+            });
+          },
+          beforeAfter,
+          met
+        );
+        for (const w of windowsOf(answer)) {
+          expect(typeof w.open_ms).toBe("number");
+          expect(w.open_ms_unknown).toBe(shown);
+        }
+        // A note beside a known number is not its reason: 32 h of work of 40 h open.
+        expect(find(answer, "part_share:work")).toMatchObject({ baseline_reason: null });
+        expect(find(answer, "part_share:work").baseline).toBeCloseTo(0.8, 12);
+      }
+    });
+  });
+
+  test("with tools_unknown set, tools_work_unknown is the item route's member, also when a class's tool work is null", async () => {
+    // API design: `tools_work_unknown` is `total.tools_work_unknown`; with `tools_unknown` set,
+    // each tool share is null with that reason (`tools_unknown` first).
+    for (const [sent, shown] of [
+      [undefined, null],
+      [null, null],
+      ["WORK-UNKNOWN", "WORK-UNKNOWN"],
+    ] as const) {
+      const answer = await readComparison(
+        (_ref, from, to) => {
+          const one = item(from, to);
+          const { tools_work_unknown: _left, ...total } = one.total;
+          const listed = {
+            ...total,
+            ...(sent === undefined ? {} : { tools_work_unknown: sent }),
+            tools: one.total.tools.map((t) => (t.class === "bash" ? { ...t, work_ms: null } : t)),
+            tools_unknown: "LIST-UNKNOWN",
+          } as ItemNumbers["total"];
+          return Promise.resolve({ ...one, total: listed });
+        },
+        beforeAfter,
+        met
+      );
+      for (const w of windowsOf(answer)) {
+        expect([w.tools_unknown, w.tools_work_unknown]).toEqual(["LIST-UNKNOWN", shown]);
+        expect(w.tools.map((t) => [t.class, t.work_ms === null])).toEqual([
+          ["bash", true],
+          ["edit", false],
+        ]);
+      }
+      for (const name of ["tool_share:bash", "tool_share:edit"])
+        expect(find(answer, name)).toMatchObject({
+          baseline: null,
+          baseline_reason: "LIST-UNKNOWN",
+          compared_reason: "LIST-UNKNOWN",
+          verdict: "not_verifiable",
+        });
+    }
+  });
+
+  describe("under the shipped design, a tool share with no hours minimum gives that reason before an unknown tool list or tool work", () => {
+    // Framework, case 3 before case 4; API design: the one reason is the first in the framework's
+    // order. The shipped design gives no tool share a minimum, and the item route sends each
+    // class's work_ms null with "session hours give no tool work by class" until the session hours
+    // carry it (API design, `tools`).
+    const work = "session hours give no tool work by class";
+    type Total = ItemNumbers["total"];
+    const states: [string, (total: Total) => Total][] = [
+      [
+        work,
+        (total) => ({
+          ...total,
+          tools: total.tools.map((t) => ({ ...t, work_ms: null })),
+          tools_work_unknown: work,
+        }),
+      ],
+      ["LIST-UNKNOWN", (total) => ({ ...total, tools_unknown: "LIST-UNKNOWN" })],
+    ];
+    const forms: [string, ComparisonRequest][] = [
+      ["before and after", beforeAfter],
+      [
+        "two-selection",
+        {
+          baseline: beforeAfter.baseline,
+          compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour },
+          changeAt: null,
+        },
+      ],
+    ];
+    for (const [form, request] of forms)
+      for (const [why, set] of states)
+        test(`the ${form} form, with "${why}" in each window`, async () => {
+          const answer = await readComparison((_ref, from, to) => {
+            const one = item(from, to);
+            return Promise.resolve({ ...one, total: set(one.total) });
+          }, request);
+          for (const tool of ["bash", "edit"]) {
+            const name = `tool_share:${tool}`;
+            expect(find(answer, name)).toMatchObject({
+              baseline: null,
+              baseline_reason: why,
+              compared: null,
+              compared_reason: why,
+              verdict: "not_verifiable",
+              reason: `The measure ${name} has no smallest agent time open for the ${form} form in the design that this comparison applies.`,
+            });
+          }
+        });
+  });
+
+  test("a role listed with work 0 shows work_ms 0 with no reason, and its share is 0", async () => {
+    // API design: `work_ms` is the role's `parts.work`, and a known number has no reason.
+    const answer = await readComparison(
+      (_ref, from, to) => {
+        const one = item(from, to);
+        const planner = { role: "planner", parts: { work: 0 }, parts_unknown: [] };
+        return Promise.resolve({ ...one, roles: [...one.roles, planner] });
+      },
+      beforeAfter,
+      met
+    );
+    for (const w of windowsOf(answer))
+      expect(w.roles.find((r) => r.role === "planner")).toEqual({
+        role: "planner",
+        work_ms: 0,
+        work_ms_reason: null,
+      });
+    const m = find(answer, "role_share:planner");
+    expect([m.baseline, m.baseline_reason, m.compared, m.compared_reason]).toEqual([
+      0,
+      null,
+      0,
+      null,
+    ]);
+  });
+
+  test("an error of the item read reaches the caller as it is", async () => {
+    // API design, "The comparison": the route answers with the 404 that the item route gives for
+    // each selection.
+    const failure = new Error("NOT-FOUND");
+    let caught: unknown = null;
+    try {
+      await readComparison(
+        (_ref, from, to) =>
+          from >= beforeAfter.compared.from
+            ? Promise.reject(failure)
+            : Promise.resolve(item(from, to)),
+        beforeAfter
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(failure);
+  });
+
+  test("each of the 20 parts of the API design gets its share, and each shows in parts", async () => {
+    // API design, the item route's `parts`: 20 members. Each part that the fixture leaves out or
+    // gives as null holds 1 ms in each hour here.
+    const names = [
+      "work",
+      "model_work",
+      "failed_request_in_model",
+      "waiting",
+      "stalled",
+      "interrupted",
+      "outside_classifier",
+      "residual_gap",
+      "unknown",
+      "build_wait",
+      "ci_wait",
+      "merge_queue_wait",
+      "person_wait",
+      "refused_model_call",
+      "failed_model_request",
+      "agent_wait",
+      "command_wait",
+      "idle",
+      "interrupted_other",
+      "cause_unknown",
+    ];
+    const answer = await readComparison(
+      (_ref, from, to) => {
+        const one = item(from, to);
+        const all = names.map((p) => [p, one.total.parts[p] ?? (to - from) / hour]);
+        const parts = { work: one.total.parts.work, ...Object.fromEntries(all) };
+        return Promise.resolve({ ...one, total: { ...one.total, parts, parts_unknown: [] } });
+      },
+      beforeAfter,
+      met
+    );
+    for (const w of windowsOf(answer))
+      expect(Object.keys(w.parts).sort()).toEqual([...names].sort());
+    const shares = answer.measures.filter((m) => m.measure.startsWith("part_share:"));
+    expect(shares.map((m) => m.measure).sort()).toEqual(names.map((p) => `part_share:${p}`).sort());
+    // The 1 ms parts: 4 ms of 40 h open in each whole.
+    expect(find(answer, "part_share:cause_unknown").baseline).toBe(4 / (40 * hour));
+  });
+
+  test("a tool class and a role named only in the periods of a selection whose whole read failed each get a measure, with the whole's reason", async () => {
+    // API design: when the sessions read fails, `roles` is empty and each role share is null with
+    // the `work_ms_reason` of the selection or period. Here the compared whole's sessions read
+    // failed, and only its periods list the tool class grep and the role planner.
+    const failed = "SESSIONS-FAILED";
+    const answer = await readComparison(
+      (_ref, from, to) => {
+        const one = item(from, to);
+        if (from < beforeAfter.compared.from) return Promise.resolve(one);
+        if (to - from === 4 * hour)
+          return Promise.resolve({
+            ...one,
+            total: {
+              ...one.total,
+              open_ms: null,
+              open_ms_unknown: failed,
+              parts: { work: null },
+              parts_unknown: [{ part: "work", reason: failed }],
+              tools: [],
+              tools_unknown: failed,
+            },
+            roles: [],
+            sources: sources({ sessions: source(null, failed) }),
+          });
+        const grep = { class: "grep", ms: hour, work_ms: hour / 2, starts: 2 };
+        const planner = { role: "planner", parts: { work: hour }, parts_unknown: [] };
+        return Promise.resolve({
+          ...one,
+          total: { ...one.total, tools: [...one.total.tools, grep] },
+          roles: [...one.roles, planner],
+        });
+      },
+      beforeAfter,
+      met
+    );
+    const never = `The session records are never read: ${failed}.`;
+    const whole = `${never} ${failed}`;
+    expect(answer.selections[1].work_ms_reason).toBe(whole);
+    for (const name of ["tool_share:grep", "role_share:planner"])
+      expect(find(answer, name)).toMatchObject({
+        baseline: 0,
+        baseline_reason: null,
+        compared: null,
+        compared_reason: whole,
+        verdict: "not_verifiable",
+      });
   });
 
   describe("a name from the item route is read as an own name, whatever it is", () => {
@@ -2450,6 +3260,16 @@ describe("readComparison", () => {
       changeAt: null,
     });
     expect(last).toEqual({ reads: 10, error: null });
+    // At the limits themselves: a selection that starts at the earliest time a Date holds, and a
+    // change time at either limit, are read and answered.
+    const first = await attempt({
+      baseline: { ref: "x", from: -limit, to: -limit + 4 * hour },
+      compared: { ref: "x", from: -limit + 8 * hour, to: -limit + 12 * hour },
+      changeAt: null,
+    });
+    expect(first).toEqual({ reads: 10, error: null });
+    for (const changeAt of [limit, -limit])
+      expect(await attempt({ ...beforeAfter, changeAt })).toEqual({ reads: 10, error: null });
   });
 
   test("before and after compares one experiment: another experiment is refused before any read", async () => {
