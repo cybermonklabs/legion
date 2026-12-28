@@ -732,6 +732,7 @@ func TestALiveLegionAnswerReadUnderAGrantTakenAwaySinceIsNotSent(t *testing.T) {
 	release()
 	passLegionDue(t, rig)
 	world.requireBlocker(t, "the answer after the grant is gone", page.snapshot(t, legionIssueSub).Body, false)
+	world.requireBlocker(t, "the answer kept for a page opened later", world.open(t, person, world.held).snapshot(t, legionIssueSub).Body, false)
 }
 
 func TestAReaderWhoJoinsAHiddenIssuesViewDuringItsReadIsNotRefusedUnchecked(t *testing.T) {
@@ -769,18 +770,22 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 	for name, row := range map[string]struct {
 		view   func(heldLegionIssue) DeliveryLiveView
 		secret func(heldLegionIssue) string
+		seen   bool
 	}{
 		"a visible issue": {
 			func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.held) },
 			func(w heldLegionIssue) string { return w.ask },
+			true,
 		},
 		"a hidden issue": {
 			func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.blocker) },
 			func(w heldLegionIssue) string { return `"planning"` },
+			false,
 		},
 		"the board": {
 			func(heldLegionIssue) DeliveryLiveView { return legionView("SEEN") },
 			func(w heldLegionIssue) string { return `"priority_from":"` + w.blocker + `"` },
+			true,
 		},
 	} {
 		for _, first := range []string{"browser", "token"} {
@@ -815,8 +820,12 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 					for minute := range 3 {
 						world.touch(t, 5+minute)
 					}
-					if sent := sentTo(conns["token"]); strings.Contains(sent, row.secret(world)) {
+					sent := sentTo(conns["token"])
+					if strings.Contains(sent, row.secret(world)) {
 						t.Errorf("the token, which does not see HIDE, is sent %s", sent)
+					}
+					if row.seen && !strings.Contains(sent, `"working 7"`) {
+						t.Errorf("the token is sent %s, which lacks the last change of an issue it sees", sent)
 					}
 					if sent := sentTo(conns["browser"]); !strings.Contains(sent, row.secret(world)) {
 						t.Errorf("the browser, which sees HIDE since the grant, is sent %s, want it to hold %s", sent, row.secret(world))

@@ -147,6 +147,9 @@ func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
 func TestAWriteWhoseEventsCannotBeCheckedNamesNone(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+		return []model.WriteEventDestinations{{Event: model.Event{ID: 1}, Items: []model.WriteRecipient{{Kind: "session", ID: "a watcher", State: "routed"}}}}, nil
+	}
 	ctx, cancel := context.WithCancel(withHeldViewer(served.requestContext(t.Context()), model.Viewer{Person: "bob", AnyPrivate: true}))
 	cancel()
 	answer := served.writeRecipients(ctx, []int64{1, 2})

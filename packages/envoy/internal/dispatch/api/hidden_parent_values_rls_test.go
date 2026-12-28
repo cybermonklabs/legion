@@ -279,24 +279,20 @@ func TestTheInboxAsksOnceForTheValuesAboveHiddenParents(t *testing.T) {
 			t.Errorf("%s answers %d priorities from above the hidden parent, want one for each of the %d questions: %s", path, held, questions, cutBody(inbox.Body.String()))
 		}
 		sent, _ := trace.take()
-		reads := 0
+		calls := 0
 		for _, statement := range sent {
 			if !strings.Contains(statement.sql, inheritedValuesFunction) {
 				continue
 			}
 			plan := explaintest.AnalyzedPlanUnder(t, reader, mounted.served.deps.Store.Pool, statement.sql, joinsByLoopsAlone, statement.arguments...)
 			for _, node := range explaintest.Nodes(t, plan) {
-				if node.FunctionName != inheritedValuesFunction || node.Loops == 0 {
-					continue
-				}
-				reads++
-				if node.Loops != 1 {
-					t.Errorf("%s asks %.0f times for the values above hidden parents, want once:\n%s", path, node.Loops, plan)
+				if node.FunctionName == inheritedValuesFunction {
+					calls += int(node.Loops)
 				}
 			}
 		}
-		if reads == 0 {
-			t.Errorf("no statement of %s asks for the values above a hidden parent", path)
+		if calls != 1 {
+			t.Errorf("%s asks %d times for the values above hidden parents, want once", path, calls)
 		}
 	}
 }
