@@ -1172,7 +1172,14 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 // managing architect's rerun of it (CHILD_STOPPED); a parked one keeps its state and any earlier
 // stop, since a new mark would change how it can resume.
 func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined []string, err error) {
-	return workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move)
+	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issues this daemon records beneath "+source,
+		func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			return recordedBeneath(ctx, tx, q.work.dispatchProject, source)
+		})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move, recorded...)
 }
 
 // stopNotTakenYet drops from the targets of source's stop at seq, the sequence of source's own move,

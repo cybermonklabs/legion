@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -50,8 +51,7 @@ func TestTheStopWalkKeepsAnIssueThatMovedWithinTheStoppedTreeAfterTheStop(t *tes
 	board.reparent(smwMoved, smwBranch)
 	board.reparent(smwOutside, smwBranch)
 	board.reparent(smwThrough, smwBranch)
-	q := &taskIssueQueue{work: &workflowRuntime{dispatch: board, dispatchProject: "LEGION"}}
-	targets, _, joined, err := q.lifecycleIssues(t.Context(), gcStopped, false, move.Event)
+	targets, _, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, move.Event)
 	if err != nil {
 		t.Fatal(err)
 	}
