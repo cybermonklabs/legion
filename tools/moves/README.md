@@ -440,6 +440,7 @@ Those changes must be in the patch before native Bazel evaluates the merged grap
   These tell Go which directories to ignore when it finds packages.
 
 The transform deletes `go.mod`, `go.sum`, `go.work` and `go.work.sum` at each folded root, and deletes the repository-root `go.work` and `go.work.sum`.
+CI's map test cannot check the head that this leaves: `//tools/moves/registry:gazelle_cache` and `//tools/moves/registry:registry_format_test` read the root `go.work`, and neither builds without it.
 Modules not listed in `sources` keep their module and workspace files.
 The new root `go.mod` comes from `go mod edit`, with the highest folded Go and toolchain versions, the maximum required version of each outside module, and no requirement of a folded module.
 The union of the folded `tool` directives survives; tool paths inside a folded module get the same prefix rewrite as imports.
@@ -794,6 +795,7 @@ A merged-range entry whose tree pins a module version the head's lock does not f
 Its tree holds the head's own `MODULE.bazel`, `MODULE.bazel.lock`, `.bazelversion`, `.bazelrc`, `REPO.bazel`, `go.work` and root `BUILD.bazel`, the `go.mod` and `go.sum` of each module `go.work` uses, each file that `MODULE.bazel` or a file it includes names by a label, such as an include, a patch or the `.bzl` file of a `use_repo_rule`, the `BUILD.bazel` of each package of this repository that a line added by one of those patches names, each file that a `load` of those files names, and each file that an option or an `import` of `.bazelrc` names by its path, such as the downloader config, which `@registry_head_bazel` finds from them, copies and watches.
 A file or a target of this repository that they come to need and the tree lacks fails `//tools/moves/registry:gazelle_cache`, with Bazel's error naming it; the repair is in `_registry_head_tree` of `tools/moves/registry/inputs.bzl`.
 It also holds an empty `BUILD.bazel` at each other package of the head, as `@legion_workspace_packages` (`bazel/go/workspace_packages_repository.bzl`) lists them, and at no other directory, so a macro of the root package that reads that list, such as `private_name_tests`, loads in the tree as it does in the head, and a glob stops at the head's package boundaries.
+The tree's `.bazelrc` is the head's with one more line, which lets a glob match nothing, since the tree lacks most of the files that the root package's globs match.
 On that tree a `bazel_format` map moves a package the test adds to the `tools` module, and the declared comparison regenerates the move's head with the tree's `//:gazelle`, with downloads off; the same comparison with git alone on `PATH` refuses the map with `no-bazel-tool`.
 `//tools/moves/registry:gazelle_cache`, a build action, builds the tree's `//:gazelle` once with that sealed Bazel and keeps its disk cache, and vendors the two repositories whose fetch compiles a program: hermetic_cc_toolchain's `zig_config`, its Zig launcher, and Gazelle's `bazel_gazelle_go_repository_tools`, the Go programs that its `go_repository` runs.
 Its `VENDOR.bazel` pins both, so the nested Bazel uses them as they are, and fails where one is missing.

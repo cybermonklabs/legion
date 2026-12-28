@@ -168,20 +168,6 @@ def _go_work_modules(go_work):
             paths.append(file if directory in ["", "."] else directory + "/" + file)
     return paths
 
-def _glob_placeholders(build):
-    """A file that each glob pattern of the root BUILD.bazel matches, so that no glob of the tree is empty."""
-    placeholders = []
-    for part in build.split("glob(")[1:]:
-        for pattern in part.split("]")[0].split('"')[1::2]:
-            directory, _, last = pattern.rpartition("/")
-            if not directory or "*" in directory:
-                continue
-            if last == "**":
-                placeholders.append(directory + "/placeholder")
-            elif "*" in last and "?" not in last and "[" not in last:
-                placeholders.append(directory + "/" + ("placeholder" + last if last.startswith("*") else last).replace("*", ""))
-    return placeholders
-
 def _bazelrc_files(text):
     """The paths under the workspace that an option value or an import of a .bazelrc can name."""
     paths = []
@@ -258,12 +244,12 @@ def _registry_head_bazel_impl(rctx):
     tree = _registry_head_tree(rctx, workspace, head)
     for name in tree:
         rctx.file("_tree/" + name, head[name], executable = False)
+    rctx.file("_tree/.bazelrc", head[".bazelrc"] + "\ncommon --incompatible_disallow_empty_glob=false\n", executable = False)
 
     markers = [package + "/BUILD.bazel" for package, _ in PACKAGES if package and package + "/BUILD.bazel" not in tree]
-    placeholders = sorted({name: True for name in _glob_placeholders(head["BUILD.bazel"]) if name not in tree})
-    for name in markers + placeholders:
+    for name in markers:
         rctx.file("_tree/" + name, "", executable = False)
-    result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree", "--"] + sorted(tree + markers + placeholders))
+    result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree", "--"] + sorted(tree + markers))
     if result.return_code != 0:
         fail("%s: tar: %s" % (_HEAD_BAZEL, result.stderr))
     rctx.delete("_tree")
