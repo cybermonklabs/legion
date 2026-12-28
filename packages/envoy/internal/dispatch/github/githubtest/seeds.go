@@ -7,7 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,6 +48,27 @@ func ExpireAccessToken(t testing.TB, pool *store.Pool, issuer, subject string) {
 		where issuer = $1 and subject = $2`, issuer, subject); expired != 1 {
 		t.Fatalf("expired the access tokens of %d linked accounts, want one", expired)
 	}
+}
+
+// Link links the principal's account to user, as a completed sign-in at GitHub does.
+func Link(t testing.TB, connections *github.Connections, principal auth.Principal, user githuboauth.User, tokens githuboauth.Tokens) github.Connection {
+	t.Helper()
+	ctx, nonce := context.Background(), uuid.NewString()
+	if err := connections.StartLink(ctx, nonce, principal.Subject, principal, time.Minute); err != nil {
+		t.Fatalf("start the GitHub link of %s: %v", principal.Subject, err)
+	}
+	claim, err := connections.ClaimLink(ctx, nonce, principal.Subject, principal, time.Minute)
+	if err != nil {
+		t.Fatalf("claim the GitHub link of %s: %v", principal.Subject, err)
+	}
+	if err := connections.CompleteLink(ctx, claim, user, tokens, nil); err != nil {
+		t.Fatalf("complete the GitHub link of %s: %v", principal.Subject, err)
+	}
+	connection, err := connections.Account(ctx, principal)
+	if err != nil || connection.State != github.Connected {
+		t.Fatalf("read the GitHub link of %s: state %q, %v", principal.Subject, connection.State, err)
+	}
+	return connection
 }
 
 // SeedFailedRead records that read's newest attempt failed with cause, ago before now.
