@@ -2164,13 +2164,13 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
-	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) {
+	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) && !slices.ContainsFunc(bus.SessionOwnSubjects(run.sessionID), matches) {
 		return rewind(filterChanged)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
 	held := m.messageHeld(run, frame.streamID, msg.StreamSeq)
-	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, func() bool {
+	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, framePasses(), func() bool {
 		return m.reserveProbeTakeover(run, frame)
 	})
 	if taken.handled {
@@ -2344,7 +2344,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			return m.pullEnded(run, err)
 		}
 		held := m.messageHeld(run, streamID, msg.StreamSeq)
-		verdict, taken := m.judgeFrame(ctx, sessionID, msg, nil)
+		verdict, taken := m.judgeFrame(ctx, sessionID, msg, m.laneVerdict(ctx, sessionID, msg), nil)
 		if taken.handled {
 			if taken.ended {
 				m.acknowledged(held)
@@ -2357,7 +2357,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		case frameGiveBack:
 			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
-				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet; the consumer delivers it again once its ack wait has passed",
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 			}
 			continue
@@ -2367,10 +2367,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				m.giveBackWithheld(sessionID, msg, err)
 				continue
 			}
-			if !gap {
-				gapReason = bus.RelayGapRepositoryWithheld
-			}
-			gap, owed = true, mark
+			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
 			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason), held)
 			continue
 		case frameDrop:
@@ -2397,9 +2394,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if owed == "" {
 			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
 				owed = mark
-				if !gap {
-					gap, gapReason = true, bus.RelayGapRepositoryWithheld
-				}
+				gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld)
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
@@ -2508,8 +2503,15 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
-func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) (frameVerdict, roleFrameResult) {
-	afterTakeover := m.private != nil && strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix)
+func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+	formOf, underForm := formSession(msg.Subject)
+	if underForm && formOf != sessionID {
+		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
+	}
+	if lane.action != framePass {
+		return lane, roleFrameResult{}
+	}
+	afterTakeover := m.private != nil && (underForm || strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix))
 	verdict := framePasses()
 	if !afterTakeover {
 		if verdict = m.edgeWithholds(sessionID, msg); verdict.action != framePass {
@@ -2533,18 +2535,21 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, sessionID, projects, msg.Subject, msg.Data)
+	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {
 	who := "edge listener"
-	if m.repositories != nil {
-		m.repositories.withheld.Inc([2]string{"reason", reason})
-	} else {
+	if m.repositories == nil {
 		who = "listener"
-		if m.privateWithheld != nil {
-			m.privateWithheld.Inc([2]string{"reason", reason})
-		}
+	}
+	switch {
+	case laneRefusal(reason):
+		m.cfg.laneRefused.Inc([2]string{"reason", reason}, [2]string{"path", laneRefusedRelay})
+	case m.repositories != nil:
+		m.repositories.withheld.Inc([2]string{"reason", reason})
+	default:
+		m.privateWithheld.Inc([2]string{"reason", reason})
 	}
 	if err := msg.Ack(); err != nil {
 		m.logger.Warn(who+" could not acknowledge a frame it withholds; the consumer delivers it again",
@@ -2617,7 +2622,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason,
 		whole: &relayToken{name: token}}
 	var item contracts.Envelope
-	if owed := bus.KeepOf(msg.Header).Receipt; owed.ID != "" && json.Unmarshal(msg.Data, &item) == nil {
+	if owed := bus.KeepOf(msg.Subject, msg.Header).Receipt; owed.ID != "" && json.Unmarshal(msg.Data, &item) == nil {
 		frame.receipt = &relayRoleReceipt{owed: owed, item: roleReceiptItem(item), storedAt: msg.StoredAt, delivered: msg.Delivered}
 	}
 	if proofReply != "" {
@@ -2646,7 +2651,11 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) (bool, error) {
-	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
+	stored := msg
+	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
+	msg.Subject = shown
+	header := bus.RelayFrameHeader(shown, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
+	bus.MarkRelayScope(header, scope)
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
 		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)
@@ -2665,6 +2674,12 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if frame.proofReply != "" {
 		header.Del(relayHeaderFirstHandling)
 		header.Del(relayHeaderFirstHandlingReply)
+		if err := m.delivery.publishRelayFrame(ctx, out); !errors.As(err, &tooLarge) {
+			return err == nil, err
+		}
+	}
+	if scope != "" && !scopeDecides(stored, scope) {
+		header.Del(bus.RelayHeaderScopeSubject)
 		if err := m.delivery.publishRelayFrame(ctx, out); !errors.As(err, &tooLarge) {
 			return err == nil, err
 		}

@@ -25,6 +25,7 @@
 # TYPE envoy_known_session_reap_writes_total counter
 # TYPE envoy_known_session_refreshes_total counter
 # TYPE envoy_kv_buckets_missing gauge
+# TYPE envoy_lane_messages_refused_total counter
 # TYPE envoy_listener_direct_refusals_total counter
 # TYPE envoy_listener_durable_outcomes_total counter
 # TYPE envoy_listener_full_registration_writes_total counter
@@ -41,6 +42,8 @@
 # TYPE envoy_listener_wakes_without_project_total counter
 # TYPE envoy_messages_naked_total counter
 # TYPE envoy_messages_received_total counter
+# TYPE envoy_origin_copies_too_large_total counter
+# TYPE envoy_origin_headers_dropped_total counter
 # TYPE envoy_private_frames_withheld_total counter
 # TYPE envoy_private_projects_absent gauge
 # TYPE envoy_private_projects_unknown gauge
@@ -172,9 +175,13 @@ envoy_session_delivery_owed_oldest_seconds{recipient_state="live"}
 envoy_session_delivery_owed_oldest_seconds{recipient_state="other"}
 envoy_session_delivery_owed_oldest_seconds{recipient_state="unresponsive"}
 envoy_session_delivery_refusals_total{reason="ambiguous_key"}
+envoy_session_delivery_refusals_total{reason="another_session_form"}
 envoy_session_delivery_refusals_total{reason="answer_unknown"}
 envoy_session_delivery_refusals_total{reason="dispatch_project_unread"}
 envoy_session_delivery_refusals_total{reason="frame_unread"}
+envoy_session_delivery_refusals_total{reason="lane_direct_get"}
+envoy_session_delivery_refusals_total{reason="lane_header_block"}
+envoy_session_delivery_refusals_total{reason="lane_message_id"}
 envoy_session_delivery_refusals_total{reason="not_in_project"}
 envoy_session_delivery_refusals_total{reason="other"}
 envoy_session_delivery_refusals_total{reason="private_project_not_named"}
