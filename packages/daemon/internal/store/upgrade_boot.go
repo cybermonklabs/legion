@@ -24,6 +24,8 @@ import (
 // store records every version of 6ca8f1c4, RollbackTarget is RollbackTo6ca8f1c4 and Rollback is
 // RollbackPlan's answer for it over RecordedVersions; otherwise RollbackTarget is "" and Rollback
 // is empty. Both come from the store, so a second boot that applies nothing names the same.
+// Unrecognised is the recorded versions this build does not embed, which make the store's version
+// set one no conversion recognises.
 type UpgradeRefusedError struct {
 	Result           UpgradePrecheck
 	Version          int64
@@ -33,6 +35,7 @@ type UpgradeRefusedError struct {
 	RecordedVersions []int64
 	RollbackTarget   RollbackTarget
 	Rollback         []RollbackStep
+	Unrecognised     []int
 }
 
 const rollbackGuide = "docs/kubernetes/the-ways-back-a-rollback-runs.md"
@@ -165,18 +168,33 @@ func (e *UpgradeRefusedError) FindingLines() []string {
 	return lines
 }
 
+const unrecognisedCondition = "the store records a version this build does not embed, so no conversion recognises its version set"
+
 // MigrateForBoot applies every pending migration, as Migrate does, except that it refuses an
 // upgrade that would lose why work was stopped. A database that records no version yet, and one
-// with no guarded version pending, migrate with no check. Otherwise the precheck reads the store
-// once before the first pending migration, and each pending guarded version is checked again
-// inside its own transaction (RecheckUpgradeVersion), where a share lock holds back a writer that
-// could still make the loss between the two reads. A refusal answers an *UpgradeRefusedError. Each
-// migration commits in its own transaction, so a refusal inside version V leaves applied every
-// pending version the boot reached before V: the error names them in the order the boot applied
-// them, and the versions from V onwards stay unapplied. The versions the error names as recorded,
-// and the rollback it plans from them, are those the refusing read saw: the pre-check's snapshot,
-// or V's transaction, which holds the migration lock from its read of schema_version to its end.
+// with no guarded version pending and nothing to convert, migrate with no check. A store whose
+// standing upgrade_cutover row is neither converted nor native, with a lossy version pending,
+// converts in one transaction when every version it records is one this build embeds: the writer
+// census, legacy_agent_waits and obsolete_holds refuse it before the conversion and again under its
+// locks, a check that could not read the store stops it as it stops every other boot, and the
+// conversion captures what suspension_preservation counts. Such a store that records a version
+// this build does not embed stops before any schema change. A conversion commits all of it or
+// none, so its refusal names no version applied, and the versions it names as recorded, with the
+// rollback it plans from them, are the pre-check's snapshot. Every other store is read by the
+// precheck once before the first pending migration, and each pending guarded version is checked
+// again inside its own transaction (RecheckUpgradeVersion), where a share lock holds back a writer
+// that could still make the loss between the two reads. A refusal answers an
+// *UpgradeRefusedError. On that per-file path each migration commits in its own transaction, so a
+// refusal inside version V leaves applied every pending version the boot reached before V: the
+// error names them in the order the boot applied them, and the versions from V onwards stay
+// unapplied. The versions the error names as recorded, and the rollback it plans from them, are
+// those the refusing read saw: the pre-check's snapshot, or V's transaction, which holds the
+// migration lock from its read of schema_version to its end.
 func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error) {
+	return s.migrateForBoot(ctx, project, preservationSteps())
+}
+
+func (s *Store) migrateForBoot(ctx context.Context, project string, steps conversionSteps) (int, error) {
 	all, err := migrations.All()
 	if err != nil {
 		return 0, err
@@ -189,14 +207,13 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 	if !held {
 		return s.pool.pg.Migrate(ctx, all)
 	}
-	var pending []int64
-	for _, migration := range all {
-		if !recorded[migration.Version] {
-			pending = append(pending, int64(migration.Version))
-		}
+	decision, err := s.conversionAtBoot(ctx, recorded, all)
+	if err != nil {
+		return 0, err
 	}
+	pending := versionsOf(decision.pending)
 	guarded := UpgradeGuardedVersions()
-	if !slices.ContainsFunc(pending, func(version int64) bool { return slices.Contains(guarded, version) }) {
+	if !decision.attempts() && !slices.ContainsFunc(pending, func(version int64) bool { return slices.Contains(guarded, version) }) {
 		return s.pool.pg.Migrate(ctx, all)
 	}
 	var result UpgradePrecheck
@@ -211,6 +228,18 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 			return nil
 		}); err != nil {
 		return 0, err
+	}
+	if decision.attempts() {
+		if refused := conversionRefusal(result, pending, decision.unrecognised); refused != nil {
+			refused.AppliedVersions, refused.RecordedVersions = []int64{}, checked
+			return 0, withRollback(refused)
+		}
+		applied, err := s.convertForBoot(ctx, project, all, steps)
+		if refused := (*UpgradeRefusedError)(nil); errors.As(err, &refused) {
+			refused.AppliedVersions, refused.RecordedVersions = []int64{}, checked
+			return applied, withRollback(refused)
+		}
+		return applied, err
 	}
 	if upgradeStopsTheBoot(result, pending) {
 		return 0, withRollback(&UpgradeRefusedError{Result: result, AppliedVersions: []int64{}, RecordedVersions: checked})
@@ -263,6 +292,39 @@ func withRollback(refused *UpgradeRefusedError) error {
 	}
 	refused.RollbackTarget, refused.Rollback = RollbackTo6ca8f1c4, steps
 	return refused
+}
+
+type upgradeConversionDecision struct {
+	pending      []migrations.Migration
+	unrecognised []int
+	survival     bool
+	settled      bool
+}
+
+func conversionDecisionOf(recorded map[int]bool, all []migrations.Migration, standing string) upgradeConversionDecision {
+	pending, unrecognised := conversionRecognises(recorded, all)
+	return upgradeConversionDecision{
+		pending:      pending,
+		unrecognised: unrecognised,
+		survival:     survivalPending(pending),
+		settled:      standing == cutoverConverted || standing == cutoverNative,
+	}
+}
+
+func (d upgradeConversionDecision) attempts() bool { return d.survival && !d.settled }
+
+func (d upgradeConversionDecision) converts() bool { return d.attempts() && len(d.unrecognised) == 0 }
+
+func (s *Store) conversionAtBoot(ctx context.Context, recorded map[int]bool, all []migrations.Migration) (upgradeConversionDecision, error) {
+	var cutover cutoverRow
+	if err := pg.TransactRaw(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		cutover, err = readCutover(ctx, tx)
+		return err
+	}); err != nil {
+		return upgradeConversionDecision{}, err
+	}
+	return conversionDecisionOf(recorded, all, cutover.state), nil
 }
 
 func upgradeStopsTheBoot(result UpgradePrecheck, pending []int64) bool {

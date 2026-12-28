@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -68,21 +69,6 @@ func execAllOnStore(t *testing.T, st *store.Store, statements ...string) {
 func recordedVersionsOfStore(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	return textRows(t, st.Pool(), "select version::text as recorded from schema_version order by version")
-}
-
-const suspensionRemovedBootMigration = 20261225235259
-
-func embeddedMigrationNamed(t *testing.T, version int, suffix string) {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	if !slices.ContainsFunc(all, func(migration migrations.Migration) bool {
-		return migration.Version == version && strings.HasSuffix(migration.Name, suffix)
-	}) {
-		t.Fatalf("no embedded migration %d ends %q", version, suffix)
-	}
 }
 
 func newestEmbeddedMigration(t *testing.T) int {
@@ -188,24 +174,50 @@ func claimsShareLockAwaited(t *testing.T, st *store.Store) bool {
 	return waiting
 }
 
-// A daemon whose store holds a claim an operator stopped refuses before its first migration,
-// with one error line whose message is the refusal's own text and which names the finding, where
-// it stopped, that it applied nothing, the versions the store records, newest first, and the
-// rollback to 6ca8f1c4: each recorded version 6ca8f1c4 lacks, newest first, with its action. It
-// leaves the recorded versions as they were. Where the operator's stop lands while the boot waits
-// in the first lossy version's transaction, after it applied the migration before that one, the
-// line names that migration as applied, and the versions and the rollback the store then records.
-// Its control is the same store without that row, which boots and migrates.
+const suspensionRemovedBootMigration = 20261225235259
+
+// settleWithNoConversion gives st the repair migration's tables and a native cutover row, as a
+// store that needs no conversion holds, so the boot takes the per-file path: the precheck before
+// the first pending migration, then each guarded version's own transaction.
+func settleWithNoConversion(t *testing.T, st *store.Store) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == migrations.UpgradeRepair })
+	if at < 0 {
+		t.Fatalf("no embedded migration has version %d", migrations.UpgradeRepair)
+	}
+	execAllOnStore(t, st, all[at].SQL, `insert into upgrade_cutover (state, recorded_versions, admission_contract)
+		values ('native', '{}'::bigint[], '`+pg.LeaderAdmissionContract+`')`)
+}
+
+// A daemon whose store another project's daemon still holds refuses before its first migration,
+// and so does one, on a store no conversion is in play for, that holds a claim an operator stopped.
+// Each refusal is one error line whose message is the refusal's own text and which names the
+// finding, where it stopped, that it applied nothing, the versions the store records, newest
+// first, and the rollback to 6ca8f1c4: each recorded version 6ca8f1c4 lacks, newest first, with
+// its action. It leaves the recorded versions as they were. Where the operator's stop lands while
+// the boot waits in the first lossy version's transaction, after it applied the migration before
+// that one, the line names that migration as applied, and the versions and the rollback the store
+// then records. The control is the store with the stopped claim and no other hold, which this
+// build converts at boot: the daemon serves, and the claim keeps its stop as a standing operator
+// hold. Each boot runs under the test's deadline, so a boot that takes the wrong path fails rather
+// than hangs.
 func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
-		stopped bool
+		held    bool
+		settled bool
 		late    bool
 	}{
-		{name: "a claim whose stop reason the upgrade would lose", stopped: true},
-		{name: "a claim stopped after the boot applied the migration before the lossy ones", stopped: true, late: true},
-		{name: "no row the upgrade would rewrite"},
+		{name: "another project's daemon holds its hold key", held: true},
+		{name: "a claim whose stop reason the upgrade would lose, on a store no conversion is in play for", settled: true},
+		{name: "a claim stopped after the boot applied the migration before the lossy ones, on a store no conversion is in play for",
+			settled: true, late: true},
+		{name: "nothing the conversion refuses"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -214,33 +226,39 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 				pending = 1
 			}
 			st, dsn := storeBeforeTheLossySuspensionMigrations(t, "legion_boot_precheck", pending)
-			if row.stopped && !row.late {
+			if row.settled {
+				settleWithNoConversion(t, st)
+			}
+			if !row.late {
 				execAllOnStore(t, st, seedTheStoppedClaimAtBoot)
+			}
+			if row.held {
+				hold, err := st.TakeProject(testwait.Context(t), "OTHER", store.ProjectLockOptions{})
+				if err != nil {
+					t.Fatalf("take project OTHER's hold: %v", err)
+				}
+				t.Cleanup(func() { _ = hold.Release(context.Background()) })
 			}
 			recorded := recordedVersionsOfStore(t, st)
 			cfg := testConfig(t)
 			cfg.PostgresDSN = dsn
 			o := fakeRuntime(fake.NewRuntime(), &built{})
-			var logged syncBuffer
 
-			if !row.stopped {
-				newest := strconv.Itoa(newestEmbeddedMigration(t))
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				booted := make(chan error, 1)
-				go func() {
-					booted <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
-				}()
-				testwait.Eventually(t, "the boot to migrate the store it was given", func() bool {
-					return slices.Contains(recordedVersionsOfStore(t, st), newest)
-				})
-				cancel()
-				if err := testwait.Receive(t, "the daemon's run to return", booted); err != nil {
-					t.Fatalf("the boot on a store that would lose nothing answered %v, want it to migrate and stop clean", err)
+			if !row.held && !row.settled {
+				d := startDaemon(t, cfg, o)
+				if got := recordedVersionsOfStore(t, st); !slices.Contains(got, strconv.Itoa(newestEmbeddedMigration(t))) {
+					t.Fatalf("the serving daemon's store records %v, want every embedded migration", got)
 				}
+				holds := textRows(t, st.Pool(), `select class || ' ' || (consumed_at is null)::text from claim_holds
+					where token = 'legion-legion-legion-1-implementer'`)
+				if !slices.Equal(holds, []string{"operator true"}) {
+					t.Errorf("the converted store holds %q for the claim the operator stopped, want one standing operator hold", holds)
+				}
+				d.stop()
 				return
 			}
 
+			var logged syncBuffer
 			var err error
 			if row.late {
 				ctx := testwait.Context(t)
@@ -254,7 +272,7 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 				}
 				booted := make(chan error, 1)
 				go func() {
-					booted <- run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
+					booted <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
 				}()
 				testwait.Eventually(t, "the boot's lossy version to wait for the late writer's lock on claims", func() bool {
 					return len(booted) > 0 || claimsShareLockAwaited(t, st)
@@ -264,12 +282,12 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 				}
 				err = testwait.Receive(t, "the daemon's run to return", booted)
 			} else {
-				err = run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
+				err = run(testwait.Context(t), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
 			}
 
 			var refused *store.UpgradeRefusedError
 			if !errors.As(err, &refused) {
-				t.Fatalf("the boot on a store holding a stopped claim answered %v, want an *UpgradeRefusedError", err)
+				t.Fatalf("the boot answered %v, want an *UpgradeRefusedError", err)
 			}
 			lines := slices.DeleteFunc(loggedLines(t, logged.String(), `"last_applied":`), func(line map[string]any) bool {
 				return line["level"] != slog.LevelError.String()
@@ -313,15 +331,20 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 			if message, _ := line["msg"].(string); !strings.HasSuffix(message, refused.Stopped()) {
 				t.Errorf("the boot's refusal line says %q; want it to end with the refusal's own text %q", message, refused.Stopped())
 			}
-			embeddedMigrationNamed(t, suspensionRemovedBootMigration, "_suspension_removed.up.sql")
 			findings, _ := line["findings"].([]any)
 			if len(findings) != 1 {
-				t.Fatalf("the boot's refusal line names the findings %v; want the one claim the operator stopped", line["findings"])
+				t.Fatalf("the boot's refusal line names the findings %v; want one finding", line["findings"])
 			}
 			text, _ := findings[0].(string)
-			for _, named := range []string{"claim.suspended.operator", "LEGION-1", strconv.Itoa(suspensionRemovedBootMigration)} {
-				if !slices.Contains(strings.Fields(text), named) {
-					t.Errorf("the boot's refusal line names the finding %q; want it to name %s", text, named)
+			if row.held {
+				if fields := strings.Fields(text); len(fields) < 2 || fields[0] != "migration" || fields[1] != "0" || !slices.Contains(fields, "OTHER") {
+					t.Errorf("the boot's refusal line names the finding %q; want migration 0 and the project OTHER", text)
+				}
+			} else {
+				for _, named := range []string{"claim.suspended.operator", "LEGION-1", strconv.Itoa(suspensionRemovedBootMigration)} {
+					if !slices.Contains(strings.Fields(text), named) {
+						t.Errorf("the boot's refusal line names the finding %q; want it to name %s", text, named)
+					}
 				}
 			}
 			if !row.late && !slices.Equal(after, recorded) {

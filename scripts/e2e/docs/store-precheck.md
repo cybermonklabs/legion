@@ -134,7 +134,7 @@ Every run of the command that the contract calls valid must exit 0, 2 or 3 with 
 the status must be the one the case states for that store (`clean` with exit 0, `refused` with exit 2, `unknown` with exit 3), `error` set exactly when the status is unknown, no finding when it is clean, each finding's issues sorted and distinct, and each `reported` entry `migration`, `condition`, `rows`, `issues` (sorted and distinct) and a boolean `out_of_workflow`.
 The rig never derives the status from the checks the command printed: each case states it from what it built.
 A run that could not read the store has every check unknown, no finding, no version and nothing reported.
-Where the command read the store, it lists at least one lossy version, ascending, each once; each one's `applied` is what the store's `schema_version` holds, its `history` is `unavailable_history` when applied and `not_applied` otherwise, and, with `--candidate-tree`, each is a migration of the candidate.
+Where the command read the store, it lists at least one lossy version, ascending, each once; each one's `applied` is what the store's `schema_version` holds, its `history` is `not_applied` when not applied, `captured` when applied and the standing `upgrade_cutover` row's capture map says `captured` for it, and `unavailable_history` otherwise, and, with `--candidate-tree`, each is a migration of the candidate.
 Each receipt quotes, under `reported`, the `reported` entries of every step that printed a result.
 
 ## The cold upgrade check
@@ -164,6 +164,21 @@ It measures the classes with rows on the store, and drops the copy.
 `effect-map` restores `idle-release-sessions.dump`, which must hold a session snapshot under an idle release that neither committed nor recorded its teardown and one under a committed release, runs the oracle over its classes with rows, and writes `effect-classes.json` to the evidence directory: the measurement, and the map of each class to the migrations that take its rows there.
 Each case that reads a store of the old commit admits an entry by that map.
 Without the dump the map is empty.
+
+## A candidate that converts the store
+
+With `--candidate-tree`, the run decides, for each store before the candidate's command or boot reads it, whether the candidate converts it, as the candidate's own boot decides: every version the store's `schema_version` records is a migration of the candidate tree, a version of the candidate's `LossyVersions` (`packages/daemon/internal/store/migrations/embed.go`) is not recorded, and no `upgrade_cutover` row that is not `reversed` reads `converted` or `native`.
+A candidate that declares no `LossyVersions` converts no store, and with `--candidate-bin-dir` the run has no tree to read and judges every store as one the candidate does not convert.
+Each receipt notes the answer.
+Where the candidate converts the store:
+
+- the six refusing classes refuse nothing: no finding names one, and `reported` holds each of them twice, its in-workflow and its out-of-workflow rows, as it holds every other class; `obsolete_holds`, `legacy_agent_waits` and the writer census refuse as they do on any store
+
+- a fixture whose only refusal is a refusing class must make the command exit 0, and the candidate's boot must serve and record more versions, leave one `converted` cutover row, a standing `claim_holds` row for at least each in-workflow claim of `claim.suspended.operator` and `claim.suspended.controller`, a standing `person_holds` row for at least each in-workflow row of `hold.person`, and every claim a standing claim hold names in state `queued`
+
+- in `boot-late-writer`, the writer census under the conversion's locks refuses before any schema change: the refusal line's `migration` is 0, and the store records exactly its old versions
+
+- in `unknown-before-refusal`, `suspension_preservation` is `clean` with the stopped claims reported, and with `OTHER`'s rows left the command exits 3 with `writer_unknown` and no finding
 
 ## The cases
 
@@ -227,7 +242,8 @@ Each item below names a case, then what it runs and what must hold.
   The pause point is the migration lock (`pg_advisory_lock(1208001)`), which a session of the run holds; the run starts the candidate daemon and waits until `pg_locks` shows it waiting for that lock, which it reaches only after its precheck passed.
   Control: on a clean old store of `PROOF`, the run releases the lock with no late write, and the candidate serves and records every candidate version the store lacked.
   Then, on a second clean old store, while the candidate waits, a real old daemon of `OTHER` starts and serves, and the run releases the lock.
-  The candidate must refuse and exit non-zero without serving, and its ERROR line must carry `status` `refused`, a `migration` that is a candidate version the store did not record (not 0, so the refusal came from that version's own transaction), `applied_versions` equal to the versions the boot recorded, in the order it applied them, `applied` equal to their count, and `last_applied` equal to the last of them (0 where there are none); the store must record exactly its old versions and the pending candidate versions below `migration`.
+  The candidate must refuse and exit non-zero without serving, and its ERROR line must carry `status` `refused`, `applied_versions` equal to the versions the boot recorded, in the order it applied them, `applied` equal to their count, and `last_applied` equal to the last of them (0 where there are none).
+  For a candidate that does not convert the store, the line's `migration` must be a candidate version the store did not record (not 0, so the refusal came from that version's own transaction), and the store must record exactly its old versions and the pending candidate versions below `migration`. A candidate that converts the store refuses as the list of converting candidates above says.
   The line must also carry the refusal's rollback above.
   The run moves the `applied_at` of the store's newest version before every other version's, as a store records a late-numbered migration that applied early, and checks that the order by `applied_at` then differs from the order by version, so `recorded_versions` in version order fails.
   The boot applied nothing, so the store needs no rollback for it: `applied_versions` and `rollback` must be empty, and so must the guide's output for `6ca8f1c4`.

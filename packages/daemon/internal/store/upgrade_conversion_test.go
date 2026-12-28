@@ -238,7 +238,7 @@ func TestTheBootConvertsAStoreThe6ca8f1c4DaemonWroteInOneTransaction(t *testing.
 			if err != nil {
 				return err
 			}
-			counted = suspensionCheck(ctx, tx, applied, columns, suspensionVersions(), slices.Max(suspensionVersions()), false)
+			counted = suspensionCheck(ctx, tx, applied, columns, pendingClasses(applied, true), false, slices.Max(suspensionVersions()), false)
 			return nil
 		}); err != nil {
 		t.Fatalf("check 4 on the read-only path: %v", err)

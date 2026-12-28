@@ -38,7 +38,7 @@ func TestStorePrecheckReadsEachSettingOfTheFileAsPgxReadsIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("pgx refuses the fixture: %v", err)
 			}
-			got, ok := precheckConfig(dsn, false, precheckTestSettings(""))
+			got, ok := storeConfig(dsn, false, precheckTestSettings(""))
 			if !ok {
 				t.Fatal("the command refused a DSN pgx reads")
 			}
@@ -104,7 +104,7 @@ func precheckDSNVerdict(dsn, account, defaultHost string) (verdict, disagreement
 	if wantErr == nil {
 		want = &parsed.Config
 	}
-	got, read := precheckConfig(dsn, false, precheckTestSettings(""))
+	got, read := storeConfig(dsn, false, precheckTestSettings(""))
 	switch {
 	case wantErr != nil && !read:
 		return "both refuse", ""

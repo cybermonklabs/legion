@@ -61,7 +61,7 @@ const uncommittedIdleReleaseRow = `(exists (select 1 from issue_releases m
       and not exists (select 1 from pod_releases p where p.issue_release_id = m.id))
   and (r.kind in ('issue_bundle', 'issue_release') or (r.kind = 'supervise' and r.payload->>'op' = 'release')))`
 
-const uncommittedIdleRelease = `(r.kind <> 'unowned' and not r.committed
+const idleReleaseNotCommitted = `(r.kind <> 'unowned' and not r.committed
   and not exists (select 1 from pod_releases p where p.issue_release_id = r.id))`
 
 const claimImage = `to_jsonb(r) - 'boot_token_hash' - 'capability_hash' - 'terminal_capability_hash'`
@@ -116,11 +116,11 @@ var rowCaptures = []rowCapture{
 		where: "r.kind = 'issue_bundle' and (r.payload ? 'allHeads') and not " + uncommittedIdleReleaseRow},
 	{version: 20261225235258, statement: "258:185", relation: "outbox",
 		where: "r.kind = 'issue_release' and (r.payload ? 'readScope' or r.payload ? 'readConfirmed') and not " + uncommittedIdleReleaseRow},
-	{version: 20261225235258, statement: "258:186-187", relation: "issue_releases", where: uncommittedIdleRelease},
+	{version: 20261225235258, statement: "258:186-187", relation: "issue_releases", where: idleReleaseNotCommitted},
 	{version: 20261225235258, statement: "258:186-187", relation: "issue_release_worker_sessions",
-		where: "r.issue_release_id in (select r.id from issue_releases r where " + uncommittedIdleRelease + ")"},
+		where: "r.issue_release_id in (select r.id from issue_releases r where " + idleReleaseNotCommitted + ")"},
 	{version: 20261225235258, statement: "258:189", relation: "issue_releases",
-		where: "(r.wake_row <> 0 or r.suspended <> '{}') and not " + uncommittedIdleRelease},
+		where: "(r.wake_row <> 0 or r.suspended <> '{}') and not " + idleReleaseNotCommitted},
 	{version: 20261225235258, statement: "258:190", relation: "pod_replacements", where: "r.pause_hold_id is not null"},
 	{version: 20261225235258, statement: "258:192", relation: "pod_resumes", where: "r.closed_at is null"},
 	{version: 20261225235258, statement: "258:194", relation: "pod_wake_backstops", where: "not r.fired"},

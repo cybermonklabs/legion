@@ -331,7 +331,7 @@ const schemaObjects = `select 'column', table_name::text, table_name || '.' || c
 	union all
 	select 'sequence', '', sequence_name::text from information_schema.sequences where sequence_schema = current_schema()`
 
-func schemaOf(t *testing.T, st *Store) map[schemaObject]bool {
+func schemaObjectsOf(t *testing.T, st *Store) map[schemaObject]bool {
 	t.Helper()
 	rows, err := st.Pool().Query(t.Context(), schemaObjects)
 	if err != nil {
@@ -411,9 +411,9 @@ func TestTheDowngradeTo6ca8f1c4LeavesTheSchemaThe6ca8f1c4DaemonReads(t *testing.
 	t.Parallel()
 	const project = "INVSCHEMA"
 	reference, _ := sOldStore(t)
-	want := schemaOf(t, reference)
+	want := schemaObjectsOf(t, reference)
 	st, _ := convertedOldStore(t, project, representableSeed...)
-	if broken := residueBreaksTheOldReader(want, schemaOf(t, st)); len(broken) == 0 {
+	if broken := residueBreaksTheOldReader(want, schemaObjectsOf(t, st)); len(broken) == 0 {
 		t.Fatal("the converted store reads as the 6ca8f1c4 schema, so this check cannot fail")
 	}
 
@@ -421,12 +421,12 @@ func TestTheDowngradeTo6ca8f1c4LeavesTheSchemaThe6ca8f1c4DaemonReads(t *testing.
 		t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
 	}
 
-	if broken := residueBreaksTheOldReader(want, schemaOf(t, st)); len(broken) > 0 {
+	if broken := residueBreaksTheOldReader(want, schemaObjectsOf(t, st)); len(broken) > 0 {
 		t.Errorf("the downgraded schema differs from 6ca8f1c4's in %d ways:\n%s", len(broken), strings.Join(broken, "\n"))
 	}
 	execAll(t, st, `alter table close_comments alter column attempted_at set not null`,
 		`alter table close_comments alter column issue drop not null`)
-	broken := strings.Join(residueBreaksTheOldReader(want, schemaOf(t, st)), "\n")
+	broken := strings.Join(residueBreaksTheOldReader(want, schemaObjectsOf(t, st)), "\n")
 	for _, changed := range []string{"close_comments.attempted_at", "close_comments.issue"} {
 		if !strings.Contains(broken, changed) {
 			t.Errorf("control: with %s's nullability changed the comparison reads\n%s\nwant %s named", changed, broken, changed)
@@ -444,7 +444,7 @@ func TestTheDowngradeTo6ca8f1c4LeavesTheSchemaThe6ca8f1c4DaemonReads(t *testing.
 		where i.indrelid = 'claims'::regclass and not i.indisunique order by c.relname limit 1`)
 	execAll(t, st, `drop index `+pgx.Identifier{dropped}.Sanitize(),
 		`alter table close_comments add constraint planted_issue_named check (issue <> '')`)
-	broken = strings.Join(residueBreaksTheOldReader(want, schemaOf(t, st)), "\n")
+	broken = strings.Join(residueBreaksTheOldReader(want, schemaObjectsOf(t, st)), "\n")
 	for _, named := range []string{"missing index: CREATE INDEX " + dropped + " ON public.claims",
 		"extra constraint on a 6ca8f1c4 table: close_comments planted_issue_named CHECK"} {
 		if !strings.Contains(broken, named) {
