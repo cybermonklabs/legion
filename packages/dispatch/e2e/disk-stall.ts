@@ -69,6 +69,7 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   if (prebuilt !== "") {
     const staging = join(dir, staged);
     try {
+      rmSync(staging, { force: true });
       copyFileSync(prebuilt, staging);
       renameSync(staging, built);
     } catch (error) {
