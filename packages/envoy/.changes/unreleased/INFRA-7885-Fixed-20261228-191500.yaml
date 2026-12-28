@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Dispatch's CI verify loop reads a head again after a NATS crash that loses writes the server had
+  acknowledged. The server gives the lost revision numbers out again, and the process's watch of
+  the read requests had passed them, so a new read request at one of them was not listed and
+  nothing logged an error. The watch now reads the read requests again after each reconnect.
+  A read request that Dispatch answered, and whose key the bucket no longer finds, is no longer
+  listed again, so its head is not read from GitHub in every pass. Each listing tries the delete of
+  up to 8 such requests again, because a key that comes back would refuse every new request for its
+  head.
+  An attempt that runs out of time between an answer that an earlier attempt wrote and the delete
+  of its request counts as failed, so a pass of such attempts leaves the verify lease to another
+  process for five seconds. A limited request that a pass puts back because it would end after the
+  pass logs an INFO line.
+time: 2026-12-28T19:15:00Z
+custom:
+    Issue: INFRA-7885

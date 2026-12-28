@@ -1483,7 +1483,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			}
 			if row.durable == "" && row.pull == "" && row.name != outboxPublisherHold {
 				want := 1
-				if row.fill == "" && row.wake == "" && row.name != cireconcile.VerifyLease && !strings.HasPrefix(row.name, "delivery-consumer-") {
+				if row.fill == "" && row.wake == "" && !strings.HasPrefix(row.name, "delivery-consumer-") {
 					want = 2
 				}
 				testwait.Eventually(t, fmt.Sprintf("D to complete %d %s passes after the kill", want, row.name), func() bool {

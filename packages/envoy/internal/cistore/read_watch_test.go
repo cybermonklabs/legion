@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -95,21 +98,6 @@ type heldWatcher struct {
 
 func (w heldWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
-type releasingNewestRead struct {
-	natsgo.KeyValue
-	kv       bus.KeyValue
-	armed    *atomic.Bool
-	released chan struct{}
-}
-
-func (k releasingNewestRead) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
-	revision, err := k.kv.LastRevisionFromLeader(ctx, keys)
-	if k.armed.CompareAndSwap(true, false) {
-		close(k.released)
-	}
-	return revision, err
-}
-
 func newReadWatch(t *testing.T) *ReadWatch {
 	t.Helper()
 	reads := NewReadWatch(logging.New("writer"))
@@ -160,6 +148,7 @@ func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.
 	reads := writer.requests.reads
 	reads.watcher = kvwatch.New("ci read requests", writer.store.kv(), readCache{reads},
 		kvwatch.WithKeys(readRequestKeys), kvwatch.WithStreamProbeInterval(0))
+	reads.life = lifeOf(conn)
 	reads.watcher.Start()
 	list := func() []contracts.CIReadRequest {
 		t.Helper()
@@ -249,33 +238,33 @@ func TestAReadListingWaitsForItsWatchToDeliverARequestWrittenBeforeIt(t *testing
 	defer cleanup()
 	s := openStore(t, conn)
 	released := make(chan struct{})
-	var armed atomic.Bool
-	t.Cleanup(func() {
-		if armed.CompareAndSwap(true, false) {
-			close(released)
-		}
-	})
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
 	writer := dispatchWriter(t, conn, WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-		newest := releasingNewestRead{KeyValue: kv.Legacy(), kv: kv, armed: &armed, released: released}
-		return bus.NewKeyValue(newest, heldLiveReads{KeyValue: kv.WatchHandle(), released: released}, kv.Streams())
+		return bus.NewKeyValue(kv.Legacy(), heldLiveReads{KeyValue: kv.WatchHandle(), released: released}, kv.Streams())
 	}))
-	list := func() []contracts.CIReadRequest {
-		t.Helper()
-		listed, err := writer.ReadRequests(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("list the read requests: %v", err)
-		}
-		return listed
-	}
 	first := askRead(t, s, head{"example-org", "example-repo", "65", "5e1d000000000000000000000000000000000065"})
-	if listed := list(); !sameReads(listed, []contracts.CIReadRequest{first}) {
-		t.Fatalf("the first listing answered %+v, want %+v", listed, first)
-	}
+	requireReads(t, writer, "at the first listing", first)
 
 	second := askRead(t, s, head{"example-org", "example-repo", "66", "5e1d000000000000000000000000000000000066"})
-	armed.Store(true)
-	if listed := list(); !sameReads(listed, []contracts.CIReadRequest{first, second}) {
-		t.Fatalf("a listing while its watch held back the delivery of a request written before it answered %+v, want both requests, %+v and %+v", listed, first, second)
+	type answer struct {
+		listed []contracts.CIReadRequest
+		err    error
+	}
+	listing := make(chan answer, 1)
+	ctx, reads := testwait.Context(t), writer.requests.reads
+	go func() {
+		listed, err := writer.ReadRequests(ctx)
+		listing <- answer{listed, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the listing waits for its watch", "a listing whose watch holds back a request written before it", listing, func() (struct{}, bool) {
+		reads.mu.Lock()
+		defer reads.mu.Unlock()
+		return struct{}{}, reads.advanced != nil
+	})
+	release()
+	if got := testwait.Receive(t, "the listing after its watch delivered the request", listing); got.err != nil || !sameReads(got.listed, []contracts.CIReadRequest{first, second}) {
+		t.Fatalf("the listing after its watch delivered the request answered %+v (%v), want %+v and %+v", got.listed, got.err, first, second)
 	}
 }
 
@@ -523,6 +512,7 @@ func TestAReadListingDoesNotUseAnotherStorageIncarnationsAppliedRevision(t *test
 			base := writer.store.kv()
 			reads.watcher = kvwatch.New("ci read requests", base, readCache{reads},
 				kvwatch.WithKeys(readRequestKeys), kvwatch.WithStreamProbeInterval(0))
+			reads.life = lifeOf(conn)
 			reads.watcher.Start()
 			if listed, err := writer.ReadRequests(testwait.Context(t)); err != nil || !sameReads(listed, []contracts.CIReadRequest{old}) {
 				t.Fatalf("read the old stream before replacement: %+v (%v), want %+v", listed, err, old)
@@ -624,11 +614,191 @@ func TestEndingTheVerifyWatchCancelsItsChildReadRepair(t *testing.T) {
 		testwait.Receive(t, "concurrent End of both request watches", ended)
 	}
 	testwait.Receive(t, "the canceled child repair to finish", repair.done)
+	if !errors.Is(repair.err, context.Canceled) {
+		t.Fatalf("the child repair ended with %v, want its owner's End to cancel it", repair.err)
+	}
 	cancelList()
 	if err := testwait.Receive(t, "the listing whose process-owned repair ended", listing); !errors.Is(err, errReadWatchEnded) {
 		t.Fatalf("the listing across its owner's End = %v, want the ended read-watch error rather than a repair left to its caller", err)
 	}
 	if _, err := writer.ReadRequests(testwait.Context(t)); !errors.Is(err, errReadWatchEnded) {
 		t.Fatalf("the listing after End = %v, want the ended read-watch error", err)
+	}
+}
+
+func purgeReadRequest(t *testing.T, conn *natsgo.Conn, h head) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	subject := "$KV." + bus.CIStateBucket + "." + readKey(h.owner, h.repo, h.number, h.sha)
+	if err := js.PurgeStream("KV_"+bus.CIStateBucket, &natsgo.StreamPurgeRequest{Subject: subject}); err != nil {
+		t.Fatalf("remove the read request of %s with no delete marker: %v", h.key(), err)
+	}
+}
+
+func requireReads(t *testing.T, writer *Writer, when string, want ...contracts.CIReadRequest) {
+	t.Helper()
+	listed, err := writer.ReadRequests(testwait.Context(t))
+	if err != nil || !sameReads(listed, want) {
+		t.Fatalf("%s the listing answered %+v (%v), want %+v", when, listed, err, want)
+	}
+}
+
+func TestAnAnsweredReadRequestWhoseKeyIsGoneIsNotListedAgain(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, writer := openStore(t, conn), dispatchWriter(t, conn)
+	h := head{"example-org", "example-repo", "71", "5e1d000000000000000000000000000000000071"}
+	asked := askRead(t, s, h)
+	requireReads(t, writer, "before its answer", asked)
+	purgeReadRequest(t, conn, h)
+	requireReads(t, writer, "before its answer, with its key gone", asked)
+
+	if err := writer.DoneReading(t.Context(), asked); err != nil {
+		t.Fatalf("delete the answered request: %v", err)
+	}
+	requireReads(t, writer, "after its answer")
+	requireReads(t, writer, "at the next pass")
+
+	again := askRead(t, s, h)
+	requireReads(t, writer, "after a new request for the same head", again)
+}
+
+func TestAnAnsweredReadRequestWhoseKeyComesBackIsDeleted(t *testing.T) {
+	t.Parallel()
+	direct, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, direct)
+	unread := kvwatchtest.StartUnreadKeys(t, serverURL(t), bus.CIStateBucket)
+	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
+	writer := dispatchWriter(t, conn)
+	h := head{"example-org", "example-repo", "72", "5e1d000000000000000000000000000000000072"}
+	key := readKey(h.owner, h.repo, h.number, h.sha)
+	asked := askRead(t, s, h)
+	requireReads(t, writer, "before its answer", asked)
+
+	unread.Miss(key, -1)
+	if err := writer.DoneReading(t.Context(), asked); err != nil {
+		t.Fatalf("delete the answered request while the leader does not find its key: %v", err)
+	}
+	requireReads(t, writer, "while the leader does not find the key")
+	if _, held := readRequestOf(t, s, h); !held {
+		t.Fatal("control: the bucket lost the request, so this shows no key that comes back")
+	}
+
+	unread.Miss(key, 0)
+	requireReads(t, writer, "once the leader finds the key again")
+	if entry, held := readRequestOf(t, s, h); held {
+		t.Fatalf("the bucket still holds the answered request at revision %d, which refuses each new request for its head", entry.Revision())
+	}
+	again := askRead(t, s, h)
+	requireReads(t, writer, "after a new request for the same head", again)
+}
+
+func TestAReadListingDeletesAFewAnsweredRequestsAtATime(t *testing.T) {
+	t.Parallel()
+	direct, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, direct)
+	unread := kvwatchtest.StartUnreadKeys(t, serverURL(t), bus.CIStateBucket)
+	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
+	writer := dispatchWriter(t, conn)
+	const gone = 2*readDeletesPerListing + 1
+	var asked []contracts.CIReadRequest
+	keys := map[string]bool{}
+	for i := range gone {
+		h := head{"example-org", "example-repo", strconv.Itoa(100 + i), "5e1d0000000000000000000000000000000000" + strconv.Itoa(10+i)}
+		asked = append(asked, askRead(t, s, h))
+		keys[readKey(h.owner, h.repo, h.number, h.sha)] = true
+	}
+	requireReads(t, writer, "before their answers", asked...)
+	for key := range keys {
+		unread.Miss(key, -1)
+	}
+	for _, request := range asked {
+		if err := writer.DoneReading(t.Context(), request); err != nil {
+			t.Fatalf("delete an answered request: %v", err)
+		}
+	}
+
+	var mu sync.Mutex
+	tried := map[string]bool{}
+	reads := 0
+	unread.Before(func(key string, _ int) {
+		mu.Lock()
+		defer mu.Unlock()
+		if keys[key] {
+			tried[key] = true
+			reads++
+		}
+	})
+	for listing := 1; listing <= 3; listing++ {
+		requireReads(t, writer, "after their answers")
+		mu.Lock()
+		if reads > readDeletesPerListing {
+			t.Errorf("listing %d read %d answered keys, want at most %d", listing, reads, readDeletesPerListing)
+		}
+		reads = 0
+		mu.Unlock()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(tried) != gone {
+		t.Fatalf("three listings tried %d of the %d answered keys, want each", len(tried), gone)
+	}
+}
+
+func TestAReadRequestAtARevisionGivenOutAgainIsListed(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	ciBucketOn(t, testnats.Connect(t, uri))
+	kept := t.TempDir()
+	server.Stop(t)
+	if err := os.CopyFS(kept, os.DirFS(server.StoreDir())); err != nil {
+		t.Fatalf("keep the store as it is before the requests: %v", err)
+	}
+	server.Start(t)
+	conn, err := natsgo.Connect(uri, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(50*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	writer := dispatchWriter(t, conn)
+	before := openStore(t, testnats.Connect(t, uri))
+	asked := head{"example-org", "example-repo", "74", "5e1d000000000000000000000000000000000074"}
+	lost := []contracts.CIReadRequest{
+		askRead(t, before, head{"example-org", "example-repo", "73", "5e1d000000000000000000000000000000000073"}),
+		askRead(t, before, asked),
+	}
+	requireReads(t, writer, "before the crash", lost...)
+
+	server.Stop(t)
+	if err := os.RemoveAll(server.StoreDir()); err != nil {
+		t.Fatalf("lose the requests: %v", err)
+	}
+	if err := os.CopyFS(server.StoreDir(), os.DirFS(kept)); err != nil {
+		t.Fatalf("lose the requests: %v", err)
+	}
+	server.Start(t)
+	after := openStore(t, testnats.Connect(t, uri))
+	want := []contracts.CIReadRequest{
+		askRead(t, after, asked),
+		askRead(t, after, head{"example-org", "example-repo", "75", "5e1d000000000000000000000000000000000075"}),
+	}
+	if want[0].Revision >= lost[1].Revision || want[1].Revision != lost[1].Revision {
+		t.Fatalf("control: the requests after the crash have revisions %d and %d and the last one before it %d, want the numbers given out again", want[0].Revision, want[1].Revision, lost[1].Revision)
+	}
+	ctx := testwait.Context(t)
+	listed := testwait.Until(t, "a listing with no error after the crash", func() ([]contracts.CIReadRequest, bool) {
+		listed, err := writer.ReadRequests(ctx)
+		return listed, err == nil
+	})
+	if !sameReads(listed, want) {
+		t.Fatalf("the first listing after the crash answered %+v, want the requests that the bucket holds, %+v", listed, want)
 	}
 }

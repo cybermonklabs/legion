@@ -493,6 +493,39 @@ func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	}
 }
 
+func TestAFormerHeadsRequestWhoseDeleteFailsIsDeletedWithNoSecondStop(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.push(gitHubRepository, 7, headSHA, head(8).sha)
+	writer := h.interposeProofWriter()
+	failures := 1
+	writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
+		if failures > 0 {
+			failures--
+			return errors.New("the bucket did not take the delete")
+		}
+		return writer.Writer.DoneVerifying(ctx, request)
+	}
+
+	h.verifyPass()
+	stopped := h.requireProofStop(request)
+	_, stopRevision, _ := h.record()
+	if !h.listing().holds(request.Head, request.Revision) {
+		t.Fatal("control: the failed delete did not leave the former head's request")
+	}
+
+	h.verifyPass()
+	h.requireProofRequestGone(request)
+	if after, revision, _ := h.record(); revision != stopRevision || !reflect.DeepEqual(after, stopped) {
+		t.Fatalf("the second delete rewrote the stop: before %+v at %d, after %+v at %d", stopped, stopRevision, after, revision)
+	}
+	if ended := h.lines(verifyFormerEnded); len(ended) != 1 {
+		t.Fatalf("the two passes logged the retirement %v, want once", ended)
+	}
+	h.requireProofReads(0, 0)
+}
+
 func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)

@@ -208,13 +208,6 @@ func (k simStorageWatch) Get(ctx context.Context, key string) (jetstream.KeyValu
 	return k.KeyValue.Get(ctx, key)
 }
 
-func (k simStorageWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	if err := k.storage.natsCall(ctx, keys, "key scan"); err != nil {
-		return nil, err
-	}
-	return k.KeyValue.Watch(ctx, keys, opts...)
-}
-
 func (k simStorageWatch) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
 	if err := k.storage.natsCall(ctx, key, "record update"); err != nil {
 		return 0, err

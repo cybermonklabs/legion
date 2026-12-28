@@ -456,7 +456,7 @@ func TestASuccessfulRequestDeletionClearsStorageFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.reconciler.doneVerifying(h.ctx, writer, request)
+			h.reconciler.doneVerifying(h.ctx, writer, request, &attemptResult{})
 			if failed, held := h.reconciler.heldVerifyFailure(fresh); !held || !failed.limited() || failed.revision != fresh.Revision {
 				t.Fatalf("deleting the previous request cleared another %s's failure: %+v, held %v", change, failed, held)
 			}
@@ -491,7 +491,7 @@ func TestASuccessfulRequestDeletionClearsStorageFailures(t *testing.T) {
 			readFailureIdentity(request): {storageFailed: true, placeHeld: 6 * time.Second},
 			readFailureIdentity(fresh):   {storageFailed: true, placeHeld: 6 * time.Second},
 		}
-		h.reconciler.doneReading(h.ctx, writer, request)
+		h.reconciler.doneReading(h.ctx, writer, request, &attemptResult{})
 		if failed, held := h.reconciler.heldReadFailure(request); held {
 			t.Errorf("deleting the old read request kept its failure: %+v", failed)
 		}

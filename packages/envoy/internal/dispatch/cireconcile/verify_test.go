@@ -1088,7 +1088,7 @@ func TestASecondHandlingOfAFormerHeadsRequestLogsNoSecondRetirement(t *testing.T
 	h.verifyPass()
 	h.requireProofStop(request)
 	h.requireProofRequestGone(request)
-	other.verify(h.ctx, writer, request)
+	other.verify(h.ctx, writer, request, &attemptResult{})
 
 	if ended := h.lines(verifyFormerEnded); len(ended) != 1 || number(t, ended[0], "stop_revision") == 0 {
 		t.Fatalf("two handlings of one request logged the retirement %v, want once, naming its stop's revision", ended)
@@ -1207,7 +1207,7 @@ func TestAFormerHeadThatReturnedBeforeRetirementKeepsItsClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.reconciler.verifyFormer(h.ctx, writer, request, retirementFields(request))
+	h.reconciler.verifyFormer(h.ctx, writer, request, retirementFields(request), &attemptResult{})
 	state, _, _ := h.record()
 	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
 		!h.listing().holds(request.Head, request.Revision) {
@@ -1658,7 +1658,7 @@ func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	}
 	before := h.github.count()
 
-	goesOn := h.reconciler.verify(h.ctx, writer, request)
+	goesOn := h.reconciler.verify(h.ctx, writer, request, &attemptResult{})
 
 	if asked := h.github.sincePath(before, checkRunsPath); len(asked) == 0 {
 		t.Fatal("the verify read never met the limit: it did not ask for the head's check runs")
