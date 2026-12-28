@@ -83,3 +83,69 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 	rig.makePrivate(t)
 	finds("a reader of "+brokerTestProject+" alone", rig.send(t, scopedToken, http.MethodGet, path, nil))
 }
+
+// TestATotalCountsOnlyTheCommentsItsReaderCanPageTo holds the total and the reach of a search to the
+// hits its reader is answered, for comments that meaning alone finds and for a status comment that
+// the reader finds by the text it is shown, whether the count reads its index or the hits. The
+// nearest comment stands in a project that one of the two readers may not read: it is in the total
+// of the reader who is answered it, and changes no number of the other's.
+func TestATotalCountsOnlyTheCommentsItsReaderCanPageTo(t *testing.T) {
+	t.Parallel()
+	const word = "moved"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency()})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	hidden := rig.issue(t, privateTestProject, "Child in another project", nil)
+	post := func(issue string) string {
+		t.Helper()
+		posted := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The keel needs fresh varnish."})
+		requireTaken(t, "post a comment", posted, http.StatusCreated)
+		return decodeBody[model.Comment](t, posted).ID
+	}
+	open, closed := post(parent), post(hidden)
+	status := storeLegacyStatusComment(t, rig, parent, "- "+hidden+" moved from `triage` to `done` (`include_children`)")
+	windowOwedOwners(t, rig.deps)
+	embedWindowsAs(t, rig.database, embedder, "comment_block", "comment/"+open, angledVector(0.95, 3))
+	embedWindowsAs(t, rig.database, embedder, "comment_block", "comment/"+closed, angledVector(0.97, 4))
+	processAllPending(t, rig.database, embedder)
+	graphs(t, rig.database)
+	drainSearchItems(t, t.Context(), rig.database)
+	read, err := rig.served.searchRead(t.Context(), rig.database.Pool)
+	if err != nil {
+		t.Fatalf("read how the server searches: %v", err)
+	}
+
+	const path = "/api/v1/search/results?kind=comment&q=" + word
+	counts := func(who string, search func() *httptest.ResponseRecorder, want ...string) {
+		t.Helper()
+		slices.Sort(want)
+		for _, form := range countForms(t) {
+			counted := read
+			counted.Missing |= form.missing
+			rig.served.searchReadSettled.Store(&counted)
+			response := search()
+			requireTaken(t, "search comments", response, http.StatusOK)
+			answer := decodeBody[displaymodel.SearchResponse](t, response)
+			rig.served.detached.Wait()
+			if shape := oneSearchRecord(t, rig.database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, searchShapeVectors) {
+				t.Fatalf("%s: the search of %s ran as %q, so no arm over meaning_vectors answered it", form.name, who, shape)
+			}
+			var ids []string
+			for _, hit := range answer.Results {
+				ids = append(ids, hit.ID)
+			}
+			slices.Sort(ids)
+			if !slices.Equal(ids, want) || answer.Total != len(want) || answer.Reachable != len(want) {
+				t.Errorf("%s: %s is answered %v with total %d and reachable %d, want %v and both counts %d",
+					form.name, who, ids, answer.Total, answer.Reachable, want, len(want))
+			}
+		}
+	}
+	counts("a person who sees every project", func() *httptest.ResponseRecorder {
+		return rig.asPerson(t, http.MethodGet, path, nil)
+	}, open, closed, status)
+	rig.makePrivate(t)
+	counts("a reader of "+brokerTestProject+" alone", func() *httptest.ResponseRecorder {
+		return rig.send(t, scopedToken, http.MethodGet, path, nil)
+	}, open, status)
+}

@@ -20,9 +20,10 @@ import (
 )
 
 type unindexedKindsAnswer struct {
-	hits     map[string][]string
-	degraded string
-	record   string
+	hits             map[string][]string
+	degraded         string
+	record           string
+	total, reachable int
 }
 
 func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) unindexedKindsAnswer {
@@ -37,9 +38,12 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 	for index, kind := range kinds {
 		answer.hits[kind] = append(answer.hits[kind], ids[index])
 	}
-	answer.degraded = decodeBody[struct {
-		Degraded string `json:"degraded"`
-	}](t, response).Degraded
+	body := decodeBody[struct {
+		Degraded  string `json:"degraded"`
+		Total     int    `json:"total"`
+		Reachable int    `json:"reachable"`
+	}](t, response)
+	answer.degraded, answer.total, answer.reachable = body.Degraded, body.Total, body.Reachable
 	return answer
 }
 
