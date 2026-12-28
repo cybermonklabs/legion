@@ -91,11 +91,19 @@ func WithMergedHeadClock(c clock.Clock) IntakeOption {
 // ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
 const ShortTestIntakeRenewal = intakeHoldRenew / 2
 
+const shortTestHeadWriteRedeliverAfter = time.Second
+
 // WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
 // subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
-// The loss margin, statement budgets and ownership checks are unchanged.
+// An event whose write was not stored is delivered again after shortTestHeadWriteRedeliverAfter,
+// not headWriteRedeliverAfter. The loss margin, statement budgets and ownership checks are unchanged.
 func WithShortTestHolds(enabled bool) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
+	return func(tuning *intakeTuning) {
+		tuning.shortHolds = enabled
+		if enabled {
+			tuning.headWriteRedeliverAfter = shortTestHeadWriteRedeliverAfter
+		}
+	}
 }
 
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
