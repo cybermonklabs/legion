@@ -1471,7 +1471,7 @@ function startCodexThreadRuntime(
     const recordsOpen = Promise.withResolvers<void>()
     if (!recording) recordsOpen.resolve()
     let recordRuntime: ClaudeRecordRuntime | undefined
-    const openRecords: OpenHostRecords = async ({ binding, listenerTopics }) => {
+    const openRecords: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
       const named = (): CodexSessionRecord | undefined =>
         [record, bound].find(({ session_id }) => session_id === binding.sessionId)
       const target = named()
@@ -1485,6 +1485,7 @@ function startCodexThreadRuntime(
           codexHome: target.codex_home,
           stateDirectory,
           transcriptPath: () => named()?.transcript_path ?? null,
+          steps,
         })
       recordStores.set(binding.sessionId, store)
       const opened = await takeOverCodexRecords({

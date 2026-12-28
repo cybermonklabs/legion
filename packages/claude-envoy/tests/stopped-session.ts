@@ -467,8 +467,9 @@ export async function claudeProcess(
       registrationSettleMs: 50,
       heartbeatMs: options.heartbeatMs ?? 60_000,
       hostRecords: {
-        async open({ binding, listenerTopics }) {
-          const records = createClaudeHostRecords({ binding, configDir: machine.configDir })
+        async open({ binding, listenerTopics, steps }) {
+          const { configDir } = machine
+          const records = createClaudeHostRecords({ binding, configDir, steps })
           const view = await takeOverClaudeRecords({
             binding,
             records,

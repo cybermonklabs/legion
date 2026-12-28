@@ -22,7 +22,7 @@ import {
 } from "../src/codex/codex-host-records"
 import { inboxContext } from "../src/codex/codex-inbox"
 import { findTranscripts } from "../src/codex/codex-transcript"
-import { withHostFileLock } from "../src/host-file-records"
+import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import {
   compacted,
   type HistoryBase,
@@ -53,6 +53,7 @@ function homes() {
       binding: { sessionId: thread, journalId: thread },
       codexHome: home,
       stateDirectory: state,
+      steps: hostFileSteps(),
       now: () => 3,
     })
     stores.push(records)

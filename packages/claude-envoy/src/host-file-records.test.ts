@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test"
-import { appendFile, readFile, unlink, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { existsSync } from "node:fs"
+import { appendFile, readFile, rm, unlink, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import type { HostRecord } from "@legion/envoy-client/host/records"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { createHostFileRecords } from "./host-file-records"
+import {
+  createHostFileRecords,
+  type HostFileSteps,
+  hostFileSteps,
+  withHostFileLock,
+} from "./host-file-records"
 
 const temp = temporaryDirectories("host-file-records-")
 const binding = { sessionId: "session-a", journalId: "journal-a" }
@@ -17,13 +24,14 @@ const record = (id: string): HostRecord => ({
   kind: "relay-position",
   payload: { consumer: id, sequence: 1 },
 })
-function store(file: string) {
+function store(file: string, steps?: HostFileSteps) {
   return createHostFileRecords({
     file,
     binding,
     journal: async () => ({ kind: "found", value: journal }),
     findRow: async () => ({ kind: "absent" }),
     confirmRow: async () => ({ kind: "absent" }),
+    steps,
   })
 }
 
@@ -292,4 +300,53 @@ test("keeper blank-line fences before metadata and between generations stay read
   const corruptFile = join(temp(), "spaces-corrupt.jsonl")
   await writeFile(corruptFile, "   \n")
   expect((await withKeeper(corruptFile).read(binding)).kind).toBe("unavailable")
+})
+
+async function heldLock(file: string, steps?: HostFileSteps) {
+  const taken = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const step = withHostFileLock(
+    file,
+    async () => {
+      taken.resolve()
+      await release.promise
+    },
+    steps,
+  )
+  await taken.promise
+  return { step, release: release.resolve }
+}
+
+test("the end of a store's steps waits for the one that runs, and no later call makes the directory again", async () => {
+  const file = join(temp(), "home", "records.jsonl")
+  const steps = hostFileSteps()
+  const records = store(file, steps)
+  const running = await heldLock(file, steps)
+  let hasEnded = false
+  const end = steps.end().then(() => {
+    hasEnded = true
+  })
+  expect((await records.append(binding, [record("late")])).kind).toBe("unavailable")
+  await turn()
+  expect(hasEnded).toBe(false)
+  running.release()
+  await end
+  await running.step
+  await rm(dirname(file), { recursive: true })
+  expect((await records.read(binding)).kind).toBe("unavailable")
+  expect((await records.ensureMetadata()).kind).toBe("unavailable")
+  expect(existsSync(dirname(file))).toBe(false)
+})
+
+test("a step that waits for another process's lock starts no record once the steps have ended", async () => {
+  const file = join(temp(), "records.jsonl")
+  const steps = hostFileSteps()
+  const other = await heldLock(file)
+  const appended = store(file, steps).append(binding, [record("waiting")])
+  await turn()
+  await steps.end()
+  other.release()
+  await other.step
+  expect((await appended).kind).toBe("unavailable")
+  expect(existsSync(file)).toBe(false)
 })

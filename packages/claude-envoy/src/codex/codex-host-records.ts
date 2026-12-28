@@ -18,7 +18,11 @@ import type {
   RecordView,
   RowReference,
 } from "@legion/envoy-client/host/records"
-import { createHostFileRecords, type HostFileRecords } from "../host-file-records"
+import {
+  createHostFileRecords,
+  type HostFileRecords,
+  type HostFileSteps,
+} from "../host-file-records"
 import { readSpilledEnding, readSpilledText } from "./codex-cli"
 import {
   type CodexInboxItem,
@@ -73,6 +77,7 @@ export interface CodexHostRecordsOptions {
   readonly codexHome: string
   readonly stateDirectory: string
   readonly transcriptPath?: () => string | null
+  readonly steps: HostFileSteps
   readonly now?: () => number
 }
 
@@ -313,6 +318,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     file: codexHostRecordsFile(options.stateDirectory, binding.sessionId),
     binding,
     journal: rollouts.journal,
+    steps: options.steps,
     async findRow(address, identity) {
       const read = await records.read(address)
       if (read.kind === "unavailable") return read

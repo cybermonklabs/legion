@@ -14,6 +14,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
+import { hostFileSteps } from "../src/host-file-records"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -903,7 +904,12 @@ for (const host of ["claude", "codex"] as const) {
       records:
         host === "claude"
           ? createClaudeHostRecords({ binding, configDir: config, transcriptPath })
-          : createCodexHostRecords({ binding, codexHome: home, stateDirectory: pluginData }),
+          : createCodexHostRecords({
+              binding,
+              codexHome: home,
+              stateDirectory: pluginData,
+              steps: hostFileSteps(),
+            }),
     })
     const person = (id: string) => ({
       sessionId: SESSION,

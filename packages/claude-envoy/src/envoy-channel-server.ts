@@ -185,6 +185,7 @@ import {
 } from "./claude-session"
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
+import type { HostFileSteps } from "./host-file-records"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
 import {
@@ -496,6 +497,7 @@ export type ChannelSession = ChannelSessionOf<ModEvent>
 export type OpenHostRecords = (input: {
   readonly binding: Binding
   readonly listenerTopics: () => Promise<readonly string[] | undefined>
+  readonly steps: HostFileSteps
 }) => Promise<HostRead<{ readonly records: DeliveryRecords; readonly view: RecordView }>>
 
 export interface ClaudeRecordsConfig {
@@ -1612,14 +1614,14 @@ class RecordsClosedError extends Error {
 }
 
 function openClaudeRecords(config: ClaudeRecordsConfig, stateDirectory: string): OpenHostRecords {
-  return async ({ binding, listenerTopics }) => {
+  return async ({ binding, listenerTopics, steps }) => {
     await config.ready?.()
     const keeper =
       config.keeper ??
       (config.requiresKeeper ? createClaudeKeeper({ sessionId: binding.sessionId }) : undefined)
     const pod = keeper === undefined ? {} : { keeper }
     const { configDir } = config
-    const records = createClaudeHostRecords({ binding, configDir, ...pod })
+    const records = createClaudeHostRecords({ binding, configDir, steps, ...pod })
     const restored = await takeOverClaudeRecords({
       binding,
       records,
@@ -1902,7 +1904,8 @@ function installChannelSetup<Host extends object, Mod>(
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
   const terminalMod = turnStopParts?.terminalMod({ options })
   const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
-  const { recordRuntimes, retireRecords, recordsEnd, closeRecords } = claudeRecordLifetime()
+  const { recordRuntimes, recordSteps, retireRecords, recordsEnd, closeRecords, endRecords } =
+    claudeRecordLifetime()
   if (vars.shuttingDown) void closeRecords()
   else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
   const legacyInput: ChannelDeliveryInput = {
@@ -2005,9 +2008,11 @@ function installChannelSetup<Host extends object, Mod>(
     taken,
     unreadPersonMessages,
     recordRuntimes,
+    recordSteps,
     retireRecords,
     recordsEnd,
     closeRecords,
+    endRecords,
     delivery,
     turnStopLifetime,
     turnStop,
@@ -2792,6 +2797,7 @@ function installRecordRestore(
     deliveryReply,
     unreadPersonMessages,
     recordRuntimes,
+    recordSteps,
     recordsEnd,
     restoreTurns,
   } = scope
@@ -2808,6 +2814,7 @@ function installRecordRestore(
         binding,
         listenerTopics: async () =>
           (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
+        steps: recordSteps,
       })
       if (found.kind === "found") return found.value
       throw new Error(
@@ -3386,9 +3393,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     sessionStderr,
     landing,
     routers,
-    recordRuntimes,
-    recordsEnd,
     closeRecords,
+    endRecords,
     delivery,
     turnStopLifetime,
     turnStop,
@@ -3732,8 +3738,12 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       registrations.stop()
       unwatchHandoffFile()
       closeRelay()
-      recordsEnd.abort()
       const settleBy = Date.now() + shutdownSettleMs
+      const closing = Array.from(closingRelays.values(), ({ closed }) => closed)
+      const recordsEnded =
+        options.hostRecords === undefined
+          ? undefined
+          : endRecords([...closing, vars.stateWriter?.idle()], settleBy)
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
           const retain = await retainRegistration?.().catch((error: unknown) => {
@@ -3754,10 +3764,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           () => undefined,
           (error: unknown) => ({ error }),
         )
-      await settledWithin(
-        Promise.all(Array.from(closingRelays.values(), ({ closed }) => closed)),
-        Math.max(0, settleBy - Date.now()),
-      )
+      await settledWithin(Promise.all(closing), Math.max(0, settleBy - Date.now()))
       await followedTopics.close()
       const failure = await deregistered
       if (failure !== undefined) {
@@ -3765,16 +3772,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           `envoy-channel: session deregistration failed — ${messageFor(failure.error)}\n`,
         )
       }
-      if (options.hostRecords !== undefined) {
-        await settledWithin(
-          Promise.all([
-            ...Array.from(recordRuntimes, (active) => active.idle()),
-            vars.stateWriter?.idle(),
-          ]),
-          Math.max(0, settleBy - Date.now()),
-        )
-        await settledWithin(closeRecords(), Math.max(0, settleBy - Date.now()))
-      }
+      await recordsEnded
       await vars.stateWriter?.idle()
       for (const idle of dispatchIdles({ routers, landing })) await idle
     },
