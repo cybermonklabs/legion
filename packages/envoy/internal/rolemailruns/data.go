@@ -43,11 +43,13 @@ type Runs struct {
 	QuietFor seconds `json:"quiet_for"`
 }
 
-// Script is what happens from outside, in order, and the calls at which the faults go in.
+// Script is what happens from outside, in order, the calls at which the faults go in, and, where the
+// file says it, what the host answers for each role in the run without a fault.
 type Script struct {
-	Name  string   `json:"name"`
-	Steps []Step   `json:"steps"`
-	Hit   []string `json:"hit"`
+	Name  string            `json:"name"`
+	Steps []Step            `json:"steps"`
+	Hit   []string          `json:"hit"`
+	Host  map[string]string `json:"host"`
 }
 
 // Step is one act from outside, At seconds after the script began.
@@ -59,6 +61,7 @@ type Step struct {
 	Count    int      `json:"count"`
 	Every    seconds  `json:"every"`
 	For      seconds  `json:"for"`
+	Within   seconds  `json:"within"`
 	Rights   string   `json:"rights"`
 	ByForce  bool     `json:"by_force"`
 }

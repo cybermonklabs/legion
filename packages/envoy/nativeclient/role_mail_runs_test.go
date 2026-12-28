@@ -1,12 +1,14 @@
-package rolemailruns_test
+package nativeclient_test
 
 import (
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -16,8 +18,7 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-// library is the Go library behind the runs' seam.
-type library struct {
+type runsClient struct {
 	out     *rolemailruns.Outside
 	session *nativeclient.Session
 
@@ -26,15 +27,15 @@ type library struct {
 	events *nativeclient.Events
 }
 
-func startLibrary(out *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.Client {
-	l := &library{out: out}
+func startRunsClient(out *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.Client {
+	l := &runsClient{out: out}
 	roles := make([]nativeclient.Role, len(env.Roles))
 	for i, r := range env.Roles {
 		roles[i] = nativeclient.Role(r)
 	}
 	session, err := nativeclient.Start(nativeclient.Config{
 		Session: env.Session, ClientInstanceID: env.Process, PreviousSession: env.Previous,
-		Roles: roles, Host: l, Rights: rights(env.Rights), Dial: l.dial,
+		Roles: roles, Host: l, Rights: runsRights(env.Rights), Dial: l.dial,
 		Presence: func() native.Presence {
 			return native.Presence{Plugin: "runs", PluginVersion: "1", MachineID: "runs", Host: "runs", Dir: "/runs", Title: "runs"}
 		},
@@ -47,34 +48,33 @@ func startLibrary(out *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.
 	return l
 }
 
-// rights are those that the runs name: the name is the text that states them.
-func rights(name string) nativeclient.Rights {
-	return nativeclient.Rights{Context: contexts[name], Authority: name}
+func runsRights(name string) nativeclient.Rights {
+	return nativeclient.Rights{Context: runsContexts[name], Authority: name}
 }
 
-var contexts = map[string]string{
+var runsContexts = map[string]string{
 	"full": strings.Repeat("a", 64), "other": strings.Repeat("b", 64), "narrow": strings.Repeat("c", 64),
 }
 
-type connection struct {
-	l      *library
+type runsConnection struct {
+	l      *runsClient
 	mu     sync.Mutex
 	closed bool
 }
 
-func (l *library) dial(_ context.Context, r nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+func (l *runsClient) dial(_ context.Context, r nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.down {
 		return nil, errors.New("the server is not there")
 	}
 	l.events = &events
-	return &connection{l: l}, nil
+	return &runsConnection{l: l}, nil
 }
 
-type pending chan []byte
+type runsPending chan []byte
 
-func (p pending) Answer(ctx context.Context) ([]byte, error) {
+func (p runsPending) Answer(ctx context.Context) ([]byte, error) {
 	select {
 	case raw := <-p:
 		return raw, nil
@@ -83,14 +83,14 @@ func (p pending) Answer(ctx context.Context) ([]byte, error) {
 	}
 }
 
-func (c *connection) Close() {
+func (c *runsConnection) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
 }
 
-func (c *connection) Send(subject string, header nats.Header, body []byte) (nativeclient.Pending, error) {
-	p := make(pending, 1)
+func (c *runsConnection) Send(subject string, header nats.Header, body []byte) (nativeclient.Pending, error) {
+	p := make(runsPending, 1)
 	answer := func(raw []byte) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -105,7 +105,7 @@ func (c *connection) Send(subject string, header nats.Header, body []byte) (nati
 	verb := parts[3]
 	if verb != native.HeartbeatVerb {
 		name := header.Get(nativeclient.HeaderRoleAuthority)
-		if parts[len(parts)-1] != contexts[name] {
+		if parts[len(parts)-1] != runsContexts[name] {
 			name = "a header that does not match its subject"
 		}
 		c.l.out.Call(verb, name, body, answer)
@@ -139,7 +139,7 @@ func (c *connection) Send(subject string, header nats.Header, body []byte) (nati
 	return p, nil
 }
 
-func (l *library) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
+func (l *runsClient) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
 	said := func(a rolemailruns.Answer) int {
 		switch a {
 		case rolemailruns.NotNow:
@@ -161,7 +161,7 @@ func (l *library) Give(_ context.Context, item nativeclient.Item, answer func(na
 	return nil
 }
 
-func (l *library) Tell(w nativeclient.Word) {
+func (l *runsClient) Tell(w nativeclient.Word) {
 	if w.Role == (nativeclient.Role{}) {
 		return
 	}
@@ -176,20 +176,20 @@ func (l *library) Tell(w nativeclient.Word) {
 	}
 }
 
-func (l *library) Claim(r rolemailruns.Role, byForce bool) {
+func (l *runsClient) Claim(r rolemailruns.Role, byForce bool) {
 	_ = l.session.Claim(nativeclient.Role(r), byForce)
 }
-func (l *library) Release(r rolemailruns.Role)  { l.session.Release(nativeclient.Role(r)) }
-func (l *library) HandBack(r rolemailruns.Role) { l.session.HandBack(nativeclient.Role(r)) }
+func (l *runsClient) Release(r rolemailruns.Role)  { l.session.Release(nativeclient.Role(r)) }
+func (l *runsClient) HandBack(r rolemailruns.Role) { l.session.HandBack(nativeclient.Role(r)) }
 
-func (l *library) Rights(name string) {
+func (l *runsClient) Rights(name string) {
 	l.mu.Lock()
 	l.down = false
 	l.mu.Unlock()
-	l.session.SetRights(rights(name))
+	l.session.SetRights(runsRights(name))
 }
 
-func (l *library) Down() {
+func (l *runsClient) Down() {
 	l.mu.Lock()
 	l.down = true
 	events := l.events
@@ -199,13 +199,13 @@ func (l *library) Down() {
 	}
 }
 
-func (l *library) Up() {
+func (l *runsClient) Up() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.down = false
 }
 
-func (l *library) Push(body []byte) {
+func (l *runsClient) Push(body []byte) {
 	l.mu.Lock()
 	events, down := l.events, l.down
 	l.mu.Unlock()
@@ -214,7 +214,42 @@ func (l *library) Push(body []byte) {
 	}
 }
 
-func (l *library) Stop()  { go l.session.End(context.Background()) }
-func (l *library) Crash() { go l.session.Close() }
+func (l *runsClient) Stop(within time.Duration) {
+	go func() {
+		ctx := context.Background()
+		if within > 0 {
+			bounded, cancel := context.WithTimeout(ctx, within)
+			defer cancel()
+			ctx = bounded
+		}
+		l.session.End(ctx)
+	}()
+}
 
-func init() { realClient = startLibrary }
+func (l *runsClient) Crash() { go l.session.Close() }
+
+func TestEveryFaultRunHoldsOnTheLibrary(t *testing.T) {
+	raw, err := os.ReadFile("../../contracts/fixtures/envoy-native/role-mail-runs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := rolemailruns.Read(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, list := range map[string][]rolemailruns.Run{
+		"single": runs.Single(), "stuck": runs.StuckRuns(), "mixed": runs.MixedRuns(),
+	} {
+		t.Run(kind, func(t *testing.T) {
+			for _, run := range list {
+				t.Run(run.String(), func(t *testing.T) {
+					t.Parallel()
+					out := rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
+					if len(out.Broken) > 0 {
+						t.Errorf("%s\n%s", strings.Join(out.Broken, "\n"), strings.Join(out.Log, "\n"))
+					}
+				})
+			}
+		})
+	}
+}
