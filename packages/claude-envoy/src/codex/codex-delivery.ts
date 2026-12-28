@@ -112,6 +112,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let ended = false
   const waiting = new Map<string, Waiter>()
   let sweeping: Promise<void> = Promise.resolve()
+  let handing: Promise<void> = Promise.resolve()
   let placing: Promise<void> = Promise.resolve()
   const halted = Promise.withResolvers<void>()
 
@@ -136,9 +137,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       }
     }
   }
-  const sweep = (): Promise<void> => {
-    if (stopped) return sweeping
-    sweeping = sweeping
+  const handOver = (): Promise<void> => {
+    handing = handing
       .then(async () => {
         if (stopped) return
         await check().catch((error: unknown) => options.warn(messageFor(error)))
@@ -148,6 +148,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       .catch((error: unknown) => {
         options.warn(`the Codex inbox could not be swept, and will be again: ${messageFor(error)}`)
       })
+    return handing
+  }
+  const sweep = (): Promise<void> => {
+    if (!stopped) sweeping = sweeping.then(handOver)
     return sweeping
   }
 
@@ -231,13 +235,14 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         : card === undefined
           ? undefined
           : await options.resumeManagedHandoff?.(directory, card)
-    if (managed === undefined && (!running || deliveryKey !== undefined)) {
-      await options.queue(item, deliveryKey)
-      return
-    }
+    if (managed === undefined && !running) await handOver()
     requireOpen()
     if (bindingCurrent !== undefined && !bindingCurrent()) {
       throw new Error("the Codex session changed while preparing its handoff")
+    }
+    if (managed === undefined && (!running || deliveryKey !== undefined)) {
+      await options.queue(item, deliveryKey)
+      return
     }
     const name = (managed ?? proposed).entry
     const alreadyWaiting = waiting.get(name)
@@ -324,6 +329,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       halted.resolve()
       clearInterval(timer)
       return sweeping
+        .then(() => handing)
         .then(() => {
           const left = [...waiting]
           waiting.clear()

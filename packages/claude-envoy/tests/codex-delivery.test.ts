@@ -578,6 +578,70 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test.each([
+    ["the next message's own look", true],
+    ["the transcript's follower", false],
+  ])(
+    "what waited in a turn goes to Codex before the next message where %s finds the turn's end",
+    async (_, isLook) => {
+      const directory = inbox()
+      let isOver = false
+      const { delivery, queued } = harness(directory, false, 3_600_000, async () => {
+        if (isOver) {
+          isOver = false
+          void delivery.turnEnded()
+        }
+        return () => true
+      })
+      delivery.turnStarted()
+      const waited = [
+        delivery.deliver({ content: "first" }),
+        delivery.deliver({ content: "second" }),
+      ]
+      await until("both to wait in the inbox", () => waitingLines(directory) === 2)
+      if (isLook) isOver = true
+      else await delivery.turnEnded()
+      const next = [delivery.deliver({ content: "third" }), delivery.deliver({ content: "fourth" })]
+      await Promise.all([...waited, ...next])
+      await delivery.stop()
+      expect(queued).toEqual(["first", "second", "third", "fourth"])
+    },
+  )
+
+  test("a message that is prepared while the turn ends goes behind what waited in that turn", async () => {
+    const directory = inbox()
+    const preparing = Promise.withResolvers<void>()
+    const prepared = Promise.withResolvers<undefined>()
+    const queued: string[] = []
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 3_600_000,
+      prepareManagedHandoff: () => {
+        preparing.resolve()
+        return prepared.promise
+      },
+      queue: async ({ content }) => {
+        queued.push(content)
+      },
+      warn: () => undefined,
+    })
+    delivery.turnStarted()
+    const waited = delivery.deliver({ content: "first" })
+    await untilWaiting(directory)
+    const next = delivery.deliver({
+      content: "a person's message",
+      dispatchMessageId: "m1",
+      take: { sessionId: "session/1", messageId: "m1" },
+    })
+    await preparing.promise
+    void delivery.turnEnded()
+    prepared.resolve(undefined)
+    await Promise.all([waited, next])
+    await delivery.stop()
+    expect(queued).toEqual(["first", "a person's message"])
+  })
+
   test("a status line is never queued as a turn: it waits for the hook, idle or not", async () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)
