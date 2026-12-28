@@ -447,14 +447,10 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		return err
 	})
 	if err != nil {
-<<<<<<< bac7e488e7906a74c707f6a3d72872ae2837305a
 		if !errors.Is(err, ErrHeadNotStored) {
 			err = markHeadNotStored(err)
 		}
-		return "", err
-=======
 		return headWritten{}, err
->>>>>>> 2a431586996080fd47e942f118c76609c43dca34
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return headWritten{}, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
@@ -2075,38 +2071,6 @@ func (a *Attributor) oweWindowReads(ctx context.Context, tx pgx.Tx, repo string,
 	return err
 }
 
-<<<<<<< bac7e488e7906a74c707f6a3d72872ae2837305a
-func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Pool, read *headRead) error {
-	var again headAttributionResult
-	var held bool
-	err := store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) error {
-		var err error
-		again, err = a.headAttribution(ctx, silentLog, q, read.facts, read.headRepo)
-		if read.commitReadRefused && again.commitMessagesCanDecide() {
-			again.refuseCommitRead()
-		}
-		held = err == nil && sameText(again.issueKey, read.head.IssueKey) && again.source == read.head.AttributionSource
-		if held && read.readVia != "" {
-			var readVia string
-			readVia, _, err = pullRequestReadVia(ctx, q, read.head.Repo, read.head.Number)
-			held = err == nil && readVia == read.readVia
-		}
-		return err
-	})
-	if held {
-		return nil
-	}
-	repos, numbers := []string{read.head.Repo}, []int64{int64(read.head.Number)}
-	unread := execDiscoveryWrite(ctx, pool, leaveHeadsUnread, repos, numbers)
-	var owed error
-	if len(a.mergeWindow) != 0 {
-		owed = execDiscoveryWrite(ctx, pool, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
-	}
-	return errors.Join(errors.Join(err, unread), owed)
-}
-
-=======
->>>>>>> 2a431586996080fd47e942f118c76609c43dca34
 var silentLog = slog.New(slog.DiscardHandler)
 
 var mergedPullRequestSubject = regexp.MustCompile(`^Merge pull request #([1-9][0-9]{0,8}) from |\(#([1-9][0-9]{0,8})\)$`)

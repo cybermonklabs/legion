@@ -92,22 +92,14 @@ func (f *hookedFlow) Refresh(ctx context.Context, refreshToken string) (oidc.Ses
 func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-<<<<<<< bac7e488e7906a74c707f6a3d72872ae2837305a
 		name              string
 		tokenStarted      bool
 		lapseAtClaim      bool
 		endBeforeCall     bool
 		outage            string
+		signsInAgain      string
+		againLapsed       bool
 		inheritedPriority bool
-=======
-		name          string
-		tokenStarted  bool
-		lapseAtClaim  bool
-		endBeforeCall bool
-		outage        string
-		signsInAgain  string
-		againLapsed   bool
->>>>>>> 2a431586996080fd47e942f118c76609c43dca34
 	}{
 		{name: "cookie_started", lapseAtClaim: true},
 		{name: "ended_approver", tokenStarted: true, endBeforeCall: true},
