@@ -113,6 +113,7 @@ go_test(
     name = "bus_test",
     size = "small",  # keep
     srcs = [
+        "add_consumer_line_test.go",
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
