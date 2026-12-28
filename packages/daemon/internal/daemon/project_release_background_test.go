@@ -14,7 +14,8 @@ func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) 
 	t.Parallel()
 	const check = "E19"
 	quiet := idleRigPlan{TakeTurn: true}
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"background": quiet, "ended": quiet}, "background", "ended")
+	rig := newIdleWakeRigWith(t, idleRigOptions{holdOutbox: dropReleaseCompletion}, map[string]idleRigPlan{"background": quiet, "ended": quiet},
+		"background", "ended")
 	legion := buildLegion(t)
 	background, ended := rig.issue("background"), rig.issue("ended")
 
