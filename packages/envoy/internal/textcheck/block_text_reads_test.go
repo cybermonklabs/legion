@@ -38,6 +38,9 @@ var blockTextsUses = map[string][]tableUse{
 		{"insert into document_block_texts (artifact_id, block_id, version, text)", "the history the tests of the reads write"},
 		{"document_block_texts", "the table their plans must read by its key"},
 	},
+	"packages/envoy/internal/dispatch/refs/refstest/main-c38ec898-loaders/ask.sql": {
+		{"from document_block_texts t", "the statement of a release before the view, which a test runs beside this one's"},
+	},
 	"packages/envoy/cmd/dispatch-seed/report.go": {
 		{"document_block_texts", "the tables whose rows the seed counts"},
 		{"document_block_texts", "the row count that the seed compares with its estimate"},

@@ -55,9 +55,6 @@ select 'issue', i.key, null, i.status, i.assignee,
   ) children
  where w.kind = 'issue'`
 
-// goingItemText is the text of each hit that the model is given, and the keys of the issues of
-// other projects that an issue's count of open children counts. viewer is the asking reader's: a
-// child that they may not read is not counted.
 func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (texts map[string]going.Body, counted []string, err error) {
 	texts = map[string]going.Body{}
 	var kinds, ids, blocks []string
