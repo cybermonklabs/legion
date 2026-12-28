@@ -303,7 +303,7 @@ func personMovesToTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 }
 
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || parkedVerificationRoot(issue) {
+	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || parkedVerificationRoot(issue) || todoOnDoneChild(issue, fact) {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
@@ -325,6 +325,10 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	e.logOnCommit(ctx, "workflow: a session wrote a status on a running issue; Dispatch's status stands and the run goes on", "issue", issue.Key,
 		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "phase", issue.Phase)
 	return true, nil
+}
+
+func todoOnDoneChild(issue record.Issue, fact intake.DispatchIssue) bool {
+	return fact.Status == "todo" && issue.Phase == phase.Done && !claim.IsTreeRoot(issue.Key, issue.Tree)
 }
 
 func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (record.Issue, error) {

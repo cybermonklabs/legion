@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A todo that a session holding a claim in the tree writes on a child in phase done now re-enters the child, as a person's todo does: a child parked in backlog runs again, and a closed child whose work never merged waits for the read of its merge. Before, the daemon recorded Dispatch's todo and left the child in done. Dispatch refuses this write from an architect in a project its parent-status rule lists, so the change acts only where Dispatch took the write.
+time: 2026-12-28T12:00:51Z
+custom:
+  Issue: INFRA-3570
