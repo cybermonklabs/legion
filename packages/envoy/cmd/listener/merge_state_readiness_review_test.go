@@ -30,14 +30,20 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 	for _, tc := range []struct {
 		event              string
 		readyBeforeTrigger bool
+		cold               bool
 	}{
-		{"pull_request", true}, {"pull_request", false}, {"push", true}, {"push", false},
-		{"restart", false},
+		{"pull_request", true, false}, {"pull_request", false, false}, {"push", true, false}, {"push", false, false},
+		{"restart", false, false}, {"push", false, true}, {"restart", false, true},
 	} {
 		readyBeforeTrigger := tc.readyBeforeTrigger
 		name := tc.event + "/ready-before-trigger"
 		if !readyBeforeTrigger {
 			name = tc.event + "/trigger-while-opening"
+		}
+		if tc.cold {
+			// The interest cache's warm-up timed out: the start refresh sees no session, and the
+			// cache fills before the first scan.
+			name += "/cold-cache"
 		}
 		t.Run(name, func(t *testing.T) {
 			client := setupTestNATS(t)
@@ -67,7 +73,9 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				t.Fatal(err)
 			}
 			subs := &mergeStateSubscribers{}
-			subs.set(registry)
+			if !tc.cold {
+				subs.set(registry)
+			}
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
 			gate := &mergeStateReadiness{}
 			start := func() {
@@ -111,6 +119,9 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				}
 				start()
 			}
+			if tc.cold {
+				subs.set(registry)
+			}
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
@@ -129,6 +140,9 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			reader.Pass(t.Context())
 			if github.calls != 2 {
 				t.Fatalf("recovery made %d GitHub reads, want two reads of new-head; retained standing old-head blocked catch-up", github.calls)
+			}
+			if standing := retained().Standing; standing == nil || standing.Head != "new-head" {
+				t.Fatalf("recovery left the standing conflict %+v, want new-head confirmed", standing)
 			}
 		})
 	}
