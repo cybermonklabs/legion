@@ -38,6 +38,7 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"IssueKeyHiddenClause over no issue of a hidden project":  IssueKeyHiddenClause("'OTHER-1'", "$1"),
 		"StoredProjectClause over a row without keys":             StoredProjectClause("null::text", "$1"),
 		"MessageClause over a message on no issue and of no node": MessageClause("message_row", "$1"),
+		"MessageClause over a message to an agent of a project":   MessageClause("agent_message_row", "$1"),
 		"MessageClause over a message on a missing issue":         MessageClause("missing_issue_row", "$1"),
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"BroadcastClause over a missing broadcast":                BroadcastClause("null::uuid", "$1"),
@@ -48,8 +49,9 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"StoreNodeClause over no project and null parties":        StoreNodeClause("null::text", "null::text[]", "$1"),
 		"StoreNodeClause over no project and empty parties":       StoreNodeClause("null::text", "'{}'::text[]", "$1"),
 	}
-	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
-		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
+	const rows = ` from (select null::text as issue_key, null::text as project_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
+		(select null::text as issue_key, 'OTHER' as project_key, '00000000-0000-4000-8000-000000000001'::uuid as id) agent_message_row,
+		(select 'NOPE-1'::text as issue_key, null::text as project_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
 		(select null::text as subject_project, null::text[] as parties) document_row,
 		(select 'NOPE-1'::text as issue_key, 'NOPE-2'::text as check_issue_key) result_row`
 	for viewerName, viewer := range viewers {

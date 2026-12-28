@@ -41,7 +41,7 @@ func MessagePartiesSQL(idExpr string) string {
 
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id`), viewerParam)+` end)`)
+		else `+OwnedRowClause(alias+`.project_key`, MessagePartiesSQL(alias+`.id`), viewerParam)+` end)`)
 }
 
 // ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees
