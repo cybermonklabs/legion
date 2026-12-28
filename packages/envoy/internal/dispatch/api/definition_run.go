@@ -12,12 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -26,6 +26,8 @@ const (
 	defineRecoveryRoom = 30 * time.Second
 	definitionAttempts = 3
 	pendingDefinition  = "d.attempts is not null and d.finished_at is null"
+
+	definitionClaimWait = runHeartbeatLapse - 2*runHeartbeat
 )
 
 type definitionRun struct {
@@ -47,8 +49,6 @@ func definitionDocumentLive(id string) string {
 		where tombstone.artifact_id = ` + id + ` and tombstone.deleted_at is not null)`
 }
 
-// The issue and document reads use these same owner clauses. The saved project
-// also has to remain readable: a moved subject can still have an old draft.
 func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
@@ -123,7 +123,7 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 			}
 			shown := make([]definitionDraft, 0, len(draft))
 			for _, d := range draft {
-				shown = append(shown, definitionDraft{Words: pmdoc.LineFeeds(d.Words), Meaning: pmdoc.LineFeeds(d.Meaning)})
+				shown = append(shown, definitionDraft{Words: lineending.ToLF(d.Words), Meaning: lineending.ToLF(d.Meaning)})
 			}
 			data, err := json.Marshal(struct {
 				Definitions []definitionDraft `json:"definitions"`
@@ -144,8 +144,6 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 			failure = "Dispatch could not define these words"
 		}
 	}
-	// A model deadline may have expired; it must not prevent storing its
-	// failure. On process shutdown the lifetime instead leaves recovery owed.
 	finish, cancelFinish := context.WithTimeout(lifetime, 5*time.Second)
 	defer cancelFinish()
 	if err := s.finishDefinition(finish, run, defined, failure); err != nil {
@@ -154,8 +152,6 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 }
 
 func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun) (*reviewer.Record, error) {
-	// The committed definition names the reader, not an HTTP credential.
-	// Check the reader's current access before sending the record again.
 	person := model.Actor{Kind: "user", ID: run.person}
 	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, person)
 	if err != nil {
@@ -205,7 +201,7 @@ func (s *server) finishDefinition(ctx context.Context, run definitionRun, define
 	}
 	if len(defined.Calls) != 0 {
 		call := defined.Calls[len(defined.Calls)-1]
-		if err := s.deps.Store.UpdateDefineUseModel(ctx, tx, run.id, pmdoc.LineFeeds(cmp.Or(call.Served, call.Deployment))); err != nil {
+		if err := s.deps.Store.UpdateDefineUseModel(ctx, tx, run.id, lineending.ToLF(cmp.Or(call.Served, call.Deployment))); err != nil {
 			return err
 		}
 	}
@@ -230,11 +226,14 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 	if s.deps.RewriteDefine == nil {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("claim a stopped Define: %w", err)
+	}
+	claiming, cancel := s.clock().WithTimeout(s.postContext(), definitionClaimWait)
+	defer cancel()
 	run := definitionRun{id: id, person: person, model: s.deps.RewriteDefine.config.Model}
 	var ended bool
-	// A single update either takes the next attempt or ends a run that is
-	// out of time or attempts. An older worker cannot write past this claim.
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.Store.Pool.QueryRow(claiming, `
 		update definitions d set heartbeat_at = now(), draft = null, first_text_at = null,
 			attempts = case when d.attempts < $3 and d.started_at + $4::interval > now() then d.attempts + 1 else d.attempts end,
 			failure = case when d.attempts >= $3 or d.started_at + $4::interval <= now() then $5 end,
@@ -262,9 +261,8 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if err := s.checkDefinitionAccess(r.Context(), id, person.ID, caller); err != nil {
@@ -278,7 +276,6 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
-		// Resolve the caller anew; a request's cached viewer outlives revocation.
 		viewer, err := s.viewerOf(ctx, caller)
 		if err != nil {
 			return nil, false, err
@@ -295,25 +292,30 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) resumeStoppedDefinitions(ctx context.Context) error {
-	if s.deps.RewriteDefine == nil {
-		return nil
+func (s *server) resumeStoppedDefinitions(ctx context.Context) {
+	if s.deps.RewriteDefine == nil || sweepStopped(ctx) {
+		return
 	}
+	type stopped struct{ ID, Person string }
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select id::text, person from definitions d where `+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`
 		order by heartbeat_at limit $1`, s.sweepBatchSize())
-	if err != nil {
-		return err
+	var batch []stopped
+	if err == nil {
+		batch, err = pgx.CollectRows(rows, pgx.RowToStructByPos[stopped])
 	}
-	type stopped struct{ ID, Person string }
-	batch, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stopped])
 	if err != nil {
-		return err
+		if err := sweepPassError(ctx, err); err != nil {
+			slog.Warn("dispatch: read the stopped Defines to resume", "error", err)
+		}
+		return
 	}
 	for _, row := range batch {
+		if sweepStopped(ctx) {
+			return
+		}
 		if err := s.resumeDefinition(ctx, row.ID, row.Person); err != nil {
 			slog.Warn("dispatch: resume a stopped Define", "definition", row.ID, "error", err)
 		}
 	}
-	return nil
 }

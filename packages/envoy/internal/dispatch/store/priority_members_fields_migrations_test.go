@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -42,6 +43,16 @@ var priorityMembersOrderMigrationFiles = []migrationLockSpec{
 	{"20261206095644_priority_members_order_fill.up.sql", map[string][]string{}, []string{"priority_members_order_fill"}},
 }
 
+const (
+	priorityMembersEventHourVersion     = 20261218171510
+	priorityMembersEventHourFillVersion = 20261218171511
+)
+
+var priorityMembersEventHourMigrationFiles = []migrationLockSpec{
+	{"20261218171510_priority_members_event_hour.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock", "ShareRowExclusiveLock"}}, []string{"priority_members"}},
+	{"20261218171511_priority_members_event_hour_fill.up.sql", map[string][]string{"priority_members": {"RowExclusiveLock"}}, []string{"priority_members"}},
+}
+
 func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
 	for _, deploy := range []struct {
@@ -51,6 +62,7 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	}{
 		{"the_twins_and_the_fields", priorityMembersTwinVersion, priorityMembersLockedMigrationFiles},
 		{"the_order", priorityMembersOrderVersion, priorityMembersOrderMigrationFiles},
+		{"the_event_hour", priorityMembersEventHourVersion, priorityMembersEventHourMigrationFiles},
 	} {
 		t.Run(deploy.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,8 +105,8 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			{"the status move", statusConn, statusWrite, `select exists (select from issues where key = 'PMFF-1' and status = 'in_progress')`},
 			{"the issue write", issueConn, issueWrite, `select exists (select from issues where key = 'PMFF-2' and parent_key = 'PMFF-1' and status = 'needs_review')`},
 		})
-	if _, err := db.FillPriorityMembersFields(ctx); err != nil {
-		t.Fatalf("fill the fields after the migrations: %v", err)
+	if _, err := db.Pool.Exec(ctx, `select public.priority_members_recompute('{PMFF-1,PMFF-2}'::text[], null, false)`); err != nil {
+		t.Fatalf("recompute the rows after the migrations: %v", err)
 	}
 	for _, want := range []struct{ key, status string }{{"PMFF-1", "in_progress"}, {"PMFF-2", "needs_review"}} {
 		var status *string
@@ -102,7 +114,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			t.Fatalf("read the row of %s: %v", want.key, err)
 		}
 		if status == nil || *status != want.status {
-			t.Errorf("after the fill, the row of %s stores status %v, want %s", want.key, status, want.status)
+			t.Errorf("after the recompute, the row of %s stores status %v, want %s", want.key, status, want.status)
 		}
 	}
 }
@@ -140,8 +152,8 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 			{"the rank move", rankConn, rankWrite, `select exists (select from issues where key = 'PMOR-1' and rank = '00000009')`},
 			{"the issue write", issueConn, issueWrite, `select exists (select from issues where key = 'PMOR-2' and parent_key = 'PMOR-1' and status = 'needs_review')`},
 		})
-	if _, err := db.FillPriorityMembersOrder(ctx); err != nil {
-		t.Fatalf("fill the order after the migrations: %v", err)
+	if _, err := db.Pool.Exec(ctx, `select public.priority_members_recompute('{PMOR-1,PMOR-2}'::text[], null, false)`); err != nil {
+		t.Fatalf("recompute the rows after the migrations: %v", err)
 	}
 	rows, err := db.Pool.Query(ctx, `
 		select m.issue_key, m.rank, i.rank, m.created_at = i.created_at
@@ -164,16 +176,91 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 		t.Fatalf("read the rows of order-a: %v", err)
 	}
 	if len(stored) != 2 {
-		t.Fatalf("order-a has %d rows after the fill, want PMOR-1's and PMOR-2's: %+v", len(stored), stored)
+		t.Fatalf("order-a has %d rows after the recompute, want PMOR-1's and PMOR-2's: %+v", len(stored), stored)
 	}
 	for _, r := range stored {
 		if r.rank == nil || *r.rank != r.issueRank || r.createdAt == nil || !*r.createdAt {
-			t.Errorf("after the fill, the row of %s stores rank %v (its issue's %s), creation time equal %v, want its issue's", r.key, r.rank, r.issueRank, r.createdAt)
+			t.Errorf("after the recompute, the row of %s stores rank %v (its issue's %s), creation time equal %v, want its issue's", r.key, r.rank, r.issueRank, r.createdAt)
 		}
 	}
 	if stored[0].issueRank != "00000009" {
 		t.Errorf("PMOR-1 holds rank %s after the rank move committed, want 00000009", stored[0].issueRank)
 	}
+}
+
+// TestThePriorityMembersEventHourMigrationsApplyBesideEventAppends applies the column of the
+// newest event's hour and its fill beside two appends that began before them: PMEH-2's has written
+// its member row, so the column's migration waits for it, and PMEH-3's writes its row as it commits.
+// Each row then holds the hour of its stored time, through the fill where the row was written
+// before the trigger existed and through the trigger where it was written after.
+//
+// Negative controls: without the fill's update PMEH-1 stores no hour, and without the trigger's
+// `or update` an issue whose append committed after the migration stores the hour before it.
+func TestThePriorityMembersEventHourMigrationsApplyBesideEventAppends(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, migrationBefore(t, priorityMembersEventHourVersion))
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('PMEH', 'Event hours', 'alice@d.example')`,
+		`insert into issues (key, project_key, number, title, created_by, rank, last_seq, last_event_at, last_event_at_seq)
+		 select 'PMEH-' || n, 'PMEH', n, 'Issue', '{"kind":"user","id":"alice"}', '0000000' || n, 1, '2026-12-01 10:20:30+00', 1
+		 from generate_series(1, 3) n`,
+		`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		 select 'issue', 'PMEH-' || n, 'advances', 'priority', 'hours-a', now(), '{"kind":"user","id":"alice"}', 0, true
+		 from generate_series(1, 3) n`,
+	} {
+		if _, err := db.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed the store: %v", err)
+		}
+	}
+
+	var writes []priorityMembersMigrationWrite
+	for _, key := range []string{"PMEH-2", "PMEH-3"} {
+		conn, write := openWriteTx(t, ctx, db, "append to "+key)
+		if _, err := write.Exec(ctx, `update issues set last_seq = 2, last_event_at = '2026-12-01 12:40:50+00', last_event_at_seq = 2 where key = $1`, key); err != nil {
+			t.Fatalf("the append to %s: %v", key, err)
+		}
+		if key == "PMEH-2" {
+			if _, err := write.Exec(ctx, `set constraints issues_priority_members_pair immediate`); err != nil {
+				t.Fatalf("write the member row of %s: %v", key, err)
+			}
+		}
+		writes = append(writes, priorityMembersMigrationWrite{
+			"the append to " + key, conn, write, `select exists (select from issues where key = '` + key + `' and last_seq = 2)`,
+		})
+	}
+	requirePriorityMembersMigrationsBesideWrites(t, ctx, db,
+		priorityMembersEventHourVersion, priorityMembersEventHourFillVersion, len(priorityMembersEventHourMigrationFiles), writes)
+
+	requireHours := func(stage string, want map[string]string) {
+		t.Helper()
+		rows, err := db.Pool.Query(ctx, `
+			select issue_key, coalesce(to_char(newest_event_hour at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS'), 'null')
+			from priority_members where priority_id = 'hours-a'`)
+		if err != nil {
+			t.Fatalf("%s: read the hours: %v", stage, err)
+		}
+		got := map[string]string{}
+		var key, hour string
+		if _, err := pgx.ForEachRow(rows, []any{&key, &hour}, func() error { got[key] = hour; return nil }); err != nil {
+			t.Fatalf("%s: read the hours: %v", stage, err)
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: the rows store the hours %v, want %v", stage, got, want)
+		}
+	}
+	requireHours("after the migrations", map[string]string{
+		"PMEH-1": "2026-12-01 10:00:00", "PMEH-2": "2026-12-01 12:00:00", "PMEH-3": "2026-12-01 12:00:00",
+	})
+	if _, err := db.Pool.Exec(ctx, `update issues set last_seq = 3, last_event_at = '2026-12-01 13:00:00+00', last_event_at_seq = 3 where key = 'PMEH-2'`); err != nil {
+		t.Fatalf("append after the migrations: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update issues set last_seq = 3 where key = 'PMEH-3'`); err != nil {
+		t.Fatalf("append as a release before the pair does: %v", err)
+	}
+	requireHours("after an append in the next hour and one that leaves the pair behind", map[string]string{
+		"PMEH-1": "2026-12-01 10:00:00", "PMEH-2": "2026-12-01 13:00:00", "PMEH-3": "null",
+	})
 }
 
 type priorityMembersMigrationWrite struct {

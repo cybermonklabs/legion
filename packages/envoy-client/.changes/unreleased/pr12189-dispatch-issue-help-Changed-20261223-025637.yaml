@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch help explains how to recover from a failed issue close, read a specific
-  issue or document, and list or change a project's sources.
-time: 2026-12-23T02:56:37Z
-custom:
-  Issue: pr12189

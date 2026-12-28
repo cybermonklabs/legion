@@ -10,7 +10,7 @@ var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGive
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: callerRule{Kind: callerPerson},
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
@@ -37,11 +37,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
-		Handler:  s.rewriteAsk,
-		Resource: "rewrites", Kind: kindCollection,
-		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Handler:     s.rewriteAsk,
+		GoingExempt: goingWriteNoToolYet,
+		Resource:    "rewrites", Kind: kindCollection,
+		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Scope: scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,

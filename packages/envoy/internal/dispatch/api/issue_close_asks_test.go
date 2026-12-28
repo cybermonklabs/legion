@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -899,7 +900,13 @@ func requireLiveTree(t *testing.T, documents *docs.Service, document string, par
 
 func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 	t.Helper()
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
+	var clocks []*clocktest.Fake
+	for _, quiet := range quietServersOn(database.Pool.Config().ConnConfig.Database) {
+		if quiet.documentClock != nil {
+			clocks = append(clocks, quiet.documentClock)
+		}
+	}
+	awaitSettledOn(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
 		var pending int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
@@ -907,7 +914,7 @@ func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 			t.Fatalf("read pending settlements: %v", err)
 		}
 		return pending, pending == 0
-	})
+	}, clocks...)
 }
 
 func askRowTexts(t *testing.T, database *store.Store, asks ...string) []string {
