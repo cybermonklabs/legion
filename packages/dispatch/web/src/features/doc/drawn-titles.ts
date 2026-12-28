@@ -6,7 +6,12 @@ import type {
 } from "@legion/proof-editor/reference-titles";
 
 import { issueReferenceName } from "../refs/issue-reference-name";
-import { type DispatchReferenceRoute, issueOfRoute, shortForm } from "../refs/routes";
+import {
+  type DispatchReferenceRoute,
+  issueOfRoute,
+  referenceHref,
+  shortForm,
+} from "../refs/routes";
 import { readTextReferences } from "../refs/text-references";
 
 export interface ResolvedReference {
@@ -53,12 +58,19 @@ export function drawnTarget(
   name: ReferenceName | undefined
 ): EditorReferenceTarget | undefined {
   const drawn = drawnTitle(resolved, name);
+  const address = resolved.words.slice(0, resolved.length);
+  const webAddress = resolved.address && /^https?:\/\//iu.test(address) ? address : undefined;
+  const href =
+    webAddress ??
+    (resolved.address && /^dispatch:\/\//iu.test(address) ? address : resolved.reference);
   return drawn === undefined
     ? undefined
     : {
         ...drawn,
-        href: resolved.route.kind === "person" ? undefined : resolved.reference,
+        href: resolved.route.kind === "person" ? undefined : href,
         length: resolved.length,
+        path: webAddress ?? referenceHref(resolved.route),
+        ...(webAddress === undefined ? {} : { reference: resolved.reference }),
       };
 }
 
