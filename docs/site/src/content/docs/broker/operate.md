@@ -353,6 +353,23 @@ account `BROKER_API_ACCOUNTS` does not list or lists as `access-review`, which r
 `nats` on a broker that runs no NATS auth service (`BROKER_NATS_URLS` unset), an account bound
 twice, and an API account, or `nats`, named twice for one account.
 
+While `BROKER_NATS_URLS` enables the auth service, also set `BROKER_NATS_LEGION_PROJECTS` and
+`BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
+Project keys are separated by whitespace or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array such as `json=["example-machine", "example host"]`
+for static ids with interior spaces or characters a service entry cannot carry.
+List every distinct uppercase project key on the hub in the first and every configured listener
+machine id in the second, including static listener users and every listener, webhook-listener,
+dispatch and edge-listener service entry.
+Each proof-frontier entry's project must occur in the project list.
+The broker refuses missing, empty, malformed or repeated entries, two ids that spell one durable,
+an id that spells the reserved `listener-ci-repairs` durable, and a service machine id absent from the list.
+With the auth service off, the broker reads neither list.
+The lists build literal denies on protected consumers that a grant's owner does not keep.
+The start line names both as `legion_projects` and `listener_machine_ids`.
+Render both variables before deploying the broker release that requires them.
+An already admitted NATS connection keeps its earlier grant until that user expires.
+
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by
@@ -710,14 +727,18 @@ refused and takes no name. Moving a service's pods to another cluster while they
 needs no pair: they hold the same session names there.
 
 `BROKER_SESSION_HANDOVERS` declares a separate, one-way handover of one retained session name,
-not an account pair. It is a JSON list with one object per session and exactly four
-case-sensitive string fields:
+not an account pair. It is a JSON list with one object per session and these case-sensitive
+string fields:
 
 - `session`: the exact retained session name.
-- `from`: the exact principal that must hold the name, such as `person:ada@example.com`.
-- `to`: the destination pod account's principal, `account:system:serviceaccount:<namespace>:<name>`.
-- `registrar`: the registrar's ServiceAccount subject, `system:serviceaccount:<namespace>:<name>`,
-  without the `account:` prefix.
+- `from`: the exact principal that must hold the name, such as `person:ada@example.com` or
+  `google:example-box@example-project.iam.gserviceaccount.com`.
+- `to`: the destination: a pod account's principal,
+  `account:system:serviceaccount:<namespace>:<name>`, or a person, `person:<login>` with the
+  login lowercased.
+- `registrar`: for a pod account alone, the registrar's ServiceAccount subject,
+  `system:serviceaccount:<namespace>:<name>`, without the `account:` prefix. An entry to a person
+  names none.
 
 For example:
 
@@ -738,12 +759,36 @@ compares the holder read under the session name's row lock with `from`. Only tha
 can be replaced by the declaration, even if another claim committed while this one waited.
 A handover takes no fixed or reserved name, including a name beginning `legion-daemon:`.
 
+An entry to a person hands the name to any claim by exactly that principal: the person's
+enrollment through a machine login they approved, or their token trade, including a sign-in's
+trade through the machine that holds the name, which with no entry admits the person and keeps
+the name for the machine. It is the one way a
+person takes back a name that a machine's own identity, a pod's account or another holder
+keeps for 90 days, since no rule lets a person take a machine's name (a machine principal is a
+whole service account's). The holder read under the row lock must again be exactly `from`. For
+example, a session that ran in a box, which traded as its machine, and now runs on that box's host:
+
+```sh
+BROKER_SESSION_HANDOVERS='[
+  {
+    "session": "example-session",
+    "from": "google:dev-box@example-project.iam.gserviceaccount.com",
+    "to": "person:ada@example.com"
+  }
+]'
+```
+
+The enrollment's `403 SESSION_HELD` line, `broker: answer refused`, names the holder to put in
+`from`, and the token exchange's `invalid_grant` line names it too. A person takes a name their
+own Dispatch sign-in (`consented:<login>:<credential>`) holds with no entry.
+
 The broker refuses to start, naming `BROKER_SESSION_HANDOVERS`, on:
 
 - malformed JSON, trailing text, a value other than a JSON list, or an element other than an object.
 - an unknown, wrong-case or missing field, or a field whose value is not a string or is empty or blank.
-- a `to` outside the pod principal form above, or a `registrar` outside the ServiceAccount subject form.
-  Neither may name a namespace's `default` account.
+- a `to` outside the two forms above, a pod account's `to` with no `registrar` or a `registrar`
+  outside the ServiceAccount subject form, a person's `to` beside a `registrar`, or an entry from a
+  person to that same person. Neither `to` nor `registrar` may name a namespace's `default` account.
 - an invalid session name: it must be printable UTF-8, contain no whitespace, `*` or `>`, and fit in 200 bytes.
 - a session name that the exchange configuration fixes, or one beginning `legion-daemon:`.
 - two entries naming the same session.
@@ -754,8 +799,8 @@ whoever can change and deploy this setting can declare a handover of another pri
 The declaration is not the holder's consent.
 
 A handover changes the name claim alone. It moves no grants, pending requests, logins or
-withheld secret names. It is never enrollment consent, and an enrollment cannot use the
-declaration to take a name. It does not widen enrollment grant adoption
+withheld secret names. It is never enrollment consent: an enrollment takes a name by an entry to
+its own person alone, and by no entry to a pod account. It does not widen enrollment grant adoption
 ([Concepts](/legion/broker/concepts/#requests-and-grants)).
 
 After the swap, a later pod of the same account trades under the name normally after its own
@@ -2574,6 +2619,8 @@ inside a running broker pod. Use a public issue with a `spec` document and an an
 on that issue. The command reports the three HTTP statuses and exits nonzero if any read
 does not return the expected data. It does not run the model, open a secret request, or
 notify anyone.
+Leave `BROKER_TEST_GIVE_UP` unset for this normal diagnostic use.
+With the setting unset, the command opens no store and requires neither a store declaration nor cluster admission, including when the pod sets `KUBERNETES_SERVICE_HOST`.
 
 For a deployment check, set `BROKER_JUDGE_DISPATCH_CHECK=KEY,UUID` for one rollout.
 The broker refuses a malformed issue key or ask UUID, and refuses this configuration if

@@ -43,6 +43,7 @@ func TestAPodBelowTheMergedHeadsEntryIsReplacedWhereItsRecordNamesAMergedHead(t 
 				readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 			recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
 			rig.rt.ScriptWorkspaceWork(podUpdateIssue, mergedHeadWork)
+			rig.podAwaited = true
 
 			rig.tick()
 			for _, role := range roles {
@@ -87,6 +88,7 @@ func TestNoMergedHeadsKindForAPodAtTheEntryOrARecordThatNamesNoMergedHead(t *tes
 				recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
 			}
 			rig.rt.ScriptWorkspaceWork(podUpdateIssue, mergedHeadWork)
+			rig.podAwaited = true
 
 			rig.sweepsSettled(3)
 			rig.wantNoRound("three sweeps over " + tc.name)
