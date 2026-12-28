@@ -224,7 +224,7 @@ func TestTheWriterCensusReadsOnlyAFencedRetirementAsAWriterGone(t *testing.T) {
 	execAll(t, st, `insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`)
 	epoch := takeEpochOf(t, st, censusOther)
 	assertCensus(t, precheckRead(t, st, precheckProject), "while another project's boot and epoch stand with no retirement",
-		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+		UpgradeUnknown, PrecheckErrorWriterUnknown, []string{censusOther})
 	if got := unreadCensusProjects(t, st); !slices.Equal(got, []string{censusOther}) {
 		t.Fatalf("the unknown census reads the projects %v as unread; want %v", got, []string{censusOther})
 	}
@@ -240,7 +240,7 @@ func TestTheWriterCensusReadsOnlyAFencedRetirementAsAWriterGone(t *testing.T) {
 		t.Fatalf("the later take of %s read epoch %d; want %d", censusOther, later, epoch+1)
 	}
 	assertCensus(t, precheckRead(t, st, precheckProject), "once a later take moved that project's epoch past the retirement",
-		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+		UpgradeUnknown, PrecheckErrorWriterUnknown, []string{censusOther})
 	if got := unreadCensusProjects(t, st); !slices.Equal(got, []string{censusOther}) {
 		t.Fatalf("after the later take the census reads the projects %v as unread; want %v", got, []string{censusOther})
 	}
