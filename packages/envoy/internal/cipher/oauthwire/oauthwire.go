@@ -556,8 +556,8 @@ type SessionPath struct {
 // TokenRecords are the ids of the records whose end ends a token's right, each "" where the token
 // rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
 // sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
-// pod's registered session, by the pod's uid and its registrar, or a pane's, by its machine and
-// generation. Binding is an actor's.
+// session's registration for its pod, by the pod's uid and the session, or for its pane, by the
+// machine and the session. Binding is an actor's.
 type TokenRecords struct {
 	Request, Credential, SignIn, Registration, Binding string
 }

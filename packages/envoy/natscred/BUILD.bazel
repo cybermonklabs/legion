@@ -39,6 +39,7 @@ go_test(
         "socks5_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/natscred/natscred_test.tsv",
+    data = glob(["testdata/**"]),
     deadline = 300,  # keep
     embed = [":natscred"],
     race = "on",  # keep

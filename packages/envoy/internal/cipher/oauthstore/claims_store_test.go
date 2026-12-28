@@ -45,7 +45,7 @@ func claimsCases(credential string) []claimsCase {
 			SandboxUID:    "sandbox-uid-1",
 			Introspectors: []string{"kubernetes:system:serviceaccount:example-ns:example-dispatch", "kubernetes:system:serviceaccount:example-ns:example-listener"},
 			Path:          "native", PathProblem: "program_too_old", Programs: []string{"legacy"},
-			PersonSignInID: "33333333-4444-4555-8666-777777777777", Registration: "pod-uid-1/system:serviceaccount:example-ns:example-daemon",
+			PersonSignInID: "33333333-4444-4555-8666-777777777777", Registration: `["pod","pod-uid-1","implementer-g1"]`,
 			BindingID: "44444444-5555-4666-8777-888888888888",
 		},
 	}, {

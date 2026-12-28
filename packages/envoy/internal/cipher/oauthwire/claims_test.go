@@ -160,9 +160,9 @@ func claimRows() []claimRow {
 		name:   "the records a token's right rests on beside its credential",
 		claims: []string{"person_signin_id", "session_registration", "binding_id"},
 		typed: oauthwire.Claims{Session: "ada-box-1", PersonSignInID: "33333333-4444-4555-8666-777777777777",
-			Registration: "pod-uid-1/system:serviceaccount:example:daemon", BindingID: "44444444-5555-4666-8777-888888888888"},
+			Registration: `["pod","pod-uid-1","implementer-g1"]`, BindingID: "44444444-5555-4666-8777-888888888888"},
 		stored: `{"session":"ada-box-1","person_signin_id":"33333333-4444-4555-8666-777777777777",` +
-			`"session_registration":"pod-uid-1/system:serviceaccount:example:daemon","binding_id":"44444444-5555-4666-8777-888888888888"}`,
+			`"session_registration":"[\"pod\",\"pod-uid-1\",\"implementer-g1\"]","binding_id":"44444444-5555-4666-8777-888888888888"}`,
 	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
