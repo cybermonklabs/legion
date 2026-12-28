@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -79,12 +79,7 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if viewer := projectionViewer(r.Context()); !viewerSeesEveryRow(viewer) {
-		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, askID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if err := s.projectAskFollowers(r.Context(), viewer, []askFollowerList{{ask: ask, followers: &followers}}); err != nil {
+		if err := s.projectAskFollowers(r.Context(), viewer, []askFollowerList{{ask: askID, followers: &followers}}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -93,73 +88,103 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 }
 
 type askFollowerList struct {
-	ask       model.Ask
+	ask       string
 	followers *[]model.AskFollower
 }
 
+// projectAskFollowers leaves in each list the followers that viewer finds there.
 func (s *server) projectAskFollowers(ctx context.Context, viewer model.Viewer, lists []askFollowerList) error {
-	var sessions, approvals []string
+	if viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	var sessions []string
 	for _, list := range lists {
 		for _, follower := range *list.followers {
 			sessions = append(sessions, follower.SessionID)
 		}
-		if list.ask.Kind == "approval" && len(*list.followers) != 0 {
-			approvals = append(approvals, list.ask.ID)
-		}
+	}
+	if len(sessions) == 0 {
+		return nil
 	}
 	seen, err := s.sessionsInList(ctx, sessions, viewer)
 	if err != nil {
 		return err
 	}
-	actors := map[string]map[string]model.Actor{}
-	if len(approvals) != 0 && !viewerSeesEveryRow(viewer) {
-		if err := readFollowerActors(ctx, s.deps.Store.Pool, approvals, actors); err != nil {
-			return fmt.Errorf("load the actors of approval followers: %w", err)
-		}
-	}
-	var followedBy []model.Actor
-	for _, byFollower := range actors {
-		for _, by := range byFollower {
-			followedBy = append(followedBy, by)
-		}
-	}
-	var hidesActor func(model.Actor) bool
-	if len(followedBy) != 0 {
-		if hidesActor, err = hiddenActorsOf(withHeldViewer(ctx, viewer), s.deps.Store.Pool, followedBy...); err != nil {
-			return err
-		}
-	}
 	for _, list := range lists {
-		*list.followers = visibleFollowers(viewer, list.ask, *list.followers, actors[list.ask.ID], hidesActor, seen)
+		*list.followers = slices.DeleteFunc(slices.Clone(*list.followers), func(follower model.AskFollower) bool {
+			return !seen[follower.SessionID]
+		})
+	}
+	return shownAskFollowers(withHeldViewer(ctx, viewer), s.deps.Store.Pool, lists)
+}
+
+// shownAskFollowers leaves in each list, of sessions that ctx's reader sees, those that the reader finds there by what they
+// follow the ask for (shownReasons). Such a follow starts, for that reader, with the first entry that shows it.
+func shownAskFollowers(ctx context.Context, q store.Queryer, lists []askFollowerList) error {
+	viewer, _ := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	var askIDs []string
+	for _, list := range lists {
+		if len(*list.followers) != 0 {
+			askIDs = append(askIDs, list.ask)
+		}
+	}
+	if len(askIDs) == 0 {
+		return nil
+	}
+	reasons, err := askFollowReasons(ctx, q, askIDs)
+	if err != nil {
+		return err
+	}
+	var namings []agentNaming
+	for _, list := range lists {
+		for _, follower := range *list.followers {
+			namings = append(namings, agentNaming{Agent: follower.SessionID, Reasons: reasons[list.ask][follower.SessionID]})
+		}
+	}
+	shown, err := shownReasons(ctx, q, namings)
+	if err != nil {
+		return err
+	}
+	at := 0
+	for _, list := range lists {
+		found, moved := make([]model.AskFollower, 0, len(*list.followers)), false
+		for _, follower := range *list.followers {
+			all, shows := namings[at].Reasons, shown[at]
+			at++
+			switch {
+			case len(shows) == 0 && follower.SessionID != viewer.Session:
+				continue
+			case len(shows) != 0 && !shows[0].At.Equal(all[0].At):
+				follower.Since, moved = shows[0].At, true
+			}
+			found = append(found, follower)
+		}
+		if moved {
+			slices.SortStableFunc(found, func(a, b model.AskFollower) int { return a.Since.Compare(b.Since) })
+		}
+		*list.followers = found
 	}
 	return nil
 }
 
-func readFollowerActors(ctx context.Context, q queryer, approvals []string, actors map[string]map[string]model.Actor) error {
-	batch := &pgx.Batch{}
-	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
-	asks.QueueFollowerActors(batch, approvals, actors)
-	return q.SendBatch(ctx, batch).Close()
-}
-
-func visibleFollowers(viewer model.Viewer, ask model.Ask, followers []model.AskFollower, actors map[string]model.Actor, hidesActor func(model.Actor) bool, seen map[string]bool) []model.AskFollower {
-	if viewerSeesEveryRow(viewer) {
-		return followers
+// findsAskFollower is whether ctx's caller finds the session among the followers of the ask, where it follows the ask.
+func findsAskFollower(ctx context.Context, q store.Queryer, askID, sessionID string) (bool, error) {
+	viewer, _ := viewerFrom(ctx)
+	if !viewerHidesRows(ctx) || viewer.Session == sessionID {
+		return true, nil
 	}
-	hidden := func(follower model.AskFollower) bool {
-		if !seen[follower.SessionID] {
-			return true
-		}
-		if ask.Kind != "approval" {
-			return false
-		}
-		by, following := actors[follower.SessionID]
-		return !following || hiddenApprovalFollower(follower.SessionID, by, hidesActor)
+	reasons, err := askFollowReasons(ctx, q, []string{askID})
+	if err != nil {
+		return false, err
 	}
-	if !slices.ContainsFunc(followers, hidden) {
-		return followers
+	shown, err := shownReasons(ctx, q, []agentNaming{{Agent: sessionID, Reasons: reasons[askID][sessionID]}})
+	if err != nil {
+		return false, err
 	}
-	return slices.DeleteFunc(slices.Clone(followers), hidden)
+	return len(shown[0]) != 0, nil
 }
 
 func (s *server) followAsk(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +260,9 @@ const followerRemoveScope = "A session the caller cannot see answers 404 FOLLOWE
 	"whose use Dispatch has not recorded, unless GET /agents lists it for them: while the Envoy listener does not " +
 	"answer, nothing lists it. A credential's proven session always unfollows itself."
 
+const askFollowerRemoveScope = followerRemoveScope + " An agent that the caller can see gets the same answer, and stays " +
+	"following, where it follows the question only through entries of its own whose writer Dispatch hides from the caller."
+
 type followerCaller struct {
 	actor         model.Actor
 	human, person bool
@@ -294,13 +322,25 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
+	// A run's plan names its own session, which checkFollower has just compared.
+	found := mutation != nil
+	if !found {
+		if found, err = findsAskFollower(r.Context(), tx, askID, sessionID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+	}
+	if !follow && !found {
+		writeError(w, r, apicode.FollowerNotFound, askNotFollowed)
+		return false
+	}
 	eventType := "ask.follower_added"
 	var changed bool
 	var held graphstore.Uncaused
 	if follow {
 		var followed asks.Followed
 		followed, err = asks.Follow(r.Context(), tx, askID, sessionID, actor, time.Now(), graphstore.NoEvent)
-		changed, held = followed.Added, followed.Uncaused
+		changed, held = followed.Added || !found, followed.Uncaused
 	} else {
 		eventType = "ask.follower_removed"
 		var unfollowed asks.Unfollowed

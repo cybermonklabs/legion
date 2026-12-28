@@ -210,7 +210,7 @@ func TestASessionKeepsItsOwnFollowerIDWhereItsRecordedActIsHidden(t *testing.T) 
 			},
 			{
 				"comment.created",
-				`{"id":"reply","ask_id":"question","body":"Readable reply","author":` + personJSON + `,"ask_sessions":["ses_v"],"approval_followers":{"ses_v":` + self + `}}`,
+				`{"id":"reply","ask_id":"question","body":"Readable reply","author":` + personJSON + `,"ask_sessions":["ses_v"]}`,
 				`{"id":"reply","ask_id":"question","body":"Readable reply","author":` + personJSON + `,"ask_sessions":["ses_v"]}`,
 				"PUB-1 comment created: Readable reply",
 			},
