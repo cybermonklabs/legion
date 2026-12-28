@@ -1,0 +1,7 @@
+["TestAdvBackgroundWorkDuringWait"]	1
+["TestAdvForSlotAroundWork"]	1
+["TestAdvForgedFrame"]	1
+["TestAdvGoroutineWaitsWhileTestWorks"]	1
+["TestAdvOnlyWait"]	1
+["TestAdvPlainWork"]	1
+["TestAdvSubtestWaitsWhileParentWorks"]	1

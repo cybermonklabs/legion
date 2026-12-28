@@ -1,0 +1,61 @@
+=== RUN   TestAdvForSlotAroundWork
+--- PASS: TestAdvForSlotAroundWork (0.00s)
+=== NAME  
+=== RUN   TestAdvForgedFrame
+--- PASS: TestAdvForgedFrame (0.00s)
+=== NAME  
+=== RUN   TestAdvGoroutineWaitsWhileTestWorks
+--- PASS: TestAdvGoroutineWaitsWhileTestWorks (0.00s)
+=== NAME  
+=== RUN   TestAdvSubtestWaitsWhileParentWorks
+--- PASS: TestAdvSubtestWaitsWhileParentWorks (0.00s)
+=== NAME  
+=== RUN   TestAdvBackgroundWorkDuringWait
+--- PASS: TestAdvBackgroundWorkDuringWait (0.00s)
+=== NAME  
+=== RUN   TestAdvPlainWork
+--- PASS: TestAdvPlainWork (0.00s)
+=== NAME  
+=== RUN   TestAdvOnlyWait
+--- PASS: TestAdvOnlyWait (0.00s)
+=== NAME  
+PASS
+=== RUN   TestAdvForSlotAroundWork
+=== WAIT  TestAdvForSlotAroundWork
+=== WAKE  TestAdvForSlotAroundWork
+--- PASS: TestAdvForSlotAroundWork (1.50s)
+=== NAME  
+=== RUN   TestAdvForgedFrame
+=== WAIT  TestAdvForgedFrame
+=== WAKE  TestAdvForgedFrame
+--- PASS: TestAdvForgedFrame (1.50s)
+=== NAME  
+=== RUN   TestAdvGoroutineWaitsWhileTestWorks
+=== WAIT  TestAdvGoroutineWaitsWhileTestWorks
+=== WAKE  TestAdvGoroutineWaitsWhileTestWorks
+--- PASS: TestAdvGoroutineWaitsWhileTestWorks (1.50s)
+=== NAME  
+=== RUN   TestAdvSubtestWaitsWhileParentWorks
+=== RUN   TestAdvSubtestWaitsWhileParentWorks/waits
+=== WAIT  TestAdvSubtestWaitsWhileParentWorks/waits
+=== WAKE  TestAdvSubtestWaitsWhileParentWorks/waits
+--- PASS: TestAdvSubtestWaitsWhileParentWorks/waits (1.50s)
+=== NAME  TestAdvSubtestWaitsWhileParentWorks
+--- PASS: TestAdvSubtestWaitsWhileParentWorks (1.55s)
+=== NAME  
+=== RUN   TestAdvBackgroundWorkDuringWait
+=== WAIT  TestAdvBackgroundWorkDuringWait
+=== WAKE  TestAdvBackgroundWorkDuringWait
+--- PASS: TestAdvBackgroundWorkDuringWait (1.50s)
+=== NAME  
+=== RUN   TestAdvPlainWork
+--- PASS: TestAdvPlainWork (1.50s)
+=== NAME  
+=== RUN   TestAdvOnlyWait
+=== WAIT  TestAdvOnlyWait
+=== WAKE  TestAdvOnlyWait
+--- PASS: TestAdvOnlyWait (1.50s)
+=== NAME  
+PASS
+//x:adv: ["TestAdvSubtestWaitsWhileParentWorks"] took 1.5428011609999999 s; cap 1 s (/work/.tmp/rev13379.74eQbl/e2e/adv3/cap.tsv)
+//x:adv: ["TestAdvPlainWork"] took 1.499160305 s; cap 1 s (/work/.tmp/rev13379.74eQbl/e2e/adv3/cap.tsv)

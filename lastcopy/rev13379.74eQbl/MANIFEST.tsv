@@ -1,0 +1,44 @@
+kind	source	repo_path	blob	saved_as
+authored text file	/work/.tmp/rev13379.74eQbl/casecap.go.orig		23fb8fcbd84a1a3a1056ddc7e5644ae979ed77f9	files/casecap.go.orig
+authored text file	/work/.tmp/rev13379.74eQbl/mp-files.txt		9ca36e022cfe2554b30e93137264c6e48d6fd438	files/mp-files.txt
+authored text file	/work/.tmp/rev13379.74eQbl/verdict.md		81f37d02473fe2ded057e50d2f72167687a51707	files/verdict.md
+authored text file	/work/.tmp/rev13379.74eQbl/verdict-f5b3.md		56f8434fcad1fc45d4ad94a654dec57e9ca25a04	files/verdict-f5b3.md
+authored text file	/work/.tmp/rev13379.74eQbl/verdict-b369.md		9e3b4fdc4251e06e7bfc5f1b45d81c182426ed29	files/verdict-b369.md
+authored text file	/work/.tmp/rev13379.74eQbl/own.py		dce7a37906c8490c8ab4090bfb54ca3ccc0377b5	files/own.py
+authored text file	/work/.tmp/rev13379.74eQbl/case-cap-0906.patch		0b8cccd712bef9cbc7638e2c75a9419d313296e7	files/case-cap-0906.patch
+authored text file	/work/.tmp/rev13379.74eQbl/verdict-f179.md		7bce1b66a3598f4afcad2aae81232cdc72d82430	files/verdict-f179.md
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/adv3/cap.tsv		6abe45d101534d100739f7a0816ecef46267e1c1	files/e2e/adv3/cap.tsv
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/adv3/out1/log		cc5159e9b8bd8ec2467157f293bc8fe614830599	files/e2e/adv3/out1/log
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/adv3/out1/casecap/go-1366528.jsonl		f84ede59176ac64fee08bac196124a7b8a05ceed	files/e2e/adv3/out1/casecap/go-1366528.jsonl
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/e2e/envoy/go.mod
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/envoy/testwait/slot.go		98527ae5739e43d5e0a8b2d4e99a3279e18a61dc	files/e2e/envoy/testwait/slot.go
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/e2e/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/fix/adv_test.go		12b081a5735479d77ea59233bf7a339ab29eb4d2	files/e2e/fix/adv_test.go
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/fix/go.mod		c5c1e4399388e227da387b230f76c9f650eab998	files/e2e/fix/go.mod
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/fix/case_cap_clock_test.go		3f94aec7b381c6de005daab5d567cfc9e627f79d	files/e2e/fix/case_cap_clock_test.go
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run3/cap-2.tsv		6428488fd230d4d46fd79c68073534db5a24bdda	files/e2e/run3/cap-2.tsv
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run3/cap-1.tsv		35350e77fbf3b6dca1d695464597766f213d32e2	files/e2e/run3/cap-1.tsv
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run3/out2/log		ef8e1fe14a99954bcabcf426d5e472fb7c6c4642	files/e2e/run3/out2/log
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run3/out2/casecap/go-1366336.jsonl		6586ae4a07fbf3d41277805f4cbd53c305736fd6	files/e2e/run3/out2/casecap/go-1366336.jsonl
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run3/out1/log		5c6f9be836949eab5277ccb98c58373a04a3492f	files/e2e/run3/out1/log
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run3/out1/casecap/go-1365928.jsonl		a9013bf0ce10b32827073b7ef7c5add12ff1f250	files/e2e/run3/out1/casecap/go-1365928.jsonl
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/adv/cap.tsv		6abe45d101534d100739f7a0816ecef46267e1c1	files/e2e/adv/cap.tsv
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/adv/out/log		43510ce358c3b4bdbe55a08001ce25d4f2db7d50	files/e2e/adv/out/log
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/adv/out/casecap/go-1168259.jsonl		db4b9322c5b60293e7ff140793415fb42f0ba242	files/e2e/adv/out/casecap/go-1168259.jsonl
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run1/cap-2.tsv		6428488fd230d4d46fd79c68073534db5a24bdda	files/e2e/run1/cap-2.tsv
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run1/cap-1.tsv		35350e77fbf3b6dca1d695464597766f213d32e2	files/e2e/run1/cap-1.tsv
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run1/out2/log		5ab15d19420915d44ca8667292617c3a31de80d2	files/e2e/run1/out2/log
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run1/out2/casecap/go-1167763.jsonl		a6292dcd8daa1bf6279256a17f7acb1c3793c2d4	files/e2e/run1/out2/casecap/go-1167763.jsonl
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run1/out1/log		17cb706ddb23940b58ac81ddc3db13139d2bd75c	files/e2e/run1/out1/log
+authored text file	/work/.tmp/rev13379.74eQbl/e2e/run1/out1/casecap/go-1167664.jsonl		e56abd34f98b1ef7d30b8b038271a3a1632241ac	files/e2e/run1/out1/casecap/go-1167664.jsonl
+authored text file	/work/.tmp/rev13379.74eQbl/checker/go.mod		d8481947831881809800939c3f87187b8fa87676	files/checker/go.mod
+authored text file	/work/.tmp/rev13379.74eQbl/head/MODULE.bazel		546a2aebdcafebaad856cf75e602bb92321ef829	files/head/MODULE.bazel
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379.74eQbl/rg:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	23fb8fcbd84a1a3a1056ddc7e5644ae979ed77f9	rules_go-uncovered/23fb8fcbd84a/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379.74eQbl/rg-f2:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	23fb8fcbd84a1a3a1056ddc7e5644ae979ed77f9	rules_go-uncovered/23fb8fcbd84a/go/tools/bzltestutil/casecap.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379.74eQbl/rg:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	bf8b2a69e07abfd0a119dcd133e8d3c43057c4cc	rules_go-uncovered/bf8b2a69e07a/go/tools/bzltestutil/casecap_test.go
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/rev13379.74eQbl/head/docs/testing/running-tests-with-bazel.md	docs/testing/running-tests-with-bazel.md	0acb2f35bae476c28839ef133f6bab5aabcfceb8	legion-copies/head/docs/testing/running-tests-with-bazel.md
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/rev13379.74eQbl/head/patches/rules_go-case-cap.patch	patches/rules_go-case-cap.patch	174df3786b9f89decf2a4fea3bc74c6e129c6268	legion-copies/head/patches/rules_go-case-cap.patch
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/rev13379.74eQbl/head/bazel/go/testdata/wrapped/case_cap_clock_test.go	bazel/go/testdata/wrapped/case_cap_clock_test.go	3f94aec7b381c6de005daab5d567cfc9e627f79d	legion-copies/head/bazel/go/testdata/wrapped/case_cap_clock_test.go
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/rev13379.74eQbl/head/packages/envoy/cmd/dispatch/process_slots_test.go	packages/envoy/cmd/dispatch/process_slots_test.go	b891091e210b0b040b7bbad89a66d05e7bd305f8	legion-copies/head/packages/envoy/cmd/dispatch/process_slots_test.go
+legion-tree copy file on no origin ref (path never on origin)	/work/.tmp/rev13379.74eQbl/head/packages/envoy/testwait/slot.go	packages/envoy/testwait/slot.go	98527ae5739e43d5e0a8b2d4e99a3279e18a61dc	legion-copies/head/packages/envoy/testwait/slot.go
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/rev13379.74eQbl/head/packages/envoy/testwait/BUILD.bazel	packages/envoy/testwait/BUILD.bazel	35b1a9c13d90d5fbb0ffa7f8c566214604ef8dfc	legion-copies/head/packages/envoy/testwait/BUILD.bazel

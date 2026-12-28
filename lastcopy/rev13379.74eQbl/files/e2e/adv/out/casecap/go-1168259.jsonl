@@ -1,0 +1,15 @@
+{"case":"TestAdvForSlotAroundWork","status":"pass","seconds":0.000927925}
+{"case":"TestAdvForgedFrame","status":"pass","seconds":0.000009315}
+{"case":"TestAdvGoroutineWaitsWhileTestWorks","status":"pass","seconds":0.000002303}
+{"case":"TestAdvSubtestWaitsWhileParentWorks","status":"pass","seconds":0.000001485}
+{"case":"TestAdvBackgroundWorkDuringWait","status":"pass","seconds":0.000002227}
+{"case":"TestAdvPlainWork","status":"pass","seconds":0.000001603}
+{"case":"TestAdvOnlyWait","status":"pass","seconds":0.000001525}
+{"case":"TestAdvForSlotAroundWork","status":"pass","seconds":1.49934161,"wait":1.4993312699999999}
+{"case":"TestAdvForgedFrame","status":"pass","seconds":1.5004455129999998,"wait":1.499993497}
+{"case":"TestAdvGoroutineWaitsWhileTestWorks","status":"pass","seconds":1.500920861,"wait":1.500764145}
+{"case":"TestAdvSubtestWaitsWhileParentWorks","status":"pass","seconds":1.550518175,"wait":1.500766005}
+{"case":"TestAdvBackgroundWorkDuringWait","status":"pass","seconds":1.499935367,"wait":1.4999229729999999}
+{"case":"TestAdvPlainWork","status":"pass","seconds":1.500915907}
+{"case":"TestAdvOnlyWait","status":"pass","seconds":1.499510823,"wait":1.499284531}
+{"complete":true}
