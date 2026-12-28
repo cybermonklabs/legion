@@ -149,12 +149,12 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	answer, events, err := s.commitRunReport(r, writer, target, daemonOnly, run, prepared.defaultHead, nil)
+	answer, events, err := s.commitRunReport(prepared, daemonOnly, run, nil)
 	var missing *runReportPullRead
 	if errors.As(err, &missing) {
 		// The provider call must run after the first transaction releases the issue lock.
 		s.readRunReportPull(r.Context(), missing)
-		answer, events, err = s.commitRunReport(r, writer, target, daemonOnly, run, prepared.defaultHead, missing)
+		answer, events, err = s.commitRunReport(prepared, daemonOnly, run, missing)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -170,16 +170,17 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) commitRunReport(r *http.Request, writer issueWriter, target runReportTarget, daemonOnly bool,
-	run func(*runReportWrite) (any, error), defaultHead taskLaunchHead, pullRead *runReportPullRead,
+func (s *server) commitRunReport(write runReportWrite, daemonOnly bool,
+	run func(*runReportWrite) (any, error), pullRead *runReportPullRead,
 ) (any, []model.Event, error) {
-	ctx := r.Context()
+	ctx := write.request.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
-	write := runReportWrite{runReportTarget: target, request: r, tx: tx, writer: writer, defaultHead: defaultHead, pullRead: pullRead}
+	write.tx, write.pullRead = tx, pullRead
+	target, writer := write.runReportTarget, write.writer
 	teamProject, teamIssue, err := taskRunAuthority(ctx, tx, target.issue, target.run)
 	if err != nil {
 		return nil, nil, err
@@ -207,6 +208,11 @@ func (s *server) commitRunReport(r *http.Request, writer issueWriter, target run
 	}
 	if daemonOnly && !writer.provesProjectDaemon(write.executingProject()) {
 		return nil, nil, errReportDaemon
+	}
+	if pullRead != nil {
+		if err := s.recheckBrokerWriter(write.request, tx, writer.caller); err != nil {
+			return nil, nil, err
+		}
 	}
 	answer, err := run(&write)
 	if err != nil {
@@ -1121,7 +1127,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
 	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity)
 	if err != nil {
-		return nil, err
+		return write.keepRefusal(launch.Number, err)
 	}
 	if input.Body != "" {
 		handoff, err := insertHandoff(ctx, write.tx, write.issue, report.HandoffPhase(role), input.Body, author, &launch.Session)
