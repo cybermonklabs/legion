@@ -1,6 +1,9 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 
 import type { PageRead } from "../../api/page-error";
+import { issueAsksQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { useErrorControl } from "../../components/PageError";
@@ -86,7 +89,7 @@ export function MarginComposerSlot({
   composer: MarginComposer;
   hidden: boolean;
   isClosed: boolean;
-  onClose: (composer: MarginComposer, byReader: boolean) => void;
+  onClose: (composer: MarginComposer, byReader: boolean, emptyEscape?: boolean) => void;
   onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
   onScreen: boolean;
 }): ReactNode {
@@ -133,7 +136,7 @@ export function MarginComposerSlot({
         frame="pt-3"
         kind={composer.kind}
         mutationKey={sendKey}
-        onClose={(byReader) => onClose(composer, byReader)}
+        onClose={(byReader, emptyEscape) => onClose(composer, byReader, emptyEscape)}
         onSent={() => {}}
         owner={composer.owner}
         replyTo={null}
@@ -186,6 +189,18 @@ export const MarginAskCard = memo(function MarginAskCard({
   section: "needs-you" | "decided";
   selected: boolean;
 }): ReactNode {
+  const client = useQueryClient();
+  const recordAnswer = useCallback(
+    (id: string) => {
+      if (!(client instanceof DispatchQueryClient)) return;
+      const key =
+        owner.kind === "issue"
+          ? issueAsksQuery(owner.key).queryKey
+          : ["artifact", owner.artifactId, "asks"];
+      client.recordAskAnswer(key, id);
+    },
+    [client, owner]
+  );
   return (
     <div
       aria-current={selected ? "true" : undefined}
@@ -199,6 +214,7 @@ export const MarginAskCard = memo(function MarginAskCard({
           artifactSlug={artifactSlug}
           documentLink={false}
           markRead
+          onAnswered={recordAnswer}
           owner={owner.kind === "document" ? owner : undefined}
           showHighUrgency={section === "needs-you"}
           variant="compact"
