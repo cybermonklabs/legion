@@ -9,7 +9,12 @@ go_library(
 
 go_test(
     name = "id_test",
-    srcs = ["id_test.go"],
+    size = "small",
+    timeout = "moderate",
+    srcs = [
+        "id_test.go",
+        "serial_parent_probe_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/id/id_test.tsv",
     deps = [":id"],
 )
