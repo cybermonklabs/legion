@@ -275,8 +275,10 @@ import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
+import { renderEnvoyNativeRoleServiceGo } from "./gen-go-envoy-native-role-service";
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
@@ -747,8 +749,9 @@ const GoingRequestTTL = ${GOING_REQUEST_TTL_MS} * time.Millisecond
 // server's check and every caller that sends the header name it once.
 const GoingRunHeader = ${JSON.stringify(GOING_RUN_HEADER)}
 
-// MaxIssueBlockers bounds blocked_by input before deduplication. Generated from
-// MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
+// MaxIssueBlockers is the limit on the blockers of one issue. The server's write rule says which it
+// counts. Generated from MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas
+// share the limit.
 const MaxIssueBlockers = ${MAX_ISSUE_BLOCKERS}
 
 // MaxIssueAdvances bounds the \`advances\` input of an issue write before deduplication: the most
@@ -2320,6 +2323,16 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
     rendered: renderEnvoyNativeRoleChainGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_service_generated.go"),
+    rendered: renderEnvoyNativeRoleServiceGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
+    rendered: renderEnvoyNativeTokenGo(),
     language: "go",
   },
   {
