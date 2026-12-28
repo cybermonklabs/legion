@@ -23,7 +23,30 @@ export function documentWord(
   route: DispatchReferenceRoute | undefined,
   issue: string | undefined
 ): string | undefined {
-  if (route === undefined || referenceTargetKind(route) === "block") return undefined;
+  return route === undefined || referenceTargetKind(route) === "block"
+    ? undefined
+    : heldDocumentWord(route, issue);
+}
+
+export function kindWord(
+  route: DispatchReferenceRoute,
+  issue: string | undefined
+): string | undefined {
+  switch (route.kind) {
+    case "ask":
+    case "comment":
+    case "component":
+    case "message":
+      return NODE_TYPE_NAMES[route.kind];
+    default:
+      return heldDocumentWord(route, issue);
+  }
+}
+
+function heldDocumentWord(
+  route: DispatchReferenceRoute,
+  issue: string | undefined
+): string | undefined {
   if (route.kind === "spec") {
     return route.key === issue ? PRESET_NAMES.spec : NODE_TYPE_NAMES.document;
   }
