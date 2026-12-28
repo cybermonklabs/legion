@@ -84,11 +84,13 @@ func RoleClaim(subject string) (string, bool) {
 
 var projectKey = strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$")
 
-func prefixPattern(prefix string) string {
-	return "^" + strings.ReplaceAll(prefix, ".", `\.`)
+func inFamily(expr, prefix string) string {
+	return `starts_with(` + expr + `, '` + prefix + `')`
 }
 
-var agentNamePattern = prefixPattern(contracts.AgentTopicPrefix) + `((` + projectKey + `|` + contracts.NoProject + `|\*)\.)?[^.]+$`
+func afterPrefix(expr, prefix string) string {
+	return `substr(` + expr + `, ` + strconv.Itoa(len(prefix)+1) + `)`
+}
 
 // dispatchFormSessionSQL is the SQL expression of the session that expr, a SQL expression of a
 // subject, names as Dispatch's form of a session's copy: the session of a subject
@@ -102,10 +104,21 @@ func dispatchFormSessionSQL(expr string) string {
 
 // AgentSessionSQL is AgentSession as an SQL expression over the subject expr: the session, or null
 // for a name that names none. The session is an agent subject's last token in either form.
+//
+// Its readers evaluate it for every destination of the events they read, and a pattern costs many
+// times what the other tests do. So the CASE takes the family by its fixed prefix, and an agent
+// subject of one token meets no pattern. RoleClaimSQL does the same.
 func AgentSessionSQL(expr string) string {
-	session := `split_part(` + expr + `, '.', -1)`
-	return `(case when ` + expr + ` ~ '` + agentNamePattern + `' and ` + session + ` not in ('*', '>') then ` + session +
-		` else ` + dispatchFormSessionSQL(expr) + ` end)`
+	name := afterPrefix(expr, contracts.AgentTopicPrefix)
+	session := `split_part(` + name + `, '.', -1)`
+	return `(case
+		when ` + inFamily(expr, contracts.AgentTopicPrefix) + ` then case
+			when ` + session + ` in ('', '*', '>') then null
+			when strpos(` + name + `, '.') = 0 then ` + name + `
+			when ` + name + ` ~ '^(` + projectKey + `|` + contracts.NoProject + `|\*)\.[^.]+$' then ` + session + `
+		end
+		when ` + inFamily(expr, native.DispatchAgentPrefix) + ` then ` + dispatchFormSessionSQL(expr) + `
+	end)`
 }
 
 // RoleClaimSQL is RoleClaim as an SQL expression over the subject expr, by contracts.RoleClaimOf's
@@ -116,14 +129,16 @@ func AgentSessionSQL(expr string) string {
 // prefix, as contracts.CanonicalRole reads it. The token is matched in lower case, since upper()
 // follows the database's locale.
 func RoleClaimSQL(expr string) string {
-	prefix := prefixPattern(contracts.RoleTopicPrefix)
-	name := `regexp_replace(` + expr + `, '` + prefix + `', '')`
+	name := afterPrefix(expr, contracts.RoleTopicPrefix)
 	first, role := `split_part(`+name+`, '.', 1)`, `split_part(`+name+`, '.', 2)`
 	legionRole := role + ` ~ '^legion-` + strings.ToLower(projectKey) + `-.'`
 	return `(case
-		when ` + expr + ` !~ '` + prefix + `' or ` + name + ` = '' or ` + name + ` ~ '[*>]' then null
-		when ` + name + ` ~ '^(` + contracts.NoProject + `|` + projectKey + `)\.[^.]+$'
-		     and (` + first + ` = '` + contracts.NoProject + `' or ` + legionRole + `) then ` + role + `
-		else ` + name + `
+		when ` + inFamily(expr, contracts.RoleTopicPrefix) + ` then case
+			when ` + name + ` = '' or strpos(` + name + `, '*') > 0 or strpos(` + name + `, '>') > 0 then null
+			when strpos(` + name + `, '.') = 0 then ` + name + `
+			when ` + name + ` ~ '^(` + contracts.NoProject + `|` + projectKey + `)\.[^.]+$'
+			     and (` + first + ` = '` + contracts.NoProject + `' or ` + legionRole + `) then ` + role + `
+			else ` + name + `
+		end
 	end)`
 }
