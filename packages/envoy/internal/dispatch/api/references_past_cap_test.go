@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -184,6 +186,49 @@ func TestAKindPastTheCapIsNamedToAFullMemberForItsPublicItems(t *testing.T) {
 	turn(model.ProjectPublic)
 	require("written before LATER was private", before, []string{}, andFull)
 	require("written while LATER was private", during, visible, everyProject)
+}
+
+// TestTheCountsPastTheCapStayInDispatch: with everything public, a comment names one issue more than an event lists. Its stored
+// event counts them by project. The message to an agent has the members of one about a comment that names no issue, and the two
+// marks of the cut.
+func TestTheCountsPastTheCapStayInDispatch(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, brokerTestProject, "Visible issue", nil)
+	const past = refs.CountedChangeLimit + 1
+	write := func(text string) (stored, published map[string]json.RawMessage) {
+		t.Helper()
+		comment := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": text}))
+		var payload json.RawMessage
+		if err := rig.database.Pool.QueryRow(t.Context(),
+			`select payload from events where type = 'comment.created' and payload->>'id' = $1`, comment).Scan(&payload); err != nil {
+			t.Fatalf("read the stored event of comment %s: %v", comment, err)
+		}
+		message, _, err := outbox.Envelope(model.Event{ID: 1, Type: "comment.created", IssueKey: &issue, Project: brokerTestProject, Payload: payload}, "")
+		if err != nil {
+			t.Fatalf("publish the event of comment %s: %v", comment, err)
+		}
+		var event struct {
+			Payload map[string]json.RawMessage `json:"payload"`
+		}
+		if err := errors.Join(json.Unmarshal(payload, &stored), json.Unmarshal([]byte(message.Payload), &event)); err != nil {
+			t.Fatalf("decode the event of comment %s: %v", comment, err)
+		}
+		return stored, event.Payload
+	}
+	_, plain := write("Read nothing else.")
+	stored, published := write(readKeys(surveyIssues(t, rig, brokerTestProject, past)...))
+
+	var counts map[string]map[string]int
+	if err := json.Unmarshal(stored[model.ReferencesChangedTruncatedProjectsKey], &counts); err != nil || counts["issue"][brokerTestProject] != past {
+		t.Errorf("the stored event counts %s past the cap, %v, want %d issues of %s", stored[model.ReferencesChangedTruncatedProjectsKey], err, past, brokerTestProject)
+	}
+	want := slices.Sorted(maps.Keys(plain))
+	want = append(want, model.ReferencesChangedTruncatedKey, model.ReferencesChangedTruncatedKindsKey)
+	slices.Sort(want)
+	if got := slices.Sorted(maps.Keys(published)); !slices.Equal(got, want) {
+		t.Errorf("the message to an agent has the members %q, want %q", got, want)
+	}
 }
 
 // TestAGuessedKeyInANewSpecCountsAsOneOfNoIssue: an outsider files an issue whose spec names as many visible issues as an
