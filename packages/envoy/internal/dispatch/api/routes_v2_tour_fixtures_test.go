@@ -45,6 +45,8 @@ type routeTour struct {
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
 	keys                        atomic.Int32
+	stepIssuesMu                sync.Mutex
+	stepIssues                  map[string]tourIssue
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -192,6 +194,34 @@ func (tour *routeTour) issue(t *testing.T) tourIssue {
 	issue := decodeBody[tourIssue](t, created)
 	awaitSettled(t, tour.database, issue.Document)
 	return issue
+}
+
+func (tour *routeTour) stepIssue(t *testing.T, step string) tourIssue {
+	t.Helper()
+	tour.stepIssuesMu.Lock()
+	defer tour.stepIssuesMu.Unlock()
+	if issue, made := tour.stepIssues[step]; made {
+		return issue
+	}
+	issue := tour.issue(t)
+	if tour.stepIssues == nil {
+		tour.stepIssues = map[string]tourIssue{}
+	}
+	tour.stepIssues[step] = issue
+	return issue
+}
+
+func (tour *routeTour) withStepIssues(issues map[string]tourIssue, setup func() tourRequest) tourRequest {
+	tour.stepIssuesMu.Lock()
+	outer := tour.stepIssues
+	tour.stepIssues = issues
+	tour.stepIssuesMu.Unlock()
+	defer func() {
+		tour.stepIssuesMu.Lock()
+		tour.stepIssues = outer
+		tour.stepIssuesMu.Unlock()
+	}()
+	return setup()
 }
 
 const tourSourceMap = "index-tour.js.map"

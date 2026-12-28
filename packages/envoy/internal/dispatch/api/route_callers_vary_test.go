@@ -504,7 +504,7 @@ func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) 
 func (v callerVary) searchToured(t *testing.T) searchResultsV2 {
 	t.Helper()
 	response := httptest.NewRecorder()
-	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
+	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: touredIssueSearch}, v.built.target))
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, cutBody(response.Body.String()))
 	}

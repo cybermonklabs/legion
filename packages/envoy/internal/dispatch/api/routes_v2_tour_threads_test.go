@@ -31,8 +31,13 @@ func threadsTourSteps() []tourStep {
 		}
 	}
 	comment := func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }
-	mentioned := func(t *testing.T, tour *routeTour) string { return tour.mentionedComment(t, tour.issue(t)) }
+	mentionedOn := func(step string) func(*testing.T, *routeTour) string {
+		return func(t *testing.T, tour *routeTour) string { return tour.mentionedComment(t, tour.stepIssue(t, step)) }
+	}
 	targeted := func(t *testing.T, tour *routeTour) string { return tour.targetedMessage(t, tour.issue(t)) }
+	targetedOn := func(step string) func(*testing.T, *routeTour) string {
+		return func(t *testing.T, tour *routeTour) string { return tour.targetedMessage(t, tour.stepIssue(t, step)) }
+	}
 	issueKey := func(t *testing.T, tour *routeTour) string { return tour.issue(t).Key }
 	commentState := func(name string, object func(*testing.T, *routeTour) string, body map[string]any) tourStep {
 		return tourStep{
@@ -96,11 +101,11 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/comments/{id}/deliveries", Status: http.StatusCreated,
-			Setup: on("id", mentioned, nil, map[string]any{"delivery": "btw"}, alice), Missing: commentMissing,
+			Setup: on("id", mentionedOn("/comments/{id}/deliveries"), nil, map[string]any{"delivery": "btw"}, alice), Missing: commentMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/comments/{id}/replies", Status: http.StatusCreated,
-			Setup: on("id", mentioned, nil, map[string]any{
+			Setup: on("id", mentionedOn("/comments/{id}/replies"), nil, map[string]any{
 				"actor": asRecipient, "attempt": 1, "body": "The tour can ship.",
 			}, recipient),
 			Missing: commentMissing,
@@ -162,7 +167,7 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Status: http.StatusCreated,
-			Setup: on("id", targeted, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
+			Setup: on("id", targetedOn("/messages/{id}/deliveries"), nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
@@ -179,7 +184,7 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/replies", Status: http.StatusCreated,
-			Setup:   on("id", targeted, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
+			Setup:   on("id", targetedOn("/messages/{id}/replies"), nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
 			Missing: messageMissing,
 		},
 		{

@@ -16,7 +16,7 @@ func parentApprovalsTourSteps() []tourStep {
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/parent-approvals", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				parent := tour.issue(t)
+				parent := tour.stepIssue(t, "/issues/{key}/parent-approvals")
 				request, spec := parentApprovalCreateRequest(t, tour.handler, parent.Key, tour.brokerSays)
 				awaitSettled(t, tour.database, spec)
 				return request
