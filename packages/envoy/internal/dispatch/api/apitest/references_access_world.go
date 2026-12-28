@@ -443,7 +443,6 @@ func (s *referencesAccessSeeder) finish() *ReferencesAccessWorld {
 	world := s.world
 	s.labelBlocks()
 	world.scalars = scalarsFromInventory(s.inventoryScalars())
-	s.exec("gather the seed's statistics", `analyze`)
 	if world.full == world && world.seed == referencesAccessSeed {
 		status, body := s.client.Do(s.t, http.MethodGet, "/api/v2/references?limit=1&to="+url.QueryEscape(world.addresses["X"]), nil, ReferencesAccessFirstReader, nil)
 		var page struct {
