@@ -1452,29 +1452,40 @@ test("a landed keyboard move's claim ends with it, so a later draw of someone el
   }
 });
 
-test("guard: a keyboard move the reader stopped, drawn made by the read after it, keeps the focus on its card", async () => {
-  jest.useFakeTimers();
-  const down = new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"));
-  const patchIssue = answerIssuePatches().mockRejectedValue(down);
-  const list = [...keyboardIssues];
-  const { cleanup, queryClient } = renderBoard({}, undefined, list);
-  try {
-    const user = userOnFakeClock();
-    await tick(100);
-    const board = screen.getByRole("region", { name: "Project board" });
-    act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
-    await user.keyboard("{Shift>}L{/Shift}");
-    expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
-    list[1] = { ...keyboardIssues[1], status: "in_progress" } as IssueSummary;
-    await stopTheLateWrite(queryClient);
-    await tick(1_000);
-    expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
-  } finally {
-    realClock();
-    cleanup();
-    patchIssue.mockRestore();
-  }
-});
+for (const paused of [false, true]) {
+  test(`${paused ? "" : "guard: "}a keyboard move the reader stopped, drawn made by the read after it, keeps the focus on its card${paused ? ", also where a lost network paused that read" : ""}`, async () => {
+    jest.useFakeTimers();
+    const down = new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"));
+    const patchIssue = answerIssuePatches().mockRejectedValue(down);
+    const list = [...keyboardIssues];
+    const { cleanup, queryClient } = renderBoard({}, undefined, list);
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const user = userOnFakeClock();
+      await tick(100);
+      const board = screen.getByRole("region", { name: "Project board" });
+      act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+      await user.keyboard("{Shift>}L{/Shift}");
+      expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+      list[1] = { ...keyboardIssues[1], status: "in_progress" } as IssueSummary;
+      if (paused) act(() => onlineManager.setOnline(false));
+      await stopTheLateWrite(queryClient);
+      await tick(1_000);
+      if (paused) {
+        expect(boardFocus()).toBe("CORE-2 Bravo in todo");
+        await act(async () => onlineManager.setOnline(true));
+        await tick(1_000);
+      }
+      expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+    } finally {
+      onlineManager.setOnline(true);
+      realClock();
+      stopFixup();
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+}
 
 const laneIssues: IssueSummary[] = [
   issue({ key: "CORE-1", priority: 0, rank: "a", status: "todo", title: "P0 card" }),
