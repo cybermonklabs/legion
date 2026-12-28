@@ -18,8 +18,22 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		want   string
 	}{
 		{name: "own_job", passes: true, run: func(t *testing.T, r *buildRig) BuildRead { return r.partsRun(nil) }},
-		{name: "other_job", want: "names worker Job", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.JobUID = "uid-worker-of-another-sender" }}})
+		{name: "previous_attempt_manifest", want: "stored no manifest", run: func(t *testing.T, r *buildRig) BuildRead {
+			r.read()
+			previous := r.jobsOf(BuildRolePlan)[0]
+			r.completeServiceJob(previous, r.planObjects())
+			r.push.N++
+			r.read()
+			current := r.jobsOf(BuildRolePlan)[0]
+			if current == previous {
+				t.Fatalf("the retry uses the previous output prefix %q", current)
+			}
+			_, command := BuildPlanCheckoutForTest(t, r.tester, r.jobName(current))
+			if !strings.Contains(command, "MB_JOB='"+current+"'") || strings.Contains(command, "MB_JOB='"+previous+"'") {
+				t.Fatalf("the submitted command does not set the output path for %q", current)
+			}
+			r.mgr.edit(r.jobName(current), func(j *fakeBuildJob) { j.job.Complete = true })
+			return r.read()
 		}},
 		{name: "same_name_replacement", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
@@ -29,45 +43,35 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "replacement_after_restart", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
-			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr}
+			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Bucket: r.bkt, Journal: r.jr}
 			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
 			return r.read()
 		}},
-		{name: "replacement_pod", want: "recorded no end of pod first-pod", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{name: "first-pod"}, {publishes: true}}, claim: "first-pod"}})
-		}},
-		{name: "pod_owner_mismatch", want: "did not see on the worker", run: func(t *testing.T, r *buildRig) BuildRead {
+		{name: "arm_part_at_its_service_prefix", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			arm := r.armPart()
 			parts := r.toParts(jobRun{})
-			workerUID := "uid-worker-" + parts[0]
-			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil), pods: []runPod{{publishes: true, owner: "uid-another-job"}}})
-			r.wk.mu.Lock()
-			delete(r.wk.pods, workerUID)
-			r.wk.mu.Unlock()
-			r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+			for i, part := range parts {
+				_, command := BuildPlanCheckoutForTest(t, r.tester, r.jobName(part))
+				if !strings.Contains(command, "MB_PARTS='2'") {
+					t.Fatalf("part %d command does not use the plan's two native parts", i+1)
+				}
+				r.completeServiceJob(part, r.partObjects(i+1, 0, nil))
+			}
+			if r.jobEvent(parts[arm-1], BuildJobIntent).Arch != BuildArchArm {
+				t.Fatal("the Arm Job was not submitted")
+			}
 			return r.read()
 		}},
-		{name: "pod_unwitnessed", want: "did not see on the worker", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{publishes: true, hidden: true}}}})
-		}},
-		{name: "arm_part_succeeded_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+		{name: "arm_part_wrong_plan_digest", want: "manifest gives another list digest", run: func(t *testing.T, r *buildRig) BuildRead {
 			arm := r.armPart()
-			return r.partsRun(map[int]jobRun{arm: {claim: "-"}})
+			return r.partsRun(map[int]jobRun{arm: {manifest: func(m *buildManifest) { m.TargetsSHA256 = strings.Repeat("f", 64) }}})
 		}},
-		{name: "arm_part_other_pod", want: "the manifest names pod", run: func(t *testing.T, r *buildRig) BuildRead {
-			arm := r.armPart()
-			return r.partsRun(map[int]jobRun{arm: {claim: "-", manifest: func(m *buildManifest) { m.Pod, m.PodUID = "another-pod", "uid-another-pod" }}})
-		}},
-		{name: "arm_part_replacement_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
-			arm := r.armPart()
-			return r.partsRun(map[int]jobRun{arm: {claim: "-", pods: []runPod{{fails: true}, {publishes: true}}}})
-		}},
-		{name: "arm_part_end_not_recorded", want: "recorded no end", run: func(t *testing.T, r *buildRig) BuildRead {
-			arm := r.armPart()
-			return r.partsRun(map[int]jobRun{arm: {claim: "-", pods: []runPod{{publishes: true, endHidden: true}}}})
-		}},
-		{name: "other_worker_copy", want: "worker's copy", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {workerToken: "token-of-another-sender"}})
+		{name: "wrong_manager_token", want: "no Job with its run token", run: func(t *testing.T, r *buildRig) BuildRead {
+			parts := r.toParts(jobRun{})
+			r.completeServiceJob(parts[0], r.partObjects(1, 0, nil))
+			r.mgr.edit(r.jobName(parts[0]), func(j *fakeBuildJob) { j.job.Labels[rigLabel] = "other-token" })
+			return r.read()
 		}},
 		{name: "other_commit", want: "not the staging commit", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.Commit = strings.Repeat("e", 40) }}})
@@ -111,15 +115,11 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 				r.bkt.mu.Unlock()
 			}}})
 		}},
-		{name: "foreign_publication_matching_fields", want: "is not the termination message's", run: func(t *testing.T, r *buildRig) BuildRead {
-			parts := r.toParts(jobRun{})
-			foreign := func(m buildManifest) []byte {
+		{name: "service_manifest_with_historical_fields", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {manifestBytes: func(m buildManifest) []byte {
 				data := mustJSON(m)
-				return append(data[:len(data)-1], []byte(`,"by":"another writer"}`)...)
-			}
-			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil), foreign: foreign})
-			r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
-			return r.read()
+				return append(data[:len(data)-1], []byte(`,"pod":"legacy-pod","pod_uid":"legacy-pod-uid","job_uid":"legacy-job-uid"}`)...)
+			}}})
 		}},
 		{name: "foreign_plan_output", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
@@ -141,11 +141,8 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 				}
 			}}})
 		}},
-		{name: "digest_from_other_container", want: "gives no manifest digest", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {otherContainer: true, message: func(string) string { return "LEGION_REMOTE_TEST_EXIT=0\n" }}})
-		}},
-		{name: "termination_message_missing", want: "gives no manifest digest", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {message: func(string) string { return "" }}})
+		{name: "malformed_manifest", want: "manifest does not decode", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {manifestBytes: func(buildManifest) []byte { return []byte(`{"objects":`) }}})
 		}},
 		{name: "bep_other_commit", want: "BEP ran commit", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
@@ -196,6 +193,11 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
 			return r.read()
 		}},
+		{name: "reads_the_manifest_generation_even_if_latest_differs", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, _ buildManifest) {
+				r.bkt.write(r.tester.Settings.object(job, BuildBEPObject), []byte("newer unrelated content"))
+			}}})
+		}},
 		{name: "object_larger_than_manifest", want: "larger than the", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
 				for i := range m.Objects {
@@ -205,9 +207,8 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 				}
 			}}})
 		}},
-		{name: "arm_part_end_before_phase", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
-			arm := r.armPart()
-			return r.partsRun(map[int]jobRun{arm: {claim: "-", pods: []runPod{{publishes: true, endsRunning: true}}}})
+		{name: "manifest_without_required_objects", want: "object part.json is not in the manifest", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.Objects = nil }}})
 		}},
 		{name: "bep_failed_configuration_then_passed_exit0", want: "Bazel exit is 0 beside", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
@@ -247,6 +248,17 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
 			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepCompletion(label, "k8", true), "", 1))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_summary_borrows_completion_from_another_configuration", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			label := r.plan().Parts[0].Targets[0]
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepSummary(label, "k8", "PASSED"), bepSummary(label, "other", "PASSED"), 1))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_finished_payload_on_another_event", want: "malformed buildFinished event", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `{"buildFinished":{}}`, `{"progress":{"opaqueCount":1}}`, 1))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "arm_part_without_arm_job", want: "gives no Arm Job", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -347,13 +359,13 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 	const armLibrary = "//r:arm_library"
 	const incompatible = "//platform:unavailable_test"
 	for _, tc := range []struct {
-		name, reason string
-		armTemplate  json.RawMessage
-		placement    bool
-		badPartition bool
-		manifest     func(*buildManifest)
-		foreign      func(buildManifest) []byte
-		keepEvidence bool
+		name, reason  string
+		armTemplate   json.RawMessage
+		placement     bool
+		badPartition  bool
+		manifest      func(*buildManifest)
+		manifestBytes func(buildManifest) []byte
+		keepEvidence  bool
 	}{
 		{name: "configured_arm", armTemplate: rigNativeJob},
 		{name: "missing_arm", reason: "gives no Arm Job", placement: true, keepEvidence: true},
@@ -369,8 +381,8 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 			manifest: func(m *buildManifest) { m.TargetsSHA256 = strings.Repeat("f", 64) }},
 		{name: "wrong_manifest_binding", reason: "not the staging commit",
 			manifest: func(m *buildManifest) { m.Commit = strings.Repeat("d", 40) }},
-		{name: "foreign_manifest", reason: "is not the termination message's",
-			foreign: func(m buildManifest) []byte { return append(mustJSON(m), '\n') }},
+		{name: "malformed_manifest", reason: "manifest does not decode",
+			manifestBytes: func(buildManifest) []byte { return []byte(`{"commit":`) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -397,9 +409,9 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 				}
 				objects[BuildInventoryObject] = mustJSON(append(inventory, buildTarget{Label: incompatible, Test: true}))
 			}
-			var witnessed buildManifest
-			r.run(planJob, jobRun{objects: objects, manifest: tc.manifest, foreign: tc.foreign,
-				afterPublish: func(_ *buildRig, _ string, m buildManifest) { witnessed = m }})
+			var published buildManifest
+			r.run(planJob, jobRun{objects: objects, manifest: tc.manifest, manifestBytes: tc.manifestBytes,
+				afterPublish: func(_ *buildRig, _ string, m buildManifest) { published = m }})
 
 			r.now = r.now.Add(r.tester.Settings.Interval)
 			read, err := r.tester.Read(t.Context(), r.s, r.push, r.now)
@@ -468,9 +480,9 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 					}
 					continue
 				}
-				if len(evidence.events) != 1 || evidence.events[0].Job != planJob || evidence.events[0].Digest != sha256Hex(mustJSON(witnessed)) ||
-					!slices.Equal(evidence.events[0].Objects, witnessed.Objects) {
-					t.Fatalf("%s evidence = %+v; want the digest and exact object references of the witnessed plan", evidence.source, evidence.events)
+				if len(evidence.events) != 1 || evidence.events[0].Job != planJob || evidence.events[0].Digest != sha256Hex(mustJSON(published)) ||
+					!slices.Equal(evidence.events[0].Objects, published.Objects) {
+					t.Fatalf("%s evidence = %+v; want the digest and exact object references of the published plan", evidence.source, evidence.events)
 				}
 			}
 			if tc.keepEvidence {
@@ -480,7 +492,7 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 					obj, found, err := r.bkt.Read(t.Context(), key, ref.Generation, ref.Size)
 					if err != nil || !found || ref.Generation <= 0 || obj.Generation != ref.Generation ||
 						sha256Hex(obj.Data) != ref.SHA256 || string(obj.Data) != string(objects[ref.Name]) {
-						t.Fatalf("recorded %s at generation %d did not recover the witnessed bytes: found=%t err=%v", ref.Name, ref.Generation, found, err)
+						t.Fatalf("recorded %s at generation %d did not recover the published bytes: found=%t err=%v", ref.Name, ref.Generation, found, err)
 					}
 				}
 			}
@@ -488,7 +500,7 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 	}
 }
 
-func TestBuildServiceKeepsAuthenticatedInventoryWhenATestCannotRun(t *testing.T) {
+func TestBuildServiceKeepsInventoryWhenATestCannotRun(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
 	r.read()
@@ -517,7 +529,7 @@ func TestBuildServiceKeepsAuthenticatedInventoryWhenATestCannotRun(t *testing.T)
 	}
 	evidence := r.jr.kinds(BuildEvidence)
 	if len(evidence) != 1 || evidence[0].Job != planJob || evidence[0].Digest == "" {
-		t.Fatalf("plan evidence = %+v; want the authenticated planner's witness", evidence)
+		t.Fatalf("plan evidence = %+v; want the published planner evidence", evidence)
 	}
 	for _, name := range []string{BuildPlanObject, BuildInventoryObject} {
 		index := slices.IndexFunc(evidence[0].Objects, func(ref BuildObjectRef) bool { return ref.Name == name })
@@ -538,14 +550,16 @@ func TestBuildRejectsInvalidFailedTargetEvidence(t *testing.T) {
 	const otherPart = "//b:b_test"
 	const passedInPart = "//c:c_test"
 	for _, tc := range []struct {
-		name    string
-		extra   FailedTarget
-		missing bool
+		name        string
+		extra       FailedTarget
+		wrongStatus bool
+		missing     bool
 	}{
 		{name: "only_the_failed_target"},
 		{name: "target_from_another_part", extra: FailedTarget{Label: otherPart, Status: "FAILED", Inputs: []string{"b/b.go"}}},
 		{name: "passing_target_from_this_part", extra: FailedTarget{Label: passedInPart, Status: "FAILED", Inputs: []string{"c/c.go"}}},
 		{name: "duplicate_failed_target", extra: FailedTarget{Label: failedLabel, Status: "FAILED", Inputs: []string{"a/a.go"}}},
+		{name: "wrong_status_for_failed_target", wrongStatus: true},
 		{name: "missing_failed_target", missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -555,6 +569,9 @@ func TestBuildRejectsInvalidFailedTargetEvidence(t *testing.T) {
 				Version: FailedTargetsVersion, Complete: true,
 				Packages: []string{"a", "b", "c"}, GlobalNames: []string{"MODULE.bazel"},
 				Targets: []FailedTarget{{Label: failedLabel, Status: "FAILED", Inputs: []string{"a/a.go"}}},
+			}
+			if tc.wrongStatus {
+				file.Targets[0].Status = "ABORTED"
 			}
 			if tc.extra.Label != "" {
 				file.Targets = append(file.Targets, tc.extra)
@@ -574,12 +591,84 @@ func TestBuildRejectsInvalidFailedTargetEvidence(t *testing.T) {
 				{Number: 2, Files: []string{"b/b.go", "c/c.go"}},
 			}, nil)
 			_, named := cause.Verdict()
-			if tc.extra.Label == "" && !tc.missing {
+			if tc.wrongStatus {
+				evidence := read.Failures.Jobs[0].Evidence
+				if evidence.File != nil || evidence.DecodeError == nil || !strings.Contains(evidence.DecodeError.Error(), "disagrees with the BEP") {
+					t.Fatalf("contradictory receipt retained for cause analysis: %+v", evidence)
+				}
+			}
+			if tc.extra.Label == "" && !tc.missing && !tc.wrongStatus {
 				if cause.Unknown != "" || !slices.Equal(named, []int{1}) {
 					t.Fatalf("valid failed-target evidence gave %+v, named %v; want member 1", cause, named)
 				}
 			} else if cause.Unknown == "" || len(named) != 0 {
 				t.Fatalf("invalid failed-target evidence gave %+v, named %v; want unknown cause", cause, named)
+			}
+		})
+	}
+}
+
+func TestBuildServicePlanDistinguishesSuitesFromTests(t *testing.T) {
+	t.Parallel()
+	for _, test := range []bool{false, true} {
+		name := "suite"
+		if test {
+			name = "test_mislabeled_as_suite"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newBuildRig(t)
+			r.read()
+			const label = "//extra:suite"
+			plan := r.plan()
+			plan.Dropped = append(plan.Dropped, buildDropped{Label: label, Reason: "test_suite"})
+			inventory := append(slices.Clone(plan.Targets), buildTarget{Label: "//m:manual_library"}, buildTarget{Label: label, Test: test})
+			r.completeServiceJob(r.jobsOf(BuildRolePlan)[0], map[string][]byte{
+				BuildPlanObject: mustJSON(plan), BuildInventoryObject: mustJSON(inventory),
+			})
+			read := r.read()
+			if test {
+				wantNoResult(t, read, "drops test "+label+" as a test suite")
+			} else if read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
+				t.Fatalf("read = %+v, want the parts of the plan that drops only the suite", read)
+			}
+		})
+	}
+}
+
+func TestBuildServiceRequiresTheKataRunKey(t *testing.T) {
+	t.Parallel()
+	for _, wrongKey := range []bool{false, true} {
+		name := "kata_run_key"
+		if wrongKey {
+			name = "native_run_key"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newBuildRig(t)
+			r.armPart()
+			r.extraArch = BuildArchKata
+			r.tester.Settings.KataJob = rigNativeJob
+			parts := r.toParts(jobRun{})
+			kata := parts[len(parts)-1]
+			if !strings.HasPrefix(kata, "mbb-kata-") {
+				t.Fatalf("Kata Job was submitted under %q", kata)
+			}
+			if wrongKey {
+				invalid := strings.Replace(kata, "mbb-kata-", "mbb-", 1)
+				for i := range r.jr.events {
+					if r.jr.events[i].Job == kata {
+						r.jr.events[i].Job = invalid
+					}
+				}
+				parts[len(parts)-1] = invalid
+			}
+			for i, part := range parts {
+				r.completeServiceJob(part, r.partObjects(i+1, 0, nil))
+			}
+			read := r.read()
+			if wrongKey {
+				wantNoResult(t, read, "whose run keys begin mbb-kata-")
+			} else if read.State != BuildPassed {
+				t.Fatalf("state %v (%s), want passed", read.State, read.Reason)
 			}
 		})
 	}

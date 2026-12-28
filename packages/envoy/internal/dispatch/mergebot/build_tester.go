@@ -12,16 +12,10 @@ import (
 	"time"
 )
 
-// BuildTester tests a staging commit on the build service: one plan Job, then the part Jobs
-// (spec R3, "Testing a group on the build service"). It takes a result only from Jobs that it
-// created for that staging, tied to the pods that it saw on the worker, and deletes only its own
-// Jobs (R18).
-// MainRunsAt reads accepted full runs of an exact landed commit.
-// PredecessorRunAt reads the explicitly linked staging ahead of a group.
+// BuildTester submits plan and part Jobs to the build service and reads their published results.
 type BuildTester struct {
 	Settings             BuildSettings
 	Manager              BuildManager
-	Worker               BuildWorker
 	Bucket               BuildBucket
 	Journal              BuildJournal
 	Log                  *slog.Logger
@@ -124,9 +118,9 @@ func (t *BuildTester) due(s Staging, push int, now time.Time) bool {
 	return true
 }
 
-func (t *BuildTester) evidenceOf(j *buildJobState, trusted buildTrusted) BuildEvent {
-	exit := strings.TrimSpace(string(trusted.objects[BuildExitObject]))
-	event := BuildEvent{Kind: BuildEvidence, Job: j.name, Digest: trusted.digest, Objects: trusted.manifest.Objects, GroupExit: exit}
+func (t *BuildTester) evidenceOf(j *buildJobState, result buildJobResult) BuildEvent {
+	exit := strings.TrimSpace(string(result.objects[BuildExitObject]))
+	event := BuildEvent{Kind: BuildEvidence, Job: j.name, Digest: result.digest, Objects: result.manifest.Objects, GroupExit: exit}
 	for _, object := range event.Objects {
 		if object.Name == BuildFailedObject && object.Generation > 0 {
 			event.FailedTargetsURL = failedTargetObjectLink(t.Settings, j.name, object)
@@ -147,7 +141,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	run := foldBuildEvents(events)
 	if run.lost != "" {
-		return BuildRead{State: BuildNoResult, Reason: run.lost}, nil
+		return t.cleanupLost(ctx, s, push.N, run, now)
 	}
 	plan := run.plan()
 	if plan == nil {
@@ -171,7 +165,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	seen := map[string]BuildJob{}
 	jobs := append([]*buildJobState{plan}, run.parts()...)
 	for _, j := range jobs {
-		m, err := t.witness(ctx, s, push.N, j, now, seen)
+		m, err := t.readManagerJob(ctx, s, push.N, j, now, seen)
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -187,7 +181,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		jobs = append([]*buildJobState{plan}, run.parts()...)
 	}
 	if run.lost != "" {
-		return t.abandon(ctx, s, push.N, jobs, run.lost)
+		return t.cleanupLost(ctx, s, push.N, run, now)
 	}
 	if !t.ended(seen, plan) {
 		return BuildRead{Moved: moved}, nil
@@ -199,12 +193,12 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 	}
 	budget := t.Settings.MaxRunBytes
-	planEvidence, why, err := t.trustJob(ctx, s, plan, []string{BuildPlanObject, BuildInventoryObject}, &budget)
+	planEvidence, why, err := t.readJobResult(ctx, s, plan, []string{BuildPlanObject, BuildInventoryObject}, &budget)
 	if err != nil {
 		return BuildRead{}, err
 	}
 	if why != "" {
-		return t.lose(ctx, s, push.N, jobs, plan, why)
+		return t.lose(ctx, s, push.N, jobs, plan, why, now)
 	}
 	rejectPlan := func(reason string) (BuildRead, error) {
 		read, err := t.abandon(ctx, s, push.N, jobs, reason)
@@ -231,7 +225,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		prepared := make([]preparedBuildJob, len(p.Parts))
 		for i, part := range p.Parts {
 			job := &prepared[i]
-			job.req = buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name,
+			job.req = buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: plan.name,
 				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
 			if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
 				return BuildRead{}, err
@@ -252,16 +246,16 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if len(parts) != len(p.Parts) {
 		return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("the journal holds %d part Jobs for a plan of %d parts", len(parts), len(p.Parts)))
 	}
-	evidence := make([]buildTrusted, len(parts))
+	evidence := make([]buildJobResult, len(parts))
 	for i, j := range parts {
-		trusted, why, err := t.trustJob(ctx, s, j, []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags}, &budget)
+		result, why, err := t.readJobResult(ctx, s, j, []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags}, &budget)
 		if err != nil {
 			return BuildRead{}, err
 		}
 		if why != "" {
-			return t.lose(ctx, s, push.N, jobs, j, why)
+			return t.lose(ctx, s, push.N, jobs, j, why, now)
 		}
-		evidence[i] = trusted
+		evidence[i] = result
 	}
 	tests := map[string]bool{}
 	for _, target := range p.Targets {
@@ -284,6 +278,10 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		planPart := p.Parts[partIndex]
 		if j.arch != planPart.Arch {
 			return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("part Job %s ran on %s, and the plan gives part %d to %s", j.name, j.arch, j.part, planPart.Arch))
+		}
+		if prefix := buildRunKeyPrefix(j.arch); !strings.HasPrefix(j.name, prefix) ||
+			j.arch != BuildArchKata && strings.HasPrefix(j.name, buildRunKeyPrefix(BuildArchKata)) {
+			return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("part Job %s runs on %s, whose run keys begin %s", j.name, j.arch, prefix))
 		}
 		if evidence[i].manifest.TargetsSHA256 != p.TargetsSHA256 {
 			return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("part %d's manifest gives another list digest than the plan", j.part))
@@ -352,12 +350,12 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 	}
 }
 
-func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *buildJobState, now time.Time, seen map[string]BuildJob) (bool, error) {
+func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j *buildJobState, now time.Time, seen map[string]BuildJob) (bool, error) {
 	if j.lost != "" {
 		return false, nil
 	}
 	lose := func(reason string) (bool, error) {
-		return true, t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: j.name, Reason: reason})
+		return true, t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: j.name, Reason: reason, At: now})
 	}
 	if j.unknown || !j.created {
 		return lose("the create's outcome is unknown, so a Job of its name and token is not Dispatch's")
@@ -391,12 +389,22 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		return lose(fmt.Sprintf("the Job ended Failed (%s)", job.FailedReason))
 	}
 	seen[j.name] = job
+	if job.Complete {
+		return false, nil
+	}
+	w, found, err := t.Manager.Workload(ctx, j.uid)
+	if err != nil {
+		return false, err
+	}
 	moved := false
-	if !j.admitted {
-		w, found, err := t.Manager.Workload(ctx, j.uid)
-		if err != nil {
-			return false, err
+	if j.admitted {
+		if !found {
+			return lose("the manager Workload is gone after admission")
 		}
+		if !w.Admitted || !w.AdmittedAt.Equal(j.admittedAt) {
+			return lose("the manager Workload's admission changed")
+		}
+	} else {
 		if !found || !w.Admitted {
 			if now.Sub(j.createdAt) > t.Settings.AdmitLimit {
 				if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
@@ -408,7 +416,7 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		}
 		at := w.AdmittedAt
 		if at.IsZero() {
-			at = now
+			return lose("the manager Workload is admitted without an admission timestamp")
 		}
 		if at.Sub(j.createdAt) > t.Settings.AdmitLimit {
 			if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
@@ -416,85 +424,17 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 			}
 			return lose(fmt.Sprintf("the Job was admitted %s after its creation, past the limit of %s", at.Sub(j.createdAt), t.Settings.AdmitLimit))
 		}
-		if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobAdmitted, Job: j.name, Worker: w.Cluster, At: at}); err != nil {
+		if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobAdmitted, Job: j.name, At: at}); err != nil {
 			return false, err
 		}
-		j.admitted, j.admittedAt, j.worker = true, at, w.Cluster
+		j.admitted, j.admittedAt = true, at
 		moved = true
 	}
-	if j.worker != t.Settings.Worker {
-		return lose(fmt.Sprintf("the Workload names worker %q, and Dispatch reads pods only on %q", j.worker, t.Settings.Worker))
-	}
-	if !job.Complete && now.Sub(j.admittedAt) > t.Settings.Deadline+t.Settings.EndGrace {
+	if now.Sub(j.admittedAt) > t.Settings.Deadline+t.Settings.EndGrace {
 		if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
 			return moved, err
 		}
 		return lose(fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace))
-	}
-	copyJob, found, err := t.Worker.GetJob(ctx, j.worker, j.jobName)
-	if err != nil {
-		return moved, err
-	}
-	if !found {
-		if j.workerUID == "" && !job.Complete {
-			return moved, nil
-		}
-	} else {
-		switch {
-		case copyJob.Labels[t.Settings.TokenLabel] != j.token:
-			return lose("the worker's copy of the Job carries another run token")
-		case j.workerUID == "":
-			if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobWorker, Job: j.name, Worker: j.worker, UID: copyJob.UID}); err != nil {
-				return moved, err
-			}
-			j.workerUID = copyJob.UID
-			moved = true
-		case copyJob.UID != j.workerUID:
-			return lose(fmt.Sprintf("the worker's copy of the Job has UID %s, and Dispatch bound %s", copyJob.UID, j.workerUID))
-		}
-	}
-	if j.workerUID != "" {
-		pods, err := t.Worker.Pods(ctx, j.worker, j.workerUID)
-		if err != nil {
-			return moved, err
-		}
-		for _, p := range pods {
-			if p.OwnerUID != j.workerUID {
-				continue
-			}
-			old, seen := j.pods[p.UID]
-			terminal := p.Phase == "Succeeded" || p.Phase == "Failed"
-			if _, ok := p.end(buildTestContainer); ok {
-				terminal = true
-			}
-			kind := ""
-			switch {
-			case !seen:
-				kind = BuildPodSeen
-				if terminal {
-					kind = BuildPodEnd
-				}
-			case terminal && (!j.ended[p.UID] || old.Phase != p.Phase || len(old.Ended) != len(p.Ended)):
-				kind = BuildPodEnd
-			case !terminal && old.Phase != p.Phase:
-				kind = BuildPodSeen
-			}
-			if kind == "" {
-				continue
-			}
-			pod := p
-			if err := t.append(ctx, s, push, BuildEvent{Kind: kind, Job: j.name, Pod: &pod}); err != nil {
-				return moved, err
-			}
-			if !seen {
-				j.podOrder = append(j.podOrder, p.UID)
-			}
-			j.pods[p.UID] = p
-			if kind == BuildPodEnd {
-				j.ended[p.UID] = true
-			}
-			moved = true
-		}
 	}
 	return moved, nil
 }
@@ -504,30 +444,42 @@ func (t *BuildTester) ended(seen map[string]BuildJob, j *buildJobState) bool {
 	return ok && job.Complete && !job.Failed && job.UID == j.uid
 }
 
-func (t *BuildTester) lose(ctx context.Context, s Staging, push int, jobs []*buildJobState, j *buildJobState, reason string) (BuildRead, error) {
-	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: j.name, Reason: reason}); err != nil {
+func (t *BuildTester) lose(ctx context.Context, s Staging, push int, jobs []*buildJobState, j *buildJobState, reason string, now time.Time) (BuildRead, error) {
+	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: j.name, Reason: reason, At: now}); err != nil {
 		return BuildRead{}, err
 	}
 	return t.abandon(ctx, s, push, jobs, fmt.Sprintf("job %s is lost: %s", j.name, reason))
 }
 
+func (t *BuildTester) cleanupLost(ctx context.Context, s Staging, push int, run buildRunState, now time.Time) (BuildRead, error) {
+	jobs := append([]*buildJobState{run.plan()}, run.parts()...)
+	read, err := t.abandon(ctx, s, push, jobs, run.lost)
+	if err != nil && ctx.Err() == nil && !now.Before(run.lostAt.Add(t.Settings.EndGrace)) {
+		t.log().Warn("merge bot: advancing a lost build run after cleanup grace", "repo", s.Repo, "staging", s.ID, "push", push, "error", err)
+		return read, nil
+	}
+	return read, err
+}
+
 func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*buildJobState, reason string) (BuildRead, error) {
+	var cleanupErrors []error
 	for _, j := range jobs {
-		if !j.created || j.unknown || j.deleted {
+		if j == nil || !j.created || j.unknown || j.deleted {
 			continue
 		}
 		job, found, err := t.Manager.GetJob(ctx, j.jobName)
 		if err != nil {
-			return BuildRead{}, err
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("cleanup read for Job %s: %w", j.jobName, err))
+			continue
 		}
 		if !found || job.Complete || job.Failed {
 			continue
 		}
 		if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
-			return BuildRead{}, err
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("cleanup delete for Job %s: %w", j.jobName, err))
 		}
 	}
-	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, nil
+	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, errors.Join(cleanupErrors...)
 }
 
 func (read BuildRead) forDecision() BuildRead {

@@ -25,11 +25,12 @@ const (
 	DefaultBuildMaxObject = 256 << 20
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
 	DefaultBuildMaxRun = 1 << 30
+	// DefaultBuildNativePlatform is the platform used to query and run native parts.
+	DefaultBuildNativePlatform = "@rules_go//go/platform:linux_amd64"
 	// DefaultBuildArmPlatform is the platform whose compatibility the plan reads for a target that
 	// the native platform cannot run.
 	DefaultBuildArmPlatform = "@rules_go//go/platform:linux_arm64"
 	maxBuildManifestBytes   = 4 << 20
-	maxBuildClaimBytes      = 4 << 10
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
 	BuildServiceWork   = "build-service"
@@ -52,7 +53,6 @@ type WriterPin struct {
 // it; the deployment gives each value (plan task t-build-deploy).
 type BuildSettings struct {
 	Namespace                  string
-	Worker                     string
 	TokenLabel                 string
 	Bucket, Prefix             string
 	NativeJob, ArmJob, KataJob json.RawMessage
@@ -63,6 +63,7 @@ type BuildSettings struct {
 	Interval                   time.Duration
 	MaxObjectBytes             int64
 	MaxRunBytes                int64
+	NativePlatform             string
 	ArmPlatform                string
 	BazelOptions               []string
 	CacheKeyRef                string
@@ -92,6 +93,9 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.MaxRunBytes == 0 {
 		s.MaxRunBytes = DefaultBuildMaxRun
 	}
+	if s.NativePlatform == "" {
+		s.NativePlatform = DefaultBuildNativePlatform
+	}
 	if s.ArmPlatform == "" {
 		s.ArmPlatform = DefaultBuildArmPlatform
 	}
@@ -101,7 +105,7 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 // Validate refuses settings that leave a name of the build service unset.
 func (s BuildSettings) Validate() error {
 	var missing []string
-	for name, v := range map[string]string{"namespace": s.Namespace, "worker": s.Worker, "token label": s.TokenLabel, "bucket": s.Bucket, "prefix": s.Prefix} {
+	for name, v := range map[string]string{"namespace": s.Namespace, "token label": s.TokenLabel, "bucket": s.Bucket, "prefix": s.Prefix} {
 		if v == "" {
 			missing = append(missing, name)
 		}
@@ -171,6 +175,13 @@ func newBuildToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+func buildRunKeyPrefix(arch string) string {
+	if arch == BuildArchKata {
+		return "mbb-kata-"
+	}
+	return "mbb-"
+}
+
 func buildJobStem(prefix string, s Staging, push int) (string, error) {
 	r, err := randomLower(6)
 	if err != nil {
@@ -185,12 +196,12 @@ func (s BuildSettings) bindJobRequest(staging Staging, push int, req *buildJobRe
 	var err error
 	switch {
 	case req.Role == BuildRolePlan:
-		if stem, err = buildJobStem("mbb-", staging, push); err != nil {
+		if stem, err = buildJobStem(buildRunKeyPrefix(BuildArchNative), staging, push); err != nil {
 			return err
 		}
 		req.Name = stem + "-plan"
 	case req.Arch == BuildArchKata:
-		if stem, err = buildJobStem("mbb-kata-", staging, push); err != nil {
+		if stem, err = buildJobStem(buildRunKeyPrefix(req.Arch), staging, push); err != nil {
 			return err
 		}
 		req.Name = stem + fmt.Sprintf("-p%d", req.Part)
@@ -215,7 +226,7 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		{"MB_PART", fmt.Sprint(req.Part)}, {"MB_PARTS", fmt.Sprint(req.Parts)}, {"MB_ARCH", req.Arch},
 		{"MB_PLAN_JOB", req.PlanJob}, {"MB_BUCKET", s.Bucket}, {"MB_PREFIX", s.Prefix},
 		{"MB_BAZEL_OPTIONS", strings.Join(s.BazelOptions, " ")}, {"MB_CACHE_KEY_REF", s.CacheKeyRef},
-		{"MB_ARM_PLATFORM", s.ArmPlatform},
+		{"MB_NATIVE_PLATFORM", s.NativePlatform}, {"MB_ARM_PLATFORM", s.ArmPlatform},
 		{"MB_MAX_OBJECT_BYTES", fmt.Sprint(s.MaxObjectBytes)}, {"MB_MAX_RUN_BYTES", fmt.Sprint(s.MaxRunBytes)},
 	}
 	if pin, ok := s.WriterPin[req.Arch]; ok {
@@ -301,33 +312,39 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name, "RT_CMD": s.command(req)}
+	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name}
 	if _, ok := old["RT_STORE_KEY"]; ok {
 		set["RT_STORE_KEY"] = req.Name
 	}
 	if req.Arch == BuildArchKata {
-		delete(set, "RT_CMD")
 		args := []any{req.Ref, req.Commit, req.Base, req.Name, req.TargetsSHA256, fmt.Sprint(req.Part)}
 		for _, label := range req.Labels {
 			args = append(args, label)
 		}
 		test["args"] = args
+	} else {
+		set["RT_CMD"] = s.command(req)
 	}
 	env, _ = test["env"].([]any)
+	kept := env[:0]
 	for _, e := range env {
 		entry, _ := e.(map[string]any)
 		name, _ := entry["name"].(string)
+		if req.Arch == BuildArchKata && name == "RT_CMD" {
+			continue
+		}
 		if v, ok := set[name]; ok {
 			entry["value"] = strings.ReplaceAll(v, "$", "$$")
 			delete(set, name)
 		}
+		kept = append(kept, e)
 	}
 	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD"} {
 		if v, ok := set[name]; ok {
-			env = append(env, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
+			kept = append(kept, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
 		}
 	}
-	test["env"] = env
+	test["env"] = kept
 	return json.Marshal(job)
 }
 

@@ -30,6 +30,8 @@ type fakeManager struct {
 	deletes          []string
 	noAnswer, refuse bool
 	beforeDelete     func()
+	beforeWorkload   func()
+	getError         error
 }
 
 func newFakeManager() *fakeManager { return &fakeManager{jobs: map[string]*fakeBuildJob{}} }
@@ -95,6 +97,9 @@ func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string,
 func (m *fakeManager) GetJob(_ context.Context, name string) (BuildJob, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.getError != nil {
+		return BuildJob{}, false, m.getError
+	}
 	j, ok := m.jobs[name]
 	if !ok {
 		return BuildJob{}, false, nil
@@ -133,11 +138,14 @@ func (m *fakeManager) DeleteJob(_ context.Context, name, uid string) error {
 }
 
 func (m *fakeManager) Workload(_ context.Context, uid string) (BuildWorkload, bool, error) {
+	if m.beforeWorkload != nil {
+		m.beforeWorkload()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, j := range m.jobs {
 		if j.job.UID == uid {
-			return j.workload, true, nil
+			return j.workload, j.workload != (BuildWorkload{}), nil
 		}
 	}
 	return BuildWorkload{}, false, nil
@@ -157,38 +165,11 @@ func (m *fakeManager) edit(name string, f func(*fakeBuildJob)) {
 	}
 }
 
-type fakeWorker struct {
-	mu        sync.Mutex
-	copies    map[string]BuildJob
-	pods      map[string][]BuildPod
-	afterPods func()
-}
-
-func newFakeWorker() *fakeWorker {
-	return &fakeWorker{copies: map[string]BuildJob{}, pods: map[string][]BuildPod{}}
-}
-
-func (w *fakeWorker) GetJob(_ context.Context, cluster, name string) (BuildJob, bool, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	j, ok := w.copies[cluster+"/"+name]
-	return j, ok, nil
-}
-
-func (w *fakeWorker) Pods(_ context.Context, _ string, jobUID string) ([]BuildPod, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	pods := slices.Clone(w.pods[jobUID])
-	if w.afterPods != nil {
-		w.afterPods()
-	}
-	return pods, nil
-}
-
 type fakeBucket struct {
 	mu      sync.Mutex
 	objects map[string]map[int64][]byte
 	gen     int64
+	reads   []string
 }
 
 func newFakeBucket() *fakeBucket { return &fakeBucket{objects: map[string]map[int64][]byte{}} }
@@ -224,6 +205,7 @@ func (b *fakeBucket) replace(object string, data []byte) int64 {
 func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) (BuildObject, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.reads = append(b.reads, object)
 	gens := b.objects[object]
 	if len(gens) == 0 {
 		return BuildObject{}, false, nil
@@ -316,10 +298,7 @@ func (j *memJournal) kinds(kind string) []BuildEvent {
 	return out
 }
 
-const (
-	rigWorker = "dispatch"
-	rigLabel  = "example.invalid/run-token"
-)
+const rigLabel = "example.invalid/run-token"
 
 var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"legion-rt-template-run","labels":{"legion-remote-test/run":"legion-rt-template-run"},
 "annotations":{"theorem.dev/run":"legion-rt-template-run"}},
@@ -336,7 +315,6 @@ type buildRig struct {
 	t          *testing.T
 	tester     *BuildTester
 	mgr        *fakeManager
-	wk         *fakeWorker
 	bkt        *fakeBucket
 	jr         *memJournal
 	s          Staging
@@ -344,8 +322,8 @@ type buildRig struct {
 	now        time.Time
 	targets    []buildTarget
 	armTargets []string
+	extraArch  string
 	baseFiles  map[string]string
-	podN       int
 
 	publications []buildReportPublication
 }
@@ -354,7 +332,7 @@ func newBuildRig(t *testing.T) *buildRig {
 	t.Helper()
 	id := uuid.MustParse("01940000-0000-7000-8000-000000000001")
 	r := &buildRig{
-		t: t, mgr: newFakeManager(), wk: newFakeWorker(), bkt: newFakeBucket(), jr: &memJournal{},
+		t: t, mgr: newFakeManager(), bkt: newFakeBucket(), jr: &memJournal{},
 		s: Staging{Repo: "acme/widgets", ID: id, BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40), Tester: TesterBuild,
 			Members: []Member{{Number: 1, Head: strings.Repeat("1", 40)}, {Number: 2, Head: strings.Repeat("2", 40)}}},
 		push:      StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
@@ -363,9 +341,9 @@ func newBuildRig(t *testing.T) *buildRig {
 		baseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)},
 	}
 	r.tester = &BuildTester{
-		Settings: BuildSettings{Namespace: "builds", Worker: rigWorker, TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
+		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
 			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults(),
-		Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr,
+		Manager: r.mgr, Bucket: r.bkt, Journal: r.jr,
 
 		PublishTargetReports: r.publishTargetReports,
 	}
@@ -388,7 +366,7 @@ func (r *buildRig) publishTargetReports(_ context.Context, repo, run, commit str
 	return nil
 }
 
-// NewBuildLandingRigForTest lets the landing fixtures publish results through the worker's object interface.
+// NewBuildLandingRigForTest lets the landing fixtures publish build-service results.
 func NewBuildLandingRigForTest(t *testing.T, journal BuildJournal, options []string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
 	r := newBuildRig(t)
@@ -540,7 +518,11 @@ func (r *buildRig) plan() buildPlan {
 	if len(r.armTargets) > 0 {
 		arm := slices.Clone(r.armTargets)
 		slices.Sort(arm)
-		p.Parts = append(p.Parts, buildPlanPart{Part: len(p.Parts) + 1, Arch: "arm64", Targets: arm})
+		arch := r.extraArch
+		if arch == "" {
+			arch = BuildArchArm
+		}
+		p.Parts = append(p.Parts, buildPlanPart{Part: len(p.Parts) + 1, Arch: arch, Targets: arm})
 	}
 	return p
 }
@@ -552,166 +534,64 @@ func (r *buildRig) armPart() int {
 }
 
 type jobRun struct {
-	objects        map[string][]byte
-	upload         func(BuildPod) (manifest []byte, digest string)
-	manifest       func(*buildManifest)
-	foreign        func(buildManifest) []byte
-	pods           []runPod
-	message        func(digest string) string
-	otherContainer bool
-	end            string
-	afterPublish   func(r *buildRig, job string, m buildManifest)
-	workerToken    string
-	claim          string
+	objects       map[string][]byte
+	upload        func() []byte
+	manifest      func(*buildManifest)
+	manifestBytes func(buildManifest) []byte
+	end           string
+	afterPublish  func(r *buildRig, job string, m buildManifest)
 }
 
-type runPod struct {
-	name, owner string
-	hidden      bool
-	fails       bool
-	endHidden   bool
-	publishes   bool
-	endsRunning bool
-}
-
-func (r *buildRig) admit(name string) (workerUID string) {
-	jn := r.jobName(name)
-	r.mgr.edit(jn, func(j *fakeBuildJob) {
-		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
+func (r *buildRig) admit(name string) {
+	r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) {
+		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
 	})
-	workerUID = "uid-worker-" + name
-	r.wk.mu.Lock()
-	r.wk.copies[rigWorker+"/"+jn] = BuildJob{Name: jn, UID: workerUID, Labels: map[string]string{rigLabel: r.token(name)}}
-	r.wk.mu.Unlock()
-	return workerUID
 }
 
 func (r *buildRig) run(name string, run jobRun) {
 	r.t.Helper()
-	workerUID := r.admit(name)
-	jn := r.jobName(name)
-	if run.workerToken != "" {
-		r.wk.mu.Lock()
-		c := r.wk.copies[rigWorker+"/"+jn]
-		c.Labels = map[string]string{rigLabel: run.workerToken}
-		r.wk.copies[rigWorker+"/"+jn] = c
-		r.wk.mu.Unlock()
-	}
-	if len(run.pods) == 0 {
-		run.pods = []runPod{{publishes: true}}
-	}
-	var publisher BuildPod
-	for i := range run.pods {
-		p := &run.pods[i]
-		r.podN++
-		if p.name == "" {
-			p.name = fmt.Sprintf("%s-pod%d", name, r.podN)
+	r.publish(name, run)
+	r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) {
+		switch {
+		case run.end == "":
+			j.job.Complete = true
+		case strings.HasPrefix(run.end, "failed:"):
+			j.job.Failed, j.job.FailedReason = true, strings.TrimPrefix(run.end, "failed:")
+		default:
+			r.t.Fatalf("unexpected terminal condition %q", run.end)
 		}
-		owner := workerUID
-		if p.owner != "" {
-			owner = p.owner
-		}
-		pod := BuildPod{Name: p.name, UID: "uid-" + p.name, OwnerUID: owner, Phase: "Running"}
-		r.wk.mu.Lock()
-		if !p.hidden {
-			r.wk.pods[workerUID] = append(r.wk.pods[workerUID], pod)
-		}
-		r.wk.mu.Unlock()
-		r.read()
-		if p.publishes {
-			publisher = pod
-		}
-		ended := pod
-		if p.fails {
-			ended.Phase = "Failed"
-			ended.Ended = []BuildContainerEnd{{Name: buildTestContainer, ExitCode: 137}}
-			r.setPod(workerUID, ended, p.hidden || p.endHidden)
-			r.read()
-		}
-	}
-	m := buildManifest{Pod: publisher.Name, PodUID: publisher.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
+	})
+}
+
+func (r *buildRig) publish(name string, run jobRun) {
+	r.t.Helper()
+	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
 	var data []byte
-	var digest string
 	if run.upload != nil {
-		data, digest = run.upload(publisher)
+		data = run.upload()
 	} else {
 		for _, objName := range slices.Sorted(maps.Keys(run.objects)) {
-			gen := r.bkt.write(r.tester.Settings.object(name, objName), run.objects[objName])
-			m.Objects = append(m.Objects, buildManifestObject{Name: objName, Generation: gen, Size: int64(len(run.objects[objName])), SHA256: sha256Hex(run.objects[objName])})
+			obj := run.objects[objName]
+			gen := r.bkt.write(r.tester.Settings.object(name, objName), obj)
+			m.Objects = append(m.Objects, buildManifestObject{Name: objName, Generation: gen, Size: int64(len(obj)), SHA256: sha256Hex(obj)})
 		}
 		if run.manifest != nil {
 			run.manifest(&m)
 		}
-		data, _ = json.Marshal(m)
-		digest = sha256Hex(data)
-	}
-	if run.foreign != nil {
-		r.bkt.write(r.tester.Settings.object(name, BuildManifestObject), run.foreign(m))
-	} else {
-		r.bkt.write(r.tester.Settings.object(name, BuildManifestObject), data)
-	}
-	claim := publisher.Name
-	if run.claim != "" {
-		claim = run.claim
-	}
-	if claim != "-" {
-		r.bkt.write(r.tester.Settings.object(name, BuildClaimObject), []byte(claim+" 2026-12-25T12:00:00Z"))
-	}
-	msg := fmt.Sprintf("LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=%s\n", digest)
-	if run.message != nil {
-		msg = run.message(digest)
-	}
-	ended := publisher
-	ended.Phase = "Succeeded"
-	ended.Ended = []BuildContainerEnd{{Name: buildTestContainer, ExitCode: 0, Message: msg}}
-	if run.otherContainer {
-		ended.Ended = append(ended.Ended, BuildContainerEnd{Name: "postgres", Message: fmt.Sprintf("LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=%s\n", digest)})
-	}
-	hidden, endsRunning := false, false
-	for _, p := range run.pods {
-		if p.publishes {
-			hidden, endsRunning = p.hidden || p.endHidden, p.endsRunning
+		data = mustJSON(m)
+		if run.manifestBytes != nil {
+			data = run.manifestBytes(m)
 		}
 	}
-	if endsRunning && !hidden {
-		running := ended
-		running.Phase = "Running"
-		r.setPod(workerUID, running, false)
-		r.read()
-	}
-	r.setPod(workerUID, ended, hidden)
+	r.bkt.write(r.tester.Settings.object(name, BuildManifestObject), data)
 	if run.afterPublish != nil {
 		run.afterPublish(r, name, m)
 	}
-	r.read()
-	r.mgr.edit(jn, func(j *fakeBuildJob) {
-		switch {
-		case run.end == "" || run.end == "complete":
-			j.job.Complete = true
-		case strings.HasPrefix(run.end, "failed:"):
-			j.job.Failed, j.job.FailedReason = true, strings.TrimPrefix(run.end, "failed:")
-		}
-	})
-	r.wk.mu.Lock()
-	delete(r.wk.pods, workerUID)
-	delete(r.wk.copies, rigWorker+"/"+jn)
-	r.wk.mu.Unlock()
 }
 
-func (r *buildRig) setPod(owner string, pod BuildPod, hidden bool) {
-	r.wk.mu.Lock()
-	defer r.wk.mu.Unlock()
-	pods := r.wk.pods[owner]
-	i := slices.IndexFunc(pods, func(p BuildPod) bool { return p.UID == pod.UID })
-	switch {
-	case hidden && i >= 0:
-		r.wk.pods[owner] = slices.Delete(pods, i, i+1)
-	case hidden:
-	case i >= 0:
-		pods[i] = pod
-	default:
-		r.wk.pods[owner] = append(pods, pod)
-	}
+func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
+	r.t.Helper()
+	r.run(run, jobRun{objects: objects})
 }
 
 func (r *buildRig) planObjects() map[string][]byte {
@@ -756,8 +636,8 @@ func bepTwoConfigurations(label, output string) string {
 }
 
 const (
-	passingRigCase       = `<testcase classname="fixture.WorkerTest" name="TestReportCase"/>`
-	failingRigCase       = `<testcase classname="fixture.WorkerTest" name="TestReportCase"><failure message="widget never became ready"/></testcase>`
+	passingRigCase      = `<testcase classname="fixture.WorkerTest" name="TestReportCase"/>`
+	failingRigCase      = `<testcase classname="fixture.WorkerTest" name="TestReportCase"><failure message="widget never became ready"/></testcase>`
 	twoConfigurationXML = `<testsuites><testsuite name="failed">` + failingRigCase +
 		`</testsuite><testsuite name="passed">` + passingRigCase + `</testsuite></testsuites>`
 )

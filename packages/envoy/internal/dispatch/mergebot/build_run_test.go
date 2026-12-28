@@ -91,6 +91,61 @@ func (r *buildRig) lostRun(run jobRun) BuildRead {
 	return r.read()
 }
 
+func TestMergeBotBuildServiceWithoutWorker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		exit int
+		want BuildReadState
+	}{
+		{name: "passed", want: BuildPassed},
+		{name: "failed_test", exit: 3, want: BuildFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			if read := r.read(); read.State != BuildPending {
+				t.Fatalf("after plan submission: state %v (%s), want pending", read.State, read.Reason)
+			}
+			plans := r.jobsOf(BuildRolePlan)
+			if len(plans) != 1 {
+				t.Fatalf("submitted %d plan Jobs, want one", len(plans))
+			}
+			r.completeServiceJob(plans[0], r.planObjects())
+			read := r.read()
+			parts := r.jobsOf(BuildRolePart)
+			if read.State != BuildPending || len(parts) != 2 {
+				t.Fatalf("after the completed plan: state %v (%s), %d part Jobs, want pending with two parts", read.State, read.Reason, len(parts))
+			}
+			var results map[string]string
+			if tc.exit != 0 {
+				results = map[string]string{"//a:a_test": "failed"}
+			}
+			r.completeServiceJob(parts[0], r.partObjects(1, tc.exit, results))
+			if read := r.read(); read.State != BuildPending {
+				t.Fatalf("with the second part still running: state %v (%s), want pending", read.State, read.Reason)
+			}
+			r.completeServiceJob(parts[1], r.partObjects(2, 0, nil))
+			read = r.read().forDecision()
+			if read.State != tc.want {
+				t.Fatalf("after all parts completed: state %v (%s), want %v", read.State, read.Reason, tc.want)
+			}
+			for _, kind := range []string{BuildJobWorker, BuildPodSeen, BuildPodEnd} {
+				if events := r.jr.kinds(kind); len(events) != 0 {
+					t.Fatalf("journal recorded worker observations: %+v", events)
+				}
+			}
+			if tc.want == BuildFailed {
+				if len(read.Failures.Jobs) != 1 || read.Failures.Jobs[0].Evidence.File == nil ||
+					len(read.Failures.Jobs[0].Evidence.File.Targets) != 1 ||
+					read.Failures.Jobs[0].Evidence.File.Targets[0].Label != "//a:a_test" {
+					t.Fatalf("failed parts %+v, want the failed test //a:a_test", read.Failures.Jobs)
+				}
+			}
+		})
+	}
+}
+
 func TestMergeBotBuildServiceRun(t *testing.T) {
 	t.Parallel()
 	failedLabel := "//a:a_test"
@@ -186,16 +241,21 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		read       func(r *buildRig) BuildRead
 	}{
 		{"launcher_failed_job", "ended Failed (PodFailurePolicy)", func(r *buildRig) BuildRead {
-			return r.lostRun(jobRun{end: "failed:PodFailurePolicy"})
-		}},
-		{"evicted", "ended Failed", func(r *buildRig) BuildRead {
-			return r.lostRun(jobRun{pods: []runPod{{fails: true}, {publishes: true}}, end: "failed:PodFailurePolicy"})
+			read := r.lostRun(jobRun{end: "failed:PodFailurePolicy"})
+			if len(r.bkt.reads) != 0 {
+				t.Fatalf("read result objects from the failed Job: %v", r.bkt.reads)
+			}
+			return read
 		}},
 		{"deadline", "ended Failed (DeadlineExceeded)", func(r *buildRig) BuildRead {
 			return r.lostRun(jobRun{end: "failed:DeadlineExceeded"})
 		}},
-		{"killed", "ended Failed", func(r *buildRig) BuildRead {
-			return r.lostRun(jobRun{end: "failed:PodFailurePolicy", message: func(string) string { return "" }})
+		{"killed_without_output", "ended Failed (PodFailurePolicy)", func(r *buildRig) BuildRead {
+			r.read()
+			r.mgr.edit(r.jobName(r.jobsOf(BuildRolePlan)[0]), func(j *fakeBuildJob) {
+				j.job.Failed, j.job.FailedReason = true, "PodFailurePolicy"
+			})
+			return r.read()
 		}},
 		{"refused", "refused the create", func(r *buildRig) BuildRead {
 			r.mgr.refuse = true
@@ -253,7 +313,12 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if read := r.read(); read.State != BuildPending {
 			t.Fatalf("a Job not yet admitted at 59 minutes: state %v (%s), want the run to wait", read.State, read.Reason)
 		}
-		r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.admit(plan)
+		if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobAdmitted)) != 1 {
+			t.Fatalf("the admission within the deadline was not recorded: %+v", read)
+		}
+		r.completeServiceJob(plan, r.planObjects())
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
 			t.Fatalf("a Job admitted at 59 minutes: state %v (%s), %d parts", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
 		}
@@ -299,21 +364,45 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		created := r.now
 		r.now = r.now.Add(70 * time.Minute)
 		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
-			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute), Cluster: rigWorker}
+			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute)}
 		})
 		wantNoResult(t, r.read(), "past the limit")
 	})
-	t.Run("no_worker_copy_after_deadline", func(t *testing.T) {
+	t.Run("admitted_without_timestamp", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
 		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
-			j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
+			j.workload = BuildWorkload{Admitted: true}
 		})
+		wantNoResult(t, r.read(), "admitted without an admission timestamp")
+	})
+	t.Run("workload_disappears_after_admission", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.admit(plan)
+		r.read()
+		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
+			j.workload = BuildWorkload{}
+		})
+		wantNoResult(t, r.read(), "manager Workload is gone after admission")
+	})
+	t.Run("published_results_without_manager_completion", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.admit(plan)
+		r.publish(plan, jobRun{objects: r.planObjects()})
 		r.read()
 		r.now = r.now.Add(r.tester.Settings.Deadline + 16*time.Minute)
 		wantNoResult(t, r.read(), "no terminal condition")
+		if len(r.bkt.reads) != 0 {
+			t.Fatalf("read result objects before the Job completed: %v", r.bkt.reads)
+		}
 	})
 	t.Run("result_replayed_after_restart", func(t *testing.T) {
 		t.Parallel()
@@ -327,7 +416,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if _, err := r.tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err == nil {
 			t.Fatal("the cut-off end reported no error")
 		}
-		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Worker: r.wk, Bucket: r.bkt, Journal: r.jr,
+		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Bucket: r.bkt, Journal: r.jr,
 			PublishTargetReports: r.tester.PublishTargetReports}
 		b.BuildTester = r.tester
 		r.stepBot(b)
@@ -385,34 +474,34 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r := newBuildRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
-		workerUID := r.admit(plan)
-		pod := BuildPod{Name: plan + "-pod", UID: "uid-" + plan + "-pod", OwnerUID: workerUID, Phase: "Running"}
-		r.setPod(workerUID, pod, false)
-		r.read()
-		objects := r.planObjects()
-		m := buildManifest{Pod: pod.Name, PodUID: pod.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
-		for _, name := range []string{BuildPlanObject, BuildInventoryObject} {
-			data := objects[name]
-			gen := r.bkt.write(r.tester.Settings.object(plan, name), data)
-			m.Objects = append(m.Objects, buildManifestObject{Name: name, Generation: gen, Size: int64(len(data)), SHA256: sha256Hex(data)})
+		r.admit(plan)
+		r.publish(plan, jobRun{objects: r.planObjects()})
+		r.mgr.beforeWorkload = func() {
+			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.Complete = true })
+			r.mgr.beforeWorkload = nil
 		}
-		data := mustJSON(m)
-		r.bkt.write(r.tester.Settings.object(plan, BuildManifestObject), data)
-		r.bkt.write(r.tester.Settings.object(plan, BuildClaimObject), []byte(pod.Name+" 2026-12-25T12:00:00Z"))
-		jn := r.jobName(plan)
-		r.wk.afterPods = func() {
-			ended := pod
-			ended.Phase = "Succeeded"
-			ended.Ended = []BuildContainerEnd{{Name: buildTestContainer, Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(data) + "\n"}}
-			r.wk.pods[workerUID] = []BuildPod{ended}
-			r.mgr.jobs[jn].job.Complete = true
-			r.wk.afterPods = nil
-		}
-		if read := r.read(); read.State != BuildPending {
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 || len(r.bkt.reads) != 0 {
 			t.Fatalf("the pass that saw the Job running: state %v (%s), want it to wait", read.State, read.Reason)
 		}
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
 			t.Fatalf("the next pass: state %v (%s), %d part Jobs; want the plan taken", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
+		}
+	})
+	t.Run("durable_loss_with_cleanup_unavailable", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		parts := r.toParts(jobRun{})
+		if err := r.tester.append(t.Context(), r.s, r.push.N, BuildEvent{Kind: BuildJobLost, Job: parts[0], Reason: "failed job", At: r.now}); err != nil {
+			t.Fatal(err)
+		}
+		r.mgr.getError = errors.New("manager unavailable")
+		if _, err := r.tester.Read(t.Context(), r.s, r.push, r.now); !errors.Is(err, r.mgr.getError) {
+			t.Fatalf("cleanup error before grace = %v, want the manager error", err)
+		}
+		r.now = r.now.Add(r.tester.Settings.EndGrace + time.Second)
+		wantNoResult(t, r.read(), "failed job")
+		if len(r.mgr.deletes) != 0 {
+			t.Fatalf("cleanup attempted to delete unchecked Jobs: %v", r.mgr.deletes)
 		}
 	})
 	t.Run("third_no_result_discards_followers", func(t *testing.T) {
@@ -630,7 +719,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, events, finish, writerClass string
 		otherPartFails, attempt           bool
-		verdict                          StagingVerdict
+		verdict                           StagingVerdict
 	}{
 		{name: "compile", events: compile, writerClass: ownBuildFailureClass, verdict: StagingLeaves},
 		{name: "compile_before_eviction", events: compile + eviction, verdict: StagingSplits},
@@ -758,12 +847,16 @@ func TestBuildServiceDoesNotUseAnUnboundTransportFailure(t *testing.T) {
 	objects := r.partObjects(1, 1, map[string]string{label: "missing"})
 	objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + bepBuildFailure(label, "k8", rigEvictionDetail) + bepEnd(1))
 	objects[BuildFailedObject] = rigFailedTargetFile(label, "FAILED_TO_BUILD", rigEvictionClass, "cache miss", true)
-	r.run(parts[0], jobRun{objects: objects, message: func(string) string { return "LEGION_REMOTE_TEST_EXIT=0\n" }})
+	r.run(parts[0], jobRun{objects: objects, afterPublish: func(r *buildRig, job string, _ buildManifest) {
+		r.bkt.mu.Lock()
+		delete(r.bkt.objects, r.tester.Settings.object(job, BuildManifestObject))
+		r.bkt.mu.Unlock()
+	}})
 	r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
 	b, stagings := r.bot()
 	r.stepBot(b)
 	results := r.jr.kinds(BuildResult)
-	if len(results) != 1 || results[0].Result != "none" || !strings.Contains(results[0].Reason, "gives no manifest digest") ||
+	if len(results) != 1 || results[0].Result != "none" || !strings.Contains(results[0].Reason, "stored no manifest") ||
 		strings.Contains(results[0].Reason, rigEvictionClass) || len(results[0].FailedParts) != 0 ||
 		len(r.jr.kinds(BuildEvidence)) != 0 || len(r.publications) != 0 || len(stagings.pushes) != 1 || len(stagings.ended) != 0 {
 		t.Fatalf("results %+v, evidence %+v, pushes %v, ends %v; want the lost-run retry without taking unbound evidence",

@@ -1,8 +1,4 @@
-# The shared part of the build-service Jobs' command (plan task t-build-tester). Dispatch sends
-# it, never the staging tree. The route's pod runs it as the test user in the checkout of
-# MB_COMMIT, with RUNNER_TEMP and the pod's identity (PROOF_POD_NAME, PROOF_POD_UID, PROOF_JOB_UID).
-# The command stores its results and exits 0 whether the build and tests passed or failed: Bazel's
-# exit is in group.exit. It exits nonzero only where it could not finish, which fails the Job.
+# The command exits nonzero if it cannot publish the results. Bazel's exit is in group.exit.
 set -euo pipefail
 export LC_ALL=C
 out=$RUNNER_TEMP/mb-out
@@ -30,14 +26,11 @@ mb_put() {
 		'{name: $name, generation: $generation, size: $size, sha256: $sha256}' >>"$out/objects.jsonl"
 }
 
-# mb_manifest: stores run-manifest.json last, then leaves its digest for the pod's finish, which
-# gives it as the termination message's second line.
+# The manifest is the last result object published.
 mb_manifest() {
-	jq -n --arg pod "$PROOF_POD_NAME" --arg pod_uid "$PROOF_POD_UID" --arg job_uid "$PROOF_JOB_UID" \
-		--arg commit "$MB_COMMIT" --arg targets "$(cat "$out/targets.sha256")" --slurpfile objects "$out/objects.jsonl" \
-		'{pod: $pod, pod_uid: $pod_uid, job_uid: $job_uid, commit: $commit, targets_sha256: $targets, objects: $objects}' >"$out/run-manifest.json"
+	jq -n --arg commit "$MB_COMMIT" --arg targets "$(cat "$out/targets.sha256")" --slurpfile objects "$out/objects.jsonl" \
+		'{commit: $commit, targets_sha256: $targets, objects: $objects}' >"$out/run-manifest.json"
 	mb_put run-manifest.json "$out/run-manifest.json"
-	sha256sum "$out/run-manifest.json" | cut -d' ' -f1 >"$RUNNER_TEMP/legion-remote-test-manifest.sha256"
 }
 
 mb_check_checkout() {
@@ -48,24 +41,32 @@ mb_check_checkout() {
 		{ echo "merge-bot: the checkout does not match the tree of $MB_COMMIT" >&2; exit 2; }
 }
 mb_check_checkout
-# The base files that sandboxed tests read, staged as full_suite in bazel/full-suite.sh stages them.
-snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX")/snapshots
-python3 bazel/stage-change-base.py --fetch-missing-blobs "$MB_BASE" "$snapshots"
-(cd "$snapshots" && find . -type f -print0 | sort -z | xargs -0r sha256sum) |
-	jq -Rn '[inputs | capture("^(?<sha>[0-9a-f]{64})  \\./(?<path>.*)$")] | map({(.path): .sha}) | add // {}' >"$out/base-files.json"
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
-bazel_args=(--config=ci "${options[@]}" "--repo_env=LEGION_BASE_SHA=$MB_BASE" --repo_env=LEGION_BASE_KIND=merged-range
-	"--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
-# The targets that full_suite's bazel test //... runs: every target of //... at the commit that is
-# not tagged manual and is compatible with the native platform. A target that the native platform
-# cannot run and MB_ARM_PLATFORM can runs in one Arm part after the native parts.
+bazel_args=("${options[@]}")
+base_metadata=()
+if [[ -f bazel/stage-change-base.py ]]; then
+	snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX")/snapshots
+	python3 bazel/stage-change-base.py --fetch-missing-blobs "$MB_BASE" "$snapshots"
+	(cd "$snapshots" && find . -type f -print0 | sort -z | xargs -0r sha256sum) |
+		jq -Rn '[inputs | capture("^(?<sha>[0-9a-f]{64})  \\./(?<path>.*)$")] | map({(.path): .sha}) | add // {}' >"$out/base-files.json"
+	bazel_args=(--config=ci "${bazel_args[@]}" "--repo_env=LEGION_BASE_SHA=$MB_BASE" --repo_env=LEGION_BASE_KIND=merged-range
+		"--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
+else
+	printf '{}\n' >"$out/base-files.json"
+	base_metadata=("--build_metadata=BASE_SHA=$MB_BASE")
+fi
 bazel query --output=label_kind '//...' >"$out/label-kinds.every"
-bazel query --output=label_kind 'let t = //... in $t except attr(tags, "\bmanual\b", $t)' >"$out/label-kinds.all"
-# Every target the plan leaves out, with its reason, so a reader can tell a target dropped on
-# purpose from one the plan lost.
-# NR == FNR would read the second file as the first when the first is empty, so each pass over
-# two files names the first by its own file name.
-awk 'FILENAME == ARGV[1] { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.all" "$out/label-kinds.every" >"$out/dropped"
+bazel query --output=streamed_jsonproto 'attr(tags, "\bmanual\b", //...)' |
+	jq -r 'select(any(.rule.attribute[]?; .name == "tags" and any(.stringListValue[]?; . == "manual"))) | .rule.name | @json' >"$out/manual-labels"
+{
+	printf 'let direct = //... except set('
+	tr '\n' ' ' <"$out/manual-labels"
+	printf '%s\n' ') in $direct union tests(kind("^test_suite rule$", $direct))'
+} >"$out/selected.query"
+bazel query --output=label_kind --query_file="$out/selected.query" >"$out/label-kinds.selected"
+awk '$1 != "test_suite"' "$out/label-kinds.selected" >"$out/label-kinds.all"
+awk '$1 == "test_suite" { print $NF, "test_suite" }' "$out/label-kinds.selected" >"$out/dropped"
+awk 'FILENAME == ARGV[1] { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.selected" "$out/label-kinds.every" >>"$out/dropped"
 compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the platform can build
 	{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$1"; printf ')\n'; } >"$1.cquery"
 	[[ -s $1 ]] || return 0
@@ -73,7 +74,7 @@ compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the 
 		--starlark:expr='"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)' |
 		sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u
 }
-compatible "$out/label-kinds.all" >"$out/native"
+compatible "$out/label-kinds.all" "--platforms=$MB_NATIVE_PLATFORM" >"$out/native"
 awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
 compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
 cat "$out/native" "$out/arm" >"$out/compatible"

@@ -14,6 +14,21 @@ import (
 const fakeBazel = `#!/usr/bin/env bash
 case $1 in
 query)
+	expr=${*: -1}
+	if [[ $expr == attr\(tags,* ]]; then
+		printf '%s\n' '{"rule":{"name":"//m:manual_library","attribute":[{"name":"tags","stringListValue":["manual"]}]}}' \
+			'{"rule":{"name":"//m:inner_test","attribute":[{"name":"tags","stringListValue":["manual"]}]}}' \
+			'{"rule":{"name":"//m:tools_inner_test","attribute":[{"name":"tags","stringListValue":["manual"]}]}}' \
+			'{"rule":{"name":"//m:db_inner_test","attribute":[{"name":"tags","stringListValue":["manual"]}]}}'
+		if [[ $FAKE_PLAN_CASE == manual_test ]]; then
+			printf '%s\n' '{"rule":{"name":"//m:manual_test","attribute":[{"name":"tags","stringListValue":["manual"]}]}}'
+		fi
+		if [[ $FAKE_PLAN_CASE == suite ]]; then
+			printf '%s\n' '{"rule":{"name":"//a:manual_like_test","attribute":[{"name":"tags","stringListValue":["manual-fast"]}]}}' \
+				'{"rule":{"name":"//s:suite_member","attribute":[{"name":"tags","stringListValue":["manual"]}]}}'
+		fi
+		exit 0
+	fi
 	if [[ " $* " == *" --output=streamed_jsonproto "* ]]; then
 		cat <<'JSON'
 {"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/go:wrapper.sh"]},{"name":"args","stringListValue":["$(rootpath //m:inner_test)","$(rootpath //m:manual_test)"]},{"name":"data","stringListValue":["//m:inner_test","//m:manual_test"]}]}}
@@ -28,13 +43,25 @@ query)
 JSON
 		exit 0
 	fi
-	expr=${*: -1}
 	printf '%s\n' 'sh_test rule //a:a_test' 'go_library rule //a:lib' 'sh_test rule //d:tools_test' 'go_library rule //i:incompat_lib' 'timed_service_test rule //s:db_test'
 	case $FAKE_PLAN_CASE in
 	arm|arm_unavailable|incompatible_test|manual_test) printf '%s\n' 'go_test rule //r:arm_only_test' ;;
 	esac
 	[[ $FAKE_PLAN_CASE != incompatible_test ]] || printf '%s\n' 'go_test rule //i:incompat_test'
-	if [[ $expr != *'except attr(tags, "\bmanual\b"'* ]]; then
+	if [[ $FAKE_PLAN_CASE == suite ]]; then
+		printf '%s\n' 'test_suite rule //s:public'
+		case $expr in
+		--query_file=*)
+			query=$(< "${expr#*=}")
+			[[ $query == *'"//a:manual_like_test"'* ]] || printf '%s\n' 'go_test rule //a:manual_like_test'
+			if [[ $query == *'union tests('* || $query != *'"//s:suite_member"'* ]]; then
+				printf '%s\n' 'go_test rule //s:suite_member'
+			fi
+			;;
+		'//...') printf '%s\n' 'go_test rule //a:manual_like_test' 'go_test rule //s:suite_member' ;;
+		esac
+	fi
+	if [[ $expr == '//...' ]]; then
 		printf '%s\n' 'go_library rule //m:manual_library' 'go_test rule //m:inner_test' 'go_test rule //m:tools_inner_test' 'go_test rule //m:db_inner_test'
 		[[ $FAKE_PLAN_CASE != manual_test ]] || printf '%s\n' 'go_test rule //m:manual_test'
 	fi
@@ -68,6 +95,118 @@ case $url in
 esac
 `
 
+const bazelWithoutBaseHook = `#!/usr/bin/env bash
+set -euo pipefail
+for arg; do
+	case $arg in
+		--config=ci|--repo_env=LEGION_BASE_*) echo "unexpected repository option: $arg" >&2; exit 2 ;;
+	esac
+done
+case $1 in
+query)
+	case " $* " in
+		*"attr(tags,"*) ;;
+		*" --output=streamed_jsonproto "*) echo '{"type":"RULE","rule":{"name":"//:sample_test","ruleClass":"sh_test"}}' ;;
+		*) echo 'sh_test rule //:sample_test' ;;
+	esac
+	;;
+cquery) echo '//:sample_test' ;;
+info) exit 1 ;;
+test)
+	bep='' commit='' base=''
+	for arg; do
+		case $arg in
+			--build_event_json_file=*) bep=${arg#*=} ;;
+			--build_metadata=COMMIT_SHA=*) commit=${arg#--build_metadata=COMMIT_SHA=} ;;
+			--build_metadata=BASE_SHA=*) base=${arg#--build_metadata=BASE_SHA=} ;;
+		esac
+	done
+	[[ ${*: -1} == //:sample_test ]]
+	jq -cn --arg commit "$commit" --arg base "$base" '
+		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$base}}},
+		{"id":{"targetCompleted":{"label":"//:sample_test","configuration":{"id":"cfg"}}},"completed":{"success":true}},
+		{"id":{"testSummary":{"label":"//:sample_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"PASSED"}},
+		{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":0}},"lastMessage":true}
+	' >"$bep"
+	;;
+*) echo "unexpected Bazel command: $*" >&2; exit 2 ;;
+esac
+`
+
+func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"bash", "git", "jq", "python3", "sha256sum", "stat"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no %s on PATH", tool)
+		}
+	}
+	checkout, bin := t.TempDir(), t.TempDir()
+	writePartFixture(t, checkout, "BUILD.bazel", "sh_test(name = \"sample_test\", srcs = [\"test.sh\"])\n")
+	writePartFixture(t, checkout, "test.sh", "#!/usr/bin/env bash\nexit 0\n")
+	runPartFixture(t, checkout, "git", "init", "-q")
+	runPartFixture(t, checkout, "git", "add", ".")
+	runPartFixture(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "sample repository")
+	for name, text := range map[string]string{"bazel": bazelWithoutBaseHook, "curl": fakeCurl} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := newBuildRig(t)
+	r.s.SHA = runPartFixture(t, checkout, "git", "rev-parse", "HEAD")
+	r.targets = []buildTarget{{Label: "//:sample_test", Test: true}}
+	r.baseFiles = nil
+	r.tester.Settings.Parts = 1
+	run := func(job string) jobRun {
+		return jobRun{upload: func() []byte {
+			ref, script := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
+			if ref != r.s.SHA || script == "" {
+				t.Fatalf("submitted Job %s has ref %q and a command present %t", job, ref, script != "")
+			}
+			uploads := t.TempDir()
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
+			cmd.Dir = checkout
+			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+t.TempDir(), "FAKE_UPLOADS="+uploads)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
+			}
+			read := func(name string) []byte {
+				data, err := os.ReadFile(filepath.Join(uploads, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			data := read(BuildManifestObject)
+			var manifest buildManifest
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			for _, obj := range manifest.Objects {
+				r.bkt.writeGeneration(r.tester.Settings.object(job, obj.Name), obj.Generation, read(obj.Name))
+			}
+			return data
+		}}
+	}
+	if read := r.read(); read.State != BuildPending {
+		t.Fatalf("submitted plan: state %v (%s), want pending", read.State, read.Reason)
+	}
+	plans := r.jobsOf(BuildRolePlan)
+	if len(plans) != 1 {
+		t.Fatalf("submitted %d plan Jobs, want one", len(plans))
+	}
+	r.run(plans[0], run(plans[0]))
+	read := r.read()
+	parts := r.jobsOf(BuildRolePart)
+	if read.State != BuildPending || len(parts) != 1 {
+		t.Fatalf("completed plan: state %v (%s) and %d part Jobs, want pending with one part", read.State, read.Reason, len(parts))
+	}
+	r.run(parts[0], run(parts[0]))
+	if read := r.read(); read.State != BuildPassed {
+		t.Fatalf("completed part: state %v (%s), want passed", read.State, read.Reason)
+	}
+}
+
 type planCommandCase struct {
 	name              string
 	fixture           string
@@ -82,6 +221,7 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	for _, tc := range []planCommandCase{
 		{name: "an Arm part", fixture: "arm", wantArmPart: true},
 		{name: "no Arm part", fixture: "native"},
+		{name: "suite expansion and exact manual tag", fixture: "suite"},
 		{
 			name:              "test incompatible on both runners",
 			fixture:           "incompatible_test",
@@ -113,7 +253,7 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 
 func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	t.Helper()
-	for _, tool := range []string{"bash", "git", "jq", "awk", "sha256sum", "stat"} {
+	for _, tool := range []string{"bash", "git", "jq", "awk", "python3", "sha256sum", "stat"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("no %s on PATH", tool)
 		}
@@ -126,6 +266,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		}
 	}
 	writePartFixture(t, checkout, "BUILD.bazel", "# root package\n")
+	writePartFixture(t, checkout, "bazel/stage-change-base.py", "import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.mkdir(parents=True)\n(p / 'go.mod').write_text('base\\n')\n")
 	runPartFixture(t, checkout, "git", "init", "-q")
 	runPartFixture(t, checkout, "git", "add", ".")
 	runPartFixture(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "original tree")
@@ -133,11 +274,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	if tc.dirty {
 		writePartFixture(t, checkout, "BUILD.bazel", "# different tree; HEAD did not move\n")
 	}
-	files := map[string]string{
-		"bazel":   fakeBazel,
-		"curl":    fakeCurl,
-		"python3": "#!/bin/sh\nmkdir -p \"$4\" && echo base > \"$4/go.mod\"\n",
-	}
+	files := map[string]string{"bazel": fakeBazel, "curl": fakeCurl}
 	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
 			t.Fatal(err)
@@ -151,7 +288,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	}))
 	cmd.Dir = checkout
 	cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
-		"FAKE_PLAN_CASE="+tc.fixture, "PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
+		"FAKE_PLAN_CASE="+tc.fixture)
 	output, err := cmd.CombinedOutput()
 	if tc.dirty {
 		if err == nil || !strings.Contains(string(output), "the checkout does not match the tree of "+commit) {
@@ -190,13 +327,9 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		{Name: "all-targets.json", Size: int64(len(objects)), Generation: 7, SHA256: sha256Hex(objects)},
 		{Name: "plan.json", Size: int64(len(data)), Generation: 7, SHA256: sha256Hex(data)},
 	}
-	if err := json.Unmarshal(manifest, &m); err != nil || m.Pod != "pod" || m.PodUID != "uid-pod" || m.JobUID != "uid-job" ||
-		m.Commit != commit || m.TargetsSHA256 != p.TargetsSHA256 || !slices.Equal(m.Objects, expected) {
+	if err := json.Unmarshal(manifest, &m); err != nil || m.Commit != commit ||
+		m.TargetsSHA256 != p.TargetsSHA256 || !slices.Equal(m.Objects, expected) {
 		t.Fatalf("manifest %s (%v)", manifest, err)
-	}
-	digest, err := os.ReadFile(filepath.Join(temp, "legion-remote-test-manifest.sha256"))
-	if err != nil || strings.TrimSpace(string(digest)) != sha256Hex(manifest) {
-		t.Fatalf("the digest left for finish is %q (%v), want the manifest's", digest, err)
 	}
 
 	wantTargets := []buildTarget{
@@ -213,6 +346,14 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		wantTargets = slices.Insert(wantTargets, 3, buildTarget{Label: "//r:arm_only_test", Test: true})
 		wantParts = append(wantParts, buildPlanPart{Part: 3, Arch: "arm64", Targets: []string{"//r:arm_only_test"}})
 	}
+	if tc.fixture == "suite" {
+		wantTargets = slices.Insert(wantTargets, 2, buildTarget{Label: "//a:manual_like_test", Test: true})
+		wantTargets = append(wantTargets, buildTarget{Label: "//s:suite_member", Test: true})
+		wantParts = []buildPlanPart{
+			{Part: 1, Arch: "amd64", Targets: []string{"//a:a_test", "//a:manual_like_test", "//s:db_test"}},
+			{Part: 2, Arch: "amd64", Targets: []string{"//a:lib", "//d:tools_test", "//s:suite_member"}},
+		}
+	}
 	wantInventory := append([]buildTarget{
 		{Label: "//i:incompat_lib"},
 		{Label: "//m:manual_library"},
@@ -223,6 +364,10 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	wantDropped := map[string]string{
 		"//i:incompat_lib": "incompatible", "//m:manual_library": "manual", "//m:inner_test": "manual",
 		"//m:tools_inner_test": "manual", "//m:db_inner_test": "manual",
+	}
+	if tc.fixture == "suite" {
+		wantInventory = append(wantInventory, buildTarget{Label: "//s:public"})
+		wantDropped["//s:public"] = "test_suite"
 	}
 	if d := tc.wantDroppedTest; d.Label != "" {
 		wantInventory = append(wantInventory, buildTarget{Label: d.Label, Test: true})

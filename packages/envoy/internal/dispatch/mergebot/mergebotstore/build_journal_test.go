@@ -389,7 +389,7 @@ func TestConfirmMergeRequiresExactExistingMainIntent(t *testing.T) {
 	s, _ := openStore(t)
 	for _, tc := range []struct {
 		name, commit, parent, tree string
-		want                      bool
+		want                       bool
 	}{
 		{"exact", "last-landed", "first-landed", "tested-tree", true},
 		{"other-commit", "other-commit", "first-landed", "tested-tree", false},

@@ -281,10 +281,9 @@ For a check that the build-service staging run must prove, set
 including its class prefix when present. The check still needs a `negative_control`.
 Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
 The build-service bot takes eligible heads without a direct result for this staging check.
-Before its first merge, it reads each applicable check whose target the accepted staging run selected.
-A reached failure or missing result holds the member at its tested head.
-If landing resumes after a merge, it stops when a remaining member's staging checks differ
-from the checks recorded before the first merge.
+Before the first merge, it requires a result from the accepted staging run for each applicable staging check.
+A failure, a missing result or a target absent from that run holds the member at its tested head.
+The bot records the checks it proved and compares them with the checks of each unit when it rereads readiness for that unit.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names
@@ -450,7 +449,7 @@ rule.
 The build-service tester reads `failed-targets.json` from the accepted manifest of each failed part.
 The deployment pins a released writer for each architecture, and the part checks the archive's digest before using it to collect evidence from the staging checkout.
 Missing or unusable evidence leaves the cause unknown.
-The plan must account for every test before the bot prepares the part Jobs. If a test has no compatible runner or a part's Job template is missing or unusable, the bot records no result before creating any part Job. The record names the affected tests and retains the authenticated plan and target inventory.
+The plan must account for every test before the bot prepares the part Jobs. If a test has no compatible runner or a part's Job template is missing or unusable, the bot records no result before creating any part Job. The record names the affected tests and retains the accepted plan and target inventory.
 The bot also records no result when every failed part shows a recognized worker setup failure or a lost action result, with no evidence that a test ran in that part. The reason distinguishes a failure before the action was sent to the worker from loss of its result. The bot retries the whole staging within its existing limit; a real compile or test failure still goes through failure attribution.
 
 For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
@@ -474,6 +473,10 @@ The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.b
 `cgroup.after` for the job. A count the runner cannot read is null, not zero.
 This describes the staging result, not a file-based match to a member.
 The job listing supplies separate setup and cancellation evidence.
+
+The build-service Bazel command runs `bazel/stage-change-base.py` when the checkout contains it.
+That path passes Legion's base snapshot options to Bazel and records the staged file digests.
+For a checkout without the hook, the command uses the configured Bazel options and records the base in the build event metadata.
 
 For a build-service staging, the bot can compare its failure with evidence it already accepted from a full build-service run at the exact base commit.
 An accepted run is either the recorded full run on that commit of `main` or the run of an explicitly linked predecessor that is still in flight.
@@ -657,12 +660,11 @@ each unit not merged yet it:
    second, so a head, state or base that changes while the change lists are read stops the unit. A
    change list that cannot be read makes the landing wait for the next step before a new merge; a
    merge GitHub already applied is still counted.
-2. Before the step's first merge, rereads readiness, with linked issue acceptance, `before_merge`
-   results and the design gate, for every member not merged yet, so no merge lands part of a group
-   whose rest cannot follow. The step reads it once, not again before each later merge: the window
-   evaluation it judges by holds for the whole step. A later member whose head, state or base
-   changed before step 1's read of its pull request is stopped there, before any post; one whose
-   head moves after that read is stopped by GitHub's refusal of the merge pinned to its tested head.
+2. Before the step's first merge, rereads readiness for every unmerged member.
+   Before each later merge, it rereads the readiness of that unit's members, including their pull request CI verdict, issue acceptance and `before_merge` results.
+   It also compares the unit's staging checks with the checks recorded before the group's first merge.
+   Step 1 stops a unit if it reads a different head, state or base.
+   The squash request pins the tested head so GitHub refuses a head that moves after that read.
    If only conflict-worker answers are missing, or only another pull request's facts are missing
    within the read bound, the passed staging stays intact for the next judgment. The bot posts
    no success and starts no merge for that unit while it waits.
@@ -819,12 +821,12 @@ derive infrastructure retry deadlines; the current staging API does not return t
 For a build-service comparison, `build.result.base_runs` names each source by staging UUID and push number.
 An absent build-result list or an empty GitHub list means the verdict compared no base evidence.
 Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
-and a restart tests the same commit under that tester. The build-service tester writes each run
-to `merge_bot_build_journal`, one insert-only row per event: each Job's name and run token before
-its create, the manager and worker UIDs, each pod Dispatch saw on the worker and its end, each
-loss, each delete it sent, each delete it refused because the Job was not its own, the evidence a
-result took and the result. `GET /api/v2/merge-bot/staging` returns each staging's `tester` and,
-for each push of a `build` staging, `build`: its Jobs and pods and its `result` with `recorded_at`.
+and a restart tests the same commit under that tester.
+The build-service tester journals each Job's run token and output prefix before submitting it and saves the name and unique identifier that the manager returns.
+After that same Job completes, the tester reads the manifest and result objects under the submitted prefix.
+It checks the objects' generations and digests and reads the build verdict from those results.
+A failed manager Job yields a lost run.
+For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
 staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the

@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // TestBuildJobRenderMakesEveryRunNameTheJobs: the route writes its run's name and ref into labels,
@@ -72,11 +70,12 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
 		env[e.Name] = e.Value
 	}
-	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" || !strings.Contains(env["RT_CMD"], "MB_ROLE='plan'") {
+	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" ||
+		!strings.Contains(env["RT_CMD"], "MB_ROLE='plan'") || !strings.Contains(env["RT_CMD"], "MB_PREFIX='out/legion/'") ||
+		!strings.Contains(env["RT_CMD"], "MB_JOB='mbb-1-plan'") {
 		t.Fatalf("the test container's env %v", env)
 	}
-	_ = uuid.Nil
-	kata := strings.Replace(string(rigNativeJob), `"name":"RT_CMD","value":"x"`, `"name":"RT_STORE_KEY","value":"store-key"`, 1)
+	kata := strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"from-template"},{"name":"RT_STORE_KEY","value":"store-key"}`, 1)
 	s.KataJob = json.RawMessage(kata)
 	kataRaw, err := s.renderJob(buildJobRequest{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata,
 		Commit: commit, Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64),

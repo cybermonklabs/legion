@@ -1,3 +1,9 @@
+platform=$MB_NATIVE_PLATFORM
+if [[ $MB_ARCH == arm64 ]]; then
+	platform=$MB_ARM_PLATFORM
+fi
+bazel_args+=("--platforms=$platform")
+
 awk -v part="$MB_PART" '$1 == part { print $2 }' "$out/split" >"$out/share"
 jq -n --arg commit "$MB_COMMIT" --arg base "$MB_BASE" --arg options "$MB_BAZEL_OPTIONS" --arg sha "$(cat "$out/targets.sha256")" \
 	--slurpfile files "$out/base-files.json" --rawfile share "$out/share" --argjson part "$MB_PART" --arg arch "$MB_ARCH" '
@@ -32,7 +38,7 @@ if [[ -s $out/share ]]; then
 	fi
 	read -r machine_before cgroup_before <<<"$(mb_oom_counts)"
 	mb_check_checkout
-	bazel test "${bazel_args[@]}" "--remote_download_regex=.*testlogs/.*/(test[.](xml|log)|test_attempts/attempt_[0-9]+[.](xml|log))$" "--build_event_json_file=$out/bep.json" "--build_metadata=COMMIT_SHA=$MB_COMMIT" -- "${share[@]}" || exit_code=$?
+	bazel test "${bazel_args[@]}" "${base_metadata[@]}" "--remote_download_regex=.*testlogs/.*/(test[.](xml|log)|test_attempts/attempt_[0-9]+[.](xml|log))$" "--build_event_json_file=$out/bep.json" "--build_metadata=COMMIT_SHA=$MB_COMMIT" -- "${share[@]}" || exit_code=$?
 	oom_after=$(mb_oom_counts)
 fi
 printf '%s\n' "$exit_code" >"$out/group.exit"

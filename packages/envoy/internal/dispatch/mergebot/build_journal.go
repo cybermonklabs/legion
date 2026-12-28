@@ -20,14 +20,13 @@ const (
 	// BuildJobUnknown is a create whose outcome is unknown. A Job of that name and token is not
 	// Dispatch's, so its run has no result, and Dispatch never deletes it.
 	BuildJobUnknown = "job_create_unknown"
-	// BuildJobAdmitted records the Workload's admission and the worker it names.
+	// BuildJobAdmitted records the manager Workload's admission time.
 	BuildJobAdmitted = "job_admitted"
-	// BuildJobWorker binds the UID of the worker's copy of the Job, after its token was checked.
+	// BuildJobWorker is a historical worker Job observation.
 	BuildJobWorker = "job_worker"
-	// BuildPodSeen is Dispatch's own witness of a pod of the worker Job: name, UID and owner UID.
+	// BuildPodSeen is a historical worker Pod observation.
 	BuildPodSeen = "pod_seen"
-	// BuildPodEnd is a pod's end, recorded before Kueue deletes the pod: phase, the end of each
-	// container, with its exit code and termination message.
+	// BuildPodEnd is a historical worker Pod termination observation.
 	BuildPodEnd = "pod_end"
 	// BuildJobLost says why a Job has no result.
 	BuildJobLost = "job_lost"
@@ -39,7 +38,7 @@ const (
 	BuildResult = "result"
 	// BuildEvidence is one Job's evidence that a result took: its manifest's digest, each object
 	// with its generation and digest, and a part's Bazel exit.
-	BuildEvidence = "evidence"
+	BuildEvidence   = "evidence"
 	BuildMainIntent = "main_intent"
 )
 
@@ -133,19 +132,15 @@ type buildJobState struct {
 	createdAt                        time.Time
 	admitted                         bool
 	admittedAt                       time.Time
-	worker                           string
-	workerUID                        string
-	pods                             map[string]BuildPod
-	podOrder                         []string
-	ended                            map[string]bool
 	lost                             string
 	deleted                          bool
 }
 
 type buildRunState struct {
-	jobs  map[string]*buildJobState
-	order []string
-	lost  string
+	jobs   map[string]*buildJobState
+	order  []string
+	lost   string
+	lostAt time.Time
 }
 
 func (r buildRunState) plan() *buildJobState {
@@ -178,7 +173,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			if e.Kind != BuildJobIntent {
 				continue
 			}
-			j = &buildJobState{name: e.Job, pods: map[string]BuildPod{}, ended: map[string]bool{}}
+			j = &buildJobState{name: e.Job}
 			r.jobs[e.Job] = j
 			r.order = append(r.order, e.Job)
 		}
@@ -190,26 +185,14 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		case BuildJobUnknown:
 			j.unknown = true
 		case BuildJobAdmitted:
-			j.admitted, j.admittedAt, j.worker = true, e.At, e.Worker
-		case BuildJobWorker:
-			j.workerUID = e.UID
-		case BuildPodSeen, BuildPodEnd:
-			if e.Pod == nil {
-				continue
-			}
-			if _, seen := j.pods[e.Pod.UID]; !seen {
-				j.podOrder = append(j.podOrder, e.Pod.UID)
-			}
-			j.pods[e.Pod.UID] = *e.Pod
-			if e.Kind == BuildPodEnd {
-				j.ended[e.Pod.UID] = true
-			}
+			j.admitted, j.admittedAt = true, e.At
 		case BuildJobLost:
 			if j.lost == "" {
 				j.lost = e.Reason
 			}
 			if r.lost == "" {
 				r.lost = fmt.Sprintf("job %s is lost: %s", e.Job, e.Reason)
+				r.lostAt = e.At
 			}
 		case BuildJobDeleted:
 			j.deleted = true

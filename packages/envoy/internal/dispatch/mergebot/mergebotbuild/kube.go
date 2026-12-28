@@ -1,6 +1,5 @@
-// Package mergebotbuild reaches the build service for the merge bot's build-service tester: the
-// manager's and the worker's Kubernetes APIs over REST, and the run's objects in Cloud Storage.
-// It names nothing of Theorem's; the deployment gives each endpoint, namespace and bucket.
+// Package mergebotbuild reaches the build service through its manager's Kubernetes API and reads
+// its published results from Cloud Storage.
 package mergebotbuild
 
 import (
@@ -201,9 +200,7 @@ func (k *Kube) Workload(ctx context.Context, uid string) (mergebot.BuildWorkload
 	var list struct {
 		Items []struct {
 			Status struct {
-				ClusterName string          `json:"clusterName"`
-				Admission   json.RawMessage `json:"admission"`
-				Conditions  []struct {
+				Conditions []struct {
 					Type, Status       string
 					LastTransitionTime time.Time `json:"lastTransitionTime"`
 				} `json:"conditions"`
@@ -221,9 +218,8 @@ func (k *Kube) Workload(ctx context.Context, uid string) (mergebot.BuildWorkload
 	if len(list.Items) != 1 {
 		return mergebot.BuildWorkload{}, false, nil
 	}
-	st := list.Items[0].Status
-	w := mergebot.BuildWorkload{Cluster: st.ClusterName}
-	for _, c := range st.Conditions {
+	var w mergebot.BuildWorkload
+	for _, c := range list.Items[0].Status.Conditions {
 		if c.Type == "Admitted" && c.Status == "True" {
 			w.Admitted, w.AdmittedAt = true, c.LastTransitionTime
 		}
@@ -231,85 +227,7 @@ func (k *Kube) Workload(ctx context.Context, uid string) (mergebot.BuildWorkload
 	return w, true, nil
 }
 
-// Pods reads the pods of the worker Job uid, each with the end of each container that ended.
-func (k *Kube) Pods(ctx context.Context, uid string) ([]mergebot.BuildPod, error) {
-	type containerStatus struct {
-		Name  string `json:"name"`
-		State struct {
-			Terminated *struct {
-				ExitCode int    `json:"exitCode"`
-				Message  string `json:"message"`
-			} `json:"terminated"`
-		} `json:"state"`
-	}
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name            string `json:"name"`
-				UID             string `json:"uid"`
-				OwnerReferences []struct {
-					UID        string `json:"uid"`
-					Controller bool   `json:"controller"`
-				} `json:"ownerReferences"`
-			} `json:"metadata"`
-			Status struct {
-				Phase                 string            `json:"phase"`
-				ContainerStatuses     []containerStatus `json:"containerStatuses"`
-				InitContainerStatuses []containerStatus `json:"initContainerStatuses"`
-			} `json:"status"`
-		} `json:"items"`
-	}
-	path := "/api/v1/namespaces/" + url.PathEscape(k.namespace) + "/pods?labelSelector=" + url.QueryEscape("batch.kubernetes.io/controller-uid="+uid)
-	if err := k.do(ctx, http.MethodGet, path, nil, &list); err != nil {
-		return nil, err
-	}
-	pods := make([]mergebot.BuildPod, 0, len(list.Items))
-	for _, item := range list.Items {
-		p := mergebot.BuildPod{Name: item.Metadata.Name, UID: item.Metadata.UID, Phase: item.Status.Phase}
-		for _, o := range item.Metadata.OwnerReferences {
-			if o.Controller {
-				p.OwnerUID = o.UID
-			}
-		}
-		for _, c := range append(item.Status.ContainerStatuses, item.Status.InitContainerStatuses...) {
-			if c.State.Terminated != nil {
-				p.Ended = append(p.Ended, mergebot.BuildContainerEnd{Name: c.Name, ExitCode: c.State.Terminated.ExitCode, Message: c.State.Terminated.Message})
-			}
-		}
-		pods = append(pods, p)
-	}
-	return pods, nil
-}
-
-// Workers reads the workers' copies of the Jobs and their pods, one client per worker.
-type Workers map[string]*Kube
-
-func (w Workers) cluster(name string) (*Kube, error) {
-	k, ok := w[name]
-	if !ok {
-		return nil, fmt.Errorf("mergebotbuild: no endpoint for worker %q", name)
-	}
-	return k, nil
-}
-
-func (w Workers) GetJob(ctx context.Context, cluster, name string) (mergebot.BuildJob, bool, error) {
-	k, err := w.cluster(cluster)
-	if err != nil {
-		return mergebot.BuildJob{}, false, err
-	}
-	return k.GetJob(ctx, name)
-}
-
-func (w Workers) Pods(ctx context.Context, cluster, uid string) ([]mergebot.BuildPod, error) {
-	k, err := w.cluster(cluster)
-	if err != nil {
-		return nil, err
-	}
-	return k.Pods(ctx, uid)
-}
-
 var (
 	_ mergebot.BuildManager = (*Kube)(nil)
-	_ mergebot.BuildWorker  = Workers(nil)
 	_ mergebot.BuildBucket  = Bucket{}
 )

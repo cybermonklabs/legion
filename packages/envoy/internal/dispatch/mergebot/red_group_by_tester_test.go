@@ -168,7 +168,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 
 		result, events := testerBuildResult(t, r, records, started, "failed", testerUnrelatedTarget)
 		parts := result.FailedParts
-		if len(parts) != 1 || parts[0].File != nil || !strings.Contains(parts[0].DecodeError, "repeated target "+testerUnrelatedTarget) {
+		if len(parts) != 1 || parts[0].File != nil || !strings.Contains(parts[0].DecodeError, testerUnrelatedTarget) {
 			t.Fatalf("failed parts = %+v; want the failed part's repeated %s record rejected", parts, testerUnrelatedTarget)
 		}
 		testerFailureLink(t, r.b.BuildTester.Settings, events, parts[0].Job)
@@ -221,7 +221,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		tester := r.b.BuildTester
 		requireSubmittedMainPlan(t, r, main)
 		r.b.BuildTester = &mergebot.BuildTester{
-			Settings: tester.Settings, Manager: tester.Manager, Worker: tester.Worker, Bucket: tester.Bucket,
+			Settings: tester.Settings, Manager: tester.Manager, Bucket: tester.Bucket,
 			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
 			PublishTargetReports: tester.PublishTargetReports,
 		}
@@ -497,6 +497,65 @@ func TestMergeBotRedGroupRecoversTheLastSquashInStageMode(t *testing.T) {
 	}
 	if len(records.writes) != 1 || records.writes[0].commit != landed || !slices.Equal(g.calls, calls) {
 		t.Fatalf("stage-mode recovery wrote %+v and called GitHub writes %v, want a record at %s and no additional GitHub writes", records.writes, g.calls, landed)
+	}
+}
+
+func TestMergeBotBuildServiceRollback(t *testing.T) {
+	requireDatabaseInCI(t)
+	for _, tc := range []struct {
+		name string
+		next bool
+	}{
+		{name: "rollback_inflight_build_staging"},
+		{name: "rollback_next_staging_new", next: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g, records, finish := testerBuildStaging(t)
+			r.step(t)
+			started := r.first(t)
+			if started.Tester != mergebot.TesterBuild || len(started.Pushes) != 1 ||
+				len(r.builder.sent) != 1 || r.builder.sent[0].Ref != started.Pushes[0].Ref {
+				t.Fatalf("first staging %s with tester %q, sent %v; want one recorded build-service push", started.ID, started.Tester, r.builder.sent)
+			}
+			r.b.Modes[stagingRepo], r.b.NewStagingTester = mergebot.ModeStage, mergebot.TesterGitHub
+			finish(started, nil)
+			r.step(t)
+			finished := r.first(t)
+			if finished.ID != started.ID || finished.Tester != mergebot.TesterBuild || finished.Verdict != mergebot.StagingPassed ||
+				finished.EndedMode != mergebot.ModeStage || finished.EndedAt.IsZero() || len(r.builder.sent) != 1 {
+				t.Fatalf("after rollback: staging %s with tester %q, verdict %q in mode %q, sent %v; want the build staging to pass in stage mode without another push",
+					finished.ID, finished.Tester, finished.Verdict, finished.EndedMode, r.builder.sent)
+			}
+			testerBuildResult(t, r, records, started, "passed", "")
+			requireNoTesterGitHubWrites(t, g)
+			if !tc.next {
+				return
+			}
+
+			const baseWithTrigger = "base-with-staging-trigger"
+			r.group.BaseSHA = baseWithTrigger
+			r.recordGroup(t)
+			r.step(t)
+			all := r.all(t)
+			if len(all) != 2 || len(r.builder.sent) != 2 {
+				t.Fatalf("after restoring the trigger: %d stagings, %d pushes; want a new staging and push", len(all), len(r.builder.sent))
+			}
+			next := all[1]
+			push := r.builder.sent[1]
+			if next.ID == started.ID || next.Tester != mergebot.TesterGitHub || next.BaseSHA != baseWithTrigger ||
+				push.Base != baseWithTrigger || !strings.HasPrefix(push.Ref, "automation/merge-bot/") {
+				t.Fatalf("next staging %s with tester %q at base %q, push to %q from base %q; want a new GitHub staging on %s",
+					next.ID, next.Tester, next.BaseSHA, push.Ref, push.Base, baseWithTrigger)
+			}
+			r.g.noRuns = false
+			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 201, Attempt: 1, Completed: true}, Branch: push.Ref}}
+			r.g.jobs[201] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: next.SHA, Status: "completed", Conclusion: "success"}}
+			r.step(t)
+			next = r.all(t)[1]
+			if next.Verdict != mergebot.StagingPassed || next.EndedAt.IsZero() || len(next.Pushes) != 1 || next.Pushes[0].Run != 201 {
+				t.Fatalf("next staging = %+v; want the pass of GitHub run 201", next)
+			}
+		})
 	}
 }
 

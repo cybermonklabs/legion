@@ -21,7 +21,6 @@ import (
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. Every name of the build service comes from it.
 type Config struct {
 	Namespace      string   `json:"namespace"`
-	Worker         string   `json:"worker"`
 	TokenLabel     string   `json:"token_label"`
 	Bucket         string   `json:"bucket"`
 	Prefix         string   `json:"prefix"`
@@ -32,16 +31,20 @@ type Config struct {
 	Interval       string   `json:"interval"`
 	MaxObjectBytes int64    `json:"max_object_bytes"`
 	MaxRunBytes    int64    `json:"max_run_bytes"`
+	NativePlatform string   `json:"native_platform"`
 	ArmPlatform    string   `json:"arm_platform"`
 	BazelOptions   []string `json:"bazel_options"`
 	// CacheKeyRef names the shared Bazel cache's key, which the Job command receives as
 	// MB_CACHE_KEY_REF.
-	CacheKeyRef   string                        `json:"cache_key_ref"`
-	WriterPin     map[string]mergebot.WriterPin `json:"writer_pin"`
-	NativeJobFile string                        `json:"native_job_file"`
-	ArmJobFile    string                        `json:"arm_job_file"`
-	Manager       EndpointFile                  `json:"manager"`
-	Workers       map[string]EndpointFile       `json:"workers"`
+	CacheKeyRef      string                        `json:"cache_key_ref"`
+	WriterPin        map[string]mergebot.WriterPin `json:"writer_pin"`
+	NativeJobFile    string                        `json:"native_job_file"`
+	ArmJobFile       string                        `json:"arm_job_file"`
+	KataJobFile      string                        `json:"kata_job_file"`
+	Manager          EndpointFile                  `json:"manager"`
+	LegacyWorker     json.RawMessage               `json:"worker"`
+	LegacyKataWorker json.RawMessage               `json:"kata_worker"`
+	LegacyWorkers    json.RawMessage               `json:"workers"`
 	// GoogleServiceAccount, where set, is the account Dispatch impersonates from its application
 	// default credentials for every call of the tester; unset, the tester uses those credentials.
 	GoogleServiceAccount string `json:"google_service_account"`
@@ -56,11 +59,10 @@ type EndpointFile struct {
 	CAFile string `json:"ca_file"`
 }
 
-// Loaded is a settings file read whole: the tester's settings and the endpoints of its clusters.
+// Loaded is a settings file with the tester's settings and manager endpoint.
 type Loaded struct {
 	Settings             mergebot.BuildSettings
 	Manager              Endpoint
-	Workers              map[string]Endpoint
 	GoogleServiceAccount string
 	WorkloadAPIVersion   string
 }
@@ -80,8 +82,8 @@ func LoadConfig(path string) (Loaded, error) {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
 	s := mergebot.BuildSettings{
-		Namespace: c.Namespace, Worker: c.Worker, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
-		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, ArmPlatform: c.ArmPlatform,
+		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
+		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, NativePlatform: c.NativePlatform, ArmPlatform: c.ArmPlatform,
 		BazelOptions: c.BazelOptions, CacheKeyRef: c.CacheKeyRef, WriterPin: c.WriterPin,
 	}
 	for name, d := range map[string]struct {
@@ -108,6 +110,11 @@ func LoadConfig(path string) (Loaded, error) {
 			return Loaded{}, fmt.Errorf("%s: arm_job_file: %w", path, err)
 		}
 	}
+	if c.KataJobFile != "" {
+		if s.KataJob, err = readJob(c.KataJobFile); err != nil {
+			return Loaded{}, fmt.Errorf("%s: kata_job_file: %w", path, err)
+		}
+	}
 	s = s.WithDefaults()
 	if err := s.Validate(); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
@@ -120,17 +127,9 @@ func LoadConfig(path string) (Loaded, error) {
 	default:
 		return Loaded{}, fmt.Errorf("%s: workload_api_version %q is neither v1beta1 nor v1beta2", path, c.WorkloadAPIVersion)
 	}
-	out := Loaded{Settings: s, Workers: map[string]Endpoint{}, GoogleServiceAccount: c.GoogleServiceAccount, WorkloadAPIVersion: c.WorkloadAPIVersion}
+	out := Loaded{Settings: s, GoogleServiceAccount: c.GoogleServiceAccount, WorkloadAPIVersion: c.WorkloadAPIVersion}
 	if out.Manager, err = c.Manager.load("manager"); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
-	}
-	if _, ok := c.Workers[s.Worker]; !ok {
-		return Loaded{}, fmt.Errorf("%s: workers names no endpoint for the worker %q", path, s.Worker)
-	}
-	for name, w := range c.Workers {
-		if out.Workers[name], err = w.load("worker " + name); err != nil {
-			return Loaded{}, fmt.Errorf("%s: %w", path, err)
-		}
 	}
 	return out, nil
 }
@@ -164,9 +163,7 @@ func (e EndpointFile) load(name string) (Endpoint, error) {
 	return out, nil
 }
 
-// NewTester builds the build-service tester from loaded settings: Kubernetes clients of the
-// manager and of each worker, and a Cloud Storage reader, each as Dispatch's own Google identity
-// through application default credentials.
+// NewTester builds the manager client and Cloud Storage reader with Dispatch's Google identity.
 func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log *slog.Logger) (*mergebot.BuildTester, error) {
 	// GKE maps a Google identity to its RBAC subjects by the account's email.
 	scopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
@@ -184,16 +181,10 @@ func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log
 		return nil, err
 	}
 	manager.WorkloadAPIVersion = l.WorkloadAPIVersion
-	workers := Workers{}
-	for name, e := range l.Workers {
-		if workers[name], err = NewKube(e, l.Settings.Namespace, tokens); err != nil {
-			return nil, err
-		}
-	}
 	client, err := storage.NewClient(ctx, option.WithTokenSource(tokens))
 	if err != nil {
 		return nil, fmt.Errorf("mergebotbuild: Cloud Storage client: %w", err)
 	}
-	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Worker: workers,
+	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager,
 		Bucket: Bucket{Handle: client.Bucket(l.Settings.Bucket)}, Journal: journal, Log: log}, nil
 }

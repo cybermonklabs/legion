@@ -20,9 +20,8 @@ func writeConfig(t *testing.T, edit func(map[string]any)) string {
 		t.Fatal(err)
 	}
 	c := map[string]any{
-		"namespace": "builds", "worker": "dispatch", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
+		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
-		"workers": map[string]any{"dispatch": map[string]any{"server": "https://dispatch.example.invalid"}},
 	}
 	if edit != nil {
 		edit(c)
@@ -48,9 +47,27 @@ func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 	}
 	s := l.Settings
 	if s.Namespace != "builds" || s.Parts != mergebot.DefaultBuildParts || s.AdmitLimit != mergebot.DefaultBuildAdmitLimit || s.Deadline != 2*time.Hour ||
-		s.MaxRunBytes != mergebot.DefaultBuildMaxRun || l.Manager.Server != "https://manager.example.invalid" || l.Workers["dispatch"].Server == "" ||
+		s.MaxRunBytes != mergebot.DefaultBuildMaxRun || s.NativePlatform != "@rules_go//go/platform:linux_amd64" ||
+		l.Manager.Server != "https://manager.example.invalid" ||
 		l.GoogleServiceAccount != "builder@example.invalid" || l.WorkloadAPIVersion != "v1beta1" || s.CacheKeyRef != "shared-cache-key" || len(s.NativeJob) == 0 {
 		t.Fatalf("loaded %+v", l)
+	}
+}
+
+func TestBuildConfigIgnoresLegacyWorkerSettings(t *testing.T) {
+	t.Parallel()
+	l, err := LoadConfig(writeConfig(t, func(c map[string]any) {
+		c["worker"] = "legacy"
+		c["kata_worker"] = "legacy-kata"
+		c["workers"] = map[string]any{"legacy": map[string]any{"server": "http://legacy.example.invalid", "ca_file": "/missing/worker.pem"}}
+		c["native_platform"] = "//example:linux"
+		c["kata_job_file"] = c["native_job_file"]
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Settings.NativePlatform != "//example:linux" || len(l.Settings.KataJob) == 0 || l.Manager.Server != "https://manager.example.invalid" {
+		t.Fatalf("loaded %+v, want the configured manager, platform, and Kata template", l)
 	}
 }
 
@@ -72,7 +89,6 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 		{"no token label", "no token label", func(c map[string]any) { delete(c, "token_label") }},
 		{"no native Job", "native_job_file", func(c map[string]any) { delete(c, "native_job_file") }},
 		{"no manager", "manager has no server", func(c map[string]any) { delete(c, "manager") }},
-		{"no endpoint for the worker", `no endpoint for the worker "dispatch"`, func(c map[string]any) { c["workers"] = map[string]any{} }},
 		{"a plain http server", "is not https", func(c map[string]any) { c["manager"] = map[string]any{"server": "http://manager.example.invalid"} }},
 		{"an unknown field", "unknown field", func(c map[string]any) { c["namespcae"] = "builds" }},
 		{"a bad duration", "is not a positive duration", func(c map[string]any) { c["admit_limit"] = "soon" }},

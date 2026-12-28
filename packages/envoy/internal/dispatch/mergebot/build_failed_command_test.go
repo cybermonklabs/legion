@@ -217,7 +217,7 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 			cmd.Dir = checkout
 			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
-				"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive, "PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
+				"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive)
 			cmd.Env = append(cmd.Env, fmt.Sprintf("SPECIMEN_EMPTY_INPUTS=%t", tc.emptyInputs),
 				"SPECIMEN_ATTEMPTS="+string(mustJSON(attempts)), "SPECIMEN_FAILURE=null")
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -231,7 +231,7 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			if tc.logFault != "" {
 				paths, records = nil, nil
 			}
-			assertFailedPartUpload(t, uploads, tmp, req, tc.usable, paths, records)
+			assertFailedPartUpload(t, uploads, req, tc.usable, paths, records)
 		})
 	}
 
@@ -281,15 +281,13 @@ https://releases.example.invalid/merge-bot-check.tgz)
 					}
 					return data
 				}
-				var manifestDigest string
-				r.run(job, jobRun{upload: func(pod BuildPod) ([]byte, string) {
+				r.run(job, jobRun{upload: func() []byte {
 					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA}
 					cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 					cmd.Dir = checkout
 					cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
 						"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive,
-						"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+tc.detail,
-						"PROOF_POD_NAME="+pod.Name, "PROOF_POD_UID="+pod.UID, "PROOF_JOB_UID="+pod.OwnerUID)
+						"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+tc.detail)
 					if out, err := cmd.CombinedOutput(); err != nil {
 						t.Fatalf("the part command: %v\n%s", err, out)
 					}
@@ -301,12 +299,7 @@ https://releases.example.invalid/merge-bot-check.tgz)
 					for _, obj := range manifest.Objects {
 						r.bkt.writeGeneration(settings.object(job, obj.Name), obj.Generation, read(obj.Name))
 					}
-					receipt, err := os.ReadFile(filepath.Join(tmp, "legion-remote-test-manifest.sha256"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					manifestDigest = strings.TrimSpace(string(receipt))
-					return data, manifestDigest
+					return data
 				}})
 				r.stepBot(b)
 				records := r.jr.kinds(BuildResult)
@@ -325,12 +318,12 @@ https://releases.example.invalid/merge-bot-check.tgz)
 				}
 				writerDigest := sha256Hex(read(BuildFailedObject))
 				if !slices.ContainsFunc(r.jr.kinds(BuildEvidence), func(e BuildEvent) bool {
-					return e.Job == job && e.Push == n && e.Digest == manifestDigest && e.GroupExit == "1" &&
+					return e.Job == job && e.Push == n && e.Digest == sha256Hex(read(BuildManifestObject)) && e.GroupExit == "1" &&
 						slices.ContainsFunc(e.Objects, func(obj BuildObjectRef) bool {
 							return obj.Name == BuildFailedObject && obj.Generation == 7 && obj.SHA256 == writerDigest
 						})
 				}) {
-					t.Fatalf("push %d lacks the original worker manifest and writer object: %+v", n, r.jr.kinds(BuildEvidence))
+					t.Fatalf("push %d lacks the published manifest and writer object: %+v", n, r.jr.kinds(BuildEvidence))
 				}
 				if tc.phase == "" {
 					if result.Result != "failed" || result.TargetReportsDigest == "" || len(stagings.pushes) != 0 ||
@@ -380,7 +373,7 @@ https://releases.example.invalid/merge-bot-check.tgz)
 	}
 }
 
-func assertFailedPartUpload(t *testing.T, uploads, tmp string, req buildJobRequest, usable bool, wantPaths, wantRecords []string) {
+func assertFailedPartUpload(t *testing.T, uploads string, req buildJobRequest, usable bool, wantPaths, wantRecords []string) {
 	t.Helper()
 	read := func(name string) []byte {
 		b, err := os.ReadFile(filepath.Join(uploads, name))
@@ -405,9 +398,8 @@ func assertFailedPartUpload(t *testing.T, uploads, tmp string, req buildJobReque
 	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	podDigest, err := os.ReadFile(filepath.Join(tmp, "legion-remote-test-manifest.sha256"))
-	if err != nil || strings.TrimSpace(string(podDigest)) != sha256Hex(manifestBytes) {
-		t.Fatalf("finish digest %q (%v) does not bind the manifest", podDigest, err)
+	if manifest.Commit != req.Commit || manifest.TargetsSHA256 != part.TargetsSHA256 {
+		t.Fatalf("manifest %+v does not describe the published part %+v", manifest, part)
 	}
 	index := slices.IndexFunc(manifest.Objects, func(ref buildManifestObject) bool { return ref.Name == BuildFailedObject })
 	if index >= 0 {

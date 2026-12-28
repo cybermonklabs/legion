@@ -63,10 +63,13 @@ func TestBuildKubeReadsTheWorkloadAtItsServedVersion(t *testing.T) {
 	var path string
 	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
-		_, _ = w.Write([]byte(`{"items":[{"status":{"clusterName":"dispatch","conditions":[{"type":"Admitted","status":"True","lastTransitionTime":"2026-12-25T12:00:00Z"}]}}]}`))
+		if got := r.URL.Query().Get("labelSelector"); got != "kueue.x-k8s.io/job-uid=uid-1" {
+			t.Errorf("Workload selector = %q, want the manager Job UID", got)
+		}
+		_, _ = w.Write([]byte(`{"items":[{"status":{"conditions":[{"type":"Admitted","status":"True","lastTransitionTime":"2026-12-25T12:00:00Z"}]}}]}`))
 	})
 	w, found, err := k.Workload(context.Background(), "uid-1")
-	if err != nil || !found || !w.Admitted || w.Cluster != "dispatch" || path != "/apis/kueue.x-k8s.io/v1beta2/namespaces/builds/workloads" {
+	if err != nil || !found || !w.Admitted || w.AdmittedAt.IsZero() || path != "/apis/kueue.x-k8s.io/v1beta2/namespaces/builds/workloads" {
 		t.Fatalf("workload %+v, %v, %v at %s; want v1beta2 where unset", w, found, err, path)
 	}
 	k.WorkloadAPIVersion = "v1beta1"
@@ -94,22 +97,28 @@ func TestBuildKubeDeleteCarriesTheUIDPrecondition(t *testing.T) {
 	}
 }
 
-func TestBuildKubeReadsPodsAndTheirEnds(t *testing.T) {
+func TestBuildKubeReadsOnlyTrueJobTerminalConditions(t *testing.T) {
 	t.Parallel()
-	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("labelSelector"); got != "batch.kubernetes.io/controller-uid=uid-w" {
-			t.Errorf("label selector %q", got)
-		}
-		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"p","uid":"uid-p","ownerReferences":[{"uid":"uid-w","controller":true}]},
-"status":{"phase":"Succeeded","containerStatuses":[{"name":"test","state":{"terminated":{"exitCode":0,"message":"LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=ab\n"}}}],
-"initContainerStatuses":[{"name":"postgres","state":{"terminated":{"exitCode":0}}}]}}]}`))
-	})
-	pods, err := k.Pods(context.Background(), "uid-w")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pods) != 1 || pods[0].OwnerUID != "uid-w" || pods[0].Phase != "Succeeded" || len(pods[0].Ended) != 2 ||
-		pods[0].Ended[0].Name != "test" || !strings.HasPrefix(pods[0].Ended[0].Message, "LEGION_REMOTE_TEST_EXIT=0\n") {
-		t.Fatalf("pods %+v", pods)
+	for _, tc := range []struct {
+		name, conditions string
+		complete, failed bool
+		failure          string
+	}{
+		{name: "pending", conditions: `[{"type":"Complete","status":"False"},{"type":"FailureTarget","status":"True"}]`},
+		{name: "complete", conditions: `[{"type":"Complete","status":"True"}]`, complete: true},
+		{name: "failed", conditions: `[{"type":"Failed","status":"True","reason":"DeadlineExceeded"}]`, failed: true, failure: "DeadlineExceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/apis/batch/v1/namespaces/builds/jobs/plan" {
+					t.Errorf("read %s %s, want manager Job plan", r.Method, r.URL)
+				}
+				_, _ = io.WriteString(w, `{"metadata":{"name":"plan","uid":"manager-uid"},"status":{"conditions":`+tc.conditions+`}}`)
+			})
+			job, found, err := k.GetJob(t.Context(), "plan")
+			if err != nil || !found || job.UID != "manager-uid" || job.Complete != tc.complete || job.Failed != tc.failed || job.FailedReason != tc.failure {
+				t.Fatalf("GetJob = %+v, %t, %v", job, found, err)
+			}
+		})
 	}
 }

@@ -23,9 +23,8 @@ func buildTesterFile(t *testing.T) string {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(map[string]any{
-		"namespace": "builds", "worker": "dispatch", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
+		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
-		"workers": map[string]any{"dispatch": map[string]any{"server": "https://dispatch.example.invalid"}},
 	})
 	path := filepath.Join(dir, "tester.json")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
