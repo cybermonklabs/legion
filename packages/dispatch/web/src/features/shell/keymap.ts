@@ -402,7 +402,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
             continue;
           }
           if (chord.length > presses.length) {
-            partial = true;
+            partial ||= binding.when?.() !== false;
           } else if (binding.fallback === true) {
             if (fallback === undefined && binding.when?.() !== false) fallback = registration;
           } else if (exact === undefined && binding.when?.() !== false) {
