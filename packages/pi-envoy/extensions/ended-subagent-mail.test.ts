@@ -807,6 +807,8 @@ describe("mail for a task subagent that has ended", () => {
         woken ??= await second.startChild();
       };
       listener.send("ses_peer", "and now?");
+      await clock.steps(1_000, 500);
+      await clock.wait("the woken subagent's message", () => settledSeqs(listener).length === 2);
       await clock.steps(180_000, 1_000);
       expect(second.wakes).toEqual(["Scout"]);
       expect(woken?.got).toHaveLength(1);
