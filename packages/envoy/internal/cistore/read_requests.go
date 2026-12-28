@@ -189,9 +189,6 @@ func suiteEndPlan(st State, verdictApp string) []readDue {
 
 func attemptDue(facts SuiteFacts, n int, checkStartedAt string) (readDue, bool) {
 	for _, attempt := range facts.Attempts {
-		if attempt.Number != n {
-			continue
-		}
 		started, ok := readTime(attempt.StartedAt)
 		if !ok {
 			return readDue{}, false
