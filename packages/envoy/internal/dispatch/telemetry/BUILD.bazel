@@ -245,6 +245,9 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_github_rate_contract_test": [
         "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+        "TestOneRecordPart2",
+        "TestOneRecordPart3",
+        "TestOneRecordPart4",
     ],
     "telemetry_containers_github_rate_visibility_test": [
         "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
@@ -530,7 +533,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_deliveries_projection_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_dispatch_reads_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_document_versions_test": _MIGRATED_CLICKHOUSE,
@@ -569,7 +572,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_resumed_session_release_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_merge_earliest_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_public_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_review_rounds_read_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_review_rounds_read_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_review_rounds_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_spec_plan_versions_test": _MIGRATED_CLICKHOUSE,
