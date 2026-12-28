@@ -91,6 +91,17 @@ func (s *pathStand) requireNoPathCanBeTold(t *testing.T, p pathSession, before s
 	}
 }
 
+func requireHeldToken(t *testing.T, client *cipherclient.Client, when, path, problem string) {
+	t.Helper()
+	token, err := client.Token(t.Context())
+	if err != nil {
+		t.Fatalf("%s the program has no token: %v", when, err)
+	}
+	if token.Path != path || token.PathProblem != problem {
+		t.Errorf("%s the program holds a token with the path %q and the problem %q, want %q and %q", when, token.Path, token.PathProblem, path, problem)
+	}
+}
+
 func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T) {
 	t.Parallel()
 	s := newPathStand(t)
@@ -118,6 +129,7 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 	held.Store(new(released.releasedToken(t, s.brokers[0])))
 	awaitRefusals(t, "the hub to refuse the released program's token from the outage", releasedRefused, releasedRefused.Load()+2)
 	awaitRefusals(t, "the hub to refuse the program's token from before the outage twice, and then its token from the outage", nativeRefused, 3)
+	requireHeldToken(t, client, "during the outage", "", "try_again")
 	s.movePathTables(t, false)
 	back := time.Now()
 
@@ -129,9 +141,7 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 	if took := time.Since(back); took > time.Minute {
 		t.Errorf("the programs were back on their paths %s after the outage, want one minute at most", took)
 	}
-	if token, err := client.Token(t.Context()); err != nil || token.Path != "native" || token.PathProblem != "" {
-		t.Errorf("after the outage the program holds a token for %+v (%v), want one that names native", token, err)
-	}
+	requireHeldToken(t, client, "after the outage", "native", "")
 }
 
 func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T) {

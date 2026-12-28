@@ -1,6 +1,6 @@
 # nats-login-without-time-left-admitted: a login that has no time left is admitted.
 # package: ./internal/cipher/natscallout/
-# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_request_that_names_no_time,_and_2_minutes_left
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_request_that_names_no_time_with_2_minutes_left
 # must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/nothing_left
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go

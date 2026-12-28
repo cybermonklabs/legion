@@ -3,7 +3,7 @@
 # must fail: TestASuccessorStartsWhereTheSessionThatItReplacesIs/same-person
 # must fail: TestASuccessorStartsWhereTheSessionThatItReplacesIs/same-person-by-another-sign-in
 # package: ./internal/cipher/oauth/
-# must fail: TestAPersonsNextSessionStartsWhereTheOlderOneIsWhateverWayTheySignIn/a-sign-in-on-a-shared-machine/then-a-machine-login
+# must fail: TestAPersonsNextSessionStartsWhereTheOlderOneIsWhateverWayTheySignIn/a-dispatch-sign-in/then-a-machine-login
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
 @@ -225,7 +225,7 @@
