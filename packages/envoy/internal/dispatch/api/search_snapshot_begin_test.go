@@ -298,9 +298,7 @@ func requireTheMethodsBegin(t *testing.T, route, name string, begins []string, m
 }
 
 func serveSearchRoute(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), routeSearchRead{}, true)))
-	return response
+	return serveSearch(handler, request.WithContext(context.WithValue(request.Context(), routeSearchRead{}, true)))
 }
 
 func searchParametersOf(t *testing.T, served *server, query url.Values) searchParameters {
