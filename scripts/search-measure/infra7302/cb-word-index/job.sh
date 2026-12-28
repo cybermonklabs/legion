@@ -21,6 +21,10 @@
 # (seed/small-projects.sql). The seed holds 10 projects and production 29, and the head's vector arms
 # read each small project's vectors with a statement of their own. The step project-slices then
 # prints how many projects such a read serves, and how many are larger.
+# After the judges, --speed takes readings that no judge reads (speed_readings), each with its figures
+# at the end of its step's log: the plans of the head's searches by keywords alone, the time of the
+# count of such a search in no project against a limit it states first, and how many of a comment's
+# windows a search by meaning reads. Such a step fails only where it could not take its reading.
 # With INFRA7302_WI_SPEED=off, which the launcher's --speed-off sets, it takes an early reading of
 # main and the head with its vector arms off alone, the head that production serves first, which
 # decides nothing: with the arms off it sends main's statement, so the Job fills, builds and warms
@@ -326,6 +330,17 @@ speed_verdicts() {
 	grep -E '^(speed-(answers|compare|control|answers-control)|indexes(-after)?)[[:space:]]exit' "$out/steps.tsv"
 }
 
+# speed_readings runs after every judged step, since its steps give readers access to projects and
+# the last two add a comment.
+speed_readings() {
+	local arm
+	step search-plans speed_test head TestSearchSpeedReadsTheKeywordPlans
+	step count-in-no-project speed_test head TestSearchSpeedTimesTheCountInNoProject
+	for arm in head-arms-off head; do
+		step "comment-windows-$arm" speed_test "$arm" TestSearchSpeedCountsTheCommentWindows
+	done
+}
+
 speed_measure() {
 	local round arm order
 	step plan speed_test head TestSearchSpeedStatesItsPlan || exit "$first"
@@ -374,6 +389,7 @@ speed_measure() {
 	step indexes-after speed_psql -f "$here/speed-indexes.sql"
 	step speed-compare verdict speed_compare ""
 	step speed-control speed_control_caught
+	[[ $speed == off ]] || speed_readings
 }
 
 cd "$head_root" || exit 2
