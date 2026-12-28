@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# != 0 )); then
-  echo 'usage: bazel/check-inventory.sh' >&2
+base_rules=
+if (( $# == 2 )) && [[ $1 == --base-rules && $2 == /* && -s $2 ]]; then
+  base_rules=$2
+elif (( $# != 0 )); then
+  echo 'usage: bazel/check-inventory.sh [--base-rules ABSOLUTE_FILE]' >&2
   exit 2
 fi
 
@@ -106,8 +109,11 @@ run_inventory() {
   local tree=$1 where=$2 name=$3 result_dir=$4 status=0 started=$SECONDS
   shift 4
   local log=$result_dir/$name.log records=$result_dir/$name.jsonl
+  local -a timeout_flags=(--kill-after=10s)
+  # The warm workflow owns this process group and reaps it on cancellation or failure.
+  if [[ -n $base_rules ]]; then timeout_flags+=(--foreground); fi
   (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
-    timeout --kill-after=10s 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
+    timeout "${timeout_flags[@]}" 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
     cat "$log"
@@ -252,6 +258,8 @@ head_arguments=()
 if [[ $checker_changed == true && $graph_compatible == true ]]; then
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
+elif [[ $checker_changed == false && -n $base_rules ]]; then
+  head_arguments=(--base-rules "$base_rules")
 fi
 run_inventory "$PWD" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
 head_status=$inventory_status

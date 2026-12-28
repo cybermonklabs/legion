@@ -191,8 +191,13 @@ jobs:
           fi
           bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
           printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
+          comparison_helper=
+          if git cat-file -e "$LEGION_BASE_SHA:.github/scripts/ci-comparison.sh" 2>/dev/null; then
+            comparison_helper=.github/scripts/ci-comparison.sh
+          fi
           for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
             bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
+            ${comparison_helper:+"$comparison_helper"} \
             .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
             head_entry=$(git ls-tree HEAD -- "$path")
@@ -332,6 +337,37 @@ jobs:
           exec "$LEGION_INVENTORY_BAZEL" "$@"
           SH
           chmod +x "$scratch/inventory-bazel"
+          comparison="$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
+          if [[ -f "$comparison" ]]; then
+            source "$comparison"
+            if ci_comparison_matches; then
+              git diff --no-renames --name-only -z "$LEGION_BASE_SHA" "$TESTED_SHA" -- bazel/ |
+                LC_ALL=C sort -zu > "$scratch/changed"
+              LC_ALL=C comm -z -12 "$scratch/changed" "$scratch/checkers" > "$scratch/changed-checkers"
+              shared=unread
+              if [[ ! -s "$scratch/changed-checkers" ]]; then
+                shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA") ||
+                  shared=unread
+              fi
+              if [[ -z $shared ]]; then
+                comparison_inventory_tree=$tree
+                ci_comparison_traps
+                status=0
+                ci_comparison_capture || status=$?
+                case $status in
+                  0)
+                    ci_comparison_run env BAZEL="$scratch/inventory-bazel" LEGION_INVENTORY_BAZEL="$BAZEL" \
+                      bash -c 'cd -- "$1" && exec bash bazel/check-inventory.sh --base-rules "$2"' \
+                      inventory "$tree" "$LEGION_CI_COMPARISON/rules"
+                    keep_comparison=true
+                    exit 0
+                    ;;
+                  7 | 75) ci_comparison_close || exit "$status" ;;
+                  *) exit "$status" ;;
+                esac
+              fi
+            fi
+          fi
           (
             cd "$tree"
             export LEGION_INVENTORY_BAZEL="$BAZEL"
@@ -342,6 +378,10 @@ jobs:
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
+            ci_comparison_traps
+          fi
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -365,7 +405,14 @@ jobs:
             printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
             printf '//...\n' > "$selected"
           else
-            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+            if [[ -n ${LEGION_CI_COMPARISON:-} ]] && ci_comparison_matches &&
+               ci_comparison_paths && ci_comparison_clean && [[ -s "$LEGION_CI_COMPARISON/rules" ]]; then
+              base_tree=$comparison_tree
+              bazel-diff() { ci_comparison_hash "$@"; }
+            else
+              if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
+              git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+            fi
             bazel_bin=${BAZEL:-$(command -v bazel)}
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
@@ -395,10 +442,18 @@ jobs:
               printf '//...\n' > "$selected"
             fi
           fi
+          if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
           selected_count=$(wc -l < "$selected")
           printf 'Selected %s affected target patterns.\n' "$selected_count"
           # The build step accepts "no eligible tests" only for a selection this step completed.
           printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+
+      - name: Release the comparison Bazel server
+        if: ${{ always() && env.LEGION_CI_COMPARISON != '' }}
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
+          ci_comparison_close
 
       - name: Install the proposed Go release for the build
         if: >-
