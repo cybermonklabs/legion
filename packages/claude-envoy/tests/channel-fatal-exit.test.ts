@@ -2,8 +2,8 @@ import { afterEach, expect, test } from "bun:test"
 import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
-import { join, resolve } from "node:path"
-import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
+import { dirname, join, resolve } from "node:path"
+import { NATS_DIAL_TIMEOUT_MS } from "@legion/envoy-client/nats-connection"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -13,9 +13,9 @@ import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const require = createRequire(import.meta.url)
-const NATS_PROTOCOL = require.resolve("nats/lib/nats-base-client/protocol.js")
+const NATS_CORE = dirname(realpathSync(require.resolve("@nats-io/nats-core/package.json")))
+const NATS_HANDSHAKE_TIMER = await natsHandshakeTimer()
 const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
-const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
@@ -108,18 +108,12 @@ function muteHub(): { url: string; connections(): number } {
   return { url: `nats://${host}:${server.port}`, connections: () => connections }
 }
 
-async function natsDialTimeoutMs(): Promise<number> {
-  const options = natsConnectionOptions({
-    servers: [],
-    name: "channel-fatal-exit-dial-hold",
-    credential: { kind: "none" },
-  })
-  if (options.timeout !== undefined) return options.timeout
-  const source = await readFile(NATS_PROTOCOL, "utf8")
-  const defaultTimeout = /this\.options\.timeout \|\| (\d+)/.exec(source)?.[1]
-  if (defaultTimeout === undefined)
-    throw new Error(`could not read nats's dial timeout in ${NATS_PROTOCOL}`)
-  return Number(defaultTimeout)
+async function natsHandshakeTimer(): Promise<string> {
+  const protocol = join(NATS_CORE, "lib/esm/protocol.js")
+  const lines = (await readFile(protocol, "utf8")).split("\n")
+  const at = lines.findIndex((line) => line.includes("this.raceTimer = timeout("))
+  if (at === -1) throw new Error(`could not find nats's handshake timer in ${protocol}`)
+  return `${protocol}:${at + 1}:`
 }
 
 async function dialHoldPreload(): Promise<{ readonly preload: string; readonly record: string }> {
@@ -130,8 +124,8 @@ async function dialHoldPreload(): Promise<{ readonly preload: string; readonly r
     preload,
     [
       'import { writeFileSync } from "node:fs"',
-      `const timeout = ${DIAL_TIMEOUT_MS}`,
-      `const sources = ${JSON.stringify([NATS_PROTOCOL, NATS_CONNECTION])}`,
+      `const timeout = ${NATS_DIAL_TIMEOUT_MS}`,
+      `const sources = ${JSON.stringify([NATS_HANDSHAKE_TIMER, NATS_CONNECTION])}`,
       `const record = ${JSON.stringify(record)}`,
       "const set = globalThis.setTimeout",
       "const clear = globalThis.clearTimeout",
@@ -338,5 +332,5 @@ test("a stop asked for while the dial waits on a mute hub exits 0, its socket re
 
 // If this test fails because it is brittle, delete it.
 test("a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed", async () => {
-  await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
+  await stopWhileTheDialWaits(NATS_DIAL_TIMEOUT_MS + 1_000)
 })

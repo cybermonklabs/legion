@@ -76,7 +76,7 @@ async function withTornDownEditor(
 test("destroy takes the view down before the ctx that draws it", async () => {
   await withTornDownEditor((handle) => {
     const { view } = handle;
-    const title = view.dom.querySelector("code > a.dispatch-reference");
+    const title = view.dom.querySelector("a code > .dispatch-reference");
     expect(title?.textContent).toBe(" CORE-1");
 
     void handle.destroy();
