@@ -17,6 +17,7 @@ function rows(name: string): Row[] {
 
 const tasks = rows("work-2.1.311-tasks.jsonl")
 const todos = rows("work-2.1.311-todowrite.jsonl")
+const interrupted = rows("work-2.1.311-interrupted.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -500,5 +501,21 @@ test("publish sends the current lists, and reset empties both", () => {
   expect(view.last()).toEqual({ plan: [], subagents: [] })
   view.feed(todos.slice(0, todos.findIndex((row) => row["toolUseResult"] !== undefined) + 1))
   expect(view.last().plan).toHaveLength(2)
+  expect(view.last().subagents).toEqual([])
+})
+
+test("an interrupted foreground subagent is incomplete, and the interruption starts no turn", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(interrupted)
+  const hung = {
+    agent: "general-purpose",
+    endedAt: at("22:06:52.315"),
+    id: "toolu_msg_001_0",
+    startedAt: at("22:06:51.208"),
+    state: "incomplete",
+    title: "Hang forever",
+  } as const
+  expect(view.last().subagents).toEqual([hung])
+  view.feed([prompt("Go on.", "22:07:00.000")])
   expect(view.last().subagents).toEqual([])
 })

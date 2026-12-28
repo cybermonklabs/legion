@@ -47,6 +47,7 @@ const NOTIFICATION_OPEN = "<task-notification>"
 const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
+const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
 
 function taskStatus(value: unknown): TaskStatus | undefined {
   return TASK_STATUSES.find((status) => status === value)
@@ -195,12 +196,17 @@ export class ClaudeWork {
       : []
     if (results.length > 0) {
       const outcome = results.length === 1 ? fields(row["toolUseResult"]) : undefined
-      for (const result of results) this.#result(result, outcome, at)
+      const denied = results.length === 1 && text(row["toolDenialKind"]) !== undefined
+      for (const result of results) this.#result(result, outcome, denied, at)
       return
     }
     if (row["isMeta"] === true || row["isCompactSummary"] === true) return
     const prompt = promptText(content)
     if (prompt === undefined) return
+    if (INTERRUPTION.test(prompt.trim())) {
+      this.#subagents.turnEnded()
+      return
+    }
     this.#subagents.turnEnded()
     this.#notified(prompt, at)
     this.#mark(this.#subagents.turnStarted())
@@ -218,14 +224,19 @@ export class ClaudeWork {
     if (prompt !== undefined) this.#notified(prompt, at)
   }
 
-  #result(block: Fields, outcome: Fields | undefined, at: number | undefined): void {
+  #result(
+    block: Fields,
+    outcome: Fields | undefined,
+    denied: boolean,
+    at: number | undefined,
+  ): void {
     const id = text(block["tool_use_id"])
     const call = id === undefined ? undefined : this.#calls.get(id)
     if (id === undefined || call === undefined) return
     this.#calls.delete(id)
     const failed = block["is_error"] === true
     if (this.#subagents.has(id)) {
-      this.#agentAnswered(id, failed, outcome, at)
+      this.#agentAnswered(id, denied ? "denied" : failed ? "failed" : "answered", outcome, at)
       return
     }
     if (failed) return
@@ -250,12 +261,12 @@ export class ClaudeWork {
 
   #agentAnswered(
     id: string,
-    failed: boolean,
+    answer: "answered" | "denied" | "failed",
     outcome: Fields | undefined,
     at: number | undefined,
   ): void {
-    if (failed) {
-      this.#mark(this.#subagents.end(id, "failed", at))
+    if (answer !== "answered") {
+      this.#mark(this.#subagents.end(id, answer === "denied" ? "incomplete" : "failed", at))
       return
     }
     const agentId = text(outcome?.["agentId"]) ?? text(outcome?.["taskId"])
