@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func dispatchForm(t *testing.T, project, session string) string {
 	return subject
 }
 
-func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *testing.T) {
+func TestTheOutboxReadsEveryFormOfARecordedNameAsOne(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")
 	subagent := contracts.TaskSubagentPrefix + "czE~task1"
@@ -53,6 +54,8 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 		{subject: topic, key: ownerTopicKey, recorded: topic},
 		{subject: contracts.RoleTopicPrefix + "reviewer", key: contracts.RoleTopicPrefix + "reviewer", recorded: contracts.RoleTopicPrefix + "reviewer",
 			node: "role reviewer"},
+		{subject: contracts.RoleSubject("TEST", "legion-test-x-planner"), key: contracts.RoleTopicPrefix + "legion-test-x-planner",
+			recorded: contracts.RoleTopicPrefix + "legion-test-x-planner", node: "role legion-test-x-planner"},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
 			t.Parallel()
@@ -69,7 +72,7 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 			if node != row.node {
 				t.Errorf("nodeOfSubject = %q, want %q", node, row.node)
 			}
-			if row.node != "role reviewer" {
+			if !strings.HasPrefix(row.node, "role ") {
 				var answer model.WriteEventDestinations
 				routedTo(&answer, row.subject)
 				if !reflect.DeepEqual(answer.Items, row.routed) {
@@ -230,7 +233,7 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 }
 
 // TestTheOutboxReadsEachFormAsTheSQLReadersDo holds the outbox's reading of a recorded subject
-// (sessionOfSubject, which nodeOfSubject and recordedKey read) to model.SessionOfTopicSQL, which
+// (sessionOfSubject, which nodeOfSubject reads) to model.SessionOfTopicSQL, which
 // the answers window and the census read the outbox's records through: a session's own topic and
 // Dispatch's form of its copy with no project, under keys of two, five and ten characters and one
 // with a digit after its first letter, and for a session id with an equals sign, each name the one
