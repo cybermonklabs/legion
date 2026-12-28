@@ -14,7 +14,7 @@ A step-off boot (`DISPATCH_MIGRATE_STEP` off) applies them through `Store.Migrat
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
-If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2.
+If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2, except where the newest baseline covers T2 and not T1: the baseline comes first there.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
 See [migration `0008`](migrations/0008_legacy_documents.up.sql) for why version 8 has no SQL.
 
@@ -33,7 +33,7 @@ The test logs each set's file count and digest, and pairs each migration the hea
 Its key holds the two sets of migrations and no commit, so a new base with the same migrations leaves its result cached.
 `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` are for a person's run by hand: each, only where it is set, names a commit whose migrations the test reads with git in place of the base's or the head's.
 CI never sets them, and the Bazel target inherits neither.
-Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
+Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one except for a pair of which the newest baseline covers only the base's file, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 For a graph predicate whose history contains only schema attribute values with no source event, the comparison uses each value's position in that history in place of its global `seq`.
 It preserves the sequence numbers on other graph facts, including findings that use the sequence to order their presentation within a lens.
@@ -224,7 +224,7 @@ It logs the session, redacted query and transaction age of a lock holder while w
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 The migration version is recorded only after the index build succeeds.
 A failed build is reported, but the runner still tries the other deferred indexes.
-A database that records no version gets those the newest baseline covers inside the baseline, before it serves.
+A database that records no version gets each optional index that the newest baseline covers inside the baseline, before it serves.
 
 `Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.
@@ -746,7 +746,7 @@ The removal writes these lines:
 
 Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server does once it serves.
 
-That holds only where a run applies the files one by one, as a run of listed versions without the baseline does.
+`0072` builds it only where a run applies the files one by one, as a run of listed versions that starts from no baseline does.
 A full migration of an empty database starts from the newest baseline, which covers `0072` and builds `embeddings_cosine` itself, so `0072` does not run there.
 
 **`embeddings_cosine` is retired.**
