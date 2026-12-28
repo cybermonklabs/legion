@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // fallbackClaim is how long one fallback pass's claim keeps a comment_fallback_copies row out of
@@ -1158,15 +1157,14 @@ type fallbackCopy struct {
 }
 
 // ofASessionsOwnTopic reports whether the row's destination is the own topic of the session its
-// key names, recorded on that session's agent subject or on Dispatch's form of its copy
-// (recordedKey), which every copy the batch held back for a session is: its route's, its
+// key names, recorded in any form of it (subjectnames.OldForm), which every copy the batch held back for a session is: its route's, its
 // claimant's, a thread author's, a follower's (destinations.leftTo, destinations.addSession). A
 // row keyed by a session whose destination is a role topic is not one of them - that is a role
 // route a mention of the session the route resolved to suppressed, or a forward held past the
 // bound it waited an unnamed mention out for, and what either waits for is asked of the holder it
 // reaches (suppressesCurrentRoute, holdsTheForwardAsARow, roleCopyWaitsForAMention).
 func (c fallbackCopy) ofASessionsOwnTopic() bool {
-	return c.kind == sessionMentions && recordedKey(c.destination) == contracts.LegacyAgentSubject(c.key)
+	return c.kind == sessionMentions && subjectnames.OldForm(c.destination) == contracts.LegacyAgentSubject(c.key)
 }
 
 // fallbackEvent is the comment.created event a fallback copy is the envelope of, and the slug of
@@ -1424,7 +1422,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			release(held, 0)
 			continue
 		}
-		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct && !native.ValidSubjectToken(sessionID) {
+		if refusedAgentSubject(held.destination) {
 			deps.held.forget(held)
 			records = append(records, fallbackRecord{held: held, settled: true, invalidSubject: true})
 			continue
@@ -1715,7 +1713,11 @@ func fallbackCopyKey(subject string, forward *roleForward) string {
 
 func fallbackCopyHolder(ctx context.Context, deps Deps, held fallbackCopy, forward *roleForward) (*model.MentionCopyHolder, error) {
 	key := fallbackCopyKey(held.destination, forward)
-	return copyHolder(ctx, deps, held.eventID, key, strings.TrimPrefix(key, contracts.AgentTopicPrefix))
+	session := key
+	if named, ok := subjectnames.AgentSession(key); ok {
+		session = named
+	}
+	return copyHolder(ctx, deps, held.eventID, key, session)
 }
 
 // copyHolder is the earlier event of its owner a copy of the comment whose comment.created event

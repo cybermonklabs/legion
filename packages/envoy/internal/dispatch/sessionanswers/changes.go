@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -252,7 +251,7 @@ var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.ans
 // (migration 0030), events_comment_created_id, events_message_state. reached says whether the
 // event is one of query's S1 for the session (destinationTest, with the window's start $2 and the
 // session's topic $3), or one of the same events whose published_destinations hold one of
-// Dispatch's forms of its copy $10 (dispatchForms). The test sits in the select list, and
+// the other forms of its copy $10 (readOtherForms). The test sits in the select list, and
 // touchedSources materializes these rows before it reads it, so none of it reaches the scan,
 // whose where clause then implies the predicate of no other partial index of events that it could
 // AND in and read whole: a where clause that held the person's actor implies those of
@@ -285,7 +284,7 @@ var touchedFilter = sourceFilter{
 
 // touchedSources is the sources of query held to the touched items: $1 the session, $2 the
 // window's start, $3 the session's topic, $4 to $8 the touched items (touchedEvents,
-// touchedFilter) and $10 Dispatch's forms of its copy. Its destination arm is the touched events
+// touchedFilter) and $10 the other forms of its copy. Its destination arm is the touched events
 // that reached the session.
 func touchedSources(commandOutcomes bool) string {
 	return `
@@ -364,7 +363,7 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
 			return err
 		}
-		forms, err := readDispatchForms(ctx, tx, session)
+		forms, err := readOtherForms(ctx, tx, session)
 		if err != nil {
 			return err
 		}
@@ -434,7 +433,7 @@ func (t touchedItems) empty() bool {
 }
 
 // readTouched lists the items touchedQuery names after after, up to upTo, and the late
-// publications on Dispatch's forms of the session's copy, forms, that formsTouchedQuery names. It
+// publications on the other forms of the session's copy, forms, that formsTouchedQuery names. It
 // re-reads late publications from after's Unsettled, but from no earlier than since or than
 // Window before after's event.
 func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string, after Position, upTo int64, since time.Time) (touchedItems, error) {
@@ -448,7 +447,7 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string,
 		}
 		unsettled = &from
 	}
-	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, contracts.LegacyAgentSubject(session), session)
+	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, ownTopic(session), session)
 	if err != nil {
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}
@@ -478,10 +477,10 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string,
 	}
 	rows, err = tx.Query(ctx, formsTouchedQuery, forms, *unsettled, after.ID)
 	if err != nil {
-		return touchedItems{}, fmt.Errorf("read the touched items on Dispatch's forms: %w", err)
+		return touchedItems{}, fmt.Errorf("read the touched items on the other forms: %w", err)
 	}
 	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, add); err != nil {
-		return touchedItems{}, fmt.Errorf("read the touched items on Dispatch's forms: %w", err)
+		return touchedItems{}, fmt.Errorf("read the touched items on the other forms: %w", err)
 	}
 	return touched, nil
 }
@@ -501,7 +500,7 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 		render, reach = commandRenderQuery, commandReachQuery
 	}
 	arguments := []any{
-		session, since, contracts.LegacyAgentSubject(session),
+		session, since, ownTopic(session),
 		touched.asks, touched.comments, touched.messages, uuids(touched.comments), uuids(touched.messages),
 		access.VisibilityArgument(viewer), forms,
 	}
