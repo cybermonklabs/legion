@@ -119,7 +119,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 	if item.item, err = envelope(item.event, item.slug, item.record); err != nil {
 		t.Fatalf("the envelope of event %d: %v", event.ID, err)
 	}
-	selected, err := eventDestinations(ctx, deps, item, markedEventLookups{t: t, event: item.event})
+	selected, err := eventDestinations(item, markedEventLookups{t: t, event: item.event})
 	if err != nil {
 		t.Fatalf("the destinations of event %d: %v", event.ID, err)
 	}

@@ -101,10 +101,12 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 				failed := seedThreadComment(t, database, "T-1", "", alice, &root)
 				seedMentionDelivery(t, database, failed, rooter.ID, "failed")
 				delivered := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: sent, ReplyTo: &root}, leaver.ID)
-				fallback := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: failed, ReplyTo: &root}, rooter.ID)
+				missed := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: failed, ReplyTo: &root}, rooter.ID)
+				seedIntents(t, database, delivered, sent)
+				seedIntents(t, database, missed, failed)
 				return []recipientCheck{
 					{event: delivered, want: nil},
-					{event: fallback, want: []string{rooter.ID}},
+					{event: missed, want: []string{rooter.ID}},
 				}
 			},
 		},
@@ -233,7 +235,11 @@ func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThrea
 				chooseThread(t, database, root, leaver.ID, false)
 				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
 				seedMentionDelivery(t, database, reply, leaver.ID, "failed")
-				return appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID).ID
+				event := appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID)
+				if eventType == "comment.created" {
+					seedIntents(t, database, event, reply)
+				}
+				return event.ID
 			}, map[string]bool{leaver.ID: false, stayer.ID: true})
 		})
 	}
