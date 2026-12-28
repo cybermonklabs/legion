@@ -76,7 +76,8 @@ module stall_notice_envoy {
   /// owed names a read obligation; ladder waits after an unknown answer; told retains decided
   /// heads; pending is the unpublished head or -1; closed is a terminal answer; standing is the
   /// confirmed current conflict or -1; reached names its recipients. history retains every sent
-  /// (head, session) pair, observed names sessions seen by a scan, and interest is its retry lease.
+  /// (head, session) pair, observed names sessions seen by a scan, and interest is the read interest
+  /// the listener's scan alone writes: 3 subscribed, 0 ended, held by a webhook or not yet scanned.
   type Record = {
     kept: bool, owed: bool, ladder: bool, first: FirstRead, told: Set[int], pending: int, closed: bool,
     standing: int, reached: Set[int], prepared: Set[(int, int)],
@@ -98,12 +99,12 @@ module stall_notice_envoy {
   /// instance bound together; scenario unions explore independent cases without their product.
   type Limits = {
     head: int, base: int, lost: int, repeat: int, close: int, offline: int, leave: int,
-    subscribe: int, crash: int, lateRecovery: int, streamExpiry: bool, scanDeadline: bool,
+    subscribe: int, crash: int, lateRecovery: int, streamExpiry: bool,
   }
   pure val maximumLimits: Limits = {
     head: MAX_HEAD, base: MAX_BASE, lost: MAX_LOST, repeat: MAX_REPEAT, close: MAX_CLOSE,
     offline: MAX_OFFLINE, leave: MAX_LEAVE, subscribe: MAX_SUBSCRIBE, crash: MAX_CRASH,
-    lateRecovery: 1, streamExpiry: true, scanDeadline: true,
+    lateRecovery: 1, streamExpiry: true,
   }
 
   /// The environment of a behaviour: Envoy's code and what it has spent.
@@ -170,13 +171,20 @@ module stall_notice_envoy {
     standing: -1, reached: Set(), prepared: Set(), observed: Set(), history: Set(), interest: -1, closeAge: -1, merged: false,
   }
 
-  /// mergestate.Record.Due: a read is due when one is owed or a first read waits a minute, and no
-  /// `unknown` answer's 30-second wait runs.
+  /// mergestate.Record.Due: a read is due when one is owed or a first read waits a minute, no
+  /// `unknown` answer's 30-second wait runs, and the last scan found a session with no webhook
+  /// holding the read since. The listeners never stop here: interest_clocks.qnt checks the
+  /// stopped-listener bound.
   pure def due(x: Record): bool =
-    x.kept and x.interest != 0 and not(x.closed) and not(x.ladder) and (x.owed or (x.first.head >= 0 and x.first.age >= CONFIRM_TICKS))
+    x.kept and x.interest > 0 and not(x.closed) and not(x.ladder) and (x.owed or (x.first.head >= 0 and x.first.age >= CONFIRM_TICKS))
 
-  /// mergestate.Record.Owe: a trigger owes a read, which a read already begun does not answer.
-  pure def owe(x: Record): Record = { ...x, kept: true, owed: true, closed: false, interest: 3 }
+  /// mergestate.Record.Owe: a trigger owes a read, which a read already begun does not answer. It
+  /// writes no interest: a record it creates waits for the scan (mergestate.Record.unscanned).
+  pure def owe(x: Record): Record = { ...x, kept: true, owed: true, closed: false, interest: if (x.kept) x.interest else 0 }
+
+  /// mergestate.Record.webhookOwed: a webhook that found no session holds the read it owes until
+  /// the next scan; one that found a session changes no interest.
+  pure def held(x: Record, interested: bool): Record = if (interested) x else { ...x, interest: 0 }
 
   pure def observeTerminal(x: Record, state: str): Record = if (state == OPEN) { ...x, closeAge: -1, merged: false }
     else { ...x, closeAge: if (x.closeAge < 0) 0 else x.closeAge, merged: x.merged or state == MERGED }
@@ -278,7 +286,7 @@ module stall_notice_envoy {
     val catalog = Set(("acme/site_io","acme/site.io","A")).union(
       if (ambiguous) Set(("acme/site_io","acme/site_io","B")) else Set())
     initWithNamespace(active,active,active,true,
-      {head:0,base:0,lost:0,repeat:0,close:0,offline:0,leave:0,subscribe:0,crash:0,lateRecovery:0,streamExpiry:false,scanDeadline:true},
+      {head:0,base:0,lost:0,repeat:0,close:0,offline:0,leave:0,subscribe:0,crash:0,lateRecovery:0,streamExpiry:false},
       {...noNamespace,enabled:true,catalog:catalog,bindings:PRS.mapBy(_ => ""),number:number,
         subject:if (former) "legacy/site_io" else "acme/site_io",
         aliases:if (former) Set(("legacy/site_io","acme/site_io")) else Set()})
@@ -291,8 +299,7 @@ module stall_notice_envoy {
     nondet reads = READS.oneOf()
     nondet conflicts = PRS.setOfMaps(Set(true, false)).oneOf()
     nondet subscribed = PRS.setOfMaps(Set(true, false)).oneOf()
-    nondet scanDeadline = Set(true,false).oneOf()
-    initWithLimits(PRS.mapBy(i => true), conflicts, subscribed, reads, {...maximumLimits,scanDeadline:scanDeadline})
+    initWithLimits(PRS.mapBy(i => true), conflicts, subscribed, reads, maximumLimits)
   }
 
 
@@ -467,7 +474,7 @@ module stall_notice_envoy {
     net.heads.get(i).length() > 0,
     val owing = env.reads and (subs.get(i) or rec.get(i).kept)
     all {
-      rec' = if (owing) rec.set(i, observeTerminal({ ...owe(rec.get(i)), interest: if (subs.get(i)) 3 else 0 }, gh.get(i).state)) else rec,
+      rec' = if (owing) rec.set(i, observeTerminal(held(owe(rec.get(i)), subs.get(i)), gh.get(i).state)) else rec,
       inflight' = if (owing) inflight.set(i, inflight.get(i).foldl(List(), (l, a) => l.append({ ...a, stale: true }))) else inflight,
       watch' = watchedTrigger(watch, i, subs.get(i), owing and subs.get(i), env.reads and subs.get(i)),
       net' = { ...net, heads: net.heads.set(i, net.heads.get(i).slice(1, net.heads.get(i).length())) },
@@ -482,7 +489,7 @@ module stall_notice_envoy {
     val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
     val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed))
     all {
-      rec' = rec.keys().mapBy(i => if (known.contains(i)) { ...owe(rec.get(i)), interest: if (owing.contains(i)) 3 else 0 } else rec.get(i)),
+      rec' = rec.keys().mapBy(i => if (known.contains(i)) held(owe(rec.get(i)), owing.contains(i)) else rec.get(i)),
       inflight' = inflight.keys().mapBy(i =>
         if (known.contains(i)) inflight.get(i).foldl(List(), (l, a) => l.append({ ...a, stale: true })) else inflight.get(i)),
       watch' = PRS.fold(watch, (w, i) =>
@@ -492,18 +499,20 @@ module stall_notice_envoy {
     gh' = gh, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
-  /// The listener's scan of the interest rows (mergestate.Listener.scan): a pull request with a
-  /// subscriber and no record gets one, which owes a read.
+  /// The listener's scan of a pull request (mergestate.Listener.scanOne), which writes the record
+  /// only on change: with a subscriber, a pull request with no record gets one, which owes a read,
+  /// and the record's interest is subscribed; with none, a subscribed record's interest ends.
   action scan(i: str): bool = all {
     not(env.namespace.enabled) or (env.namespace.resolved and env.namespace.targets.contains(i)),
     env.reads,
-    subs.get(i),
     not(env.retired.contains(i)),
-    not(rec.get(i).kept) or rec.get(i).interest < 3 or not(rec.get(i).observed.contains(session.get(i))),
-    val fresh = not(rec.get(i).kept) or (not(rec.get(i).observed.contains(session.get(i))) and rec.get(i).standing < 0)
+    if (subs.get(i)) not(rec.get(i).kept) or rec.get(i).interest < 3 or not(rec.get(i).observed.contains(session.get(i)))
+    else rec.get(i).kept and rec.get(i).interest > 0,
+    val fresh = subs.get(i) and (not(rec.get(i).kept) or (not(rec.get(i).observed.contains(session.get(i))) and rec.get(i).standing < 0))
     all {
-      rec' = rec.set(i, { ...(if (fresh) owe(rec.get(i)) else rec.get(i)), interest: 3, observed: rec.get(i).observed.union(Set(session.get(i))) }),
-      watch' = watchedTrigger({ ...watch, seen: watch.seen.union(Set("foundByScan")) }, i, subs.get(i), fresh, false),
+      rec' = rec.set(i, if (subs.get(i)) { ...(if (fresh) owe(rec.get(i)) else rec.get(i)), interest: 3, observed: rec.get(i).observed.union(Set(session.get(i))) }
+        else { ...rec.get(i), interest: 0 }),
+      watch' = if (subs.get(i)) watchedTrigger({ ...watch, seen: watch.seen.union(Set("foundByScan")) }, i, subs.get(i), fresh, false) else watch,
       inflight' = if (fresh) inflight.set(i, inflight.get(i).foldl(List(), (answers,a) => answers.append({ ...a, stale: true }))) else inflight,
     },
     gh' = gh, net' = net, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
@@ -701,7 +710,7 @@ module stall_notice_envoy {
     val bindings=PRS.mapBy(i => selected.filter(entry => entry._3==i).fold("",(_,entry) => entry._2))
     all {
     env'={...env,namespace:{...n,resolved:true,targets:targets,bindings:bindings}},
-    rec'=PRS.mapBy(i => if (targets.contains(i)) {...owe(rec.get(i)),interest:3,observed:Set(session.get(i))} else rec.get(i)),
+    rec'=PRS.mapBy(i => if (targets.contains(i)) {...owe(rec.get(i)),observed:Set(session.get(i))} else rec.get(i)),
     gh'=gh,net'=net,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,watch'=watch,
     },
   }
@@ -753,24 +762,17 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, inbox' = inbox, watch' = watch,
   }
 
-  /// The listener scans every 30 seconds; its interest lease lasts 90. A continuously subscribed
-  /// record must be scanned before the clock can expire that lease. Otherwise weak fairness
-  /// permits scans exactly after every expiry and starves the intermittently enabled reader.
-  val scanBeforeLeaseExpiry = PRS.forall(i => not(subs.get(i) and rec.get(i).interest == 1))
-
   /// 30 seconds pass while a first read or an `unknown` answer waits. The reader writes each answer
   /// it read before the next tick (a stated bound).
   action tick: bool = all {
     PRS.forall(i => inflight.get(i).length() == 0),
-    env.limits.scanDeadline implies scanBeforeLeaseExpiry,
-    PRS.exists(i => rec.get(i).interest > 0 or rec.get(i).ladder or (rec.get(i).first.head >= 0 and rec.get(i).first.age < CONFIRM_TICKS)),
+    PRS.exists(i => rec.get(i).ladder or (rec.get(i).first.head >= 0 and rec.get(i).first.age < CONFIRM_TICKS)),
     rec' = rec.keys().mapBy(i => {
       val x = rec.get(i)
       val f = if (x.first.head >= 0 and x.first.age < CONFIRM_TICKS) { ...x.first, age: x.first.age + 1 } else x.first
-      { ...x, ladder: false, first: f, interest: if (x.interest > 0) x.interest - 1 else x.interest }
+      { ...x, ladder: false, first: f }
     }),
     watch' = { ...watch,
-      bad: watch.bad.union(if (not(scanBeforeLeaseExpiry)) Set("subscriberLeaseLive") else Set()),
       streak: watch.streak.keys().mapBy(i => {
       val r = watch.streak.get(i)
       if (r.head >= 0 and r.age < CONFIRM_TICKS) { ...r, age: r.age + 1 } else r
@@ -826,12 +828,11 @@ module stall_notice_envoy {
   /// Told in time: from the step that confirms a conflict of a head, an event of that head is decided.
   val toldInTime = PRS.forall(i => watch.confirmed.get(i).subseteq(watch.decided.get(i)))
 
-  val subscriberLeaseLive = env.limits.scanDeadline implies not(watch.bad.contains("subscriberLeaseLive"))
   val knownTriggersBlockStaleCopies = (env.reads and env.spent.lost == 0) implies PRS.forall(i =>
     (gh.get(i).state == OPEN and rec.get(i).kept and rec.get(i).standing >= 0 and
       net.heads.get(i).length() == 0 and net.bases.length() == 0 and
       (gh.get(i).head != rec.get(i).standing or not(gh.get(i).conflicts))) implies rec.get(i).owed)
-  val safety = and { onceWithinDuplicateWindow, toldOnlyConfirmed, owedOnlySubscribed, readsOnEachPush, noTriggerLost, toldInTime, subscriberLeaseLive, knownTriggersBlockStaleCopies }
+  val safety = and { onceWithinDuplicateWindow, toldOnlyConfirmed, owedOnlySubscribed, readsOnEachPush, noTriggerLost, toldInTime, knownTriggersBlockStaleCopies }
 
 
   /// Head h of i's pull request conflicts on GitHub while it is open and a session subscribed; a
@@ -861,52 +862,49 @@ module stall_notice_envoy {
   temporal fair = and { fairEvents, fairGitHub, fairReads, fairTicks, fairPublish, fairSessions }
   /// A behaviour of Envoy with the change, in which every delivery reaches the listener.
   temporal healthy = always(env.reads and env.spent.lost == 0 and env.spent.expiry == 0 and env.spent.lateRecovery == 0)
-  temporal scanWithinLease = always(not(watch.bad.contains("subscriberLeaseLive")))
   /// A continuously subscribed session consumes its copy before transport retention removes it.
   temporal consumedBeforeExpiry = always(not(watch.seen.contains("expiredUnreadCopy")))
 
   /// Told: under every assumption, a head that stays conflicting is told to its subscribed session.
-  temporal told = (fair and scanWithinLease and consumedBeforeExpiry) implies (healthy implies toldWhileStuck)
+  temporal told = (fair and consumedBeforeExpiry) implies (healthy implies toldWhileStuck)
 
   val currentReceipts = PRS.forall(i => stuckAt(i,gh.get(i).head) implies received(i,session.get(i),gh.get(i).head))
   temporal toldCurrentWhileStuck = eventually(always(currentReceipts))
-  temporal toldCurrent = (fair and scanWithinLease and consumedBeforeExpiry) implies (healthy implies toldCurrentWhileStuck)
+  temporal toldCurrent = (fair and consumedBeforeExpiry) implies (healthy implies toldCurrentWhileStuck)
   /// Told by Envoy before the change, which reads no merge state: a violate property, the five
   /// stalls the README's "Historical scenarios" replays.
-  temporal toldBeforeTheChange = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(not(env.reads) and env.spent.lost == 0) implies toldWhileStuck)
+  temporal toldBeforeTheChange = (fair and consumedBeforeExpiry) implies (always(not(env.reads) and env.spent.lost == 0) implies toldWhileStuck)
   /// Told when a delivery is lost for good, the redelivery sweep's 72 hours past: the gap the
   /// README shows.
-  temporal toldDespiteALostEvent = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(env.reads) implies toldWhileStuck)
-  temporal toldWithoutEvents = and { consumedBeforeExpiry, scanWithinLease, fairGitHub, fairReads, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
-  temporal toldWithoutGitHub = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairReads, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
-  temporal toldWithoutReads = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairGitHub, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
-  temporal toldWithoutTicks = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairGitHub, fairReads, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
-  temporal toldWithoutPublish = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairGitHub, fairReads, fairTicks, fairSessions } implies (healthy implies toldWhileStuck)
-  temporal toldWithoutSessions = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairGitHub, fairReads, fairTicks, fairPublish } implies (healthy implies toldWhileStuck)
-  temporal toldWithoutScanDeadline = (fair and consumedBeforeExpiry) implies (healthy implies toldWhileStuck)
+  temporal toldDespiteALostEvent = (fair and consumedBeforeExpiry) implies (always(env.reads) implies toldWhileStuck)
+  temporal toldWithoutEvents = and { consumedBeforeExpiry, fairGitHub, fairReads, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
+  temporal toldWithoutGitHub = and { consumedBeforeExpiry, fairEvents, fairReads, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
+  temporal toldWithoutReads = and { consumedBeforeExpiry, fairEvents, fairGitHub, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
+  temporal toldWithoutTicks = and { consumedBeforeExpiry, fairEvents, fairGitHub, fairReads, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
+  temporal toldWithoutPublish = and { consumedBeforeExpiry, fairEvents, fairGitHub, fairReads, fairTicks, fairSessions } implies (healthy implies toldWhileStuck)
+  temporal toldWithoutSessions = and { consumedBeforeExpiry, fairEvents, fairGitHub, fairReads, fairTicks, fairPublish } implies (healthy implies toldWhileStuck)
   temporal toldWithoutLateCopies = and {
-    consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions,fairDiscovery,
+    consumedBeforeExpiry,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions,fairDiscovery,
     PRS.forall(i => weakFair(readStart(i),vars) and weakFair(applyAnswer(i),vars) and weakFair(scan(i),vars)),
   } implies (healthy implies PRS.forall(i => 0.to(MAX_HEAD).forall(h =>
     (eventually(watch.receipts.contains((i, 1, h))) and eventually(always(stuckAt(i, h) and session.get(i) == 2)))
       implies eventually(received(i, 2, h)))))
   /// Without the retention premise, a sent but unread copy can expire with no further publication.
-  temporal toldWithoutRetention = (fair and scanWithinLease) implies (healthy implies toldWhileStuck)
+  temporal toldWithoutRetention = fair implies (healthy implies toldWhileStuck)
 
-  temporal toldCurrentBeforeTheChange = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(not(env.reads) and env.spent.lost==0) implies toldCurrentWhileStuck)
-  temporal toldCurrentDespiteALostEvent = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(env.reads) implies toldCurrentWhileStuck)
-  temporal toldCurrentWithoutEvents = and {consumedBeforeExpiry,scanWithinLease,fairGitHub,fairReads,fairTicks,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
-  temporal toldCurrentWithoutGitHub = and {consumedBeforeExpiry,scanWithinLease,fairEvents,fairReads,fairTicks,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
-  temporal toldCurrentWithoutReads = and {consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
-  temporal toldCurrentWithoutTicks = and {consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairReads,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
-  temporal toldCurrentWithoutPublish = and {consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairReads,fairTicks,fairSessions} implies (healthy implies toldCurrentWhileStuck)
-  temporal toldCurrentWithoutSessions = and {consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairReads,fairTicks,fairPublish} implies (healthy implies toldCurrentWhileStuck)
-  temporal toldCurrentWithoutScanDeadline = (fair and consumedBeforeExpiry) implies (healthy implies toldCurrentWhileStuck)
+  temporal toldCurrentBeforeTheChange = (fair and consumedBeforeExpiry) implies (always(not(env.reads) and env.spent.lost==0) implies toldCurrentWhileStuck)
+  temporal toldCurrentDespiteALostEvent = (fair and consumedBeforeExpiry) implies (always(env.reads) implies toldCurrentWhileStuck)
+  temporal toldCurrentWithoutEvents = and {consumedBeforeExpiry,fairGitHub,fairReads,fairTicks,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
+  temporal toldCurrentWithoutGitHub = and {consumedBeforeExpiry,fairEvents,fairReads,fairTicks,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
+  temporal toldCurrentWithoutReads = and {consumedBeforeExpiry,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
+  temporal toldCurrentWithoutTicks = and {consumedBeforeExpiry,fairEvents,fairGitHub,fairReads,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
+  temporal toldCurrentWithoutPublish = and {consumedBeforeExpiry,fairEvents,fairGitHub,fairReads,fairTicks,fairSessions} implies (healthy implies toldCurrentWhileStuck)
+  temporal toldCurrentWithoutSessions = and {consumedBeforeExpiry,fairEvents,fairGitHub,fairReads,fairTicks,fairPublish} implies (healthy implies toldCurrentWhileStuck)
   temporal toldCurrentWithoutLateCopies = and {
-    consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions,fairDiscovery,
+    consumedBeforeExpiry,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions,fairDiscovery,
     PRS.forall(i => weakFair(readStart(i),vars) and weakFair(applyAnswer(i),vars) and weakFair(scan(i),vars)),
   } implies (healthy implies toldCurrentWhileStuck)
-  temporal toldCurrentWithoutRetention = (fair and scanWithinLease) implies (healthy implies toldCurrentWhileStuck)
+  temporal toldCurrentWithoutRetention = fair implies (healthy implies toldCurrentWhileStuck)
 
 
   val toldOnce = watch.seen.contains("toldOnce")

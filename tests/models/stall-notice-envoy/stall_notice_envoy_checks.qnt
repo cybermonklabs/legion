@@ -3,7 +3,7 @@
 module stall_notice_envoy_scenarios {
   pure val idle = {
     head:0,base:0,lost:0,repeat:0,close:0,offline:0,leave:0,subscribe:0,crash:0,
-    lateRecovery:0,streamExpiry:false,scanDeadline:true,
+    lateRecovery:0,streamExpiry:false,
   }
   pure val conflict = {conflicts:true,subscribed:true,reads:true,limits:idle,namespace:0,number:"1"}
   pure val nextHead = {...conflict,limits:{...idle,head:1}}
@@ -24,10 +24,9 @@ module stall_notice_envoy_scenarios {
   pure val lateRecovery = {...conflict,limits:{...idle,crash:1,lateRecovery:1}}
   pure val beforeChange = {...conflict,reads:false}
   pure val noSubscriber = {...conflict,subscribed:false}
-  pure val unboundedScan = {...conflict,limits:{...idle,scanDeadline:false}}
   pure val ci = Set(
     conflict,nextHead,cleanBase,repeatedBase,redelivery,terminal,offline,newcomer,replacement,
-    crashReplacement,cleanReplacement,lostBase,returning,lateRecovery,beforeChange,noSubscriber,unboundedScan,
+    crashReplacement,cleanReplacement,lostBase,returning,lateRecovery,beforeChange,noSubscriber,
     inactiveHead,inactiveBase,inactiveReopen,
     {...conflict,namespace:1}, {...conflict,namespace:2}, {...conflict,namespace:3},
     {...conflict,namespace:4,number:"0"}, {...conflict,namespace:5,number:"2147483648"}, {...conflict,namespace:6,number:"2147483647"},
@@ -91,9 +90,7 @@ module stall_notice_envoy_deep {
   temporal toldWithoutPublish = M::toldCurrentWithoutPublish
   temporal toldWithoutSessions = M::toldCurrentWithoutSessions
   temporal toldWithoutLateCopies = M::toldWithoutLateCopies or M::toldCurrentWithoutLateCopies
-  temporal toldWithoutScanDeadline = M::toldCurrentWithoutScanDeadline
   temporal toldWithoutRetention = M::toldCurrentWithoutRetention
-  val subscriberLeaseLive = M::subscriberLeaseLive
   val knownTriggersBlockStaleCopies = M::knownTriggersBlockStaleCopies
 }
 
@@ -129,7 +126,6 @@ module stall_notice_envoy_sim {
   val toldTwoHeads = M::toldTwoHeads
   val oneEventAcrossBasePushes = M::oneEventAcrossBasePushes
   val toldAfterABasePush = M::toldAfterABasePush
-  val subscriberLeaseLive = M::subscriberLeaseLive
   val knownTriggersBlockStaleCopies = M::knownTriggersBlockStaleCopies
   val unknownThenConfirmed = M::unknownThenConfirmed
   val foundByScan = M::foundByScan
@@ -148,7 +144,6 @@ module stall_notice_envoy_sim {
   temporal toldWithoutPublish = M::toldWithoutPublish
   temporal toldWithoutSessions = M::toldWithoutSessions
   temporal toldWithoutLateCopies = M::toldWithoutLateCopies
-  temporal toldWithoutScanDeadline = M::toldWithoutScanDeadline
   temporal toldWithoutRetention = M::toldWithoutRetention
 }
 
@@ -460,7 +455,6 @@ module stall_notice_envoy_fast {
   val canonicalRepositoryIdentity = M::canonicalRepositoryIdentity
   val freshChunkClaims = M::freshChunkClaims
   val onceWithinDuplicateWindow = M::onceWithinDuplicateWindow
-  val subscriberLeaseLive = M::subscriberLeaseLive
   val knownTriggersBlockStaleCopies = M::knownTriggersBlockStaleCopies
 }
 
@@ -482,15 +476,14 @@ module stall_notice_envoy_fast_liveness {
   ) as M from "./stall_notice_envoy"
   var phase: int
   action init = {
-    nondet scenario=0.to(4).oneOf()
+    nondet scenario=0.to(3).oneOf()
     nondet reads=Set(false,true).oneOf()
     all {
-      phase'=if(scenario==3) 0 else 12,
+      phase'=if(scenario==2) 0 else 12,
       M::initWithLimits(Map("A"->true),Map("A"->scenario!=1),Map("A"->true),if(scenario==0) reads else true,
-        if(scenario==3) {...S::idle,leave:1,subscribe:1,close:1}
+        if(scenario==2) {...S::idle,leave:1,subscribe:1,close:1}
         else if(scenario==1) {...S::idle,base:1,lost:1}
-        else if(scenario==2) {...S::idle,scanDeadline:false}
-        else if(scenario==4) {...S::idle,head:1}
+        else if(scenario==3) {...S::idle,head:1}
         else S::idle),
     }
   }
@@ -520,6 +513,5 @@ module stall_notice_envoy_fast_liveness {
   temporal toldWithoutPublish = M::toldWithoutPublish or M::toldCurrentWithoutPublish
   temporal toldWithoutSessions = M::toldWithoutSessions or M::toldCurrentWithoutSessions
   temporal toldWithoutLateCopies = M::toldWithoutLateCopies or M::toldCurrentWithoutLateCopies
-  temporal toldWithoutScanDeadline = M::toldWithoutScanDeadline or M::toldCurrentWithoutScanDeadline
   temporal toldWithoutRetention = M::toldWithoutRetention or M::toldCurrentWithoutRetention
 }
