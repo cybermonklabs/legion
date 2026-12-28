@@ -4,6 +4,7 @@ go_library(
     name = "routing",
     srcs = [
         "binding.go",
+        "body_checks.go",
         "client_shape.go",
         "compare.go",
         "doc.go",

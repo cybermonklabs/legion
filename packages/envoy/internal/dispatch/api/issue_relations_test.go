@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -246,8 +247,8 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	}
 
 	cached := createIssueInput{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
-	if err := cached.validateJSONBody(nil); err != nil {
-		t.Fatalf("validateJSONBody: %v", err)
+	if err := cached.ValidateJSONBody(nil); err != nil {
+		t.Fatalf("ValidateJSONBody: %v", err)
 	}
 	resolved, err := resolveIssueWaits(cached.waits)
 	if err != nil || !slices.Equal(resolved.targets, []string{"SPELL-1", "SPELL-2"}) {
@@ -579,7 +580,7 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			if stringListErr == nil {
 				t.Fatalf("%s accepted malformed blocked_by %s", route.owner, raw)
 			}
-			_, got := decodeIssueWaits(issueDependencyMembers{blockedBy: json.RawMessage(raw), owner: route.owner}, []byte(body))
+			_, got := decodeIssueWaits(routing.IssueDependencyMembers{BlockedBy: json.RawMessage(raw), Owner: route.owner}, []byte(body))
 			want := "invalid JSON body: " + stringListErr.Error()
 			if got == nil || got.Error() != want {
 				t.Fatalf("%s blocked_by %s: the route's refusal %v, the []string decoder's %q", route.owner, raw, got, want)

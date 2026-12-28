@@ -25,6 +25,9 @@ type OperationRig struct {
 
 const operationRigToken = "a-session-of-brk"
 
+// OperationRigSession is the one session that the credential of a rig's caller proves.
+const OperationRigSession = brokerTestSession
+
 // NewOperationRig is a rig whose caller is a session with a credential that names BRK.
 func NewOperationRig(t *testing.T) *OperationRig {
 	t.Helper()

@@ -2,6 +2,7 @@ package api
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -35,6 +36,9 @@ func GoingToolsLeftOut() []string {
 	}
 	return tools
 }
+
+// BodyTypes is the types that route's body can have, one for each arm of a union.
+func BodyTypes(route Route) []reflect.Type { return bodyTypes(route.route.Body) }
 
 // RouteDescription is the description the route's declaration states.
 func RouteDescription(route Route) string { return route.route.Description }
