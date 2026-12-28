@@ -382,6 +382,14 @@ func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Durat
 		inBaseline:                     s.inBaseline,
 		retirementHooks:                s.retirementHooks,
 		locking:                        s.locking,
+		largeTableBytes:                s.largeTableBytes,
+		budget:                         s.budget,
+		retired:                        s.retired,
+		markedBuildBytes:               s.markedBuildBytes,
+		migrations:                     s.migrations,
+		owedIndexBuildTimeout:          s.owedIndexBuildTimeout,
+		owedIndexDropTimeout:           s.owedIndexDropTimeout,
+		afterOwedBuildFailure:          s.afterOwedBuildFailure,
 	}
 	on.ranking.Store(s.ranking.Load())
 	on.locking.Clock = c

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,10 +22,11 @@ import (
 // migrations holding a file of a version the embedded set carries, a file of an embedded file's name
 // among them: the runner records a migration by its version, so it would apply only one of the two.
 // Each refusal comes before anything connects, so the URL names no server. The options it accepts
-// reach the store: a positive bound, the extra files joined to the embedded set in version order,
-// a positive budget, and the test's own retired indexes; a retired index not written
-// schema.table.index is refused. A store opened without them, and a Store literal, read
-// LargeTableBytes and the embedded set, with no budget and no retirement of their own.
+// reach the store, and the copy on other bounds that MigrateOn and RetireIndexesOn run (onBounds):
+// a positive bound, the extra files joined to the embedded set in version order, a positive budget,
+// and the test's own retired indexes; a retired index not written schema.table.index is refused. A
+// store opened without them, and a Store literal, read LargeTableBytes and the embedded set, with
+// no budget and no retirement of their own.
 func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -83,29 +85,34 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the opened store's pool to come back, so the pool closes", opened.Pool.Close)
 	})
-	if got := opened.LargeTableBytes(); got != 1 {
-		t.Errorf("a store opened with WithLargeTableBytes(1) reads the bound %d; want 1", got)
-	}
-	if got := opened.IndexBuildBudget(); got != 6*time.Second {
-		t.Errorf("a store opened with WithIndexBuildBudget(6s) has the budget %v; want 6s", got)
-	}
-	if want := append(RetiredIndexes(), "public.extra_open_id", "public.extra_open_note"); !slices.Equal(retiredNamesOf(opened), want) {
-		t.Errorf("a store opened with WithRetiredIndexes retires %q; want %q", retiredNamesOf(opened), want)
-	}
-	for _, index := range opened.retired {
-		if index.table != "extra_open" {
-			t.Errorf("a store opened with WithRetiredIndexes retires %s on the table %s; want extra_open", index.name, index.table)
+	for what, s := range map[string]*Store{
+		"a store opened with the options": opened,
+		"the copy of it on other bounds":  opened.onBounds(clock.Real(), time.Minute, 2*time.Minute),
+	} {
+		if got := s.LargeTableBytes(); got != 1 {
+			t.Errorf("%s reads the bound %d; want 1", what, got)
 		}
-	}
-	set, err := opened.migrationSet()
-	if err != nil {
-		t.Fatalf("the set of a store opened with WithExtraMigrations: %v", err)
-	}
-	if len(set) != len(embedded)+2 || set[gap].Name != between || set[gap+1].Name != embedded[gap].Name || set[len(set)-1].Name != added {
-		t.Fatalf("a store opened with WithExtraMigrations applies %d migrations, %s at %d and %s last; want the embedded set's %d with %s before %s, and %s last", len(set), set[gap].Name, gap, set[len(set)-1].Name, len(embedded), between, embedded[gap].Name, added)
-	}
-	if !slices.IsSortedFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) }) {
-		t.Error("a store opened with WithExtraMigrations applies its set out of version order")
+		if got := s.IndexBuildBudget(); got != 6*time.Second {
+			t.Errorf("%s has the budget %v; want 6s", what, got)
+		}
+		if want := append(RetiredIndexes(), "public.extra_open_id", "public.extra_open_note"); !slices.Equal(retiredNamesOf(s), want) {
+			t.Errorf("%s retires %q; want %q", what, retiredNamesOf(s), want)
+		}
+		for _, index := range s.retired {
+			if index.table != "extra_open" {
+				t.Errorf("%s retires %s on the table %s; want extra_open", what, index.name, index.table)
+			}
+		}
+		set, err := s.migrationSet()
+		if err != nil {
+			t.Fatalf("the set of %s: %v", what, err)
+		}
+		if len(set) != len(embedded)+2 || set[gap].Name != between || set[gap+1].Name != embedded[gap].Name || set[len(set)-1].Name != added {
+			t.Fatalf("%s applies %d migrations, %s at %d and %s last; want the embedded set's %d with %s before %s, and %s last", what, len(set), set[gap].Name, gap, set[len(set)-1].Name, len(embedded), between, embedded[gap].Name, added)
+		}
+		if !slices.IsSortedFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) }) {
+			t.Errorf("%s applies its set out of version order", what)
+		}
 	}
 
 	plain, err := Open(ctx, databaseURL)
