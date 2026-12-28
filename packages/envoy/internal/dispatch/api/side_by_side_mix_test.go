@@ -113,13 +113,13 @@ var mixItems = map[string]struct {
 		union all select author ->> 'id', created_at from messages where author ->> 'kind' = 'session') written group by session order by min(created_at), session`},
 }
 
-// mixOneItem is why the run holds one item alone for a wildcard.
-var mixOneItem = map[string]string{
-	"owner": oneRepository,
-	"repo":  oneRepository,
+// mixUnlisted is why a wildcard has no list of items.
+var mixUnlisted = map[string]string{
+	"owner": anyRepository,
+	"repo":  anyRepository,
 }
 
-const oneRepository = "the worlds' GitHub fake serves one repository, so every rank names it"
+const anyRepository = "the seed holds no repositories, since the worlds' GitHub fake answers for any name, so every rank names the valid request's"
 
 // itemsOf answers the items the wildcard can name on the seed: the valid request's own first, since
 // the drive made it for this route, then the others in the order they were made. known is false where
@@ -277,7 +277,7 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 			if _, holds := named[hole.Name]; !holds {
 				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "the items of a wildcard the plan does not know", Reason: "the mix names a wildcard that the route's pattern does not hold"}] = true
 			} else if _, known := w.itemsOf(t, mount.pattern, hole.Name, named); !known {
-				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "the items of {" + hole.Name + "}", Reason: cmp.Or(mixOneItem[hole.Name], "the run holds no list of the seed's items of that kind, so every rank names the valid request's")}] = true
+				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "the items of {" + hole.Name + "}", Reason: cmp.Or(mixUnlisted[hole.Name], "the run holds no list of the seed's items of that kind, so every rank names the valid request's")}] = true
 			}
 		}
 	}
