@@ -9,26 +9,41 @@ import (
 
 const (
 	relatedMatchesSeen          = 5
-	relatedKeywordSeen          = 13
-	relatedKeywordExcludingSeen = 14
-	relatedMeaningSeen          = 16
-	relatedMeaningExcludingSeen = 17
+	relatedKeywordSeen          = 14
+	relatedKeywordExcludingSeen = 15
+	relatedMeaningSeen          = 17
+	relatedMeaningExcludingSeen = 18
 )
 
 var (
 	relatedKeywordMatchesQuery = relatedMatchesQOpener(relatedMatchesSeen) + relatedTermWeights(3) +
 		relatedKeywordMatches(relatedMatchesSeen) + `select kind, id, issue_key, written_at, r from keyword_matches`
-	relatedKeywordQuery          = relatedOpener(9, relatedKeywordSeen) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
-	relatedKeywordExcludingQuery = relatedOpener(9, relatedKeywordExcludingSeen) +
-		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(13), relatedKeywordExcludingSeen)
+	relatedKeywordQuery           = relatedKeywordStatementOf("", relatedKeywordSeen)
+	relatedKeywordExcludingQuery  = relatedKeywordStatementOf(relatedExcludedOwners(relatedKeywordExcludingSeen-1), relatedKeywordExcludingSeen)
 	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
 	relatedMeaningScopedStatement = relatedStatement{
-		plain: relatedOpener(12, relatedMeaningSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject),
-		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject),
+		plain:     relatedMeaningStatementOf("", relatedMeaningSeen),
+		excluding: relatedMeaningStatementOf(relatedExcludedOwners(relatedMeaningExcludingSeen-1), relatedMeaningExcludingSeen),
 	}
 )
+
+func relatedKeywordStatementOf(exclude string, seen int) string {
+	return relatedOpener(9, seen) +
+		searchQueryBodyReading(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", relatedShortOfDepth(13), seen)
+}
+
+func relatedMeaningStatementOf(exclude string, seen int) string {
+	return relatedOpener(12, seen) +
+		buildSearchMeaningBody(relatedKeywordLegs, relatedFusedSQL, exclude, relatedShortOfDepth(16), seen, meaningOneProject, searchSince, 0)
+}
+
+// relatedShortOfDepth tells whether a kind of the parameter cut, whose matches were cut to those
+// that can stand among its first $7 (reachableMatches), has fewer than $7 left: a match can be
+// deleted, or lie with an excluded owner, and one that was cut would then take its place.
+func relatedShortOfDepth(cut int) string {
+	return fmt.Sprintf(`exists (select from unnest($%d::text[]) cut(kind)
+                  where not exists (select from legs where legs.kind = cut.kind and legs.list = 'keyword' and legs.pos = $7))`, cut)
+}
 
 func relatedOpener(matches, seen int) string {
 	return relatedQOpener(seen) + fmt.Sprintf(`keyword_matches as materialized (

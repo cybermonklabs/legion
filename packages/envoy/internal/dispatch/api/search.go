@@ -635,10 +635,13 @@ var (
 )
 
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
-	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
+	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", searchNeverCapped, seen)
 }
 
-func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
+// searchNeverCapped is the total_capped of a statement that counts every match.
+const searchNeverCapped = "false"
+
+func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown, capped string, seen int) string {
 	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
@@ -650,7 +653,7 @@ legs as (
 ` + fused + `totals as (
   select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind) as total,
          (select count(*) from fused) as reachable,
-         false as capped
+         ` + capped + ` as capped
 ),
 ` + searchPageAndTailReading("legs", texts, shown, seen)
 }
@@ -1029,13 +1032,13 @@ func (scope meaningProjectScope) joined() bool {
 }
 
 func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
+	return buildSearchMeaningBody(keywordLegs, fused, exclude, searchNeverCapped, seen, scope, searchSince, 0)
 }
 
-func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
+func buildSearchMeaningBody(keywordLegs, fused, exclude, capped string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	arms := kinds | searchMeaningUnindexedKinds
 	return searchMeaningArms(seen, scope, window, arms) +
-		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen))
+		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", capped, seen, arms, searchOwnWindowLegs(kinds, seen))
 }
 
 func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
@@ -1116,10 +1119,10 @@ var (
 )
 
 func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
-	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs)
+	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, searchNeverCapped, seen, kinds, searchRankedLegs)
 }
 
-func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds, legs string) string {
+func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, capped string, seen int, kinds searchKinds, legs string) string {
 	var arms strings.Builder
 	arms.WriteString(keywordLegs)
 	for index, kind := range searchIndexedKinds {
@@ -1141,7 +1144,7 @@ func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown strin
 totals as (
   select (select count(*) from (select distinct kind, id from kinds) u) as total,
          (select count(*) from fused) as reachable,
-         false as capped
+         ` + capped + ` as capped
 ),
 ` + searchPageAndTailReading("legs_unique", texts, shown, seen)
 }
