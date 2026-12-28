@@ -25,7 +25,7 @@ export const prepared = (
   { reason = null, failedAt = null }: { reason?: string | null; failedAt?: number | null } = {}
 ) =>
   db.run("INSERT OR REPLACE INTO surface_preparations VALUES (?, ?, ?, NULL, ?, ?)", [
-    mergeFactsSurface,
+    mergeFactsSurface(fixtureProject),
     prepareGeneration,
     observedAt,
     failedAt,

@@ -1,12 +1,14 @@
 import type { Database } from "bun:sqlite";
-import { surfacePreparation } from "../../model";
+import { type SurfacePreparation, surfacePreparation } from "../../model";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
 import type { Experiment, MergeKind } from "./contract";
 
 type Delivered = Experiment["delivered"];
 
-/** The surface whose preparation records the last kept read of the merge facts. */
-export const mergeFactsSurface = "experiment-merges";
+/** The refresh preparation key for one project's merge facts. */
+export function mergeFactsSurface(project: string): string {
+  return `experiment-merges:${project}`;
+}
 
 /**
  * The text of a repository and period whose merge coverage the scoped merge facts read does not
@@ -252,18 +254,25 @@ interface Publication {
 }
 
 function sourceOf(
-  db: Database,
+  preparation: SurfacePreparation | null,
   generation: string,
   publications: readonly Publication[],
-  unpublished: readonly string[]
+  unpublished: readonly string[],
+  gap: string | null
 ): MergesSource {
-  const kept = surfaceSource(surfacePreparation(db, mergeFactsSurface), generation);
+  const kept = surfaceSource(preparation, generation);
+  if (kept.observedAt === null)
+    return {
+      ...kept,
+      reason: preparation === null ? gap : kept.reason,
+      version: null,
+      publishedAt: null,
+    };
   const distinct = [
     ...new Map(publications.map((each) => [`${each.runAt} ${each.version}`, each])).values(),
   ].sort((a, b) => a.runAt - b.runAt || a.version.localeCompare(b.version));
   const oldest = distinct[0];
   const newest = distinct.at(-1);
-  if (kept.observedAt === null) return { ...kept, version: null, publishedAt: null };
   if (oldest === undefined || newest === undefined) {
     const why = unpublished.length === 0 ? "no answer over it was read" : unpublished.join("; ");
     const cause = `no publication of the merge facts is held for the window: ${why}`;
@@ -286,10 +295,12 @@ function sourceOf(
   };
 }
 
-function readGap(db: Database, project: string | undefined): string | null {
+function readGap(
+  preparation: SurfacePreparation | null,
+  project: string | undefined
+): string | null {
   if (project === undefined)
     return "ACTIVITY_EXPERIMENT_PROJECT names no project for the scoped merge facts read";
-  const preparation = surfacePreparation(db, mergeFactsSurface);
   if (keptRead(preparation) !== null) return null;
   if (preparation?.reason == null) return "the merge facts were never read";
   return preparation.failedAt === null
@@ -543,10 +554,16 @@ export function readMerges(
   const savedProject = project ?? null;
   const coverage = coverageOf(db, ids, from, to, savedProject);
   const noId = chosen.flatMap((choice) => (choice.experimentId === null ? [choice.reason] : []));
-  const source = sourceOf(db, generation, coverage.publications, [
-    ...noId,
-    ...coverage.unpublished,
-  ]);
+  const preparation =
+    project === undefined ? null : surfacePreparation(db, mergeFactsSurface(project));
+  const gap = readGap(preparation, project) ?? coverage.reason;
+  const source = sourceOf(
+    preparation,
+    generation,
+    coverage.publications,
+    [...noId, ...coverage.unpublished],
+    gap
+  );
   const gaps: Record<Gap, number> = { attribution: 0, count: 0, files: 0, fit: 0, unresolved: 0 };
   const unknownMerges = (reason: string): MergesRead => ({
     delivered: {
@@ -565,7 +582,6 @@ export function readMerges(
     gaps,
     rejectedPieces: coverage.rejectedPieces,
   });
-  const gap = readGap(db, project) ?? coverage.reason;
   const reasons = [...noId, ...(gap === null ? [] : [gap])];
   if (reasons.length > 0) return unknownMerges(reasons.join("; "));
 

@@ -119,7 +119,7 @@ const segment = JSON.stringify([4001, "acme/linux-exp-a", "1"]);
 
 /** A consistent, covered merge facts read of `linux-exp-a` for the day, kept at `day.to + hour`. */
 export function mergesRead(model: Model) {
-  prepared(model, mergeFactsSurface, "g", day.to + hour);
+  prepared(model, mergeFactsSurface(fixtureProject), "g", day.to + hour);
   model.db.run(
     `INSERT INTO experiment_merge_reads
        (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at, project)

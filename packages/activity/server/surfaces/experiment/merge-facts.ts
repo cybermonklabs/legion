@@ -380,6 +380,10 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
   db.run("DELETE FROM experiment_merge_facts");
   db.run("DELETE FROM experiment_merge_coverage");
   db.run("DELETE FROM experiment_merge_reads");
+  db.run("DELETE FROM surface_preparations WHERE surface GLOB ? AND surface <> ?", [
+    `${mergeFactsSurface("")}*`,
+    mergeFactsSurface(project),
+  ]);
   const read = db.query(
     `INSERT INTO experiment_merge_reads
        (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at, project)
@@ -477,7 +481,7 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
  */
 export function mergeFactsRefresh(store: StoreReader, project: string): RefreshStep {
   return {
-    surface: mergeFactsSurface,
+    surface: mergeFactsSurface(project),
     async prepare(cut, signal, { db }): Promise<WriteGeneration> {
       const ids = db
         .query<{ id: string }, []>(

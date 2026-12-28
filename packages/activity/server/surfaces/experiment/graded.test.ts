@@ -256,7 +256,7 @@ test("no Experiment refresh step reads graded_runs as it prepares or fills histo
     [from]
   );
   db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
-  const steps = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: "LINUX" }, () => refresh(store));
+  const steps = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: "FIREFLY" }, () => refresh(store));
   const cut = { from, to, observedAt: to, previous: null };
   const signal = new AbortController().signal;
   const context: SurfaceStepContext = {
@@ -282,7 +282,7 @@ test("no Experiment refresh step reads graded_runs as it prepares or fills histo
       /\bgraded_runs\b/i.test(`${sql}\n${JSON.stringify(Object.values(params))}`)
     )
   ).toEqual([]);
-  const merges = reads.filter((read) => read.surface === "experiment-merges");
+  const merges = reads.filter((read) => read.surface === "experiment-merges:FIREFLY");
   expect(
     merges.map(({ sql, params }) => ({
       objects: [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))],
@@ -293,7 +293,7 @@ test("no Experiment refresh step reads graded_runs as it prepares or fills histo
   ).toEqual([
     {
       objects: ["events.experiment_merge_facts_scoped"],
-      project: "LINUX",
+      project: "FIREFLY",
       experimentId: "linux-exp-one",
       names: ["experiment_id", "project", "since", "until"],
     },

@@ -8,6 +8,7 @@ import {
   type Params,
   StoreIncompleteError,
   type StoreReader,
+  StoreResponseError,
 } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment } from "./contract";
@@ -1002,7 +1003,7 @@ describe("the merge facts step, through a recording store", () => {
         db.transaction(() => writeSurfaces(db, prepared, "g2", later.to, surfaceStepBudgetMs))();
         expect(refused).toBeInstanceOf(StoreIncompleteError);
         expect(refused).toMatchObject({ rowCountFailure: cause, expected: announced, received });
-        const preparation = surfacePreparation(db, mergeFactsSurface);
+        const preparation = surfacePreparation(db, mergeFactsSurface(project));
         expect(preparation).toMatchObject({
           generation: "g1",
           observedAt: cut.to,
@@ -1066,6 +1067,60 @@ describe("the merge facts step, through a recording store", () => {
     expect(numbers(beta.delivered)).toEqual([12, 13]);
     expect(beta.source.version).toBe("v2");
     expect(counts(read("ALPHA").delivered)).toEqual(unknownCounts);
+  });
+
+  test("merge observation and refresh failures stay with the project that read them", async () => {
+    using db = model();
+    const publish = (requestedProject: string, version: string) => {
+      const fields = { project: requestedProject, version };
+      const { store } = answering({ [experiment]: [coverage(fields)] });
+      return refreshed(db, store, { requestedProject });
+    };
+    const fail = async (requestedProject: string, status: number, generation: string) => {
+      const { store } = answering(() => {
+        throw new StoreResponseError(status, undefined, "");
+      });
+      const later = { ...cut, to: cut.to + 3_600_000 };
+      const prepared = await prepareSurfaces(
+        db,
+        [mergeFactsRefresh(store, requestedProject)],
+        later,
+        new AbortController().signal,
+        surfaceStepBudgetMs
+      );
+      writeSurfaces(db, prepared, generation, later.to, surfaceStepBudgetMs);
+    };
+    const source = (configured: string | undefined, generation = "g2") =>
+      readMerges(db, [experiment], from, to, generation, configured).source;
+
+    await publish("ALPHA", "alpha-publication");
+    await fail("ALPHA", 403, "g2");
+    const alpha = source("ALPHA");
+    expect(alpha).toMatchObject({
+      observedAt: "2026-12-27T06:00:00.000Z",
+      publishedAt: "2026-12-27T05:00:00.000Z",
+      version: "alpha-publication",
+    });
+    expect(alpha.reason).toMatch(/\b403\b/);
+    for (const configured of ["BETA", undefined]) {
+      const unread = source(configured);
+      expect(unread).toMatchObject({ observedAt: null, publishedAt: null, version: null });
+      expect(unread.reason).toMatch(/\S/);
+      expect(unread.reason).not.toMatch(/\b403\b/);
+    }
+
+    await fail("BETA", 401, "g3");
+    const beta = source("BETA", "g3");
+    expect(beta).toMatchObject({ observedAt: null, publishedAt: null, version: null });
+    expect(beta.reason).toMatch(/\b401\b/);
+    expect(beta.reason).not.toMatch(/\b403\b/);
+    expect(source("ALPHA", "g3")).toEqual(alpha);
+
+    await publish("BETA", "beta-publication");
+    expect(source("BETA", "g1")).toMatchObject({ version: "beta-publication", reason: null });
+    const replaced = source("ALPHA", "g1");
+    expect(replaced).toMatchObject({ observedAt: null, publishedAt: null, version: null });
+    expect(replaced.reason).not.toMatch(/\b403\b/);
   });
 });
 
@@ -1153,7 +1208,7 @@ describe("a read model that applied an earlier experiment.003", () => {
     async (_, build) => {
       const db = model([experiment], build());
       db.run("INSERT INTO surface_preparations VALUES (?, 'g0', ?, NULL, NULL, NULL)", [
-        mergeFactsSurface,
+        "experiment-merges",
         cut.from,
       ]);
       migrate(db, migrations);
@@ -1187,7 +1242,7 @@ describe("a read model at experiment.010", () => {
     );
     model([experiment], db);
     db.run("INSERT INTO surface_preparations VALUES (?, 'g0', ?, NULL, NULL, NULL)", [
-      mergeFactsSurface,
+      "experiment-merges",
       cut.from,
     ]);
     // This saved owner has no project, so reads are unknown until a refresh binds one.
@@ -1249,6 +1304,9 @@ describe("a read model at experiment.010", () => {
     db.run("UPDATE experiment_merge_reads SET project = ? WHERE experiment_id = ?", [
       project,
       experiment,
+    ]);
+    db.run("UPDATE surface_preparations SET surface = ? WHERE surface = 'experiment-merges'", [
+      mergeFactsSurface(project),
     ]);
     const { delivered } = readMerges(db, [experiment], from, to, "g0", project);
     expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 1 });

@@ -12,6 +12,7 @@ import {
   costHour,
   day,
   experimentModel,
+  fixtureProject,
   hour,
   measured,
   mergesRead,
@@ -249,7 +250,7 @@ describe("an experiment read of the read model", () => {
   test("takes each source's age from its own preparation", () => {
     using model = experimentModel();
     mergesRead(model);
-    prepared(model, mergeFactsSurface, "g", day.to + 20 * hour);
+    prepared(model, mergeFactsSurface(fixtureProject), "g", day.to + 20 * hour);
     prepared(model, experimentSurface, "f", day.from + 12 * hour, "the calls read failed");
     prepared(model, gradesSurface, "f", day.from + 6 * hour, "the grades read failed");
     for (const [index, hours] of [3, 9, 15].entries())
