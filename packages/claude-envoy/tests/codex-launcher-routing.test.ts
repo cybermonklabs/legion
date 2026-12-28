@@ -179,6 +179,35 @@ function awaitState(
   return promise
 }
 
+/**
+ * A warn callback that records warnings and lets tests wait for a
+ * specific warning to appear -- a real completion signal, not a sleep.
+ *
+ * Each waitFor call registers a fresh waiter that resolves on the NEXT
+ * matching warning, so two successive calls for the same pattern wait
+ * for two separate occurrences.
+ */
+function warnTracker(): {
+  warnings: string[]
+  warn: (t: string) => void
+  waitFor: (pattern: string) => Promise<void>
+} {
+  const warnings: string[] = []
+  const waiters: Array<{ pattern: string; resolve: () => void }> = []
+  const warn = (t: string): void => {
+    warnings.push(t)
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      if (t.includes(waiters[i].pattern)) {
+        waiters[i].resolve()
+        waiters.splice(i, 1)
+      }
+    }
+  }
+  const waitFor = (pattern: string): Promise<void> =>
+    new Promise((resolve) => { waiters.push({ pattern, resolve }) })
+  return { warnings, warn, waitFor }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -614,15 +643,14 @@ describe("conversation switch: per-agent socket model", () => {
   test("other-conversation then subscription: switches to the new conversation", async () => {
     srv = launcherServer()
     const ac = new AbortController()
-    const warnings: string[] = []
-    const warn = (t: string) => { warnings.push(t) }
+    const tracker = warnTracker()
     const deliverRecipients: string[] = []
 
     const lead = createLauncherTurnDelivery({
       socketPath: srv.socketPath,
       sessionId: "ses-lead",
       rootId: "root-lead",
-      warn,
+      warn: tracker.warn,
       signal: ac.signal,
     })
 
@@ -646,8 +674,8 @@ describe("conversation switch: per-agent socket model", () => {
       code: "other-conversation",
     })
 
-    // --- Step 2: deliver loop waits ---
-    await new Promise((r) => setTimeout(r, 30))
+    // --- Step 2: deliver loop enters the waiting state ---
+    await tracker.waitFor("waiting for subscription")
 
     // --- Step 3: subscription delivers new conversation ---
     // Per the contract, this is THE new conversation for this agent.
@@ -679,7 +707,7 @@ describe("conversation switch: per-agent socket model", () => {
     expect(deliverRecipients).toEqual(["ses-lead", "new-conv-for-lead"])
 
     // The switch was accepted from the subscription.
-    expect(warnings.some((w) => w.includes("conversation switch accepted: new-conv-for-lead"))).toBe(true)
+    expect(tracker.warnings.some((w) => w.includes("conversation switch accepted: new-conv-for-lead"))).toBe(true)
 
     ac.abort()
     lead.destroy()
@@ -727,15 +755,15 @@ describe("conversation switch: per-agent socket model", () => {
     // --- Step 1: subscription delivers new conversation BEFORE refusal ---
     // The state handler records it in latestConversation but does
     // NOT switch conversationId (awaitingConversationSwitch is false).
+    // No synchronisation is needed: FIFO ordering on the socket
+    // guarantees the conversation event is processed before the
+    // refusal answer, and the deliver at step 2 proves conversationId
+    // did not change (r1.conversation === "ses-lead").
     srv.pushConversation(leadConn, {
       conversation: "early-new-conv",
       cwd: "/work/lead",
       turn: "lt-early-1",
     })
-    await new Promise((r) => setTimeout(r, 30))
-
-    // conversationId is still "ses-lead" (the state handler did not
-    // switch because awaitingConversationSwitch was false).
     expect(lead.conversation).toBe("ses-lead")
 
     // --- Step 2: lead delivers → other-conversation ---
@@ -785,13 +813,14 @@ describe("conversation switch: per-agent socket model", () => {
   test("chained conversation switches: two other-conversation refusals", async () => {
     srv = launcherServer()
     const ac = new AbortController()
+    const tracker = warnTracker()
     const deliverRecipients: string[] = []
 
     const lead = createLauncherTurnDelivery({
       socketPath: srv.socketPath,
       sessionId: "ses-lead",
       rootId: "root-lead",
-      warn: () => {},
+      warn: tracker.warn,
       signal: ac.signal,
     })
 
@@ -805,7 +834,7 @@ describe("conversation switch: per-agent socket model", () => {
       state: "refused",
       code: "other-conversation",
     })
-    await new Promise((r) => setTimeout(r, 30))
+    await tracker.waitFor("waiting for subscription")
 
     // Subscription delivers first new conversation.
     srv.pushConversation(leadConn, {
@@ -822,7 +851,7 @@ describe("conversation switch: per-agent socket model", () => {
       state: "refused",
       code: "other-conversation",
     })
-    await new Promise((r) => setTimeout(r, 30))
+    await tracker.waitFor("waiting for subscription")
 
     // Subscription delivers second new conversation.
     srv.pushConversation(leadConn, {
