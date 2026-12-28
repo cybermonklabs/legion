@@ -923,3 +923,242 @@ describe("one registration", () => {
     }
   });
 });
+
+describe("display failure re-arm", () => {
+  function repositoriesUnknown(): EnvoyApiError {
+    return new EnvoyApiError({
+      method: "POST",
+      url: "/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "repositories unknown",
+        reason: "repositories_unknown",
+      }),
+    });
+  }
+
+  test("a consumer that calls rearm after a failed display receives tell again on the next same-depth refusal", () => {
+    let clock = 0;
+    const told: { kind: InboundOutageKind; writes: boolean }[] = [];
+    let lastRearm: (() => void) | undefined;
+    const outage = inboundUnavailable(
+      (o, telling) => {
+        told.push({ kind: o.kind, writes: telling.writes });
+        lastRearm = telling.rearm;
+      },
+      { now: () => clock, firstOpenBoundMs: 0 },
+    );
+
+    // First refusal: tell is called with writes: true.
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(1);
+    expect(told[0]!.writes).toBe(true);
+    const rearm = lastRearm!;
+    expect(rearm).toBeFunction();
+
+    // The consumer's display failed asynchronously; it calls rearm.
+    rearm();
+
+    // Second refusal at same depth: tell must be called again (the re-arm
+    // cleared the written flag).
+    clock += 1;
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(2);
+    expect(told[1]!.writes).toBe(true);
+  });
+
+  test("rearm after recovery has no effect: the outage was already cleared", () => {
+    let clock = 0;
+    const told: { kind: InboundOutageKind; writes: boolean }[] = [];
+    let lastRearm: (() => void) | undefined;
+    const restored: InboundOutageKind[] = [];
+    const outage = inboundUnavailable(
+      (o, telling) => {
+        told.push({ kind: o.kind, writes: telling.writes });
+        lastRearm = telling.rearm;
+      },
+      {
+        now: () => clock,
+        firstOpenBoundMs: 0,
+        restored: (o) => restored.push(o.kind),
+      },
+    );
+
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(1);
+    const rearm = lastRearm!;
+
+    // Recovery clears current.
+    outage.accepted();
+    expect(restored).toEqual(["github_withheld"]);
+
+    // Late rearm after recovery must not break anything.
+    rearm();
+
+    // A fresh refusal starts a new episode.  Advance clock past the hourly
+    // dedup so the new episode gets writes: true.
+    clock += 60 * 60_000 + 1;
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(2);
+    expect(told[1]!.writes).toBe(true);
+  });
+
+  test("red control: without rearm, repeated same-depth refusal does not call tell again", () => {
+    let clock = 0;
+    const told: InboundOutageKind[] = [];
+    const outage = inboundUnavailable(
+      (o) => told.push(o.kind),
+      { now: () => clock, firstOpenBoundMs: 0 },
+    );
+
+    outage.refused(repositoriesUnknown());
+    expect(told).toEqual(["github_withheld"]);
+
+    // Same-depth refusal without rearm: tell is NOT called again
+    // (this is the existing behavior and the red control).
+    clock += 1;
+    outage.refused(repositoriesUnknown());
+    expect(told).toEqual(["github_withheld"]);
+  });
+
+  test("recovery is silent: restored callback fires but writes is the written state, no display notice", () => {
+    let clock = 0;
+    const told: { kind: InboundOutageKind; writes: boolean }[] = [];
+    const restored: { kind: InboundOutageKind; written: boolean }[] = [];
+    const outage = inboundUnavailable(
+      (o, telling) => told.push({ kind: o.kind, writes: telling.writes }),
+      {
+        now: () => clock,
+        firstOpenBoundMs: 0,
+        restored: (o, telling) => restored.push({ kind: o.kind, written: telling.writes }),
+      },
+    );
+
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(1);
+    outage.accepted();
+    // The restored callback should fire with the written status.
+    expect(restored).toHaveLength(1);
+    expect(restored[0]!.kind).toBe("github_withheld");
+    // The consumer decides whether to show a notice; the tracker does not.
+  });
+
+  test("stale rearm from pre-escalation telling does not corrupt the escalated episode", () => {
+    // Scenario: a github_withheld refusal fires tell with writes: true.
+    // The consumer's display fails asynchronously, so it holds rearm.
+    // Before rearm runs, a deeper "refused" refusal escalates current.told.
+    // current.told.kind is now "refused" (depth 2), and current.told is a
+    // new object.  But `current` is the SAME object (line 223: current ??=),
+    // so `current === outage` in the stale rearm is TRUE.  The stale rearm
+    // must NOT clear the escalated episode's families entry because
+    // outage.told was mutated to the new told (line 224: current.told = told).
+    let clock = 0;
+    const told: { kind: InboundOutageKind; writes: boolean }[] = [];
+    const rearms: (() => void)[] = [];
+    const outage = inboundUnavailable(
+      (o, telling) => {
+        told.push({ kind: o.kind, writes: telling.writes });
+        rearms.push(telling.rearm);
+      },
+      { now: () => clock, firstOpenBoundMs: 0 },
+    );
+
+    // Step 1: github_withheld refusal → tell(github_withheld, writes: true).
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(1);
+    expect(told[0]!.kind).toBe("github_withheld");
+    expect(told[0]!.writes).toBe(true);
+    const preEscalationRearm = rearms[0]!;
+
+    // Step 2: Escalate to "refused" (depth 2 > depth 1).
+    clock += 1;
+    outage.refused(
+      new EnvoyApiError({
+        method: "POST",
+        url: "/v1/interests/subscribe",
+        status: 503,
+        responseBody: JSON.stringify({
+          error: "consumer_error",
+          reason: "consumer_error",
+        }),
+      }),
+    );
+    expect(told).toHaveLength(2);
+    expect(told[1]!.kind).toBe("refused");
+    expect(told[1]!.writes).toBe(true);
+
+    // Step 3: Run the stale rearm from step 1.
+    // This must NOT corrupt the escalated episode.
+    preEscalationRearm();
+
+    // Step 4: Another same-depth refusal at the escalated level.
+    // If the stale rearm corrupted things, this would call tell again
+    // (because current.written was cleared).  It should NOT call tell
+    // because the escalated episode was already written.
+    clock += 2;
+    outage.refused(
+      new EnvoyApiError({
+        method: "POST",
+        url: "/v1/interests/subscribe",
+        status: 503,
+        responseBody: JSON.stringify({
+          error: "consumer_error",
+          reason: "consumer_error",
+        }),
+      }),
+    );
+    // If stale rearm is safe, told should still be length 2 — no re-tell.
+    // If stale rearm corrupts, told would be length 3 (spurious re-tell).
+    expect(told).toHaveLength(2);
+  });
+
+  test("failed display during continued idle outage is retried on next same-depth refusal without unrelated message", () => {
+    // This test verifies the product fix: when showNotice fails, rearm
+    // clears the written flag so the next refusal at the same depth
+    // triggers tell again (with writes: true).  No other message
+    // (delivery, unrelated refusal) is needed to trigger the retry.
+    let clock = 0;
+    const toldHistory: { kind: InboundOutageKind; writes: boolean }[] = [];
+    let currentRearm: (() => void) | undefined;
+    const outage = inboundUnavailable(
+      (o, telling) => {
+        toldHistory.push({ kind: o.kind, writes: telling.writes });
+        currentRearm = telling.rearm;
+      },
+      { now: () => clock, firstOpenBoundMs: 0 },
+    );
+
+    // First refusal: display attempted.
+    outage.refused(repositoriesUnknown());
+    expect(toldHistory).toHaveLength(1);
+    expect(toldHistory[0]!.writes).toBe(true);
+
+    // Display fails asynchronously → consumer calls rearm.
+    currentRearm!();
+
+    // Second refusal at same depth, no other events in between.
+    // This must trigger tell again (the re-arm cleared written).
+    clock += 1;
+    outage.refused(repositoriesUnknown());
+    expect(toldHistory).toHaveLength(2);
+    expect(toldHistory[1]!.writes).toBe(true);
+
+    // Now the display succeeds (consumer does NOT call rearm).
+    // Third refusal at same depth: tell should NOT be called
+    // because current.written is true and same-depth refusals
+    // only retry when !current.written.
+    clock += 2;
+    outage.refused(repositoriesUnknown());
+    expect(toldHistory).toHaveLength(2);
+
+    // The outage persists.  Simulate another display failure:
+    // consumer calls rearm from the second tell.
+    currentRearm!();
+
+    // Fourth refusal: re-arm cleared written, so tell fires again.
+    clock += 3;
+    outage.refused(repositoriesUnknown());
+    expect(toldHistory).toHaveLength(3);
+    expect(toldHistory[2]!.writes).toBe(true);
+  });
+});

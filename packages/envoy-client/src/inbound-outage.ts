@@ -134,6 +134,10 @@ export interface InboundOutageTelling {
   readonly count: number;
   readonly since: number;
   readonly writes: boolean;
+  /** Call when a display attempt that `writes` counted failed; the tracker
+   *  clears the written flag so the next same-depth refusal triggers `tell`
+   *  again.  Safe to call after recovery or from a stale episode. */
+  readonly rearm: () => void;
 }
 
 export interface InboundUnavailable {
@@ -182,9 +186,21 @@ export function inboundUnavailable(
     inbound: fresh(),
     github: fresh(),
   };
-  const telling = ({ kind }: InboundOutage, writes: boolean): InboundOutageTelling => {
-    const { count, since } = families[OUTAGE_FAMILY[kind]];
-    return { count, since, writes };
+  const telling = (outage: CurrentOutage, writes: boolean): InboundOutageTelling => {
+    const told = outage.told;
+    const family = OUTAGE_FAMILY[told.kind];
+    const { count, since } = families[family];
+    return {
+      count,
+      since,
+      writes,
+      rearm: () => {
+        if (current === outage && outage.told === told) {
+          outage.written = false;
+          families[family].written = undefined;
+        }
+      },
+    };
   };
   const due = (kind: InboundOutageKind, at: number): boolean => {
     const { written } = families[OUTAGE_FAMILY[kind]];
@@ -195,7 +211,7 @@ export function inboundUnavailable(
       families[OUTAGE_FAMILY[outage.told.kind]].written = at;
       outage.written = true;
     }
-    tell(outage.told, telling(outage.told, writes));
+    tell(outage.told, telling(outage, writes));
   };
   const say = (kind: InboundOutageKind, error: unknown) => {
     if (stopping()) return;
@@ -244,7 +260,7 @@ export function inboundUnavailable(
       const last = current;
       if (last === undefined || stopping()) return;
       current = undefined;
-      restored?.(last.told, telling(last.told, last.written));
+      restored?.(last.told, telling(last, last.written));
     },
     newSession() {
       families.inbound = fresh();
@@ -258,7 +274,7 @@ export function inboundUnavailable(
 }
 
 export function inboundUnavailableWithTopics(
-  tell: (outage: InboundOutage) => void,
+  tell: (outage: InboundOutage, telling: InboundOutageTelling) => void,
   options: InboundUnavailableOptions = {},
 ): InboundUnavailable {
   let withheld: InboundOutage | undefined

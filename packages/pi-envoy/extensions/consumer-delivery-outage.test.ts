@@ -550,7 +550,7 @@ describe("consumer delivery", () => {
   );
 
   test(
-    "deep-first: refused then github_withheld — the wrapper sends one warning on recovery and resets the flag for the next episode",
+    "deep-first: refused then github_withheld — recovery is silent, and the flag resets for the next episode",
     inRow(async () => {
       const error =
         "the repositories of PRIV's issues could not be read";
@@ -585,7 +585,7 @@ describe("consumer delivery", () => {
 
         session.accept();
         await session.tick(clock);
-        expect(session.cards("Envoy GitHub topics followed again")).toHaveLength(1);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
         expect(session.cards("Envoy GitHub topics withheld")).toEqual([]);
 
         logBefore = logged.length;
@@ -655,7 +655,7 @@ describe("consumer delivery", () => {
   );
 
   test(
-    "deep-first with display rejection: restored sends github_withheld, host rejects, queue retries on next heartbeat",
+    "deep-first: recovery is silent, next episode's refusal card is not affected",
     inRow(async () => {
       const error =
         "the repositories of PRIV's issues could not be read";
@@ -663,17 +663,9 @@ describe("consumer delivery", () => {
       rowLogSink((entry) => {
         if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
       });
-      let refuseNext = true;
       await onPassClock(async (clock) => {
         const session = await bootConsumer("consumer-deep-first-display-rejection", {
           clock,
-          refuseCard: () => {
-            if (refuseNext) {
-              refuseNext = false;
-              return true;
-            }
-            return false;
-          },
         });
 
         let logBefore = logged.length;
@@ -699,9 +691,6 @@ describe("consumer delivery", () => {
         session.accept();
         await session.tick(clock);
         expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
-
-        await session.tick(clock);
-        expect(session.cards("Envoy GitHub topics followed again")).toHaveLength(1);
 
         logBefore = logged.length;
         session.refuse({ status: 503, reason: "repositories_unknown", error });

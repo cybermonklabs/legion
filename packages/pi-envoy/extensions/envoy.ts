@@ -132,7 +132,6 @@ import type { InboundSubscription } from "@legion/envoy-client/inbound-connectio
 import {
   type InboundOutage,
   type InboundUnavailable,
-  inboundRestoredNoticeText,
   inboundUnavailableWithTopics,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
@@ -6713,14 +6712,11 @@ function installRegistration(
   };
   const sendGithubWithheldOnce = (
     outage: InboundOutage,
-    recovered: boolean,
     retrying?: string
   ): void => {
     if (githubWithheldNoticed) return;
     githubWithheldNoticed = true;
-    const text = recovered
-      ? inboundRestoredNoticeText("github_withheld")
-      : inboundUnavailableNoticeText(outage, retrying);
+    const text = inboundUnavailableNoticeText(outage, retrying);
     sendNotice(text);
   };
   const inboundOutage = inboundUnavailableWithTopics(
@@ -6729,7 +6725,7 @@ function installRegistration(
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
       if (outage.kind === "github_withheld") {
-        sendGithubWithheldOnce(outage, false, retrying);
+        sendGithubWithheldOnce(outage, retrying);
       }
     },
     {
@@ -6737,7 +6733,6 @@ function installRegistration(
         const lines = INBOUND_RESTORED_LINES[ended.kind];
         logger.info(lines.log);
         if (ended.kind === "github_withheld") {
-          sendGithubWithheldOnce(ended, true);
           githubWithheldNoticed = false;
         }
       },

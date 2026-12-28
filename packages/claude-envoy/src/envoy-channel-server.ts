@@ -50,7 +50,6 @@ import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
 import {
-  inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
@@ -2304,16 +2303,19 @@ function installRelay(
 
   let githubWithheldNoticed = false
   let githubWithheldEpisode = 0
-  const sendGithubWithheldOnce = (outage: { kind: string; why: string }, recovered: boolean, retrying?: string) => {
+  const sendGithubWithheldOnce = (
+    outage: { kind: string; why: string },
+    retrying: string | undefined,
+    rearm: () => void,
+  ) => {
     if (githubWithheldNoticed) return
     githubWithheldNoticed = true
     const episode = githubWithheldEpisode
-    const text = recovered
-      ? inboundRestoredNoticeText("github_withheld")
-      : inboundUnavailableNoticeText(outage as Parameters<typeof inboundUnavailableNoticeText>[0], retrying)
+    const text = inboundUnavailableNoticeText(outage as Parameters<typeof inboundUnavailableNoticeText>[0], retrying)
     showNotice(text).catch((noticeError: unknown) => {
       if (githubWithheldEpisode === episode) {
         githubWithheldNoticed = false
+        rearm()
       }
       sessionStderr(
         `envoy-channel: the session could not be told that GitHub topics were withheld — ${messageFor(noticeError)}\n`,
@@ -2321,12 +2323,12 @@ function installRelay(
     })
   }
   const inboundOutage = inboundUnavailableWithTopics(
-    (outage) => {
+    (outage, telling) => {
       const { line } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
       if (outage.kind === "github_withheld") {
-        sendGithubWithheldOnce(outage, false, retrying)
+        sendGithubWithheldOnce(outage, retrying, telling.rearm)
       }
     },
     {
@@ -2334,7 +2336,6 @@ function installRelay(
         const { line } = INBOUND_RESTORED_LINES[ended.kind]
         sessionStderr(line)
         if (ended.kind === "github_withheld") {
-          sendGithubWithheldOnce(ended, true)
           githubWithheldNoticed = false
           githubWithheldEpisode += 1
         }
