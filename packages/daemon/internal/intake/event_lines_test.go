@@ -77,6 +77,97 @@ func TestTheGitHubRecreateWritesTheLineOfItsStreamRead(t *testing.T) {
 	}
 }
 
+// A scoped daemon's consumers each read one filter. The acknowledgement of a project event the
+// daemon does not follow and that of a private Dispatch event write one line each, with the lane's
+// logical name and the family dispatch.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+	pool := migratedPool(t)
+	js := testnats.JetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Scoped = true
+	stop := runConsumers(t, openIntake(t, js, pool, spec), handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, nil }))
+
+	projectSubject, projectEvent := capturedProjectEnvelope(t)
+	skipped := publish(t, js, projectSubject, projectEvent)
+	private := publish(t, js, "private."+spec.Project+".notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	projects := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
+	privates := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)
+	assertAcknowledgedThrough(t, stream, projects, skipped)
+	assertAcknowledgedThrough(t, stream, privates, private)
+	stop()
+
+	want := sortedAnswerLines(
+		answerLine{projects, "dispatch", "ack", skipped.Sequence, 1},
+		answerLine{privates, "dispatch", "ack", private.Sequence, 1},
+	)
+	if got := answerLinesOf(lines.Entries(t)); !slices.Equal(got, want) {
+		t.Errorf("the scoped intake wrote the answer lines %+v, want %+v", got, want)
+	}
+}
+
+// Each of the two scoped reads asks again while an earlier probe still holds its probe's name, and
+// each such answer of the server writes one line.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.T) {
+	const logical, filter = "legion-go-CAPTURE-dispatch", "notifications.dispatch.issue.>"
+	for _, row := range []struct {
+		caller, probe string
+		read          func(context.Context, jetstream.JetStream, *jetstream.ConsumerInfo) (uint64, error)
+	}{
+		{"scopedReads.firstStoredAfter", logical + "-probe", func(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
+			message, err := new(scopedReads).firstStoredAfter(ctx, js, info, 0)
+			if message == nil {
+				return 0, err
+			}
+			return message.Sequence, err
+		}},
+		{"leaderProbe", logical + "-probe-leader", func(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
+			return new(scopedReads).lastStored(ctx, js, info)
+		}},
+	} {
+		t.Run(row.caller, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+			ctx := testwait.Context(t)
+			js := testnats.JetStream(t)
+			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+			stored := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", []byte("the filter's one message"))
+			if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+				Name: row.probe, Description: "an earlier probe", FilterSubject: filter,
+				AckPolicy: jetstream.AckNonePolicy, InactiveThreshold: time.Minute,
+			}); err != nil {
+				t.Fatalf("create the earlier probe: %v", err)
+			}
+			type answer struct {
+				seq uint64
+				err error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				seq, err := row.read(ctx, js, &jetstream.ConsumerInfo{Name: logical, Stream: notificationStream, Config: jetstream.ConsumerConfig{FilterSubject: filter}})
+				answered <- answer{seq, err}
+			}()
+			testwait.Eventually(t, "a line for the name that is taken", func() bool { return len(lines.APIErrors(t)) > 0 })
+			if err := stream.DeleteConsumer(ctx, row.probe); err != nil {
+				t.Fatalf("delete the earlier probe: %v", err)
+			}
+			if got := testwait.Receive(t, "the read's answer", answered); got.err != nil || got.seq != stored.Sequence {
+				t.Fatalf("the read once the name was free = %+v, want message %d", got, stored.Sequence)
+			}
+			taken := eventlinetest.APIError{Family: "CONSUMER.CREATE", Caller: row.caller, Code: int(jetstream.JSErrCodeConsumerExists)}
+			for _, line := range lines.APIErrors(t) {
+				if line != taken {
+					t.Errorf("the read wrote the API error line %+v, want %+v alone", line, taken)
+				}
+			}
+		})
+	}
+}
+
 func answerLinesOnFreshNames(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 	pool := migratedPool(t)
