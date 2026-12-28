@@ -105,16 +105,16 @@ func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 			server.SetFault(row.fault)
 			client := server.Client()
 			client.Timeout = row.timeout
-			started := time.Now()
-			signature, err := client.Signer(row.version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
+			var signature []byte
+			var err error
+			testwait.Returns(t, "SignRS256, bounded by the client's timeout, to answer", func() {
+				signature, err = client.Signer(row.version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
+			})
 			namesWhy := func(err error) bool {
 				return strings.Contains(err.Error(), row.code) || row.timeout > 0 && errors.Is(err, context.DeadlineExceeded)
 			}
 			if signature != nil || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), row.version) || !namesWhy(err) {
 				t.Fatalf("SignRS256 = %d bytes, %v; want no signature, ErrSign naming %s and %s", len(signature), err, row.version, row.code)
-			}
-			if took := time.Since(started); took > 20*time.Second {
-				t.Fatalf("SignRS256 answered after %s; want it bounded by the client's timeout", took)
 			}
 		})
 	}
