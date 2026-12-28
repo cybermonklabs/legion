@@ -3,6 +3,9 @@ package api
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T) {
@@ -42,24 +45,25 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 }
 
 // The socket keeps what its caller saw until the notice of a change arrives, and no notice arrives here.
+// The listener's first connection marks each view, so the view has to settle before it keeps an answer
+// that a subscriber could be handed.
 func TestASubscriptionToALegionIssueReadsItsCallersProjectsAgain(t *testing.T) {
 	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	seedHubSettings(t, rig.database)
+	fake := clocktest.New(time.Now().UTC())
+	rig := newLiveSocketRig(t, testServerOptions{clock: fake}, nil)
+	hub := rig.hubOnClock(fake)
 	seedLegionProjects(t, rig.handler, "HIDE")
 	nameLegionDaemon(t, rig.handler, "HIDE", "http://legion-hide.internal:13370")
 	hidden := seedLegionIssue(t, rig.database, "HIDE", 1, "Hidden soon", "a", nil, "")
 	seedMember(t, rig.database, rig.served.deps, "full@example.com", "full", "")
-	follow := `{"type":"subscribe","sub":"i","view":{"kind":"legion_issue","issue":"` + hidden + `"}}`
-	alice := rig.dialBuild(t, "dev", asUser("alice"))
-	alice.sendText(t, []byte(follow))
+	follow := []byte(`{"type":"subscribe","sub":"i","view":{"kind":"legion_issue","issue":"` + hidden + `"}}`)
+	alice, member := rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("full@example.com"))
+	alice.sendText(t, follow)
 	alice.snapshot(t, "i")
-	member := rig.dialBuild(t, "dev", asUser("full@example.com"))
-	member.sendText(t, []byte(`{"type":"subscribe","sub":"p","view":{"kind":"pipeline"}}`))
-	member.snapshot(t, "p")
+	hub.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, hub)
 
 	makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, "HIDE", "alice")
-	member.sendText(t, []byte(`{"type":"unsubscribe","sub":"p"}`))
-	member.sendText(t, []byte(follow))
+	member.sendText(t, follow)
 	member.refusal(t, "i", "NOT_FOUND")
 }
