@@ -1135,7 +1135,14 @@ func main() {
 	v1Handler := v1API(apiAuthConfig, v1Gate)
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
-	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
+	scratchStart, scratchReady := time.Now(), readyzHandler(v1Gate, &v1Deps)
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if time.Since(scratchStart) > 30*time.Second {
+			http.Error(w, "scratch control: not ready", http.StatusServiceUnavailable)
+			return
+		}
+		scratchReady(w, r)
+	})
 
 	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 2)
