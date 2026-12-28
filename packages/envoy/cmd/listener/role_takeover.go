@@ -493,7 +493,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	if handover && lifeOver {
 		newest, err := lastTakenSequence(reads, cfg.client, record.Previous)
-		if err != nil {
+		if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 			return result, err
 		}
 		reads = bus.WithStreamReach(reads, newest)

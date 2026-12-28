@@ -257,7 +257,6 @@ The send route refuses the target session `takeover`, including surrounding whit
 Those forms belong to the listener's takeover copies.
 The send route also refuses `400` a `target_session` that is no session id, one that holds a dot, a `*`, a `>`, whitespace or a control character, since a role send that is kept names that session's agent subject as its origin.
 On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` is private from that session too, since only services read the lists.
-Each session relay also refuses a list by its subject ("Session consumers", above), so a filter that an earlier listener wrote brings none to a session.
 
 `ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`).
 Its decision allows such a publish only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
@@ -2183,19 +2182,25 @@ When a pass that is not a record's last reaches the end without an error and its
 That place is the stream's first message stored from 10 minutes before the end of the pass's list on (`bus.Client.FirstSequenceSince`), by the time that the server gave that end, and it is never past the list's end or before the place that the pass reached.
 What a list or a read can miss is younger: the newest messages that a stream loses with a restore or a crash, and those that a former leader does not hold.
 The 10 minutes also cover the difference between two servers' clocks.
-A pass that finds no such message, that failed or that stopped at its limit of messages saves the place that it reached.
+A pass that finds no such message, or that stopped at its limit of messages, saves the place that it reached.
+So does a pass that failed, but not one with proof that the stream went back (below).
 A pass that was set back, or that found no message to start at, saves none.
 The scan reads each subject by one `next_by_subj` request from the replay position, and keeps each answer until it returns it, so the messages keep their stream order.
 A refresh that fails returns no message.
-The pass then ends at its place, and the next pass starts a new scan, so it skips no earlier mail.
+The pass then ends, at its place where it has no proof that the stream went back (below), and the next pass starts a new scan, so it skips no earlier mail.
 Where a pass has proof that the stream went back (`bus.ErrStreamWentBack`), because it lost its newest messages or a former leader answered, the pass fails and writes nothing: mail can stand anywhere behind what the pass has read, so its record keeps the place that it had.
-One proof is a list, a subject's end or a "no message found" from a stream that ends before a message that the pass knows of (`bus.WithStreamReach`): its own record, the end of its list, each message that its scan holds and, in a record's last pass, the former holder's newest message, which a pass that is to copy reads before it lists.
+The one record still written is that of a pending hand-over: its check for unread mail (`handoverPending`) copies nothing, so a check that fails moves no place.
+One proof is a list, a subject's end or a "no message found" from a stream that ends before a message that the pass knows of (`bus.WithStreamReach`): its own record, the end of its first list, each message that its scan holds and, in a record's last pass, the former holder's newest message, which a pass that is to copy reads before it lists.
+A second list is held to the scan's messages, and not to the first list's end.
+Where the leader lists that newest message and cannot read it, a hand-over's last pass goes on without its place: the scan stops at the message by itself, so mail before it on its subject is copied and the record does not end.
 The other is a message at a place inside the list that was stored after the list's end, on any of the subjects: the scan lists once more, and fails where the new list's end is no older than the message.
 Where that end is older too, the stream is whole and a change of leader set its clock back, so the pass goes on.
 What a failed pass copied is stored once, since the next pass sends it with the same message id.
-Four ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
+Six ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
 a loss between a pass's last read and the write of its record;
 a held message that the stream lost and has grown past again, with no younger message to tell of it;
+a second list that ends before the first one and is older than the younger message, which looks like a clock that went back;
+a loss just before a message that the scan reads after its second list, since the pass takes that message without a look at its time, and a held message that is gone can hide mail below it;
 a former leader that answers the search and the end of a subject while the leader answers the stream's info between them;
 and one answer of a former leader to the read of the former holder's newest message, which can end a takeover's record early.
 A read that finds nothing then reads the subject's end (`bus.Client.NextStoredMessage`), and a failed read of the end never means empty.

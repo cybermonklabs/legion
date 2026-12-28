@@ -290,12 +290,9 @@ func TestARecordsLastPassReadsAFormThatItsSweepsListLeavesOut(t *testing.T) {
 	}
 	cfg.formMail = mail
 	want := rig.store(t, formSubject(t, "INFRA", rig.previous))
-	records, err := cfg.client.TakeoverRecords(ctx, rig.role)
-	if err != nil || len(records) != 1 {
-		t.Fatalf("read the takeover record: %v, %v", records, err)
-	}
-	records[0].Record.ClaimedAt = cfg.now().Add(-takeoverRecordLife - time.Minute).UnixMilli()
-	pass, err := runTakeoverPass(ctx, cfg, records[0])
+	stored := rig.record(t)
+	stored.Record.ClaimedAt = cfg.now().Add(-takeoverRecordLife - time.Minute).UnixMilli()
+	pass, err := runTakeoverPass(ctx, cfg, stored)
 	if err != nil || !pass.record.Record.Finished {
 		t.Fatalf("the pass past the record's life left %+v, %v; want it finished", pass.record.Record, err)
 	}
@@ -490,11 +487,9 @@ func TestAPassStopsAtAMessagePastTheEndOfItsNewList(t *testing.T) {
 	rig := newFormMailRig(t, url, proxy.URL(), "form-mail-lost-"+id.New()[:8])
 	ctx, cfg := testwait.Context(t), rig.harness.config
 	agent, form := contracts.LegacyAgentSubject(rig.previous), formSubject(t, "INFRA", rig.previous)
-	records, err := rig.owner.TakeoverRecords(ctx, rig.role)
-	if err != nil || len(records) != 1 {
-		t.Fatalf("read the takeover record: %d records, %v", len(records), err)
-	}
+	record := rig.record(t)
 	copied := rig.store(t, form)
+	var err error
 	if cfg.formMail, err = listFormMail(ctx, cfg.client); err != nil {
 		t.Fatalf("list the forms: %v", err)
 	}
@@ -508,7 +503,7 @@ func TestAPassStopsAtAMessagePastTheEndOfItsNewList(t *testing.T) {
 	rig.store(t, agent)
 
 	var stored []string
-	err = rig.passAround(t, cfg, records[0], proxy, form, func() {
+	err = rig.passAround(t, cfg, record, proxy, form, func() {
 		restoreNotificationStream(t, rig.owner, snap)
 		stored = []string{rig.store(t, agent), rig.store(t, form)}
 	})
@@ -692,16 +687,16 @@ func (rig *formMailRig) requireKeptAll(t *testing.T, when string, want ...string
 func TestAPassFailsOnAStreamThatWentBackBehindItsList(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                    string
-		start, held, agentFirst bool
-		behind, scanMax         int
-		fails                   bool
+		name            string
+		start, held     bool
+		behind, scanMax int
+		fails           bool
 	}{
 		{name: "only a form that the list leaves out"},
 		{name: "a form that the list leaves out, then the agent subject", fails: true, behind: 1},
 		{name: "a form that the list leaves out, then the agent subject, with no saved place", start: true, fails: true, behind: 1},
-		{name: "the subject whose lost message the scan holds, then a form", held: true, agentFirst: true, fails: true, behind: 1},
-		{name: "a form's younger message behind the lost one that the scan holds, in a pass of one message", held: true, agentFirst: true, fails: true, behind: 6, scanMax: 1},
+		{name: "the subject whose lost message the scan holds, then a form", held: true, fails: true, behind: 1},
+		{name: "a form's younger message behind the lost one that the scan holds, in a pass of one message", held: true, fails: true, behind: 6, scanMax: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -735,7 +730,7 @@ func TestAPassFailsOnAStreamThatWentBackBehindItsList(t *testing.T) {
 				t.Fatalf("list the forms: %v", err)
 			}
 			first, second := form, agent
-			if row.agentFirst {
+			if row.held {
 				first, second = agent, form
 			}
 			restore := func() {
@@ -821,6 +816,33 @@ func TestARefusedHandoversLastPassEndsItsRecord(t *testing.T) {
 	if err != nil || !result.record.Record.Finished {
 		t.Errorf("the refused hand-over's last pass left %+v, %v; want its record finished", result.record.Record, err)
 	}
+}
+
+// TestAHandoversLastPassCopiesTheMailBeforeAnUnreadableMessage holds the last pass of a hand-over
+// whose former holder's newest message the stream's leader lists and cannot read. The pass copies
+// the message before that one, stops there and leaves its record to a later pass.
+func TestAHandoversLastPassCopiesTheMailBeforeAnUnreadableMessage(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	reads := bustest.StartUnreadableReads(t, url)
+	rig := newFormMailRig(t, url, reads.URL(), "form-mail-unreadable-"+id.New()[:8])
+	stored := rig.expiredHandover(t)
+	agent := contracts.LegacyAgentSubject(rig.previous)
+	want := rig.store(t, agent)
+	rig.store(t, agent)
+	reads.Fail(bustest.LastRead, agent, -1)
+	reads.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.NextRead && read.Subject == agent {
+			reads.Fail(bustest.NextRead, agent, -1)
+		}
+	})
+
+	result, err := runTakeoverPass(testwait.Context(t), rig.harness.config, stored)
+
+	if !errors.Is(err, bus.ErrUnreadableSubject) || result.record.Record.Finished {
+		t.Errorf("the last pass before an unreadable message left %+v, %v; want its record unfinished and the unreadable message named", result.record.Record, err)
+	}
+	rig.requireKept(t, "after the pass", want)
 }
 
 // TestAPassTakesAMessageThatIsYoungerThanItsWholeStreamsEnd holds a pass of a whole stream whose last
