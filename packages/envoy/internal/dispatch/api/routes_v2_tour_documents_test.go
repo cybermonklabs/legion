@@ -193,12 +193,9 @@ func documentsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{
-					Path: map[string]string{"id": tour.stepIssue(t, "/artifacts/{id}/edits").Document},
-					Body: map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the tour adds."}}}, As: alice,
-				}
-			},
+			Setup: onSpec(nil, func(*testing.T, *routeTour, tourIssue) any {
+				return map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the tour adds."}}}
+			}),
 			Missing: documentMissing,
 		},
 		{
