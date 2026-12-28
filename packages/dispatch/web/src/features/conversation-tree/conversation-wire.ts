@@ -11,14 +11,20 @@ export interface NodeAnswer {
   readonly text_tree?: DisplayTree;
 }
 
-export type ConversationNode = Omit<IssueTreeNode, "text_tree"> & {
+export type ConversationNode = Omit<
+  IssueTreeNode,
+  "text_tree" | "answer" | "revision" | "serves"
+> & {
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
   readonly revision?: string;
   readonly serves?: readonly string[];
 };
 
-export type ConversationPage = Omit<IssueTreeRead, "nodes" | "view"> & {
+export type ConversationPage = Omit<
+  IssueTreeRead,
+  "nodes" | "view" | "agent_threads" | "may_write" | "may_settle"
+> & {
   readonly view?: "conversation";
   readonly nodes: readonly ConversationNode[];
   readonly agent_threads: number;
