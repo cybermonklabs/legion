@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -233,16 +235,7 @@ func outsideInsert(markdown string) map[string]any {
 
 func outsideReferences(t *testing.T, handler http.Handler, ask outsideAsk, kinds string) []string {
 	t.Helper()
-	read := outsideRead[struct {
-		Edges []struct {
-			Kind string `json:"kind"`
-			Node struct {
-				Kind string `json:"kind"`
-				ID   string `json:"id"`
-			} `json:"node"`
-		} `json:"edges"`
-		UnknownKinds []string `json:"unknown_kinds"`
-	}](t, handler, "/api/v1/references?"+url.Values{"from": {ask.Ref}, "kind": {kinds}}.Encode())
+	read := graphEdges(t, handler, url.Values{"from": {ask.Ref}, "kind": {kinds}})
 	if len(read.UnknownKinds) > 0 {
 		t.Fatalf("the references read knows no kind %v", read.UnknownKinds)
 	}
@@ -278,12 +271,40 @@ type askAtOdds struct {
 
 type asksAtOdds struct{ closedIssue, openRow, openNode askAtOdds }
 
-func putAsksAtOdds(t *testing.T, database *store.Store, answered, open string) {
+func putAsksAtOdds(t *testing.T, database *store.Store, decided, open string) {
 	t.Helper()
-	seedExec(t, database, "the node's answer moved to an ask with an open row", `
+	moved, err := database.Pool.Exec(t.Context(), `
 		update graph_tuples set from_id = $2
-		where from_kind = 'ask' and from_id = $1 and kind in ('answer_state', 'answer', 'answered_at', 'answered_by', 'selected')
-	`, answered, open)
+		where from_kind = 'ask' and from_id = $1
+			and kind in ('answer_state', 'answer', 'answered_at', 'answered_by', 'selected', 'resolution', 'decided_by')
+	`, decided, open)
+	if err != nil || moved.RowsAffected() == 0 {
+		t.Fatalf("move the decision on the node of %s to %s: %d tuples moved, %v", decided, open, moved.RowsAffected(), err)
+	}
+}
+
+type outsideRelation struct{ Kind, ToKind, To, Event string }
+
+func outsideRelationsOf(t *testing.T, database *store.Store, ask string) []outsideRelation {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select kind, to_kind, to_id, coalesce((select type from events where id = source_event), 'no event')
+		from (
+			select distinct on (kind, to_kind, case when to_kind <> 'value' then to_id end) kind, to_kind, to_id, source_event, asserted
+			from graph_tuples where from_kind = 'ask' and from_id = $1
+			order by kind, to_kind, case when to_kind <> 'value' then to_id end, seq desc
+		) newest
+		where asserted
+		order by kind, to_kind, to_id
+	`, ask)
+	if err != nil {
+		t.Fatalf("read the relations of the ask %s: %v", ask, err)
+	}
+	relations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[outsideRelation])
+	if err != nil {
+		t.Fatalf("read the relations of the ask %s: %v", ask, err)
+	}
+	return relations
 }
 
 func seedAsksAtOdds(t *testing.T, handler http.Handler, database *store.Store, project string) asksAtOdds {

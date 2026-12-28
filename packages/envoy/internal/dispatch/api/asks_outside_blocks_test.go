@@ -224,9 +224,7 @@ func TestADocumentOpensQuestionBlocksPastTheLimitsOfARoutesAskAndSavesALaterEdit
 	if after := len(documentVersions(t, rig.handler, issue.Spec)); after != versions+1 {
 		t.Fatalf("the later edit left %d versions, want %d", after, versions+1)
 	}
-	if text := outsideRead[struct {
-		Markdown string `json:"markdown"`
-	}](t, rig.handler, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", issue.Spec, versions+1)).Markdown; !strings.HasSuffix(text, "\nA later edit.\n") {
+	if text := versionMarkdown(t, rig.handler, issue.Spec, versions+1); !strings.HasSuffix(text, "\nA later edit.\n") {
 		t.Fatalf("the new version ends %q, want the later edit", text[max(0, len(text)-80):])
 	}
 	requireThree("after a later edit")

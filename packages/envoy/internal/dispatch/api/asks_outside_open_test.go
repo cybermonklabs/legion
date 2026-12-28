@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -20,7 +21,7 @@ func withOutsideListener(t *testing.T) func(*testServerOptions) {
 	listener, _ := newFakeListener(t, nil, []map[string]any{{
 		"session_id": outsideOddsSession, "title": "Asks at odds", "dir": "/work", "machine_id": "host", "state": "live", "last_seen": time.Now().UnixMilli(),
 	}})
-	return func(options *testServerOptions) { options.envoyURL = listener }
+	return func(options *testServerOptions) { options.envoyURL, options.clock = listener, clocktest.Held() }
 }
 
 type outsideCount struct {
@@ -77,6 +78,10 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 		{"/api/v2/issues/" + issues["open node"] + "/asks?state=open", []string{"open node"}},
 		{"/api/v1/issues/" + issues["open node"] + "/asks?state=answered", nil},
 		{"/api/v2/issues/" + issues["open node"] + "/asks?state=answered", nil},
+		{"/api/v1/issues/" + issues["open row"] + "/asks?order=activity&state=open", nil},
+		{"/api/v1/issues/" + issues["open node"] + "/asks?order=activity&state=open", []string{"open node"}},
+		{"/api/v1/issues/" + issues["open row"] + "/asks?state=all&include_issue_open=1&document=" + seeded.openRow.issue.Spec, nil},
+		{"/api/v1/issues/" + issues["open node"] + "/asks?state=all&include_issue_open=1&document=" + seeded.openNode.issue.Spec, []string{"open node"}},
 		{"/api/v1/artifacts/" + document + "/asks?state=open", []string{"document open node", "document plain"}},
 		{"/api/v2/artifacts/" + document + "/asks?state=open", []string{"document open node", "document plain"}},
 		{"/api/v1/artifacts/" + document + "/asks?state=answered", []string{"document open row"}},

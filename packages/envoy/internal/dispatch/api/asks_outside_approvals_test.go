@@ -55,6 +55,13 @@ func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 			if followers := asks[0].followers(); !slices.Equal(followers, sessions) {
 				t.Errorf("the sessions that follow the request = %v, want each that asked, %v", followers, sessions)
 			}
+			stated := make([]string, len(sessions))
+			for index, session := range sessions {
+				stated[index] = "followed_by session " + session
+			}
+			if edges := outsideReferences(t, rig.handler, asks[0], "followed_by"); !slices.Equal(edges, stated) {
+				t.Errorf("the graph states the followers %q, want each session that asked, %q", edges, stated)
+			}
 			for turn, status := range []int{http.StatusCreated, http.StatusOK, http.StatusOK} {
 				if answers[turn].Code != status {
 					t.Fatalf("request %d: status=%d body=%s, want %d", turn+1, answers[turn].Code, answers[turn].Body.String(), status)
@@ -138,47 +145,53 @@ func TestIncludeVerificationOnAProjectDocumentIsRefused(t *testing.T) {
 func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
-	issue := createOutsideIssue(t, rig.handler, "JOINT", "Two requests", "A spec.\n")
-	verification := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
 	session := outsideSession("session-asks-jointly")
-	request := func(document string, body map[string]any) outsideAsk {
-		t.Helper()
-		answer := decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", document), body, http.StatusCreated))
-		if answer.Ask == nil {
-			t.Fatalf("the approval request of %s answers no ask", document)
-		}
-		return *answer.Ask
-	}
-	older := request(issue.Spec, map[string]any{})
-	newer := request(verification, map[string]any{})
-	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", "A spec, revised.\n")
-	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nTwo.\n")
-	rig.settle(t, issue.Spec)
-	rig.settle(t, verification)
-	for _, ask := range []outsideAsk{older, newer} {
-		if waits := outsideAskAt(t, rig.handler, ask.ID); waits.State != "open" || waits.WaitingOn != "agent" {
-			t.Fatalf("after a new version the request %s is %s and waits on %q, want it open and waiting on the agent", waits.Question, waits.State, waits.WaitingOn)
-		}
-	}
+	for index, order := range [][2]string{{"spec.md", "verification.md"}, {"verification.md", "spec.md"}} {
+		t.Run("the newer on "+order[1], func(t *testing.T) {
+			issue := createOutsideIssue(t, rig.handler, "JOINT", fmt.Sprintf("Two requests %d", index), "A spec.\n")
+			documents := map[string]string{
+				"spec.md":         issue.Spec,
+				"verification.md": uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID,
+			}
+			request := func(document string, body map[string]any) outsideAsk {
+				t.Helper()
+				answer := decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", documents[document]), body, http.StatusCreated))
+				if answer.Ask == nil {
+					t.Fatalf("the approval request of %s answers no ask", document)
+				}
+				return *answer.Ask
+			}
+			older, newer := request(order[0], nil), request(order[1], nil)
+			for _, name := range []string{order[1], order[0]} {
+				uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# Revised\n\nTwo.\n")
+				rig.settle(t, documents[name])
+			}
+			for _, ask := range []outsideAsk{older, newer} {
+				if waits := outsideAskAt(t, rig.handler, ask.ID); waits.State != "open" || waits.WaitingOn != "agent" {
+					t.Fatalf("after a new version the request %s is %s and waits on %q, want it open and waiting on the agent", waits.Question, waits.State, waits.WaitingOn)
+				}
+			}
 
-	joint := request(issue.Spec, map[string]any{"include_verification": true})
+			joint := request("spec.md", map[string]any{"include_verification": true})
 
-	named := func(ask outsideAsk) string {
-		var documents []string
-		for _, document := range ask.Approval.Documents {
-			documents = append(documents, fmt.Sprintf("%s version %d", document.Name, document.Version))
-		}
-		return fmt.Sprint(documents)
-	}
-	if joint.ID != newer.ID || joint.WaitingOn != "human" || named(joint) != "[verification.md version 2 spec.md version 2]" {
-		t.Fatalf("the joint request answers %s, want the newer request %s with the spec added, waiting on the human", asJSON(t, joint), newer.ID)
-	}
-	left := outsideAskAt(t, rig.handler, older.ID)
-	if left.State != "open" || left.WaitingOn != "agent" || named(left) != "[spec.md version 2]" {
-		t.Fatalf("the joint request leaves the older one as %s, want it open on the spec alone, waiting on the agent", asJSON(t, left))
-	}
-	if asks := outsideAsksOf(t, rig.handler, issue.Key, "open"); len(asks) != 2 {
-		t.Fatalf("the open asks after the joint request: %s, want the two", asJSON(t, asks))
+			named := func(ask outsideAsk) string {
+				var documents []string
+				for _, document := range ask.Approval.Documents {
+					documents = append(documents, fmt.Sprintf("%s version %d", document.Name, document.Version))
+				}
+				return fmt.Sprint(documents)
+			}
+			if joint.ID != newer.ID || joint.WaitingOn != "human" || named(joint) != fmt.Sprintf("[%s version 2 %s version 2]", order[1], order[0]) {
+				t.Fatalf("the joint request answers %s, want the newer request %s with %s added, waiting on the human", asJSON(t, joint), newer.ID, order[0])
+			}
+			left := outsideAskAt(t, rig.handler, older.ID)
+			if left.State != "open" || left.WaitingOn != "agent" || named(left) != fmt.Sprintf("[%s version 2]", order[0]) {
+				t.Fatalf("the joint request leaves the older one as %s, want it open on %s alone, waiting on the agent", asJSON(t, left), order[0])
+			}
+			if asks := outsideAsksOf(t, rig.handler, issue.Key, "open"); len(asks) != 2 {
+				t.Fatalf("the open asks after the joint request: %s, want the two", asJSON(t, asks))
+			}
+		})
 	}
 }
 
