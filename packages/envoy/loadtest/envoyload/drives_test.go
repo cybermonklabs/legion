@@ -274,6 +274,10 @@ func kernelReportsSendQueues(t *testing.T) bool {
 // file. gVisor writes 0 for every socket's queues, so there each row reads the client's socket line
 // with the bytes of the hand-back the proxy did not read or hold (ReadByProxy) as its tx_queue: a
 // client's byte the relay did not take is in its own kernel's send queue, or still in its process.
+//
+// The clock is the test's own, so that a busy machine does not use up the drive's window of 1 s: it
+// moves only as the drive waits, and the hold is lost at the moment that the row gives. At 1 s the
+// drive is made, and one millisecond later it fails before the take-over.
 func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat("/proc/net/tcp"); err != nil {
@@ -284,17 +288,29 @@ func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 		t.Log("this kernel writes no socket's send queue in /proc/net/tcp (gVisor writes 0 for each): each row reads the client's socket with the bytes the proxy did not take of the hand-back as its tx_queue")
 	}
 	for _, row := range []struct {
-		proxy string
-		held  bool
+		proxy  string
+		lostAt time.Duration
+		held   bool
 	}{
-		{"stalling", true},
-		{"reading", false},
+		{"stalling", time.Second, true},
+		{"reading", time.Second, false},
+		{"stalling", 1001 * time.Millisecond, true},
 	} {
-		t.Run(row.proxy, func(t *testing.T) {
+		t.Run(row.proxy+" proxy, hold lost after "+row.lostAt.String(), func(t *testing.T) {
 			t.Parallel()
 			client := newHandbackClient(t)
 			written := slices.Concat(client.acks, client.naks)
 			var taken, reached []byte
+			clock := &eventTestClock{at: judgeT0}
+			handback := client.hooks(func() (err error) {
+				reached = client.server.taken()
+				taken, err = client.proxy.ReadByProxy(client.conn.LocalAddr().String())
+				return err
+			})
+			lose := handback.Lose
+			handback.Lose = func(ctx context.Context) error {
+				return errors.Join(clock.Sleep(ctx, row.lostAt-clock.Now().Sub(judgeT0)), lose(ctx))
+			}
 			hooks := &DriveHooks{
 				Build: "test-build",
 				Knobs: map[string]any{"handback_proxy": row.proxy},
@@ -311,17 +327,22 @@ func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 					line, err := client.socketLine(uint64(client.wrote - len(read)))
 					return append(other, line...), err
 				},
-				Handback: client.hooks(func() (err error) {
-					reached = client.server.taken()
-					taken, err = client.proxy.ReadByProxy(client.conn.LocalAddr().String())
-					return err
-				}),
+				Handback: handback,
 			}
 			maker, ok := LookupEventMaker("takeover_stalled_handback")
 			if !ok {
 				t.Fatal("takeover_stalled_handback has no maker")
 			}
-			record, err := maker(WithDriveHooks(context.Background(), hooks), &EventContext{SettleBound: 30 * time.Second}, ScheduledEvent{Name: "takeover_stalled_handback"})
+			e := &EventContext{Now: clock.Now, SettleBound: 30 * time.Second, Sleep: func(ctx context.Context, d time.Duration) error {
+				return errors.Join(sleepContext(ctx, d), clock.Sleep(ctx, d))
+			}}
+			record, err := maker(WithDriveHooks(context.Background(), hooks), e, ScheduledEvent{Name: "takeover_stalled_handback"})
+			if row.lostAt > time.Second {
+				if err == nil || record.Outcome != "failed" || !strings.Contains(err.Error(), "the hold was lost 1.001s after the stall, past the 1s") || slices.Contains(client.calls, "take over") {
+					t.Errorf("with the hold lost %s after the stall the drive was %s after the steps %q: %v, want it failed before the take-over", row.lostAt, record.Outcome, client.calls, err)
+				}
+				return
+			}
 			if err != nil || record.Outcome != "made" {
 				t.Fatalf("behind the %s proxy the drive was not made: %s %v", row.proxy, record.Outcome, err)
 			}
