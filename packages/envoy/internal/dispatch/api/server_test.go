@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
@@ -107,25 +108,7 @@ func TestMain(m *testing.M) {
 			strings.Join(undeclared, "\n\t"))
 		code = max(code, 1)
 	}
-	census := takeContentWriteCensus()
-	switch {
-	case census.requested == 0:
-		fmt.Fprintln(os.Stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
-	case census.answered == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
-			census.requested)
-	case census.seen == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
-			census.answered, census.requested)
-		code = max(code, 1)
-	case census.routed == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
-			census.seen)
-		code = max(code, 1)
-	default:
-		fmt.Fprintf(os.Stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
-			census.recorded, census.writing, census.declared, census.requested, census.answered, census.seen, census.routed)
-	}
+	code = max(code, contentWriteVerdict(os.Stderr, takeContentWriteCensus(), *sideBySideList != "" || *sideBySideRecord != "" || *sideBySideServe != ""))
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
 		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
@@ -137,6 +120,33 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(code)
+}
+
+// contentWriteVerdict writes what the run's content-write census judged and returns the exit code it
+// calls for. The census judges a test run, and the side-by-side run's modes are none, so it judges
+// nothing in them.
+func contentWriteVerdict(stderr io.Writer, census contentWriteCensus, sideBySide bool) int {
+	switch {
+	case sideBySide:
+		return 0
+	case census.requested == 0:
+		fmt.Fprintln(stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
+	case census.answered == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
+			census.requested)
+	case census.seen == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
+			census.answered, census.requested)
+		return 1
+	case census.routed == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
+			census.seen)
+		return 1
+	default:
+		fmt.Fprintf(stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+			census.recorded, census.writing, census.declared, census.requested, census.answered, census.seen, census.routed)
+	}
+	return 0
 }
 
 func sendDefaultLoggerToFile() error {
@@ -2759,9 +2769,19 @@ func registerQuietServer(t testing.TB, database *store.Store, served *server, do
 
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, handler http.Handler, relaying bool) {
 	served.readWorkers = &duty.Work{}
-	name := database.Pool.Config().ConnConfig.Database
 	entry := &quietServer{served: served, documents: documents, handler: handler}
 	entry.relaying.Store(relaying)
+	addQuietServer(atEnd, database, entry)
+}
+
+// watchQuietDocuments makes the quiet wait on database wait for documents too, a document service
+// served's routes write through beside the one it was built with.
+func watchQuietDocuments(atEnd func(func()), database *store.Store, served *server, documents *docs.Service) {
+	addQuietServer(atEnd, database, &quietServer{served: served, documents: documents})
+}
+
+func addQuietServer(atEnd func(func()), database *store.Store, entry *quietServer) {
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
 	quietServers.Unlock()

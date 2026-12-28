@@ -517,6 +517,7 @@ func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *s
 	})
 	served.deps.Docs = service
 	deps.Docs = service
+	watchQuietDocuments(cleanupsOf(t), database, served, service)
 }
 
 func callerGitHubJSON(body string) http.HandlerFunc {
