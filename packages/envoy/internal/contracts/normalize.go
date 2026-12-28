@@ -30,8 +30,8 @@ func IsLegionDaemonSession(id string) bool {
 }
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
-// body decoded, and the ids its envelopes take. BodyProjection is the JSON text the listener
-// retains for Dispatch's merge window. Empty means that the envelope carries no github_body.
+// body decoded, and the ids its envelopes take. BodyProjection is the JSON text of GitHub's body the
+// listener keeps (githubbody.Project). Empty means that no envelope carries a github_body.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -90,7 +90,9 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 }
 
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
-// publishes them, and none for a delivery it publishes nowhere.
+// publishes them, and none for a delivery it publishes nowhere. A delivery whose envelopes carry
+// GitHub's body ends with one more: the copy of its own envelope on its repository's body subject
+// (GithubBodyKind).
 //
 // Check settlements carry runs of pull requests. Runs on the repository's own default branch
 // also need the workflow envelope, even when GitHub associates an open pull request with the run.
@@ -120,11 +122,11 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		return []Envelope{copied, item}
 	}
 	if !githubCommentEvent(input.Event) {
-		return []Envelope{item}
+		return withGithubBodyCopy([]Envelope{item}, item, input)
 	}
 	body := githubCommentBody(input.Event, input.Body)
 	if !ContainsMention(body, trigger) {
-		return []Envelope{item}
+		return withGithubBodyCopy([]Envelope{item}, item, input)
 	}
 	owner, repo := githubRepo(input.Body)
 	num := githubNumber(input.Event, input.Body)
@@ -138,7 +140,16 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	mention := item
 	mention.Topic = GithubSubject(owner, repo, githubMentionKind)
 	mentions = append(mentions, mention)
-	return append(mentions, item)
+	return withGithubBodyCopy(append(mentions, item), item, input)
+}
+
+func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
+	if item.GithubBody == "" {
+		return items
+	}
+	owner, repo := githubRepo(input.Body)
+	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
+	return append(items, item)
 }
 
 func githubDefaultBranchWorkflowEvent(body map[string]any) string {
@@ -883,7 +894,7 @@ const GithubEventStreamsKind = "stream"
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -901,7 +912,7 @@ func GithubFiltersWithoutCI(prefix string) []string {
 }
 
 // GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without raw CI
-// copies, Event Streams events, or merge window readiness deliveries.
+// copies, Event Streams events, merge window readiness deliveries or the copies of GitHub's bodies.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }

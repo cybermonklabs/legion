@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -154,5 +155,84 @@ func TestReadinessIsANamedOnlyKind(t *testing.T) {
 	}
 	if got := GithubSessionTopics(readiness); !slices.Equal(got, []string{readiness}) {
 		t.Fatalf("an explicit readiness subscription expands to %q, want the same subject", got)
+	}
+}
+
+func TestBodyIsANamedOnlyKind(t *testing.T) {
+	t.Parallel()
+	const repository = "notifications.github.acme.widgets"
+	const body = repository + ".body"
+	const push = repository + ".push.branch.main"
+	if !slices.Contains(GithubTopicKinds, "body") || !IsGithubNamedOnlySubject(body) || !NamesGithubNamedOnlyKind(body) {
+		t.Fatal("body must be a known kind that a subscriber receives only by naming it")
+	}
+	if IsGithubCIKindSubject(body) || IsGithubNamedOnlySubject(push) {
+		t.Fatal("the body copy must be told from a raw CI copy and from a push")
+	}
+	if !IsGithubBodySubject(body) || IsGithubBodySubject(push) || IsGithubBodySubject(repository+".readiness") || IsGithubBodySubject(body+".7") {
+		t.Fatal("IsGithubBodySubject must take the repository's body subject alone")
+	}
+	for _, wildcard := range []string{"notifications.github.>", "notifications.github.*.*.>", "notifications.github.acme.>", repository + ".>", repository + ".*"} {
+		if !filtersTake(GithubSessionTopics(wildcard), push) && !strings.HasSuffix(wildcard, ".*") {
+			t.Errorf("control: the session topic %s does not take %s", wildcard, push)
+		}
+		if filtersTake(GithubSessionTopics(wildcard), body) {
+			t.Errorf("the session topic %s takes %s", wildcard, body)
+		}
+		if !filtersTake(GithubNamedOnlyFromWildcard(wildcard), body) {
+			t.Errorf("GithubNamedOnlyFromWildcard(%s) does not count %s as passed over", wildcard, body)
+		}
+	}
+	if filtersTake(GithubFiltersWithoutNamedOnly(repository), body) {
+		t.Fatal("a general GitHub subscriber takes the body copy")
+	}
+	if got := GithubSessionTopics(body); !slices.Equal(got, []string{body}) {
+		t.Fatalf("an explicit body subscription expands to %q, want the same subject", got)
+	}
+}
+
+func TestADeliveryWithItsBodyAddsOneCopyOnItsRepositorysBodySubjectLast(t *testing.T) {
+	t.Parallel()
+	mention := func(body map[string]any) { body["review"].(map[string]any)["body"] = "@legion please look" }
+	for _, row := range []struct {
+		delivery bodyDelivery
+		subject  string
+	}{
+		{bodyDelivery{"a pull request", "pull_request", fixtureRaw(t, "recorded/pull_request-opened.json")}, "notifications.github.scrubbed-login-1.Hello-World.body"},
+		{bodyDelivery{"a review that mentions @legion", "pull_request_review", changedBody(t, "recorded/pull_request_review-submitted.json", mention)}, "notifications.github.scrubbed-login-1.Hello-World.body"},
+		{bodyDelivery{"a push of three commits", "push", threeCommitPush(t)}, "notifications.github.example-org.example-repo.body"},
+	} {
+		t.Run(row.delivery.name, func(t *testing.T) {
+			t.Parallel()
+			const projection = `{"action":"projected"}`
+			input := bodyInput(t, row.delivery)
+			without := GithubEnvelopes(input, "@legion")
+			input.BodyProjection = projection
+			with := GithubEnvelopes(input, "@legion")
+			if len(without) == 0 || len(with) != len(without)+1 {
+				t.Fatalf("%d envelopes with the body and %d without, want one more with it", len(with), len(without))
+			}
+			for i, item := range without {
+				if with[i].Topic != item.Topic || with[i].GithubBody != projection || with[i].GithubEvent != row.delivery.event {
+					t.Errorf("envelope %d is on %s with %q of %q, want %s with the projection", i, with[i].Topic, with[i].GithubBody, with[i].GithubEvent, item.Topic)
+				}
+			}
+			copied, inPlace := with[len(with)-1], with[len(with)-2]
+			if copied.Topic != row.subject {
+				t.Fatalf("the last envelope is on %s, want %s", copied.Topic, row.subject)
+			}
+			copied.Topic = inPlace.Topic
+			if !reflect.DeepEqual(copied, inPlace) {
+				t.Errorf("the copy differs from the delivery's own envelope beyond its subject:\n copy %+v\n own  %+v", copied, inPlace)
+			}
+			if err := with[len(with)-1].Validate(); err != nil {
+				t.Errorf("the copy does not validate: %v", err)
+			}
+			for _, item := range without {
+				if strings.HasSuffix(item.Topic, ".body") {
+					t.Errorf("a delivery without a body is published on %s", item.Topic)
+				}
+			}
+		})
 	}
 }

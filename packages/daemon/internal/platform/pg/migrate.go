@@ -69,7 +69,7 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 	}
 	defer session.release(ctx, migration.Name)
 	ran := false
-	err = session.Migrate(ctx, func(ctx context.Context, tx *MigrationTx) error {
+	err = session.MigrateUngated(ctx, func(ctx context.Context, tx *MigrationTx) error {
 		recorded, err := versionRecorded(ctx, tx, migration.Version)
 		if err != nil || recorded {
 			return err
@@ -108,7 +108,7 @@ func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return t.tx.QueryRow(ctx, sql, storableArgs(args)...)
 }
 
-func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
+func (s *Session) MigrateUngated(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
 	s.reset = true
 	return pgx.BeginTxFunc(ctx, s.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
