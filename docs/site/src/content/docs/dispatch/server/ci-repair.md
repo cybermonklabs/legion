@@ -39,21 +39,34 @@ The ceiling is 60% so that each installation's busiest hour stays under 70% of i
 The reconcile waits 5 minutes after a pass ends, so passes are further apart than 5 minutes and the allowance spends less of the window than it could.
 
 The allowance is set once a pass, but each request checks the budget again in its turn, just before it goes out.
-It checks the recorded rate-limit holds, so a hold another process recorded while the request waited refuses it, and then the window of the budget the request draws on: the REST core window, or the GraphQL window for a commit status, which the repair reads with one GraphQL query.
+It checks the recorded rate-limit holds, so a hold another process recorded while the request waited refuses it, and then the count of the counter the request draws on: the REST core counter, or the GraphQL counter for a commit status, which the repair reads with one GraphQL query.
 That query asks for its own cost (`rateLimit` `cost`), so its receipt is priced in points from its own answer, not from the change in the installation's observed total, which another caller's queries move too.
-A request whose counter window no GitHub answer named in the last minute (`cievents.CIRepairQuotaFresh`) first has the pass ask GitHub that installation's REST core and GraphQL counts (`GET /rate_limit` with the installation's token), at most once a pass for each installation, whichever of its owner groups asks first, and goes out under the higher of the two counts, GitHub's reading and the window, whatever reset each names.
-GitHub charges that reading to neither primary count, but it can count against GitHub's secondary limits: the reconcile waits 5 minutes after a pass ends, so the process that holds the delivery reconcile's lease asks it at most 12 times an hour for each installation, and not at all while the installation's own answers name its windows.
-An answer whose reset conflicts with the window's, more than five minutes from it, is not taken into the window, but until that answer's own reset the window names the higher of its own count and that answer's, so a conflict never leaves the check with a lower count than GitHub named for that time.
-Where that reading fails, or the pass still knows no open window of the counter the request draws on, the pass sends nothing more for the installation and its receipts stay owed for the next pass.
-It counts the repair's requests that GitHub has not answered yet, for the installation whose token signs the request and the counter it draws on, across every owner group of the pass whose repositories that installation signs, before it reads that installation's window, from the newest GitHub answer any caller in the process got, whose `X-RateLimit-Used` counts every caller of the installation, and sends nothing more for the installation in the pass once the window's used count and those requests reach the ceiling: another caller's burst, or headers newer than the pass's, stop it there.
-The used count it compares is the highest the step's ledger holds for the window, which another owner group of the installation may have read after this request read its own.
-It checks the recorded holds once more after it has read the window and GitHub's count, just before the request goes out, so a hold recorded while it read them refuses the request.
-The check and the count of the request it admits are one step, so two owner groups of one installation never both admit the request that reaches the ceiling.
-A request counts as paid once the process has read a rise in that window to cover it.
-The rise one answer reports pays for one request: the first request it could cover takes it, and another request whose answer reports the same count stays counted.
-A request that went out and failed, or whose answer gave no such rise, as for one with no or partial rate headers, stays counted, in this pass and the next ones the same process runs, until GitHub answers for a window after the reset, which that request cannot have spent; a process that takes over the delivery reconcile's lease does not know them.
-Each pass first forgets the windows whose reset has passed, with no request of the repair in flight, that the repair has neither sent for nor read in an hour, as those of an installation GitHub replaced: every request such a window counts went out before any window still open began.
-A request whose answer has come in leaves the count of those not answered yet only once the ledger holds its charge, so a check that runs between the two counts it at least once, never not at all; counting it twice for that moment can stop the pass one request early.
+The count the check compares for a counter is the highest that the process keeps for it: each GitHub answer that names a used count above 0 (`X-RateLimit-Used`) keeps that count at the answer's own reset (`X-RateLimit-Reset`), to the second, until that reset passes, and each reset keeps the highest count named for it and the last time an answer named that count.
+That count's age runs from the last time an answer named it, not from the newest answer of the counter.
+An answer whose reset conflicts with the window's, more than five minutes from it, is not taken into the window, but its count is kept at its own reset as any other, and the window names the higher of its own count and the highest count kept, so a conflict never leaves the check with a lower count than GitHub named for a reset that has not passed.
+A request whose count no GitHub answer named in the last minute (`cievents.CIRepairQuotaFresh`), or whose counter has no count kept, first has the pass ask GitHub that installation's REST core and GraphQL counts (`GET /rate_limit` with the installation's token), at most once a pass for each installation, whichever of its owner groups asks first.
+The process keeps the reading's counts as it keeps an answer's, a count of 0 included, so the request goes out under the highest count, GitHub's reading or an answer's, whatever reset each names.
+A continuously running reconcile at the default interval can attempt up to 14 logical probes per installation in a rolling hour, with at most one in a pass.
+Restarts and lease moves can add probe opportunities.
+A warm probe normally sends one `GET /rate_limit`.
+A cold credential can also require a grant lookup and a token mint.
+Redirects can add HTTP requests.
+The quota endpoint is exempt from primary limits and can count against secondary limits.
+Where that reading fails, or after it the counter still has no count kept or its count is still one no GitHub answer named in the last minute, as when GitHub keeps two counters for the installation and the reading names the lower one, the pass sends nothing more for the installation and its receipts stay owed for the next pass.
+Where the reading left the counter with no count kept, or a stale one, the pass logs the stop, with the stale count's reset, used count and age, and how many passes in a row have stopped the installation so.
+After a stale count, the installation's reads wait until a check finds that count named in the last minute again, or the count's reset passes, at most an hour later.
+In one step under one lock, the check takes that count and adds the repair's charges for the installation whose token signs the request and the counter it draws on, across every owner group whose repositories that installation signs: its requests admitted and not yet ended, and those that GitHub may have charged but whose answer showed no rise of its own.
+The counts come from every GitHub answer any caller in the process got, whose `X-RateLimit-Used` counts every caller of the installation, and the pass sends nothing more for the installation once the count and those charges reach the ceiling: another caller's burst, or headers newer than the pass's, stop it there.
+Where the request waited for the pass's reading of GitHub's count, it checks the recorded holds once more after the reading, just before it is admitted, so a hold recorded while the reading ran refuses the request.
+The check and the charge of the request it admits are one step, so two owner groups of one installation never both admit the request that reaches the ceiling.
+A request's charge is paid once its own answer shows a rise: a used count above the highest the process kept for that answer's reset before the answer came.
+An answer pays for its own request alone, so of two requests whose answers report one count, the second's answer shows no rise and its request stays charged.
+A request that may have reached GitHub and whose answer showed no rise of its own, as one answered with a 304, with a 404 and no rate headers, or with no or partial rate headers, or one whose answer was lost, stays charged, in this pass and the next ones the same process runs, until an hour after its attempt ended.
+GitHub can keep two counters for one installation, each with its own count and reset, and a lost answer can leave the charge on one whose reset the process has not seen, but every counter the request could have spent resets within that hour.
+A request refused before it was written gives its charge back.
+The charges are the process's own: a restart, or a process that takes over the delivery reconcile's lease, does not know the requests admitted and not yet ended or those still charged, and the margin the 60% ceiling leaves covers them.
+The process forgets each count once its reset passes, and each charge once its answer pays it, it is given back, or its hour has passed, those of an installation GitHub replaced included.
+The process records an answer's count and settles its request's charge in one step under the same lock, so a check counts the request once, in the count or as a charge, never twice and never not at all.
 Requests of other callers that GitHub has not answered yet are not in the window, so a burst of theirs still in flight can take the window past the ceiling, into the 10 points left for them.
 A read GitHub refuses with a rate limit stops the installation's reads for the pass and releases its claim, so its receipt stays owed.
 The client records the wait the refusal names, its `Retry-After`, or with no request left the time to its `X-RateLimit-Reset`, as a hold of the installation, which each later request checks before it goes, so no later pass sends that installation's requests before then.
@@ -79,16 +92,20 @@ The durable cursor resumes unfinished work at the earliest receipt any installat
 A receipt whose read failed any other way counts as processed, as before, and waits until the range comes round again.
 A read whose object request never went out, its first request refused or a redirect's follow-up refused, releases its claim, so its receipt stays owed, and so does a read GitHub refused with a rate limit; a read whose object request may have reached GitHub otherwise keeps its claim, as before.
 A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock) and the boundary of the claim that time belongs to (`lease_through`).
-A receipt that inherits a claim takes its boundary, its time and `lease_through` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
+It also records the earliest time the claim's read answer can have been stored (`answer_after`): for a claim this release takes, the same clock reading as `claimed_at`, and none where that time is unknown.
+A receipt that inherits a claim takes its boundary, its time, `lease_through` and `answer_after` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
 Once the broker has stored GitHub's answer, unless GitHub answered with a server error, the claim's lease ends (`claimed_at` becomes `infinity`) and the claim stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
 An answer GitHub gave with a server error (5xx) settles no receipt and keeps its lease though the broker stores it, and the search below does not count it as the claim's answer, so its object is read again once the lease lapses.
-A claim with no lease of its own, one with no time or whose time belongs to another boundary, gets the pass's time at the next pass, so it lapses like any other: an older release leaves each claim it takes so, since it writes the boundary alone.
+A claim with no lease of its own, one with no time or whose time belongs to another boundary, gets the pass's time and no `answer_after` at the next pass, so it lapses like any other: an older release leaves each claim it takes so, since it writes the boundary alone.
 Each pass, before its reads, looks for the answer of each claim whose lease is 30 minutes or more old and not yet answered, the longest lapsed first, on the notification stream: a receipt repair answer of the object's kind, repository, head, ID, context and attempt with the claim's boundary and epoch.
 Where the stream holds it, the claim's lease ends and the claim stays, as when the process stopped after the broker stored the answer and before the lease ended, so the object is not read again and the stored answer settles the receipt once the CI intake applies it.
 Where it holds none, as when the process stopped after the claim committed or the answer was lost, the pass releases the claim under the object's lock, so its receipts are owed again and its object read once more.
-The search reads the repository's repair subject from the first message stored 5 minutes before the claim's time, since the answer is stored after its claim, to the last message the subject held when the search began.
+The search reads the repository's repair subject from the first message stored 5 minutes before the earliest `answer_after` of the claim's unanswered receipts, since the answer is stored after that time, or from the subject's first message where any of those receipts has none or holds no lease of the claim, to the last message the subject held when the search began.
+The claim lease migration leaves `answer_after` empty, so the claims it times search from the subject's first message.
 It reads at most 1,000 of those messages for a claim in a pass, for at most 10 seconds, and the next pass of the same process goes on from where it stopped; a process that takes over the delivery reconcile's lease starts each search again.
+A search whose start a later pass finds earlier, or unknown, starts again from the new start, the subject's first message where it is unknown, to the same end.
+Before a search that found no answer releases the claim, the release reads the claim's start again under the object's lock, and releases nothing if the start moved earlier, so the next pass searches again.
 The pass starts no search after the first quarter of its time, so the searches leave the rest of the pass to its reads.
 An answer through a boundary settles each receipt of its object at or before that boundary, whatever claim the receipt holds when the CI intake applies it: none, its read's own, or a later read's.
 A claim whose search is not over, or fails, or whose lock the pass does not take within 10 seconds, stays for the next pass.
@@ -124,7 +141,12 @@ Only a matching answer applied by the CI intake covers it.
 
 - `dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass`: the search for a lapsed claim's answer reached its 1,000 messages or its 10 seconds in the pass before it found the answer or the end of the subject.
 
+- `dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass, from an earlier start`: the release of a lapsed claim whose search found no answer found the claim's start earlier than the search's, so the claim stays and the next pass searches again from that start.
+
 - `dispatch ci loss recovery: lapsed claims wait for the next pass`: the pass reached the end of the first quarter of its time with `claims` lapsed claims not yet looked for.
+
+- `dispatch ci loss recovery: the pass's reading of GitHub's count left the installation's highest count stale; its reads wait for the next pass`: after the pass's reading of GitHub's count, the installation (`account`, `installation`) had no count kept for the counter (`resource`), or its highest count was one no GitHub answer named in the last minute, so the pass sends nothing more for the installation.
+  Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; `passes_held` counts the passes in a row that stopped the installation so.
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 
