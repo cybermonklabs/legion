@@ -118,12 +118,18 @@ func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: r.title(), Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
-		})
-
+		}); err != nil {
+			return err
+		}
+		slots, err := r.records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return r.records.PutSlot(ctx, tx, record.Slot{Issue: r.key, Index: len(slots), AdmittedAt: time.Now().UTC()})
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}
