@@ -15,7 +15,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import pkg from "../package.json" with { type: "json" }
 import { claudeHostRecordsFile } from "../src/claude-host-records"
-import { CLAUDE_SAVE_SOCKET } from "../src/claude-keeper"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -297,11 +296,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     expect(daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/state")
 
     broker.deliverRelay(SESSION, peerMessage("legion-1"))
-    await waitFor(
-      async () => inboxLines.length > 0,
-      "the delivery to reach the inbox",
-      stderr,
-    )
+    await waitFor(async () => inboxLines.length > 0, "the delivery to reach the inbox", stderr)
     expect(inboxLines[0]?.id).toBe("evt-legion-1")
     expect(inboxLines[0]?.content).toContain("Start implementing")
   } finally {
@@ -311,6 +306,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
 
 test("a Legion pane whose launcher names another process claims no role at its first turn and leaves the registration", async () => {
   let isReplaced = false
+  const asked: unknown[] = []
   const keeper = createServer((socket: Socket) => {
     let buffered = ""
     socket.setEncoding("utf8")
@@ -318,6 +314,7 @@ test("a Legion pane whose launcher names another process claims no role at its f
       buffered += chunk
       if (!buffered.endsWith("\n")) return
       const { requestId, operation, rows, recordsThrough } = JSON.parse(buffered)
+      asked.push(operation)
       const owner = { generation: "1", owner: "pod" }
       const ready = {
         kind: "ready",
@@ -335,7 +332,7 @@ test("a Legion pane whose launcher names another process claims no role at its f
       socket.end(`${JSON.stringify({ requestId, ...reply })}\n`)
     })
   })
-  const pane = await startPane((root) => ({ [CLAUDE_SAVE_SOCKET]: join(root, "claude.sock") }))
+  const pane = await startPane((root) => ({ LEGION_CLAUDE_SAVE_SOCKET: join(root, "claude.sock") }))
   const { broker, client, daemonCalls, inboxLines, listenerCalls, roles, stderr } = pane
   const listening = Promise.withResolvers<void>()
   keeper.listen(join(pane.configDir, "..", "claude.sock"), listening.resolve)
@@ -351,6 +348,7 @@ test("a Legion pane whose launcher names another process claims no role at its f
       "the pane to say it is ready with its relay open",
       stderr,
     )
+    expect(asked).toContain("capability")
     isReplaced = true
     broker.deliverRelay(SESSION, peerMessage("replaced"))
     await waitFor(

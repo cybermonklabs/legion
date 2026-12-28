@@ -1,7 +1,9 @@
+import { ENVELOPE_SOURCES } from "@legion/contracts";
 import { decode, encode } from "@toon-format/toon";
 
 export interface InboundCard {
   readonly id?: string | undefined;
+  /** The session that sent the message, or nothing where `from` is the name of its source. */
   readonly sessionId?: string | undefined;
   readonly from: string | undefined;
   readonly dispatch: boolean;
@@ -20,8 +22,6 @@ export interface InboundCard {
   readonly summary?: string | undefined;
   /** The summary and the message together, plain or structured, as two copies of a session's message are compared. */
   readonly said?: string | undefined;
-  /** Whether the card says if its sender wants a reply, which only a session's message does. */
-  readonly expectsReply?: true | undefined;
 }
 
 const CARD_HEAD = "envoy:";
@@ -47,6 +47,25 @@ export function isDirectPost(comment: {
   );
 }
 
+/**
+ * The renderer prints the session as `from`, with its title in brackets, or else the source, and
+ * it lists a source that it does not know under `unrecognised`. A session can have the name of a
+ * source, so a card that prints one and wants no reply fits both. It is read as the session's:
+ * that identity holds the words too, and so hides no event of the source.
+ */
+function senderSession(envoy: unknown, from: string): string | undefined {
+  const reply = fieldOf(envoy, "reply_with");
+  const replySession =
+    fieldOf(reply, "tool") === "envoy_send"
+      ? fieldOf(fieldOf(reply, "args"), "session_id")
+      : undefined;
+  if (typeof replySession === "string") return replySession;
+  if (`, ${fieldOf(envoy, "unrecognised")}, `.includes(`, source=${from}, `)) return undefined;
+  const isSource = ENVELOPE_SOURCES.some((source) => source === from);
+  const wantsNoReply = fieldOf(envoy, "expects_reply") === false;
+  return isSource && !wantsNoReply ? undefined : from.replace(/ \([\s\S]*\)$/, "");
+}
+
 export function readInboundCard(text: string): InboundCard | undefined {
   const lines = text.split("\n");
   if (lines[0] !== CARD_HEAD) return undefined;
@@ -61,23 +80,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
   const envoy = fieldOf(decoded, "envoy");
   const printedId = fieldOf(envoy, "id") ?? fieldOf(envoy, "event_id");
   const from = fieldOf(envoy, "from");
-  const reply = fieldOf(envoy, "reply_with");
-  const replySession =
-    fieldOf(reply, "tool") === "envoy_send"
-      ? fieldOf(fieldOf(reply, "args"), "session_id")
-      : undefined;
-  const printedSession =
-    typeof from === "string"
-      ? /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: \([\s\S]*\))?$/i.exec(
-          from
-        )?.[1]
-      : undefined;
-  const sessionId =
-    typeof replySession === "string" &&
-    (from === replySession ||
-      (typeof from === "string" && from.startsWith(`${replySession} (`) && from.endsWith(")")))
-      ? replySession
-      : printedSession;
+  const sessionId = typeof from === "string" ? senderSession(envoy, from) : undefined;
   const dispatch = fieldOf(envoy, "dispatch");
   const wordsAt = (depth: number, key: string, value: unknown): InboundCard["words"] => {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
@@ -139,7 +142,6 @@ export function readInboundCard(text: string): InboundCard | undefined {
         : undefined,
     summary: typeof summary === "string" ? summary : undefined,
     ...(typeof said === "string" && { said }),
-    ...(fieldOf(envoy, "expects_reply") !== undefined && { expectsReply: true }),
     ...(typeof actorId === "string" &&
       typeof actorKind === "string" && {
         dispatchActor: {

@@ -2,6 +2,7 @@ import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
 import {
   appendFileSync,
+  chmodSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -12,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import * as fs from "node:fs/promises"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { HostRead, RowReference } from "@legion/envoy-client/host/records"
 import {
@@ -34,6 +35,7 @@ import {
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
+import { ancestorRollout } from "../src/codex/codex-rollouts"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { blockedPaths } from "./blocked-paths"
@@ -885,4 +887,260 @@ recordsConformance({
       },
     }
   },
+})
+
+const POD_SESSION = "019c0000-1234-7000-8000-000000000001"
+const POD = { sessionId: POD_SESSION, journalId: POD_SESSION }
+
+type Site = Pick<ReturnType<typeof homes>, "home" | "state">
+
+function podRecords({ home, state }: Site, thread: string): CodexHostRecords {
+  const records = createCodexHostRecords({
+    binding: POD,
+    thread,
+    codexHome: home,
+    stateDirectory: state,
+    steps: hostFileSteps(),
+  })
+  stores.push(records)
+  return records
+}
+
+async function openPod(site: Site, thread: string): Promise<CodexHostRecords> {
+  const records = podRecords(site, thread)
+  const options = { binding: POD, records, stateDirectory: site.state }
+  found(await takeOverCodexRecords({ ...options, listenerTopics: async () => undefined }))
+  return records
+}
+
+test("a pod's session finds and confirms its card in the rollout of an older thread", async () => {
+  const site = homes()
+  const identity = mail(POD_SESSION, "the build is green")
+  const first = await openPod(site, THREAD)
+  const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+  const rollout = writeRollout(site.home, { thread: THREAD, made: 1 })
+  rollout.append(...inputRows(card))
+
+  const next = await openPod(site, OTHER)
+  const row = found(await next.findRow(POD, identity))
+  expect(row.location).toMatchObject({ fileId: realpathSync(rollout.path) })
+  expect(found(await next.confirmRow(POD, row)).row).toEqual(row)
+})
+
+test("a pod's session finds each person's message of one hook context by the inbox of the thread that showed it", async () => {
+  const site = homes()
+  await openPod(site, THREAD)
+  const identities = ["message-1", "message-2"].map((id): HandledIdentity => {
+    const target = `session:${POD_SESSION}`
+    const person = { resource: "message", id, attempt: 1, mode: "steer", target } as const
+    return { sessionId: POD_SESSION, source: "dispatch", person }
+  })
+  const items = identities.map((identity) => ({
+    content: "Ship it.",
+    dispatchMessageId: identity.person?.id ?? "",
+    dispatchAttempt: 1,
+    identity,
+  }))
+  const inbox = codexInboxDirectory(site.state, THREAD)
+  for (const item of items) await putInbox(inbox, item)
+  expect(await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES)).toHaveLength(2)
+  const context = hookContextRow(inboxContext(items))
+  writeRollout(site.home, { thread: THREAD, made: 1 }).append(context)
+
+  const next = await openPod(site, OTHER)
+  const kinds = []
+  for (const identity of identities) kinds.push((await next.findRow(POD, identity)).kind)
+  expect(kinds).toEqual(["found", "found"])
+})
+
+async function recordShown(records: CodexHostRecords, identity: HandledIdentity): Promise<void> {
+  const effect = found(await records.confirmRow(POD, found(await records.findRow(POD, identity))))
+  const saved = await records.append(POD, [
+    {
+      format: 1,
+      required: true,
+      ...POD,
+      id: crypto.randomUUID(),
+      recordedAt: 0,
+      kind: "completion",
+      payload: {
+        identity,
+        confirmation: "confirmed",
+        outcome: { kind: "conversation", shown: true, effect },
+      },
+    },
+  ])
+  expect(saved.kind).toBe("committed")
+}
+
+const OLDER_DAMAGE: Readonly<
+  Record<
+    string,
+    readonly [
+      damage: (path: string, goesOn: string) => void,
+      answer: "absent" | "unavailable",
+      named?: string,
+    ]
+  >
+> = {
+  "is deleted": [(path) => rmSync(path), "absent"],
+  "that the record does not name is deleted": [(path) => rmSync(path), "absent", FORK],
+  "that the record does not name cannot be read, and nothing goes on from it": [
+    (path, goesOn) => {
+      rmSync(goesOn)
+      rmSync(path)
+      mkdirSync(path)
+    },
+    "unavailable",
+    FORK,
+  ],
+  "is compressed": [(path) => renameSync(path, `${path}.zst`), "unavailable"],
+  "is there without its recorded row": [
+    (path) => {
+      const whole = readFileSync(path, "utf8")
+      writeFileSync(path, whole.slice(0, whole.indexOf("\n") + 1))
+    },
+    "unavailable",
+  ],
+  "cannot be read as a file": [
+    (path) => {
+      rmSync(path)
+      mkdirSync(path)
+    },
+    "unavailable",
+  ],
+}
+
+test.each(Object.keys(OLDER_DAMAGE))(
+  "what a pod's session answers about new mail while the rollout of an older thread %s",
+  async (name) => {
+    const [damage, answer, named = THREAD] = OLDER_DAMAGE[name] ?? []
+    if (damage === undefined || answer === undefined) throw new Error(`no damage named ${name}`)
+    const site = homes()
+    const identity = mail(POD_SESSION, "the build is green")
+    const first = await openPod(site, named)
+    const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+    const source = writeRollout(site.home, { thread: THREAD, made: 1 })
+    source.append(...inputRows(card))
+    const goesOn = writeRollout(site.home, {
+      thread: FORK,
+      made: 2,
+      base: source.here(),
+      forkedFrom: THREAD,
+    })
+    await recordShown(first, identity)
+    await openPod(site, FORK)
+    const next = await openPod(site, OTHER)
+    const newer = { ...mail(POD_SESSION, "the tests are green"), eventId: "evt-newer" }
+    expect((await next.findRow(POD, newer)).kind).toBe("absent")
+
+    damage(source.path, goesOn.path)
+    expect((await next.findRow(POD, newer)).kind).toBe(answer)
+  },
+)
+
+test("a pod's session holds its mail after a restart where the recorded rollout of its running thread is deleted", async () => {
+  const site = homes()
+  const identity = mail(POD_SESSION, "the build is green")
+  const first = await openPod(site, THREAD)
+  const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+  const rollout = writeRollout(site.home, { thread: THREAD, made: 1 })
+  rollout.append(...inputRows(card))
+  await recordShown(first, identity)
+  rmSync(rollout.path)
+
+  const restarted = podRecords(site, THREAD)
+  await restarted.nameThread()
+  const newer = { ...mail(POD_SESSION, "the tests are green"), eventId: "evt-newer" }
+  expect((await restarted.findRow(POD, newer)).kind).toBe("unavailable")
+})
+
+test.each([
+  ["its older thread's rollout, which holds a recorded row", OTHER, undefined],
+  ["the rollout that its running thread goes on from", FORK, THREAD],
+] as const)(
+  "a pod's session holds its mail and names the file where Codex has compressed %s",
+  async (_, running, base) => {
+    const site = homes()
+    const identity = mail(POD_SESSION, "the build is green")
+    const first = await openPod(site, THREAD)
+    const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+    const source = writeRollout(site.home, { thread: THREAD, made: 1 })
+    source.append(...inputRows(card))
+    if (base !== undefined) {
+      writeRollout(site.home, { thread: running, made: 2, base: source.here(), forkedFrom: base })
+    }
+    await recordShown(first, identity)
+    renameSync(source.path, `${source.path}.zst`)
+
+    const next = podRecords(site, running)
+    await next.nameThread()
+    const newer = { ...mail(POD_SESSION, "the tests are green"), eventId: "evt-newer" }
+    expect(await next.findRow(POD, newer)).toMatchObject({
+      kind: "unavailable",
+      reason: `Codex has compressed the rollout ${source.path}.zst, and this plugin does not read it`,
+    })
+  },
+)
+
+test("a session id that Dispatch allows names a record file", () => {
+  expect(codexHostRecordsFile("/state", "pod_1.a")).toBe("/state/codex-host-records/pod_1.a.jsonl")
+  expect(() => codexHostRecordsFile("/state", "../pod")).toThrow("valid session id")
+})
+
+const SOURCE_DAMAGE: Readonly<
+  Record<string, readonly [damage: (path: string) => void, answers: readonly string[]]>
+> = {
+  "is deleted": [rmSync, ["absent", "absent"]],
+  "is compressed": [(path) => renameSync(path, `${path}.zst`), ["unavailable", "unavailable"]],
+  "cannot be read": [(path) => chmodSync(path, 0), ["unavailable", "unavailable"]],
+  "is archived": [
+    (path) => {
+      const archive = join(path.slice(0, path.indexOf("/sessions/")), "archived_sessions")
+      mkdirSync(archive)
+      renameSync(path, join(archive, basename(path)))
+    },
+    ["found", "absent"],
+  ],
+}
+
+test.each(Object.keys(SOURCE_DAMAGE))(
+  "a pod's session answers alike before and after a restart where the rollout that an older thread goes on from %s",
+  async (name) => {
+    const site = homes()
+    const identity = mail(POD_SESSION, "the build is green")
+    const newer = { ...mail(POD_SESSION, "the tests are green"), eventId: "evt-newer" }
+    const older = await openPod(site, FORK)
+    const card = found(await older.prepareCard(identity, cardOf("the build is green")))
+    const source = writeRollout(site.home, { thread: THREAD, made: 1 })
+    source.append(...inputRows(card))
+    writeRollout(site.home, { thread: FORK, made: 2, base: source.here(), forkedFrom: THREAD })
+    const look = async (records: CodexHostRecords): Promise<readonly string[]> => [
+      (await records.findRow(POD, identity)).kind,
+      (await records.findRow(POD, newer)).kind,
+    ]
+    const running = await openPod(site, OTHER)
+    expect(await look(running)).toEqual(["found", "absent"])
+
+    const [damage, answers] = SOURCE_DAMAGE[name] ?? []
+    if (damage === undefined || answers === undefined) throw new Error(`no damage named ${name}`)
+    damage(source.path)
+    expect(await look(running)).toEqual(answers)
+    const restarted = podRecords(site, OTHER)
+    await restarted.nameThread()
+    expect(await look(restarted)).toEqual(answers)
+  },
+)
+
+test("a rollout behind another is missing only where both places can be listed", async () => {
+  const { home } = homes()
+  const { path } = writeRollout(home, { thread: THREAD, made: 1 })
+  expect(await ancestorRollout(home, THREAD)).toBe(path)
+  expect(await ancestorRollout(home, OTHER)).toBeUndefined()
+  chmodSync(dirname(path), 0)
+  try {
+    await expect(ancestorRollout(home, OTHER)).rejects.toThrow("EACCES")
+  } finally {
+    chmodSync(dirname(path), 0o700)
+  }
 })

@@ -42,7 +42,15 @@ import {
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { claudeProcess, Machine, MESSAGE, personMail } from "./stopped-session"
+import {
+  type ClaudeProcess,
+  claudeProcess,
+  HOSTS,
+  Machine,
+  MESSAGE,
+  personMail,
+  WORDS,
+} from "./stopped-session"
 
 isolatePaneEnvironment()
 
@@ -584,7 +592,7 @@ test("a waiting side question goes back unanswered when another process has the 
       connection: nats,
       notifier: pod.notifier,
       router: () => ({
-        prepare: async () => undefined,
+        prepareRecorded: async () => undefined,
         observe: () => undefined,
         idle: async () => undefined,
       }),
@@ -962,10 +970,10 @@ async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) 
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
       ...extra,
-      router: (_state, _reply, _taken, records) => {
+      router: (_state, _reply, _taken, _tell, records) => {
         runtime = records
         return {
-          prepare: async () => undefined,
+          prepareRecorded: async () => undefined,
           observe: () => undefined,
           idle: async () => undefined,
         }
@@ -1203,6 +1211,49 @@ test("the lines of an outage start no turn in a terminal and leave no record, an
     MESSAGE,
   ])
 })
+
+interface Effects {
+  readonly rows: number
+  readonly ran: number
+  readonly told: readonly unknown[]
+}
+const SHOWN_ONCE: Effects = { rows: 1, ran: 0, told: [] }
+const command = (): string => personMail({ body: "/version" })
+const ANSWERED: readonly [(typeof HOSTS)[number], string, () => string, Effects][] = [
+  ...HOSTS.flatMap((host): typeof ANSWERED => [
+    [host, "a session's message", () => peerMail("evt-answered", WORDS).raw, SHOWN_ONCE],
+    [host, "a person's message", () => personMail(), SHOWN_ONCE],
+    [host, "a direct post", () => personMail({ post: true }), SHOWN_ONCE],
+  ]),
+  ["a terminal", "a command", command, { rows: 0, ran: 1, told: ["ran"] }],
+  ["the bridge of a pod", "a refused command", command, { rows: 0, ran: 0, told: ["refused"] }],
+]
+test.each(ANSWERED)(
+  "on %s, %s that was answered does nothing when it comes again, also after a restart",
+  async (host, _, mail, once) => {
+    const machine = await new Machine().create()
+    const process = await claudeProcess(host, machine)
+    const raw = mail()
+    machine.dispatch.stores(raw)
+    const storedAt = new Date().toISOString()
+    const effects = async (...processes: readonly ClaudeProcess[]): Promise<Effects> => ({
+      rows: await machine.shown(""),
+      ran: processes.flatMap(({ ran }) => ran).length,
+      told: machine.dispatch.replies.map(({ body }) => body["command_outcome"]),
+    })
+    expect(await process.settled(process.relay(raw, 1, { storedAt }))).toBe("done")
+    expect(await effects(process)).toEqual(once)
+
+    expect(await process.settled(process.relay(raw, 1, { delivered: 2, storedAt }))).toBe("done")
+    expect(await effects(process)).toEqual(once)
+
+    await process.kill()
+    const back = await claudeProcess(host, machine)
+    expect(await back.settled(back.relay(raw, 1, { delivered: 3, storedAt }))).toBe("done")
+    expect(await effects(process, back)).toEqual(once)
+    expect([...process.prompts, ...back.prompts]).toEqual([])
+  },
+)
 
 test.each([
   { mark: "with its mark", cards: 0 },

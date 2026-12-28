@@ -16,6 +16,7 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
 import { z } from "zod";
@@ -499,7 +500,7 @@ async function startSession(
       const response = await session.command({ type: "get_state" });
       const file = RpcStateSchema.parse(response.data).sessionFile;
       if (file === undefined) throw new Error("get_state named no session file");
-      return (await readFile(file, "utf8")).split("\n");
+      return completeLines(await readFile(file, "utf8"));
     },
     async shellRecord() {
       if (!(await Bun.file(shellRecordFile).exists())) return [];

@@ -10,7 +10,11 @@ import {
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
 } from "../src/codex/codex-cli"
-import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
+import {
+  codexPhaseNewsDirectory,
+  prepareManagedCodexHandoff,
+  readManagedCodexHandoffOfEvent,
+} from "../src/legion/codex-phase-news"
 import {
   type Frame,
   modelName,
@@ -23,6 +27,7 @@ import {
   TurnCompleted,
   UserItem,
 } from "./codex-native-relay-fixture"
+import { neverEnds } from "./codex-role-fixture"
 
 const { nativeBinary, registerManagedTests, scratch } = nativeRelayFixture()
 
@@ -42,6 +47,48 @@ const RolloutUserItem = z.object({
 })
 
 type ProviderPhase = "warmup" | "holding" | "resumed"
+
+test.each(["evt-first", undefined])(
+  "a kept handoff made for event %s belongs to that event alone",
+  async (eventId) => {
+    const source = {
+      home: await realpath(scratch()),
+      sessionID: "01a2b5d3-56bd-7681-b489-339810d0ce49",
+      claimToken: "claim",
+      generation: 1,
+      retryLockedUntil: neverEnds,
+    }
+    const made = await prepareManagedCodexHandoff(source, join(source.home, "inbox"), "1.json", {
+      dispatchMessageId: "message-1",
+      content: "Ship it.",
+      ...(eventId === undefined ? {} : { eventId }),
+    })
+    expect(await readManagedCodexHandoffOfEvent(source, "message-1", eventId)).toEqual(made)
+    expect(await readManagedCodexHandoffOfEvent(source, "message-1", "evt-retry")).toBeNull()
+  },
+)
+
+test("a kept handoff serves its attempt under another event, and no Retry", async () => {
+  const source = {
+    home: await realpath(scratch()),
+    sessionID: "01a2b5d3-56bd-7681-b489-339810d0ce49",
+    claimToken: "claim",
+    generation: 1,
+    retryLockedUntil: neverEnds,
+  }
+  const made = await prepareManagedCodexHandoff(source, join(source.home, "inbox"), "1.json", {
+    dispatchMessageId: "message-1",
+    dispatchAttempt: 1,
+    content: "Ship it.",
+    eventId: "evt-agent-topic",
+  })
+  expect(
+    await readManagedCodexHandoffOfEvent(source, "message-1", "evt-issue-topic", 1),
+  ).toEqual(made)
+  expect(
+    await readManagedCodexHandoffOfEvent(source, "message-1", "evt-issue-topic", 2),
+  ).toBeNull()
+})
 
 function nativeUserItems(frames: readonly z.output<typeof Frame>[]) {
   return frames.flatMap((frame) => {

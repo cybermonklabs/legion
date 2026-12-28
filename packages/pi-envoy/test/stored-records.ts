@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import type {
   HostRecord,
@@ -6,6 +7,7 @@ import type {
 } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { hostRecord } from "../src/host-records";
 
 interface StoredRecord {
@@ -28,6 +30,9 @@ function payloadsIn<Payload>(entries: readonly unknown[], kind: string): readonl
     .filter((record) => record.kind === kind)
     .map(({ payload }) => payload as Payload);
 }
+
+export const storedEntries = async (file: string): Promise<readonly unknown[]> =>
+  completeLines(await readFile(file, "utf8")).map((line) => JSON.parse(line));
 
 export const completionsIn = (entries: readonly unknown[]): readonly StoredCompletion[] =>
   payloadsIn(entries, "completion");

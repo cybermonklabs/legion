@@ -15,6 +15,9 @@ const temporary = temporaryDirectories("mod-record-attribution-")
 
 function host() {
   let appends = 0
+  const releasedRows: Readonly<Record<string, unknown>> = {
+    "message:session:event": { as: "row", uuid: "old-private-record" },
+  }
   const engine: WriterHost = {
     async append({ message }) {
       appends++
@@ -23,8 +26,8 @@ function host() {
     async submit({ text }) {
       return { text }
     },
-    async storeGet() {
-      return { as: "row", uuid: "old-private-record" }
+    async storeGet(key) {
+      return releasedRows[key]
     },
   }
   return { engine, appends: () => appends }

@@ -15,7 +15,7 @@ import {
   stopped,
   UserEntry,
 } from "../test/live-stop-omp-fixture";
-import { withdrawnIn } from "../test/stored-records";
+import { storedEntries, withdrawnIn } from "../test/stored-records";
 
 const { cleanup, extensionDirectory, skip, startSession } = createLiveStopFixture();
 
@@ -39,10 +39,8 @@ test.skipIf(skip)(
     await session.observe("bash to start sleeping", async () => await Bun.file(started).exists());
     expect(await session.interrupt(turnId)).toEqual(stopped);
     const before = await session.waitForIdle();
-    const last = (await readFile(before.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => AssistantEntry.safeParse(JSON.parse(line)))
+    const last = (await storedEntries(before.sessionFile))
+      .map((entry) => AssistantEntry.safeParse(entry))
       .findLast((entry) => entry.success);
     expect(last?.data?.message.stopReason).toBe("aborted");
 
@@ -151,12 +149,9 @@ test.skipIf(skip)(
       (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
     );
     const before = await session.state();
-    let beforeEntries: unknown[] = [];
+    let beforeEntries: readonly unknown[] = [];
     try {
-      beforeEntries = (await readFile(before.sessionFile, "utf8"))
-        .trimEnd()
-        .split("\n")
-        .map((line) => JSON.parse(line));
+      beforeEntries = await storedEntries(before.sessionFile);
     } catch (error) {
       if (
         typeof error !== "object" ||
@@ -180,10 +175,7 @@ test.skipIf(skip)(
     });
     const stoppedState = await session.waitForIdle();
     expect(stoppedState.queuedMessages.steering).toEqual([]);
-    const afterStop: unknown[] = (await readFile(stoppedState.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const afterStop = await storedEntries(stoppedState.sessionFile);
     expect(withdrawnIn(afterStop)).toEqual([withdrawnID]);
     const stoppedUsers = afterStop.flatMap((entry) => {
       const user = UserEntry.safeParse(entry);
@@ -204,10 +196,7 @@ test.skipIf(skip)(
     const after = await session.waitForIdle();
     expect(after.sessionId).toBe(session.sid);
     expect(after.sessionFile).toBe(before.sessionFile);
-    const finalEntries: unknown[] = (await readFile(after.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const finalEntries = await storedEntries(after.sessionFile);
     const users = finalEntries.flatMap((entry) => {
       const user = UserEntry.safeParse(entry);
       return user.success ? [user.data.message] : [];
@@ -254,10 +243,7 @@ test.skipIf(skip)(
     expect(await session.interrupt(turnId)).toEqual({ ...stopped, withdrawn: [withdrawnID] });
     const stoppedState = await session.waitForIdle();
     expect(stoppedState.queuedMessages.steering).toEqual([]);
-    const afterStop: unknown[] = (await readFile(stoppedState.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const afterStop = await storedEntries(stoppedState.sessionFile);
     expect(withdrawnIn(afterStop)).toEqual([withdrawnID]);
     const users = afterStop.flatMap((entry) => {
       const user = UserEntry.safeParse(entry);

@@ -9,7 +9,7 @@ import {
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import type { HandledOutcome } from "./host-records";
-import type { HeldReplayNotice, ReplayNotices } from "./missed-messages";
+import { type HeldReplayNotice, hasLastingId, type ReplayNotices } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
@@ -52,7 +52,6 @@ interface UnwrittenTurn extends HandedTurn {
 
 interface HeldNotice extends HeldReplayNotice {
   readonly sessionID: string;
-  readonly toldOnce: boolean;
   recorded: boolean;
 }
 
@@ -85,12 +84,15 @@ function cardTag(delivery: DispatchDelivery | undefined): string | undefined {
   return isTargetedPost(delivery) ? delivery.id : undefined;
 }
 
+const noticeKey = (sessionID: string, id: string): string => JSON.stringify([sessionID, id]);
+
 export class UnwrittenFrames {
   readonly #host: UnwrittenFramesHost;
   #cards: UnwrittenCard[] = [];
   readonly #turns = new Map<string, UnwrittenTurn>();
   #notices: HeldNotice[] = [];
   readonly #handedNotices = new Set<string>();
+  readonly #unwrittenNotices = new Set<string>();
   #moments = 0;
 
   constructor(host: UnwrittenFramesHost) {
@@ -135,41 +137,45 @@ export class UnwrittenFrames {
     return this.#cards.some(({ identity }) => repeats(heldAs(identity, STILL_HELD), next, 0));
   }
 
-  sendNotice(content: string, onceAs?: string): void {
+  /** Whether the notice is saved, or else handed to the host. One with a lasting id is saved first. */
+  sendNotice(content: string, onceAs?: string): boolean {
     const sessionID = this.#host.sessionID();
-    if (onceAs !== undefined && this.#knowsNotice(sessionID, onceAs)) return;
-    const notice: HeldNotice = {
-      id: onceAs ?? crypto.randomUUID(),
-      sessionID,
-      content,
-      toldOnce: onceAs !== undefined,
-      recorded: false,
-    };
-    this.#notices.push(notice);
-    if (this.#host.settled()) this.#handNotices();
-    if (!this.#notices.includes(notice)) return;
-    try {
-      this.#host.recordNotice(notice.id, content);
-      notice.recorded = true;
-    } catch (error) {
-      this.#host.recordNoticeFailed(error);
+    const id = onceAs ?? crypto.randomUUID();
+    if (this.#handedNotices.has(noticeKey(sessionID, id))) return true;
+    let notice = this.#heldNotice(sessionID, id);
+    if (notice === undefined) {
+      notice = { id, sessionID, content, recorded: false };
+      this.#notices.push(notice);
     }
+    if (onceAs !== undefined) this.#saveNotice(notice);
+    this.handNotices();
+    if (!this.#notices.includes(notice)) return true;
+    if (onceAs === undefined) this.#saveNotice(notice);
+    return notice.recorded;
   }
 
   restoreNotices({ held, handed }: ReplayNotices): void {
     const sessionID = this.#host.sessionID();
-    for (const id of handed) this.#handedNotices.add(JSON.stringify([sessionID, id]));
+    for (const id of handed) this.#handedNotices.add(noticeKey(sessionID, id));
     for (const { id, content } of held) {
-      if (this.#knowsNotice(sessionID, id)) continue;
-      this.#notices.push({ id, sessionID, content, toldOnce: false, recorded: true });
+      if (this.#handedNotices.has(noticeKey(sessionID, id))) continue;
+      if (this.#heldNotice(sessionID, id) !== undefined) continue;
+      this.#notices.push({ id, sessionID, content, recorded: true });
     }
   }
 
-  #knowsNotice(sessionID: string, id: string): boolean {
-    return (
-      this.#handedNotices.has(JSON.stringify([sessionID, id])) ||
-      this.#notices.some((held) => held.sessionID === sessionID && held.id === id)
-    );
+  #heldNotice(sessionID: string, id: string): HeldNotice | undefined {
+    return this.#notices.find((held) => held.sessionID === sessionID && held.id === id);
+  }
+
+  #saveNotice(notice: HeldNotice): void {
+    if (notice.recorded) return;
+    try {
+      this.#host.recordNotice(notice.id, notice.content);
+      notice.recorded = true;
+    } catch (error) {
+      this.#host.recordNoticeFailed(error);
+    }
   }
 
   awaitTurn(messageID: string, turn: HandedTurn): void {
@@ -231,6 +237,12 @@ export class UnwrittenFrames {
 
   async written(message: unknown): Promise<void> {
     const card = this.#host.cardOf(message);
+    if (
+      card?.eventId !== undefined &&
+      this.#unwrittenNotices.delete(noticeKey(this.#host.sessionID(), card.eventId))
+    ) {
+      this.#recordHanded(card.eventId);
+    }
     const waiting =
       card === undefined
         ? undefined
@@ -262,7 +274,7 @@ export class UnwrittenFrames {
     const since = this.#moments;
     this.#moments += 1;
     if (!this.#host.settled()) return;
-    this.#handNotices();
+    this.handNotices();
     const sessionID = this.#host.sessionID();
     for (const card of [...this.#cards]) {
       if (card.sessionID !== sessionID || card.taken) continue;
@@ -294,7 +306,8 @@ export class UnwrittenFrames {
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
   }
 
-  #handNotices(): void {
+  handNotices(): void {
+    if (!this.#host.settled()) return;
     const sessionID = this.#host.sessionID();
     for (let index = 0; index < this.#notices.length; ) {
       const notice = this.#notices[index];
@@ -302,20 +315,28 @@ export class UnwrittenFrames {
         index += 1;
         continue;
       }
+      const isLasting = hasLastingId(notice.id);
+      const key = noticeKey(notice.sessionID, notice.id);
+      if (isLasting) this.#unwrittenNotices.add(key);
       try {
         this.#host.handNotice(notice.id, notice.content);
       } catch (error) {
+        this.#unwrittenNotices.delete(key);
         this.#host.handNoticeFailed(error);
         return;
       }
       this.#notices.splice(index, 1);
-      if (!notice.recorded && !notice.toldOnce) continue;
-      this.#handedNotices.add(JSON.stringify([notice.sessionID, notice.id]));
-      try {
-        this.#host.noticeHanded(notice.id);
-      } catch (error) {
-        this.#host.recordNoticeFailed(error);
-      }
+      if (!notice.recorded && !isLasting) continue;
+      this.#handedNotices.add(key);
+      if (!isLasting) this.#recordHanded(notice.id);
+    }
+  }
+
+  #recordHanded(id: string): void {
+    try {
+      this.#host.noticeHanded(id);
+    } catch (error) {
+      this.#host.recordNoticeFailed(error);
     }
   }
 

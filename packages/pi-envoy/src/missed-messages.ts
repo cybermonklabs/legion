@@ -54,6 +54,17 @@ export interface ReplayNotices {
   readonly handed: ReadonlySet<string>;
 }
 
+/** Whether a notice keeps its id over a restart. The row of such a notice names it. */
+export const hasLastingId = (noticeId: string): boolean =>
+  /^(?:answer-lost|answer-waits|gap):/.test(noticeId);
+
+function writtenNoticeId(entry: unknown): string | undefined {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  if (stringField(entry, "customType") !== ENVOY_MESSAGE) return undefined;
+  const identity: unknown = storedFacts(entry).details?.envoyIdentity;
+  return stringField(identity, "source") === "envoy" ? stringField(identity, "eventId") : undefined;
+}
+
 export function replayNotices(entries: readonly unknown[]): ReplayNotices {
   const held = new Map<string, string>();
   const handed = new Set<string>();
@@ -67,6 +78,10 @@ export function replayNotices(entries: readonly unknown[]): ReplayNotices {
     }
     const content = stringField(data, "content");
     if (content !== undefined && !held.has(id)) held.set(id, content);
+  }
+  for (const entry of entries) {
+    const id = writtenNoticeId(entry);
+    if (id !== undefined) handed.add(id);
   }
   const notices: HeldReplayNotice[] = [];
   for (const [id, content] of held) {

@@ -30,7 +30,7 @@ import {
   readCodexPhaseNews,
   readCodexWait,
   readManagedCodexHandoff,
-  readManagedCodexHandoffByMessage,
+  readManagedCodexHandoffOfEvent,
   refuseCodexWait,
   retainManagedCodexAcceptance,
   returnCodexHookTake,
@@ -416,7 +416,7 @@ test("a card finds the kept handoff of its message once the phase database is fr
   )
   await using lock = await lockFromAnotherProgram(home)
   using statements = spyOn(Database.prototype, "exec")
-  const found = readManagedCodexHandoffByMessage(source, messageId).catch(
+  const found = readManagedCodexHandoffOfEvent(source, messageId, "evt-kept").catch(
     (error: Error) => error.message,
   )
   await until("the read to meet the lock", () =>
@@ -658,7 +658,11 @@ test("a hook that meets a locked phase database leaves the message waiting and e
         LEGION_GENERATION: String(registration.generation),
       },
       stdin: new TextEncoder().encode(
-        JSON.stringify({ session_id: threadId, turn_id: crypto.randomUUID() }),
+        JSON.stringify({
+          session_id: threadId,
+          turn_id: crypto.randomUUID(),
+          transcript_path: join(home, "sessions", `rollout-2026-01-01T00-00-00-${threadId}.jsonl`),
+        }),
       ),
       stdout: "pipe",
       stderr: "pipe",

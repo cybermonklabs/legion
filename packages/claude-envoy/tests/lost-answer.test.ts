@@ -1,0 +1,596 @@
+import { describe, expect, jest, test } from "bun:test"
+import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
+import { DispatchNoRouteError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  cardCommand,
+  DIRECT_POST,
+  type DirectReplyStandIn,
+  directReplyStandIn,
+  longestWait,
+  ROUTE_TRIES,
+} from "@legion/envoy-client/test/direct-reply-stand-in"
+import { handledAttemptKey, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
+import { createChannelDelivery } from "../src/envoy-channel-server"
+import { SessionIdentity } from "../src/session-identity"
+import { COMMAND_WAITING_MS, modelPicked } from "../src/user-turn-router"
+import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
+import { ANSWER, type Host, SESSION, useAnsweringSessions } from "./answering-session"
+import { FakeNotifier, useScratchState } from "./channel-session-harness"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
+
+const QUESTION = "What blocks the release?"
+const COMMAND = "/model anthropic/opus"
+const NOT_KNOWN = "not known"
+const MINUTE = 60_000
+
+const HOSTS = [
+  { host: "Claude Code", as: "row" },
+  { host: "Codex", as: "turn" },
+] as const satisfies readonly { readonly host: Host; readonly as: string }[]
+
+const post = (body: string, mode: "btw" | "steer") =>
+  personPostFrame({ session: SESSION, eventId: "evt-lost", postId: DIRECT_POST, body, mode })
+const SIDE_QUESTION = post(QUESTION, "btw")
+const COMMAND_POST = post(COMMAND, "steer")
+
+const answersOf = (host: Host) => [
+  { name: "a side question's answer", raw: SIDE_QUESTION, words: QUESTION, said: ANSWER },
+  {
+    name: "a command's outcome",
+    raw: COMMAND_POST,
+    words: COMMAND,
+    said:
+      host === "Codex"
+        ? (typedInputReply(COMMAND, { error: CODEX_COMMAND_REFUSAL }) ?? "")
+        : modelPicked("anthropic/opus"),
+  },
+]
+
+const peer = (label: string): string =>
+  JSON.stringify({
+    event_id: `evt-${label}`,
+    source: "agent",
+    source_session: "ses_peer",
+    topic: legacyAgentSubject(SESSION),
+    dedupe_key: `delivery-${label}`,
+    issued_at: 1_760_000_000_000,
+    payload_summary: `peer message ${label}`,
+  })
+
+const scratchState = useScratchState()
+const { machineOf, machineWithoutRecords, pass, passThrough, passUntil, start } =
+  useAnsweringSessions()
+type Session = Awaited<ReturnType<typeof start>>
+
+const ENDINGS = [
+  ["shut down", (session) => void session.end()],
+  ["moved to another id", ({ identity }) => identity.set("ses_after_clear")],
+] as const satisfies readonly (readonly [string, (session: Session) => void])[]
+
+const bodies = ({ tries }: DirectReplyStandIn) => tries.map(({ body }) => body)
+
+const firstTry = ({ tries }: DirectReplyStandIn) =>
+  passUntil("the first try", () => tries.length > 0)
+
+for (const { host, as } of HOSTS) {
+  describe(`an answer to a person, in ${host} with its records`, () => {
+    for (const { name, raw, words, said } of answersOf(host)) {
+      test(`${name} that Dispatch refuses for good is told once as a ${as} and recorded as failed, and its next delivery does nothing`, async () => {
+        const machine = await machineOf(host)
+        const standIn = directReplyStandIn(() => "refused", COMMAND)
+        const { notices, relay } = await start(machine, standIn)
+
+        const first = relay(raw)
+        await passUntil("the relay's done", () => first().includes("done"))
+        const again = relay(raw, 1, 2)
+        await passUntil("the repeat's done", () => again().includes("done"))
+        await pass(2 * MINUTE)
+
+        expect(bodies(standIn)).toEqual([said])
+        expect(notices().map((shown) => shown.as)).toEqual([as])
+        const [notice] = notices()
+        expect(notice?.text).toContain("did not store")
+        expect(notice?.text).toContain(words)
+        expect(notice?.text).toContain(said)
+        expect(notice?.text).toEndWith(`: ${cardCommand(raw, SESSION)}`)
+        expect(await machine.completions()).toEqual(["failed"])
+      })
+
+      test.each(["older build", "unavailable"] as const)(
+        `${name} waits out an outage (%s) with its delivery open, and is stored once with no notice`,
+        async (outage) => {
+          const standIn = directReplyStandIn(() => outage, COMMAND)
+          const { notices, relay } = await start(await machineOf(host), standIn)
+
+          const answers = relay(raw)
+          await firstTry(standIn)
+          await pass(12 * MINUTE)
+          expect(answers()).toContain("progress")
+          expect(answers()).not.toContain("nak")
+
+          const before = standIn.tries.length
+          standIn.answers = () => "stored"
+          await passUntil("the relay's done", () => answers().includes("done"))
+
+          expect(standIn.tries).toHaveLength(before + 1)
+          expect(new Set(bodies(standIn))).toEqual(new Set([said]))
+          expect(notices()).toEqual([])
+        },
+      )
+
+      test.each(["not signed in", "proxy refused"] as const)(
+        `${name} that waits for the session's sign-in (%s) is told once, after ten minutes, and is stored by itself`,
+        async (refusal) => {
+          const standIn = directReplyStandIn(() => refusal, COMMAND)
+          const { notices, relay } = await start(await machineOf(host), standIn)
+
+          const answers = relay(raw)
+          await firstTry(standIn)
+          await pass(9 * MINUTE)
+          expect(notices()).toEqual([])
+          await pass(16 * MINUTE)
+
+          const before = standIn.tries.length
+          standIn.answers = () => "stored"
+          await passUntil("the relay's done", () => answers().includes("done"))
+
+          expect(standIn.tries).toHaveLength(before + 1)
+          expect(standIn.tries.at(-1)?.body).toBe(said)
+          const [notice, ...others] = notices()
+          expect(others).toEqual([])
+          expect(notice?.text).toContain("The sign-in of this session is not accepted")
+          expect(notice?.text).toContain(DIRECT_POST)
+          expect(notice?.text).toContain(said)
+        },
+      )
+
+      test(`${name} that waits holds up no other mail, which shows in its order`, async () => {
+        const standIn = directReplyStandIn(() => "unavailable", COMMAND)
+        const { relay, shown } = await start(await machineOf(host), standIn)
+        const labels = ["one", "two", "three"]
+
+        const waiting = relay(raw)
+        await firstTry(standIn)
+        await pass(10 * MINUTE)
+        expect(longestWait(standIn)).toBeWithin(MINUTE, MINUTE + 2_000)
+        const others = labels.map((label, index) => relay(peer(label), 2 + index))
+        await passUntil("the other mail's done", () =>
+          others.every((answers) => answers().includes("done")),
+        )
+
+        expect(shown.map(({ text }) => text)).toEqual(
+          labels.map((label) => expect.stringContaining(`message ${label}`)),
+        )
+        expect(waiting()).not.toContain("done")
+      })
+    }
+
+    test("an answer that a later try stores brings no notice", async () => {
+      const machine = await machineOf(host)
+      const standIn = directReplyStandIn((attempt) => (attempt === 1 ? "unavailable" : "stored"))
+      const { notices, relay } = await start(machine, standIn)
+
+      const answers = relay(SIDE_QUESTION)
+      await passUntil("the relay's done", () => answers().includes("done"))
+
+      expect(bodies(standIn)).toEqual([ANSWER, ANSWER])
+      expect(notices()).toEqual([])
+      expect(await machine.completions()).toEqual(["answered-side-question"])
+    })
+
+    test("an answer whose write landed is said to be stored perhaps, with the command that reads the conversation, and is recorded as answered", async () => {
+      const machine = await machineOf(host)
+      const standIn = directReplyStandIn(() => "landed")
+      const { notices, relay } = await start(machine, standIn)
+
+      const answers = relay(SIDE_QUESTION)
+      await passUntil("the relay's done", () => answers().includes("done"))
+      await pass(2 * MINUTE)
+
+      expect(standIn.tries).toHaveLength(1)
+      const [notice, ...others] = notices()
+      expect(others).toEqual([])
+      expect(notice?.text).not.toContain("did not store")
+      expect(notice?.text).toContain("may have stored")
+      expect(notice?.text).toContain(`dispatch read --comment ${DIRECT_POST}`)
+      expect(notice?.text).toContain(ANSWER)
+      expect(await machine.completions()).toEqual(["answered-side-question"])
+    })
+
+    for (const [ending, end] of ENDINGS) {
+      test(`a session that ${ending} before Dispatch refuses its answer is told nothing, and records nothing`, async () => {
+        const machine = await machineOf(host)
+        const standIn = directReplyStandIn(() => "unavailable")
+        const session = await start(machine, standIn)
+
+        session.relay(SIDE_QUESTION)
+        await firstTry(standIn)
+        end(session)
+        standIn.answers = () => "refused"
+        await pass(2 * MINUTE)
+
+        expect(session.notices()).toEqual([])
+        expect(await machine.completions()).toEqual([])
+      })
+    }
+
+    const nextSays = host === "Codex" ? CODEX_COMMAND_REFUSAL : NOT_KNOWN
+    test("a command whose session ended in an outage is answered by the next one, which does not run it again", async () => {
+      const machine = await machineOf(host)
+      const standIn = directReplyStandIn(() => "unavailable", COMMAND)
+      const ended = await start(machine, standIn)
+      ended.relay(COMMAND_POST)
+      await firstTry(standIn)
+      await pass(2 * MINUTE)
+      await passThrough("the session's end", ended.end())
+
+      jest.useRealTimers()
+      const next = await start(machine, standIn)
+      standIn.answers = () => "stored"
+      const answers = next.relay(COMMAND_POST, 1, 2)
+      await passUntil("the relay's done", () => answers().includes("done"))
+
+      expect(next.ran()).toBe(0)
+      expect(standIn.tries.at(-1)?.body).toContain(nextSays)
+      expect([...ended.notices(), ...next.notices()]).toEqual([])
+    })
+
+    test("a side question whose session ended in an outage is passed over by the next one, and not asked again", async () => {
+      const machine = await machineOf(host)
+      const standIn = directReplyStandIn(() => "unavailable")
+      const ended = await start(machine, standIn)
+      ended.relay(SIDE_QUESTION)
+      await firstTry(standIn)
+      await pass(2 * MINUTE)
+      await passThrough("the session's end", ended.end())
+      standIn.answers = () => "stored"
+      const tried = standIn.tries.length
+
+      jest.useRealTimers()
+      const next = await start(machine, standIn)
+      const answers = next.relay(SIDE_QUESTION, 1, 2)
+      await passUntil("the relay's done", () => answers().includes("done"))
+      await pass(MINUTE)
+
+      expect(next.asked()).toBe(0)
+      expect(standIn.tries).toHaveLength(tried)
+      expect([...ended.shown, ...next.shown]).toEqual([])
+    })
+
+    test("a refused outcome is told before its record, so a kill between them leaves the person or the agent told", async () => {
+      const machine = await machineOf(host)
+      const standIn = directReplyStandIn(() => "refused", COMMAND)
+      const killed = await start(machine, standIn)
+      const toldAtRecord: number[] = []
+      machine.refusesCompletion = () => toldAtRecord.push(killed.notices().length)
+      killed.relay(COMMAND_POST)
+      await passUntil("the record's first try", () => toldAtRecord.length > 0)
+      await passThrough("the process's end", killed.end())
+      expect(toldAtRecord[0]).toBe(1)
+      expect(await machine.completions()).toEqual([])
+
+      machine.refusesCompletion = undefined
+      standIn.answers = () => "stored"
+      jest.useRealTimers()
+      const next = await start(machine, standIn)
+      const answers = next.relay(COMMAND_POST, 1, 2)
+      await passUntil("the relay's done", () => answers().includes("done"))
+
+      expect(standIn.tries.at(-1)?.body).toContain(nextSays)
+    })
+
+    test.each([
+      ["refused", "failed"],
+      ["landed", "answered-side-question"],
+    ] as const)(
+      "an answer that %s is recorded only once the notice's own row is in the conversation",
+      async (answer, recorded) => {
+        const machine = await machineOf(host)
+        const row = Promise.withResolvers<void>()
+        machine.rowsWait = row.promise
+        const { notices, relay } = await start(
+          machine,
+          directReplyStandIn(() => answer),
+        )
+
+        const answers = relay(SIDE_QUESTION)
+        await passUntil("the notice", () => notices().length > 0)
+        await pass(2 * MINUTE)
+        expect(answers()).not.toContain("done")
+        expect(await machine.completions()).toEqual([])
+
+        row.resolve()
+        await passUntil("the relay's done", () => answers().includes("done"))
+        expect(await machine.completions()).toEqual([recorded])
+        expect(notices()).toHaveLength(1)
+      },
+    )
+
+    test("a notice whose row a kill stopped is told by the next session", async () => {
+      const machine = await machineOf(host)
+      const standIn = directReplyStandIn(() => "refused", COMMAND)
+      machine.rowsWait = Promise.withResolvers<void>().promise
+      const killed = await start(machine, standIn)
+      killed.relay(COMMAND_POST)
+      await passUntil("the notice", () => killed.notices().length > 0)
+      await pass(MINUTE)
+      await passThrough("the process's end", killed.end())
+
+      machine.rowsWait = undefined
+      jest.useRealTimers()
+      const next = await start(machine, standIn)
+      const answers = next.relay(COMMAND_POST, 1, 2)
+      await passUntil("the relay's done", () => answers().includes("done"))
+
+      expect(next.notices()).toHaveLength(1)
+    })
+
+    test("a notice whose row stands is not shown again after a kill before its record", async () => {
+      const machine = await machineOf(host)
+      const standIn = directReplyStandIn(() => "refused", COMMAND)
+      let refusals = 0
+      machine.refusesCompletion = () => {
+        refusals += 1
+      }
+      const killed = await start(machine, standIn)
+      killed.relay(COMMAND_POST)
+      await passUntil("the record's first try", () => refusals > 0)
+      await passThrough("the process's end", killed.end())
+      expect(killed.notices()).toHaveLength(1)
+      const tried = standIn.tries.length
+
+      machine.refusesCompletion = undefined
+      jest.useRealTimers()
+      const next = await start(machine, standIn)
+      const answers = next.relay(COMMAND_POST, 1, 2)
+      await passUntil("the relay's done", () => answers().includes("done"))
+
+      expect(standIn.tries.length).toBeGreaterThan(tried)
+      expect(next.notices()).toEqual([])
+    })
+  })
+}
+
+for (const { linked, as, gets } of [
+  { linked: true, as: "row", gets: "a row, which starts no turn" },
+  { linked: false, as: "card", gets: "a queued card" },
+] as const) {
+  test(`a Claude Code pane with ${linked ? "a" : "no"} link to the mod gets the notice as ${gets}`, async () => {
+    const standIn = directReplyStandIn(() => "refused")
+    const { notices, relay } = await start(await machineOf("Claude Code"), standIn, {
+      inPane: true,
+      linked,
+    })
+
+    const answers = relay(SIDE_QUESTION)
+    await passUntil("the relay's done", () => answers().includes("done"))
+
+    expect(notices()).toEqual([{ as, text: expect.stringContaining("did not store") }])
+  })
+}
+
+test("a sign-in notice behind a turn that does not end, on the bridge, holds up no try, and the answer is stored once the sign-in is back", async () => {
+  const machine = await machineOf("Claude Code")
+  const standIn = directReplyStandIn(() => "not signed in")
+  const openTurn = Promise.withResolvers<void>()
+  const { notices, relay, unlink } = await start(machine, standIn, {
+    inPane: true,
+    turnEnd: openTurn.promise,
+  })
+
+  const answers = relay(SIDE_QUESTION)
+  await firstTry(standIn)
+  unlink()
+  await pass(14 * MINUTE)
+  const before = standIn.tries.length
+  await pass(3 * MINUTE)
+  expect(standIn.tries.length).toBeGreaterThan(before)
+
+  standIn.answers = () => "stored"
+  await passUntil("the relay's done", () => answers().includes("done"))
+  expect(standIn.tries.at(-1)?.body).toBe(ANSWER)
+  expect(await machine.completions()).toEqual(["answered-side-question"])
+  expect(notices()).toEqual([])
+
+  openTurn.resolve()
+  await passUntil("the notice", () => notices().length > 0)
+  await pass(MINUTE)
+  expect(notices()).toEqual([{ as: "card", text: expect.stringContaining("not accepted") }])
+})
+
+for (const unread of [1, 3]) {
+  test(`a Codex session whose transcript is unread at ${unread} of the notice's tries is told once`, async () => {
+    const standIn = directReplyStandIn(() => "refused")
+    const { notices, reads, relay } = await start(await machineOf("Codex"), standIn, { unread })
+
+    const answers = relay(SIDE_QUESTION)
+    await passUntil("the relay's done", () => answers().includes("done"))
+    await pass(MINUTE)
+
+    expect(notices()).toEqual([{ as: "turn", text: expect.stringContaining(ANSWER) }])
+    expect(reads()).toBe(unread + 1)
+  })
+}
+
+test("a Codex session that ends while its transcript is unread gets no further try of the notice, and records nothing", async () => {
+  const machine = await machineOf("Codex")
+  const standIn = directReplyStandIn(() => "refused")
+  const { identity, notices, reads, relay } = await start(machine, standIn, { unread: 100 })
+
+  relay(SIDE_QUESTION)
+  await turnsUntil("the first try of the notice", () => reads() > 0)
+  identity.set("ses_after_clear")
+  await pass(MINUTE)
+
+  expect(reads()).toBe(1)
+  expect(notices()).toEqual([])
+  expect(await machine.completions()).toEqual([])
+})
+
+test("a refused word that a command still runs brings no notice, and its refused outcome brings one", async () => {
+  const body = "/compact keep the plan"
+  const outcome = "Done: 42 entries."
+  const running = Promise.withResolvers<string>()
+  const standIn = directReplyStandIn(() => "refused", body)
+  const { notices, ran, relay } = await start(await machineOf("Claude Code"), standIn, {
+    runCommand: () => running.promise,
+  })
+
+  relay(post(body, "steer"))
+  await passUntil("the command to run", () => ran() > 0)
+  await pass(COMMAND_WAITING_MS + 1_000)
+  expect(standIn.tries).toHaveLength(1)
+  expect(notices()).toEqual([])
+
+  running.resolve(outcome)
+  await passUntil("the notice", () => notices().length > 0)
+  expect(notices()).toEqual([
+    { as: "row", text: expect.stringContaining(`The outcome was:\n\`\`\`\n${outcome}\n`) },
+  ])
+})
+
+async function noMore(): Promise<void> {
+  for (let left = 20; left > 0; left -= 1) await turn()
+}
+
+async function throughRouteWaits(
+  standIn: DirectReplyStandIn,
+  from: number,
+  waiting: () => void = () => undefined,
+): Promise<void> {
+  await turnsUntil(`try ${from} at Dispatch`, () => standIn.tries.length >= from)
+  for (let attempt = from + 1; attempt < from + ROUTE_TRIES; attempt += 1) {
+    await noMore()
+    waiting()
+    await turnsUntil(`try ${attempt} at Dispatch`, () => standIn.tries.length >= attempt, {
+      each: () => jest.advanceTimersByTime(50),
+    })
+  }
+}
+
+describe("an answer that Dispatch did not store, in Claude Code without host records", () => {
+  test("a side question's answer is told after the last try, once and with no turn, with the command of its card", async () => {
+    const standIn = directReplyStandIn(() => "older build")
+    const { notices, relay } = await start(machineWithoutRecords(), standIn)
+
+    relay(SIDE_QUESTION)
+    await throughRouteWaits(standIn, 1, () => expect(notices()).toEqual([]))
+    await turnsUntil("the notice", () => notices().length > 0)
+    await throughRouteWaits(standIn, 5)
+    await noMore()
+
+    expect(bodies(standIn)).toEqual([...Array(4).fill(ANSWER), ...Array(4).fill(undefined)])
+    expect(notices().map(({ as }) => as)).toEqual(["row"])
+    const [notice] = notices()
+    expect(notice?.text).toContain("did not store")
+    expect(notice?.text).toContain(QUESTION)
+    expect(notice?.text).toContain(ANSWER)
+    expect(notice?.text).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`)
+  })
+
+  test("a command's outcome is told with the command after the last try", async () => {
+    const standIn = directReplyStandIn(() => "older build", COMMAND)
+    const { notices, relay } = await start(machineWithoutRecords(), standIn)
+
+    relay(COMMAND_POST)
+    await throughRouteWaits(standIn, 1, () => expect(notices()).toEqual([]))
+    await turnsUntil("the notice", () => notices().length > 0)
+    await noMore()
+
+    const outcome = modelPicked("anthropic/opus")
+    expect(bodies(standIn)).toEqual(Array(4).fill(outcome))
+    expect(notices()).toHaveLength(1)
+    const [notice] = notices()
+    expect(notice?.text).toContain(COMMAND)
+    expect(notice?.text).toContain(outcome)
+    expect(notice?.text).toEndWith(`: ${cardCommand(COMMAND_POST, SESSION)}`)
+  })
+
+  for (const [ending, end] of ENDINGS) {
+    test(`a session that ${ending} before the last try is told nothing`, async () => {
+      const standIn = directReplyStandIn(() => "older build")
+      const session = await start(machineWithoutRecords(), standIn)
+
+      session.relay(SIDE_QUESTION)
+      await turnsUntil("the first try", () => standIn.tries.length === 1)
+      end(session)
+      await throughRouteWaits(standIn, 1)
+      await throughRouteWaits(standIn, 5)
+      await noMore()
+
+      expect(session.notices()).toEqual([])
+    })
+  }
+})
+
+const LANDED = new DispatchWriteLandedError(
+  IDEMPOTENCY_KEY_COMMITTED,
+  409,
+  "POST",
+  "/direct-replies",
+)
+
+for (const { what, raw, error, settlement, notice } of [
+  {
+    what: "landed is told",
+    raw: COMMAND_POST,
+    error: LANDED,
+    settlement: "done" as const,
+    notice: "may have stored the outcome of this command",
+  },
+  {
+    what: "landed in a direct message is not told",
+    raw: personSendFrame({
+      session: SESSION,
+      eventId: "evt-lost",
+      messageId: DIRECT_POST,
+      body: COMMAND,
+    }),
+    error: LANDED,
+    settlement: "done" as const,
+    notice: undefined,
+  },
+  {
+    what: "was not stored is not told, since its frame comes again",
+    raw: COMMAND_POST,
+    error: new DispatchNoRouteError(),
+    settlement: "nak" as const,
+    notice: undefined,
+  },
+]) {
+  test(`the refusal of a returned command that ${what}`, async () => {
+    const file = userTurnStateFile(scratchState(), SESSION)
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.queueCommand(handledAttemptKey(DIRECT_POST, 1))
+    const told: unknown[] = []
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(SESSION, "/tmp"),
+      notifier: new FakeNotifier(),
+      reply: () => Promise.reject(error),
+      routing: () => ({
+        router: {
+          prepare: async () => undefined,
+          observe: () => undefined,
+          idle: async () => undefined,
+        },
+        state,
+      }),
+      tell: (words, session) => told.push({ notice: words, session }),
+      stderr: () => undefined,
+    })
+
+    const taken = await delivery.enqueue(
+      { subject: legacyAgentSubject(SESSION), raw },
+      { isOpen: () => true, started: () => undefined, replyOnClose: () => undefined },
+    )
+
+    if (typeof taken !== "object") throw new Error(`the command ended as ${String(taken)}`)
+    expect({ settlement: await taken.settlement, told }).toEqual({
+      settlement,
+      told:
+        notice === undefined ? [] : [{ notice: expect.stringContaining(notice), session: SESSION }],
+    })
+  })
+}
