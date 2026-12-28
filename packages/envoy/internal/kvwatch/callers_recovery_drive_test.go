@@ -35,7 +35,7 @@ func TestARewatchWhoseStreamReadLostItsConnectionIsMadeAgainByTheReconnectsHookR
 		t.Fatal(err)
 	}
 	into := newSeen()
-	w := kvwatch.New("rewatch loss", kv, into, kvwatch.WithAfterFunc((&pending{}).afterFunc()), kvwatch.WithRequestWait(bustest.AnsweredWait(t)))
+	w := kvwatch.New("rewatch loss", kv, into, kvwatch.WithAfterFunc((&pending{}).afterFunc()), answeredRewatch(t))
 	t.Cleanup(w.Stop)
 	w.Start()
 	testwait.Until(t, "the watcher's first complete read", func() (bool, bool) { return w.Following(), w.Following() })

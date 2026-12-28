@@ -153,7 +153,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				return
 			}
 			reg := openBindingRegistry(t, r.client, WithSessionGoneHorizon(time.Second), WithSessionLiveWindow(time.Second), WithSessionTTL(time.Minute))
-			reg.StopWatch()
+			reg.EndWatch(r.ctx)
 			kv := reg.watcher.KV()
 			if name == "applyMaxAge" {
 				if err := r.lose(t, "$JS.API.STREAM.INFO.KV_"+bus.SessionBucket, func() error { return reg.applyMaxAge(r.ctx) }); !errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -293,8 +293,7 @@ func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *test
 	}
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Connection())
-	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
-	known := openKnownOn(t, client.Connection(), time.Now, WithKnownSessionTouches(notReady),
+	known := openKnownOn(t, client.Connection(), time.Now, WithKnownSessionTouches(KnownSessionTouches{Ready: neverReady}),
 		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatch.WithStreamProbeInterval(0)))
 	known.StopWatch()
 	watcher := known.watch()

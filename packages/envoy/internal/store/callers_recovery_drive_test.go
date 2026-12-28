@@ -17,6 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func copiedInterestChunks(reg *Registry) []string {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return reg.chunks.Unnamed(func(string) bool { return false }, reg.now().Add(time.Second))
+}
+
 func orphanedInterestChunks(t *testing.T, reg *Registry, sessionID string) []string {
 	t.Helper()
 	record, err := json.Marshal(Interest{SessionID: sessionID, MachineID: "m1", Topics: kvchunktest.Topics("orphaned", 400), UpdatedAt: reg.now().UnixMilli()})
@@ -31,10 +37,8 @@ func orphanedInterestChunks(t *testing.T, reg *Registry, sessionID string) []str
 	}
 	keys := slices.Sorted(slices.Values(written.Layout.Keys()))
 	testwait.Until(t, "the registry's chunk copy to take every chunk the write left", func() ([]string, bool) {
-		reg.mu.RLock()
-		defer reg.mu.RUnlock()
-		taken := reg.chunks.Unnamed(func(string) bool { return false }, reg.now().Add(time.Second))
-		return taken, slices.Equal(taken, keys)
+		copied := copiedInterestChunks(reg)
+		return copied, slices.Equal(copied, keys)
 	})
 	return keys
 }
@@ -62,6 +66,10 @@ func TestAnInterestChunkCollectionLostWithItsConnectionIsMadeAgainByTheReapersNe
 	held := hold.Hold("$KV." + bus.InterestBucket + "." + kvchunk.Prefix)
 	fake.Advance(interval)
 	testwait.Receive(t, "the hold to withhold the reply to the pass's first chunk delete", held.Withheld())
+	testwait.Until(t, "the registry's chunk copy to drop the chunk whose delete landed", func() ([]string, bool) {
+		left := copiedInterestChunks(reg)
+		return left, len(left) == len(orphans)-1
+	})
 	hold.Cut()
 	fake.AwaitArmedAt(t, "the reaper loop's tick after the pass whose chunk delete the drop lost, armed once that pass returned", first.Add(interval))
 	if line := logLine(t, logs, "reaper could not collect the chunks no interest record names"); !strings.Contains(line, "level=ERROR") ||
@@ -112,17 +120,7 @@ func TestARoleClaimScanWhoseStreamReadLostItsConnectionRunsAgain(t *testing.T) {
 	})
 	proxy.Restore()
 	scan.awaitReconnected(t, conn, before)
-	deadline := scan.probe.pace.started().Add(roleClaimScanDeadline)
-	testwait.Until(t, "Open to return, the clock moved past each poll of the connection the scan waits for", func() (string, bool) {
-		if _, returned := scan.returned(); returned {
-			return "Open returned", true
-		}
-		armed, moved := scan.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			return scanPollDue(now, armed, deadline, time.Time{})
-		})
-		return scan.probe.pace.reading(armed, moved), false
-	})
-	result := scan.result(t)
+	result := scan.pollUntilReturned(t)
 	if result.err != nil {
 		t.Fatalf("Open whose scan's first run lost its read of the stream failed after %d runs: %v", scan.probe.count(), result.err)
 	}

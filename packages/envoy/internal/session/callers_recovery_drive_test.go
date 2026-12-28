@@ -40,8 +40,7 @@ func newKnownLossRig(t *testing.T) knownLossRig {
 	clock := &knownClock{at: time.Now()}
 	timers := clocktest.New(clock.Now())
 	logs := &logtest.Buffer{}
-	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
-	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTouches(notReady), WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTouches(KnownSessionTouches{Ready: neverReady}), WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	return knownLossRig{hold: hold, conn: conn, known: known, clock: clock, timers: timers, logs: logs}
 }
 
@@ -91,10 +90,13 @@ func TestAKnownSessionChunkCollectionLostWithItsConnectionIsMadeAgainByTheNextPa
 		t.Fatalf("write the chunks of a record with no manifest: %+v, %v", written, err)
 	}
 	orphans := slices.Sorted(slices.Values(written.Layout.Keys()))
-	testwait.Until(t, "the store's chunk copy to take every chunk the write left", func() ([]string, bool) {
+	copied := func() []string {
 		r.known.mu.RLock()
 		defer r.known.mu.RUnlock()
-		taken := r.known.chunks.Unnamed(func(string) bool { return false }, r.clock.Now().Add(time.Second))
+		return r.known.chunks.Unnamed(func(string) bool { return false }, r.clock.Now().Add(time.Second))
+	}
+	testwait.Until(t, "the store's chunk copy to take every chunk the write left", func() ([]string, bool) {
+		taken := copied()
 		return taken, slices.Equal(taken, orphans)
 	})
 	r.clock.set(r.clock.Now().Add(kvchunk.Grace + time.Minute))
@@ -104,6 +106,10 @@ func TestAKnownSessionChunkCollectionLostWithItsConnectionIsMadeAgainByTheNextPa
 	held := r.hold.Hold("$KV." + bus.KnownSessionBucket + "." + kvchunk.Prefix)
 	r.timers.Advance(knownSessionSweepInterval)
 	testwait.Receive(t, "the hold to withhold the reply to the pass's first chunk delete", held.Withheld())
+	testwait.Until(t, "the store's chunk copy to drop the chunk whose delete landed", func() ([]string, bool) {
+		left := copied()
+		return left, len(left) == len(orphans)-1
+	})
 	r.hold.Cut()
 	r.timers.AwaitArmedAt(t, "the sweep's hourly tick after the pass whose chunk delete the drop lost, armed once that pass returned", first.Add(knownSessionSweepInterval))
 	r.requireLine(t, "the known-session store could not collect the chunks no record names", "chunks_collected=0")
@@ -139,8 +145,6 @@ func TestAChunkMarkerPurgeLostWithItsConnectionKeepsItsMarkersForTheNextPass(t *
 	row, _ := r.known.cached(sessionID)
 	live := row.stored().Chunks
 
-	tick := r.timers.Now().Add(kvchunk.MarkerGrace)
-	r.timers.AwaitArmedAt(t, "the sweep's marker tick", tick)
 	ctx := testwait.Context(t)
 	held := r.hold.Hold("$JS.API.STREAM.PURGE.KV_" + bus.KnownSessionBucket)
 	passed := make(chan error, 1)
@@ -160,8 +164,9 @@ func TestAChunkMarkerPurgeLostWithItsConnectionKeepsItsMarkersForTheNextPass(t *
 	}
 
 	r.restore(t)
-	r.timers.Advance(kvchunk.MarkerGrace)
-	r.timers.AwaitArmedAt(t, "the sweep's marker tick after the next pass, armed once that pass returned", tick.Add(kvchunk.MarkerGrace))
+	if purged, err := r.known.purgeChunkMarkers(ctx); err != nil {
+		t.Fatalf("the next marker pass purged %d markers and answered %v, want no error", purged, err)
+	}
 	if subjects, kept := chunkSubjects(t, r.conn), r.due(); subjects != live || kept != 0 {
 		t.Fatalf("after the next marker pass the bucket holds %d chunk subjects and the store keeps %d markers, want the record's %d live chunks and none", subjects, kept, live)
 	}

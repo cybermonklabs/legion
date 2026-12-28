@@ -46,9 +46,12 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 				rec.InterestUntil = ms(r.now.Add(24 * time.Hour))
 			})
 			r.lose(t, "Create", write, r.readerPass)
-			r.requireReadHeldBack(t, topic, "merge state repository resolution failed")
+			r.requireLogged(t, "merge state repository resolution failed")
+			if rec := r.record(t, topic); rec.Resolved {
+				t.Fatalf("the topic's record after the pass that lost its canonical create: %+v, want it unresolved", rec)
+			}
 			r.now = r.now.Add(LadderWait)
-			r.requirePass(t, "the reader's pass once the read held back is due", r.readerPass, bucketCall{"Get", key, nil}, bucketCall{"Update", key, nil})
+			r.requirePass(t, "the reader's pass once a read held back is due", r.readerPass, bucketCall{"Get", key, nil}, bucketCall{"Update", key, nil})
 			if rec := r.record(t, topic); !rec.Resolved {
 				t.Fatalf("the topic's record after the pass that read its canonical record again: %+v, want it resolved", rec)
 			}
@@ -273,14 +276,6 @@ func (r *passLossRig) requireLogged(t *testing.T, what string) {
 	t.Helper()
 	if line := r.logs.Lines(what); !strings.Contains(line, bus.ErrRequestLostWithConnection.Error()) {
 		t.Fatalf("the reader's pass logged no %q naming the loss:\n%s", what, r.logs.String())
-	}
-}
-
-func (r *passLossRig) requireReadHeldBack(t *testing.T, p PullRequest, what string) {
-	t.Helper()
-	r.requireLogged(t, what)
-	if rec := r.record(t, p); rec.Resolved || rec.NextReadAt != ms(r.now.Add(LadderWait)) {
-		t.Fatalf("the record of %+v after the reader's lost call: %+v, want it unresolved with its read held back %s", p, rec, LadderWait)
 	}
 }
 

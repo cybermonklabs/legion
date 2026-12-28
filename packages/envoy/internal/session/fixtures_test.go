@@ -115,6 +115,11 @@ func givenUpKnownOptions(t testing.TB) []KnownSessionsOption {
 	return []KnownSessionsOption{WithKnownSessionOpenWait(wait), WithKnownSessionServeWait(wait)}
 }
 
+func neverReady(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 type watcherOwner interface {
 	watch() *kvwatch.Watcher
 	installWatcher(*kvwatch.Watcher)

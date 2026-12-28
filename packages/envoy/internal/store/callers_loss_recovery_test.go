@@ -30,7 +30,8 @@ func newStoreLossRig(t *testing.T) *storeLossRig {
 	t.Cleanup(hold.Restore)
 	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	logs := &logtest.Buffer{}
-	reg, err := openOnScanClock(t, testwait.Context(t), bustest.Fixture(client.Connection()), WithReplicas(1), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+	ctx := testwait.Context(t)
+	reg, err := openOnScanClock(t, ctx, bustest.Fixture(client.Connection()), WithReplicas(1), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +39,8 @@ func newStoreLossRig(t *testing.T) *storeLossRig {
 		interests, roles := reg.watcher.Following(), reg.roleWatcher.Following()
 		return [2]bool{interests, roles}, interests && roles
 	})
-	reg.StopWatch()
-	return &storeLossRig{client: client, hold: hold, registry: reg, ctx: testwait.Context(t), logs: logs}
+	reg.EndWatch(ctx)
+	return &storeLossRig{client: client, hold: hold, registry: reg, ctx: ctx, logs: logs}
 }
 
 func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call func() error) error {
@@ -226,7 +227,7 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 			client := bustest.HeldClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond))
 			records, logger := ownJSONLogs(t)
 			reg := openRegistry(t, bustest.Fixture(client.Connection()), WithLogger(logger))
-			reg.StopWatch()
+			reg.EndWatch(testwait.Context(t))
 			kv := reg.interests()
 			seedMarkers(t, kv.Legacy(), 1)
 			seedLive(t, kv.Legacy(), 1)

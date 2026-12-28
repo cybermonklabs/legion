@@ -24,7 +24,10 @@ type failedCIReads struct {
 func (r failedCIReads) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
 	state, held, err := r.CIRecords.Head(ctx, owner, repo, number, sha)
 	if err != nil {
-		r.failed <- err
+		select {
+		case r.failed <- err:
+		default:
+		}
 	}
 	return state, held, err
 }
@@ -41,7 +44,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	}
 	testcleanup.Add(t, client.Close)
 	conn := client.Connection()
-	records := failedCIReads{CIRecords: listener.open(conn), failed: make(chan error, 8)}
+	records := failedCIReads{CIRecords: listener.open(conn), failed: make(chan error, 1)}
 	served, _ := newSettlerServerWith(t, rig.database, settlerServerOptions{ciRecords: records})
 	leases, err := rig.callers.For("check states retry")
 	if err != nil {

@@ -90,13 +90,19 @@ func (p *scanPace) deadlineLocked() time.Time {
 }
 
 func (p *scanPace) counted(kv bus.KeyValue) bus.KeyValue {
-	return bus.NewKeyValue(kv.Legacy(), watchCountedKV{KeyValue: kv.WatchHandle(), pace: p}, kv.Streams())
+	return bus.NewKeyValue(kv.Legacy(), watchCountedKV{KeyValue: kv.WatchHandle(), pace: p}, readCountedStreams{JetStream: kv.Streams(), pace: p})
 }
 
 func (p *scanPace) count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.runs
+}
+
+func (p *scanPace) passed(run int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.watched = max(p.watched, run)
 }
 
 func (p *scanPace) between() (bool, time.Time) {
@@ -124,7 +130,7 @@ func (p *scanPace) anyPoll(now time.Time, armed []time.Time) (time.Time, bool) {
 func (p *scanPace) reading(armed []time.Time, moved bool) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return fmt.Sprintf("%d runs begun, %d watches made or refused, deadline %v; armed %v, moved %t", p.runs, p.watched, p.deadlineLocked(), armed, moved)
+	return fmt.Sprintf("%d runs begun, run %d the last to make its watch or fail its stream read, deadline %v; armed %v, moved %t", p.runs, p.watched, p.deadlineLocked(), armed, moved)
 }
 
 type watchCountedKV struct {
@@ -134,11 +140,25 @@ type watchCountedKV struct {
 }
 
 func (k watchCountedKV) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	run := k.pace.count()
 	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
-	k.pace.mu.Lock()
-	k.pace.watched++
-	k.pace.mu.Unlock()
+	k.pace.passed(run)
 	return watcher, err
+}
+
+type readCountedStreams struct {
+	jetstream.JetStream
+
+	pace *scanPace
+}
+
+func (s readCountedStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	run := s.pace.count()
+	stream, err := s.JetStream.Stream(ctx, name)
+	if err != nil {
+		s.pace.passed(run)
+	}
+	return stream, err
 }
 
 func scanPollDue(now time.Time, armed []time.Time, deadline, limit time.Time) (time.Time, bool) {
