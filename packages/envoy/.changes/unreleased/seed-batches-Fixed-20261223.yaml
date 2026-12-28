@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  dispatch-seed writes comment rows, new comment block indexes and item windows in batches.
+  The seed's closing vacuum takes four relations at a time, each on a connection of its
+  own, rather than all of them in one backend.
+time: 2026-12-23T17:00:00Z
+custom:
+  Issue: INFRA-8087

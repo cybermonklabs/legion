@@ -61,7 +61,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	index, err := heldBlockIndex(ctx, tx, artifactID)
+	index, err := holdFor(ctx, tx).BlockIndex(ctx, tx, artifactID)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -69,7 +69,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	recordBlockIndex(ctx, tx, artifactID, decisions.Held())
+	holdFor(ctx, tx).Hold(artifactID, decisions.Held())
 	if err := write(ctx, tx, decisions.Queue); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -304,51 +304,15 @@ func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error)
 }
 
 func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
-	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
+	indexing, moved, err := refs.PlanBlockIndex(ctx, tx, versions.HeadForm, holdFor(ctx, tx), rule, version)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	now, err := transactionNow(ctx, tx)
-	if err != nil {
-		return nil, nil, graphstore.Uncaused{}, false, err
-	}
-	indexing, err := refs.PlanBlocks(ctx, tx, versions.HeadForm, index, rule, now, version)
-	if err != nil {
-		return nil, nil, graphstore.Uncaused{}, false, err
-	}
-	if err := indexing.KeepRespelled(ctx, tx); err != nil {
-		return nil, nil, graphstore.Uncaused{}, false, err
-	}
-	cited, err := indexing.Cited(ctx, tx)
-	if err != nil {
-		return nil, nil, graphstore.Uncaused{}, false, err
-	}
-	recordBlockIndex(ctx, tx, version.ArtifactID, indexing.Held())
 	indexBlocks := func(b *store.WriteBatch) error {
 		indexing.Queue(b)
 		return nil
 	}
-	return slices.Concat(indexing.Moved(), cited), indexBlocks, indexing.Stated(), indexing.Won(), nil
-}
-
-func heldBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) (refs.BlockIndex, error) {
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		if index, held := ledger.blockIndexes[artifactID]; held {
-			return index, nil
-		}
-	}
-	return refs.ReadBlockIndex(ctx, tx, artifactID)
-}
-
-func recordBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string, index refs.BlockIndex) {
-	ledger := queueFor(ctx, tx)
-	if ledger == nil {
-		return
-	}
-	if ledger.blockIndexes == nil {
-		ledger.blockIndexes = make(map[string]refs.BlockIndex)
-	}
-	ledger.blockIndexes[artifactID] = index
+	return moved, indexBlocks, indexing.Stated(), indexing.Won(), nil
 }
 
 func indexedVersionOf(ctx context.Context, tx pgx.Tx, artifactID string, version int) (refs.IndexedVersion, error) {

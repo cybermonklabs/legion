@@ -243,11 +243,11 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	index, err := heldBlockIndex(ctx, tx, room)
+	index, err := holdFor(ctx, tx).BlockIndex(ctx, tx, room)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	now, err := transactionNow(ctx, tx)
+	now, err := holdFor(ctx, tx).Now(ctx, tx)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
@@ -262,7 +262,7 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	recordBlockIndex(ctx, tx, room, plan.Held())
+	holdFor(ctx, tx).Hold(room, plan.Held())
 	if err := write(ctx, tx, plan.Queue); err != nil {
 		return graphstore.Uncaused{}, fmt.Errorf("write the links of the blocks of %s citing a question its settlement opened: %w", room, err)
 	}

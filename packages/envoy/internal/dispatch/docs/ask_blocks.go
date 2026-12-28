@@ -73,7 +73,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 	if err != nil {
 		return err
 	}
-	index, err := heldBlockIndex(ctx, tx, artifactID)
+	index, err := holdFor(ctx, tx).BlockIndex(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
@@ -81,7 +81,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 	if err != nil {
 		return fmt.Errorf("write the ties of the ask blocks settlement opened: %w", err)
 	}
-	recordBlockIndex(ctx, tx, artifactID, ties.Held())
+	holdFor(ctx, tx).Hold(artifactID, ties.Held())
 	if err := write(ctx, tx, ties.Queue); err != nil {
 		return fmt.Errorf("write the ties of the ask blocks settlement opened: %w", err)
 	}
@@ -184,7 +184,7 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 	}
 	var index refs.BlockIndex
 	if len(r.copiedFrom) > 0 {
-		if index, err = heldBlockIndex(ctx, tx, artifactID); err != nil {
+		if index, err = holdFor(ctx, tx).BlockIndex(ctx, tx, artifactID); err != nil {
 			return nil, fmt.Errorf("read the nodes of the ask blocks of %s: %w", artifactID, err)
 		}
 	}
@@ -738,7 +738,7 @@ func (s *Service) reconcileAskBlocks(
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("encode reconciled ask options: %w", err)
 			}
-			editedAt, err := transactionNow(ctx, tx)
+			editedAt, err := holdFor(ctx, tx).Now(ctx, tx)
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
@@ -1137,7 +1137,7 @@ func createAskBlock(
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&ask.ID); err != nil {
 		return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
 	}
-	if ask.CreatedAt, err = transactionNow(ctx, tx); err != nil {
+	if ask.CreatedAt, err = holdFor(ctx, tx).Now(ctx, tx); err != nil {
 		return model.Ask{}, openedFollow{}, err
 	}
 	id, createdAt := ask.ID, ask.CreatedAt

@@ -264,7 +264,7 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 	if len(restored) == 0 {
 		return nil, nil
 	}
-	at, err := transactionNow(ctx, tx)
+	at, err := holdFor(ctx, tx).Now(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
