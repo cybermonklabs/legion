@@ -115,7 +115,7 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		switch value := frame.(type) {
 		case shimwire.LauncherState:
 			s.mu.Lock()
-			s.state = value
+			s.state = s.merged(value)
 			select {
 			case <-s.ready:
 			default:
@@ -179,6 +179,25 @@ func (s *launcherSession) deliver(id string, frame shimwire.Frame) {
 		waiter <- frame
 		close(waiter)
 	}
+}
+
+// merged is the state a launcher's frame leaves the session in. A launcher takes its state snapshot
+// under its lock and writes the frame after, so a snapshot that names a generation running can reach
+// the daemon after the frame that reported that generation's exit. A generation reported exited never
+// runs again: the newest exit the session holds stands past a frame that reports none or an older
+// one, and that frame's child of the exited generation, or of an earlier one, is stale. Called with
+// s.mu held.
+func (s *launcherSession) merged(value shimwire.LauncherState) shimwire.LauncherState {
+	known := s.state.LastExit
+	if known == nil || (value.LastExit != nil && value.LastExit.Generation >= known.Generation) {
+		return value
+	}
+	exit := *known
+	value.LastExit = &exit
+	if value.Child != nil && value.Child.Generation <= exit.Generation {
+		value.Child = nil
+	}
+	return value
 }
 
 // remove drops the session from the claim's live sessions, and hands on the generation exit it
