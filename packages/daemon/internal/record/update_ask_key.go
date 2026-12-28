@@ -22,7 +22,7 @@ func CanonicalUpdateAskKey(token claim.Token, key string) (string, bool) {
 	if !found {
 		return "", false
 	}
-	if _, _, ok := parseRowAt(rest); !ok {
+	if _, _, _, ok := parseRowAt(rest); !ok {
 		return "", false
 	}
 	return key, true

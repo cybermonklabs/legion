@@ -221,6 +221,14 @@ func TestEmptyScopedCodexListNeedsNoCodexRuntime(t *testing.T) {
 
 func TestScopedCodexConfigRefusals(t *testing.T) {
 	base := brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod
+	virtual := func(issue string) string {
+		return brokeredCodexKubernetes + scopedCodexMicroVM + "      virtual: {issues: [" + issue + "], git_cache: 'https://git-cache.example.test'}\n" + scopedCodexPod + scopedCodexIssues
+	}
+	t.Run("disjoint virtual issue", func(t *testing.T) {
+		if _, err := LoadForValidation(writeConfigFile(t, virtual("LEGSMOKE-125")), noEnv); err != nil {
+			t.Fatalf("virtual issue outside the Codex selection: %v", err)
+		}
+	})
 	for _, tc := range []struct{ name, body, want string }{
 		{"scalar", base + "codex_issues: LEGSMOKE-123\n", "must be a list"},
 		{"null", base + "codex_issues: null\n", "must be a list"},
@@ -246,7 +254,7 @@ func TestScopedCodexConfigRefusals(t *testing.T) {
 		{"tmux", minimalFile + "codex_issues: [DEMO-123]\n", "requires Kubernetes"},
 		{"gVisor", kubernetesFile + scopedCodexPod + scopedCodexIssues, "needs a microVM"},
 		{"gVisor canary", kubernetesFile + scopedCodexMicroVM + "      canary_issues: [LEGSMOKE-124]\n" + scopedCodexPod + scopedCodexIssues, "needs a microVM"},
-		{"virtual issue", kubernetesFile + scopedCodexMicroVM + "      virtual: {issues: [LEGSMOKE-124]}\n" + scopedCodexPod + scopedCodexIssues, "needs a retained disk workspace"},
+		{"virtual issue", virtual("LEGSMOKE-124"), "needs a retained disk workspace"},
 		{"shared Dispatch bearer", kubernetesFile + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues, "requires dispatch_token_broker: true"},
 		{"no gateway projection", strings.ReplaceAll(base, "/var/run/operator", "/var/run/wrong") + scopedCodexIssues, "rotating service account token"},
 		{"invalid model", strings.ReplaceAll(base, "openai/gpt-example:xhigh", "anthropic/example") + scopedCodexIssues, "LEGION_CODEX_MODEL"},

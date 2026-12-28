@@ -403,6 +403,17 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			var startID int64
 			if tc.restart {
 				r.queueOwnerStart(t, owner)
+			} else if _, err := pool.Exec(ctx, `
+				create table ended_owner_notice (issue text primary key, id bigint, first_publish jsonb, refusals int);
+				create function record_ended_owner_notice() returns trigger language plpgsql as $$
+				begin
+					insert into ended_owner_notice values (old.issue, old.id, old.first_publish, old.refusals);
+					return old;
+				end $$;
+				create trigger ended_owner_notice after delete on outbox for each row
+					when (old.kind = 'notice' and old.payload->>'kind' = 'owner-step')
+					execute function record_ended_owner_notice()`); err != nil {
+				t.Fatal(err)
 			}
 			r.approveOwnerAcceptance(t, owner)
 			issue := readIssue(t, pool, owner.Issue)
@@ -429,14 +440,21 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			var rowID int64
 			var createdAt time.Time
 			var frozen []byte
+			var refusals int
 			var lastError string
 			testwait.Eventually(t, "the failed architect's owner notice to finish or settle its first attempt", func() bool {
 				if !noticeEndedOf(t, pool, owner.Issue, 1).IsZero() {
+					if !tc.restart {
+						if err := pool.QueryRow(ctx, `select id, first_publish, refusals from ended_owner_notice where issue = $1`,
+							owner.Issue).Scan(&rowID, &frozen, &refusals); err != nil {
+							t.Fatal(err)
+						}
+					}
 					return true
 				}
-				err := pool.QueryRow(ctx, `select id, created_at, first_publish, last_error from outbox where issue = $1 and kind = 'notice'
+				err := pool.QueryRow(ctx, `select id, created_at, first_publish, refusals, last_error from outbox where issue = $1 and kind = 'notice'
 					and payload->>'kind' = $2 and attempts > 0 and lease_token = ''`,
-					owner.Issue, string(record.OwnerStepNotice)).Scan(&rowID, &createdAt, &frozen, &lastError)
+					owner.Issue, string(record.OwnerStepNotice)).Scan(&rowID, &createdAt, &frozen, &refusals, &lastError)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					t.Fatal(err)
 				}
@@ -445,6 +463,9 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			summary := noticeSummary(record.OwnerStepNotice, owner.Issue)
 			if refused := selectOwnerNoticePublishes(r.notices.refusedOn(topic), summary); len(refused) != 0 || len(frozen) != 0 {
 				t.Fatalf("the failed architect's owner notice sent %d requests and saved %s before placement", len(refused), frozen)
+			}
+			if refusals != 0 {
+				t.Fatalf("owner notice %d counted %d refusals without a send", rowID, refusals)
 			}
 			ended := noticeEndedOf(t, pool, owner.Issue, 1)
 			if got := len(launchesSince(r.rt, owner.Token, 0)); got != launches {
@@ -499,7 +520,7 @@ func (r *scopedCodexTaskRig) drainFailedOwnerPrerequisite(t *testing.T, owner su
 		t.Fatalf("%s did not drain in 10s for %s: accepted=%d, pending=%q", kind, owner.Issue, len(accepted), pending)
 	}
 	for _, p := range accepted {
-		if id, _, ok := record.ParseOutboxKey(p.DedupeKey); !ok || id == 0 {
+		if id, _, _, ok := record.ParseOutboxKey(p.DedupeKey); !ok || id == 0 {
 			t.Fatalf("%s was accepted with a key that does not identify its outbox row: %q", kind, p.DedupeKey)
 		}
 	}
@@ -547,6 +568,7 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 		virtual, missing     bool
 		corrected, uncertain bool
 		correctAfterQueue    bool
+		correctAfterRefusal  bool
 		withoutClaim         bool
 	}{
 		{name: "scoped", physicalRepo: scopedTaskRepository},
@@ -556,12 +578,14 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 		{name: "scoped_repository_correction", physicalRepo: scopedTaskRepository, corrected: true},
 		{name: "scoped_repository_leaves_virtual_after_queueing", physicalRepo: scopedTaskRepository, corrected: true, correctAfterQueue: true},
 		{name: "scoped_owner_start_without_claim", physicalRepo: scopedTaskRepository, corrected: true, withoutClaim: true},
+		{name: "scoped_correction_after_refusal", physicalRepo: scopedTaskRepository, corrected: true, correctAfterRefusal: true},
 		{name: "scoped_correction_after_uncertain_publish", physicalRepo: scopedTaskRepository, corrected: true, uncertain: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			waiting := &waitingScopedOwner{
 				virtual: tc.virtual, missing: tc.missing, repo: tc.physicalRepo, uncertain: tc.uncertain,
+				refuseFirst:       tc.correctAfterRefusal,
 				correctAfterQueue: tc.correctAfterQueue, withoutClaim: tc.withoutClaim,
 			}
 			if tc.corrected {
@@ -591,14 +615,15 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 				t.Fatalf("the queued architect's issue has a retained disk=%t, want retained=%t", kept, !tc.virtual)
 			}
 			pool := r.daemon.storePool()
-			if tc.corrected && !tc.uncertain && !tc.correctAfterQueue {
+			correctAfterSend := tc.uncertain || tc.correctAfterRefusal
+			if tc.corrected && !correctAfterSend && !tc.correctAfterQueue {
 				correctRecord(t, pool, record.NewStore(), key, waiting.destination, "main", time.Now())
 			}
 			if _, err := pool.Exec(ctx, `
-				create table owner_notice_frozen (row_id bigint);
+				create table owner_notice_frozen (row_id bigint, envelope jsonb);
 				create function record_frozen_owner_notice() returns trigger language plpgsql as $$
 				begin
-					insert into owner_notice_frozen values (new.id);
+					insert into owner_notice_frozen values (new.id, new.first_publish);
 					return new;
 				end $$;
 				create trigger owner_notice_frozen after update of first_publish on outbox for each row
@@ -617,12 +642,13 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 				t.Fatalf("observe durable first-publish writes: %v", err)
 			}
 			var firstRegistration claim.RegisterResponse
-			if tc.uncertain {
+			if correctAfterSend {
 				firstRegistration = r.registerQueuedOwner(t, c, tc.physicalRepo)
 				r.notices.holds(string(c.Token), c.Session)
 			}
 			r.approveOwnerAcceptance(t, c)
 			var queuedID int64
+			var queuedAt time.Time
 			var oldDirectory string
 			if tc.correctAfterQueue {
 				k := r.daemon.cfg.Runtime.Kubernetes
@@ -631,8 +657,8 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 				}
 				var original string
 				var frozenBeforeCorrection []byte
-				if err := pool.QueryRow(ctx, `select id, payload->>'reason', first_publish from outbox where issue = $1 and kind = 'notice'
-					and payload->>'kind' = $2`, key, string(record.OwnerStepNotice)).Scan(&queuedID, &original, &frozenBeforeCorrection); err != nil {
+				if err := pool.QueryRow(ctx, `select id, created_at, payload->>'reason', first_publish from outbox where issue = $1 and kind = 'notice'
+					and payload->>'kind' = $2`, key, string(record.OwnerStepNotice)).Scan(&queuedID, &queuedAt, &original, &frozenBeforeCorrection); err != nil {
 					t.Fatalf("read the owner notice queued before the correction: %v", err)
 				}
 				oldDirectory = "directory /vws/workspaces/" + tc.physicalRepo + "/" + strings.ToLower(key) + "."
@@ -644,19 +670,21 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 				waiting.retryBeforeRegister.Store(true)
 			}
 			var rowID int64
+			var createdAt time.Time
 			var frozen []byte
+			var refusals int
 			testwait.Eventually(t, "the architect's first owner notice attempt to finish", func() bool {
-				err := pool.QueryRow(ctx, `select id, first_publish from outbox where issue = $1 and kind = 'notice'
+				err := pool.QueryRow(ctx, `select id, created_at, first_publish, refusals from outbox where issue = $1 and kind = 'notice'
 					and payload->>'kind' = $2 and lease_token = ''
 					and exists (select 1 from owner_notice_attempts where row_id = outbox.id)`,
-					key, string(record.OwnerStepNotice)).Scan(&rowID, &frozen)
+					key, string(record.OwnerStepNotice)).Scan(&rowID, &createdAt, &frozen, &refusals)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					t.Fatal(err)
 				}
 				return err == nil
 			})
-			if queuedID != 0 && rowID != queuedID {
-				t.Fatalf("the attempt after correction ran owner notice %d, want original queued row %d", rowID, queuedID)
+			if queuedID != 0 && (rowID != queuedID || !createdAt.Equal(queuedAt)) {
+				t.Fatalf("after correction, owner notice %d created %v, want original row %d created %v", rowID, createdAt, queuedID, queuedAt)
 			}
 			t.Logf("owner notice row %d settled its first attempt (first publish saved=%t)", rowID, len(frozen) != 0)
 			var queuedStartID int64
@@ -667,11 +695,24 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 			if got := selectOwnerNoticePublishes(r.notices.acceptedOn(topic), summary); len(got) != 0 {
 				t.Fatalf("Envoy accepted the owner notice before the fixture allowed delivery: %+v", got)
 			}
-			if !tc.virtual && !tc.uncertain {
+			counted := tc.virtual || tc.correctAfterRefusal
+			wantKey := record.OutboxPublishKey(rowID, createdAt)
+			if counted && refusals != 1 || !counted && refusals != 0 {
+				t.Fatalf("row %d has %d refusals, want a single counted refusal only for a definite rejection (counted=%t)", rowID, refusals, counted)
+			}
+			if !counted && !tc.uncertain {
 				if len(refused) != 0 || len(frozen) != 0 {
 					t.Errorf("before the queued owner had a verified checkout, the first attempt sent %d requests and saved %s, want the notice left unfrozen", len(refused), frozen)
 				}
 			} else {
+				if counted {
+					if len(frozen) != 0 {
+						t.Fatalf("the refused owner notice kept its first publish: %s", frozen)
+					}
+					if err := pool.QueryRow(ctx, `select envelope from owner_notice_frozen where row_id = $1`, rowID).Scan(&frozen); err != nil {
+						t.Fatalf("read the first publish before refusal: %v", err)
+					}
+				}
 				var first record.FirstPublish
 				if len(refused) != 1 || json.Unmarshal(frozen, &first) != nil {
 					t.Fatalf("the first attempt has %d refused requests and first_publish %s, want one saved wire envelope", len(refused), frozen)
@@ -680,15 +721,19 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 					first.Payload != refused[0].Payload || first.Message != refused[0].Message {
 					t.Fatalf("first_publish %+v does not match the refused Envoy request %+v", first, refused[0])
 				}
+				if first.DedupeKey != wantKey {
+					t.Fatalf("initial key %q, want %q for row %d", first.DedupeKey, wantKey, rowID)
+				}
 			}
 
 			receivingRepo, wantRepo := tc.physicalRepo, tc.physicalRepo
 			if tc.corrected {
 				receivingRepo = waiting.destination
-				if tc.uncertain {
-					c = r.exitOwnerWithFrozenNotice(t, c, firstRegistration)
+				if correctAfterSend {
+					c = r.exitOwnerAfterNoticeAttempt(t, c, firstRegistration)
 					correctRecord(t, pool, record.NewStore(), key, receivingRepo, "main", time.Now())
-				} else {
+				}
+				if !tc.uncertain {
 					wantRepo = receivingRepo
 				}
 				r.replaceQueuedOwnerPod(t, c, receivingRepo)
@@ -709,8 +754,8 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 				if err := pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, rowID).Scan(&beforeRegistration); err != nil {
 					t.Fatal(err)
 				}
-				if refused := selectOwnerNoticePublishes(r.notices.refusedOn(topic), summary); len(refused) != 0 || len(beforeRegistration) != 0 {
-					t.Errorf("after B was ready but before registration, the outbox sent %d requests and saved %s, want no first publish", len(refused), beforeRegistration)
+				if attempts := selectOwnerNoticePublishes(r.notices.refusedOn(topic), summary); len(attempts) != len(refused) || len(beforeRegistration) != 0 {
+					t.Errorf("before registration, refused attempts changed from %d to %d and first publish is %s, want no new send or saved envelope", len(refused), len(attempts), beforeRegistration)
 				}
 			}
 			r.registerOwner(t, c, receivingRepo, queuedStartID, waiting)
@@ -733,12 +778,37 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 			if len(accepted) != 2 || accepted[0].Message != summary || accepted[1].Message != laterSummary || !strings.Contains(accepted[1].Payload, later.Reason) {
 				t.Fatalf("the architect accepted %+v, want the owner step once followed by the later notice", accepted)
 			}
-			if len(refused) == 1 && accepted[0] != refused[0] {
-				t.Errorf("the original owner-step's accepted retry changed its publication identity or bytes: first %+v, retry %+v", refused[0], accepted[0])
+			wantSnapshots := 1
+			if counted {
+				wantKey += ":r1"
+				wantSnapshots = 2
+			}
+			if accepted[0].DedupeKey != wantKey {
+				t.Errorf("owner-step accepted with key %q, want %q", accepted[0].DedupeKey, wantKey)
+			}
+			if len(refused) == 1 {
+				wantRetry := refused[0]
+				wantRetry.DedupeKey = wantKey
+				if tc.correctAfterRefusal {
+					oldDirectory = "directory " + root + "/" + tc.physicalRepo + "/" + strings.ToLower(key) + "."
+					if !strings.Contains(wantRetry.Payload, oldDirectory) {
+						t.Fatalf("the refused attempt did not name its original checkout %q: %s", oldDirectory, wantRetry.Payload)
+					}
+					wantRetry.Payload = strings.ReplaceAll(wantRetry.Payload, oldDirectory,
+						"directory "+root+"/"+wantRepo+"/"+strings.ToLower(key)+".")
+				}
+				if accepted[0] != wantRetry {
+					t.Errorf("owner-step retry = %+v, want %+v", accepted[0], wantRetry)
+				}
 			}
 			var snapshots int
-			if err := pool.QueryRow(ctx, `select count(*) from owner_notice_frozen where row_id = $1`, rowID).Scan(&snapshots); err != nil || snapshots != 1 {
-				t.Errorf("owner-step row %d froze %d distinct first publishes (%v), want one", rowID, snapshots, err)
+			if err := pool.QueryRow(ctx, `select count(*) from owner_notice_frozen where row_id = $1`, rowID).Scan(&snapshots); err != nil || snapshots != wantSnapshots {
+				t.Errorf("owner-step row %d froze %d distinct first publishes (%v), want %d", rowID, snapshots, err, wantSnapshots)
+			}
+			var saved record.FirstPublish
+			if err := pool.QueryRow(ctx, `select envelope from owner_notice_frozen where row_id = $1 and envelope->>'dedupe_key' = $2`,
+				rowID, wantKey).Scan(&saved); err != nil || saved.Message != accepted[0].Message || saved.Payload != accepted[0].Payload {
+				t.Errorf("saved publication under %q = %+v (%v), want accepted notice %+v", wantKey, saved, err, accepted[0])
 			}
 			want := "directory " + root + "/" + wantRepo + "/" + strings.ToLower(key) + "."
 			if !strings.Contains(accepted[0].Payload, want) {
@@ -765,6 +835,7 @@ func selectOwnerNoticePublishes(publishes []listenerPublish, summaries ...string
 
 type waitingScopedOwner struct {
 	virtual, missing, uncertain     bool
+	refuseFirst                     bool
 	correctAfterQueue, withoutClaim bool
 	failureClock                    *hourClock
 	repo, destination               string
@@ -892,7 +963,7 @@ func (r *scopedCodexTaskRig) replaceQueuedOwnerPod(t *testing.T, c supervise.Cla
 	r.checkOwnerPlacement(t, c, false, false, repo)
 }
 
-func uncertainOwnerNoticePublish(listener *noticeListener, summary string) http.Handler {
+func failFirstOwnerNoticePublish(listener *noticeListener, summary string, uncertain bool) http.Handler {
 	var sent atomic.Bool
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || sent.Load() {
@@ -915,6 +986,10 @@ func uncertainOwnerNoticePublish(listener *noticeListener, summary string) http.
 		listener.refused = append(listener.refused, publish)
 		listener.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if !uncertain {
+			writeUnclaimed(w, "no holder for role "+strings.TrimPrefix(publish.Topic, notify.RoleTopicPrefix))
+			return
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeMaybeStored,
 			Error: "envoy: the message bus did not acknowledge the publish; it may have been stored"})
@@ -940,14 +1015,14 @@ func (r *scopedCodexTaskRig) checkOwnerPlacement(t *testing.T, c supervise.Claim
 	}
 }
 
-func (r *scopedCodexTaskRig) exitOwnerWithFrozenNotice(t *testing.T, owner supervise.Claim, registration claim.RegisterResponse) supervise.Claim {
+func (r *scopedCodexTaskRig) exitOwnerAfterNoticeAttempt(t *testing.T, owner supervise.Claim, registration claim.RegisterResponse) supervise.Claim {
 	t.Helper()
 	status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
 		ClaimToken: owner.Token, SessionID: owner.Session, Secret: registration.Secret,
 		Generation: registration.Generation, Reason: "the architect's process ended before its repository changed",
 	}, false)
 	if status != http.StatusNoContent {
-		t.Fatalf("exit the attached architect after the uncertain publish = %d %s", status, body)
+		t.Fatalf("exit the attached architect after the first publish attempt = %d %s", status, body)
 	}
 	r.notices.mu.Lock()
 	delete(r.notices.holders, string(owner.Token))
@@ -1326,8 +1401,8 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		r.notices.refuseUnheldRoles()
 	}
 	var publisher http.Handler = r.notices
-	if waiting != nil && waiting.uncertain {
-		publisher = uncertainOwnerNoticePublish(r.notices, noticeSummary(record.OwnerStepNotice, target))
+	if waiting != nil && (waiting.uncertain || waiting.refuseFirst) {
+		publisher = failFirstOwnerNoticePublish(r.notices, noticeSummary(record.OwnerStepNotice, target), waiting.uncertain)
 	}
 	listener := httptest.NewServer(publisher)
 	t.Cleanup(listener.Close)

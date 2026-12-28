@@ -177,11 +177,12 @@ So does a local fault that provisioning reports in words that read as GitHub's.
 An out-of-memory kill that something on the volume causes keeps the volume, so only a person's reset clears it.
 
 **A person's reset.**
-To give an issue a new volume, move the issue to `backlog`, and then move it to `todo`.
-The move to `backlog` suspends the issue, and the suspension deletes its Sandbox and its claim.
-After the move to `todo`, the issue's next launch makes a new Sandbox, and its pod provisions on a new, empty volume.
-For a root, the two moves give every issue of its tree a new volume.
-Have each role push its work first, because the reset deletes all the work on the volume that no role pushed.
+For a root issue, the reset gives every issue in its tree a new volume.
+Have each affected role push its work first, because the reset deletes all unpushed work on those volumes.
+Move the issue to `backlog` to request suspension.
+Wait until Kubernetes has removed the affected Sandboxes and their volume claims before moving the issue to `todo`.
+Returning it to `todo` too soon can cancel the suspension and leave the old Sandbox in place.
+The next launch makes a new Sandbox and provisions an empty volume.
 
 Never delete the claim by hand.
 Agent Sandbox then makes a new, empty claim under the live Sandbox.
@@ -237,9 +238,20 @@ The replacement deletes the volume, with all the work on it that no role pushed,
 That daemon does not read the annotations `legion.dev/volume-reset` and `legion.dev/secrets-released`.
 A daemon of a release before `codex_issues` does not know that key either, and refuses it at load: `unknown key codex_issues`.
 So remove it from `legion.yaml` as well before you pin such a release.
-That daemon keeps a selected issue's volume only where it would keep any issue's volume: on a microVM issue pod under `keep_volume: true`, with the volume's storage class and size, and also where the virtual selector names the issue, since a kept volume holds the issue's next pod to its checkout ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)).
+That daemon keeps a selected issue's volume only on a microVM issue pod with `keep_volume: true` and the same storage class and size.
+The next pod uses the kept checkout, including where the virtual selector names the issue ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)).
 The claim template it renders there differs only in the scoped label, which is not one of the fields it compares, so it treats the volume as any other kept volume.
 Anywhere else, the disk it renders does not match the Sandbox's kept template, so a launch that starts the issue's next pod can replace the Sandbox, which deletes the volume with every file on it.
 So before such a rollback, have each role push the work it wants kept.
 A push saves only what it pushes: a Codex role's session home is on the issue's volume and goes with it.
-To pin a release with `codex_issues` again after such a replacement, restore the key and make a person's reset (above): without the key, the issue's launches refuse its recorded admission, and with it, they refuse the replaced Sandbox, which owns no scoped volume, until the reset deletes it.
+
+Before returning to a release with `codex_issues`, have each affected role push any work done under the older release while it can still launch.
+Remove the issue from `virtual.issues` if listed there, then restore its key in `codex_issues` when you pin the newer release.
+If the older release kept the original scoped volume, leave it in place.
+Only if the daemon refuses to launch because the replacement Sandbox lacks its scoped volume, follow **A person's reset** above, including the wait for deletion.
+The reset cannot restore a deleted Codex session home.
+
+If that home is gone or the older release ran the implementer's session on Oh My Pi, start a fresh session for that implementer.
+From the directory containing `legion.yaml`, set `OPERATOR_TOKEN_FILE` to the path of the daemon's operator token file.
+Run `legion claims list --operator-token-file "$OPERATOR_TOKEN_FILE"` and set `CLAIM` to the token of the issue's current implementer claim.
+Run `legion claims retry --fresh-session --claim "$CLAIM" --operator-token-file "$OPERATOR_TOKEN_FILE"`.

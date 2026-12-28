@@ -463,6 +463,77 @@ func TestScopedCodexIssueKeepsItsDiskFromArchitectThroughPodReplacement(t *testi
 	}
 }
 
+func TestScopedCodexKeepsFilesystemWhenBlockWorkSelectsEveryIssue(t *testing.T) {
+	g := newRig(t, nil, withOptions(func(opts *Options) {
+		scopedCodexOptions(opts)
+		opts.Sandbox.MicroVM.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
+	}))
+	architect := rootSpec(t)
+	architect.KeepIssueVolume = true
+	keptBound := g.r.launchBound + max(0, g.r.keptVolumeBound-g.r.bootTimeout)
+	if got := g.r.tryBound(launchOf(t, g.r, architect)); got != keptBound {
+		t.Errorf("new retained filesystem launch bound = %s, want %s", got, keptBound)
+	}
+	loc := g.spawn(architect)
+	s := g.sandbox(loc.Sandbox.Name)
+	if s == nil || !ownsScopedVolume(s) || len(s.Spec.VolumeClaimTemplates) != 1 {
+		t.Fatal("the selected issue lost its kept volume under global block_work")
+	}
+	if mode := s.Spec.VolumeClaimTemplates[0].Spec.VolumeMode; mode != nil && *mode != corev1.PersistentVolumeFilesystem {
+		t.Fatalf("the selected issue's volume mode is %s, want Filesystem", *mode)
+	}
+	pod := g.pod(s.Name)
+	disk := scopedIssueDisk(t, pod)
+	if disk.PersistentVolumeClaim == nil || disk.PersistentVolumeClaim.ClaimName != IssueClaimName(architect.Claim) {
+		t.Fatal("the pod does not mount the selected issue's kept claim")
+	}
+	for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
+		if c.Name == "workdisk" || c.Name == "workdisk-seed" {
+			t.Fatalf("the selected issue runs the block disk helper %s", c.Name)
+		}
+	}
+	for _, name := range []string{initContainer, (issuePod{}).container()} {
+		c := containerNamed(t, pod.Spec, name)
+		if !slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool {
+			return m.Name == issueVolume && m.MountPath == TreeRoot
+		}) {
+			t.Fatalf("%s does not use the retained volume at %s", c.Name, TreeRoot)
+		}
+	}
+	architect.KeepIssueVolume = false
+	if got := g.r.tryBound(launchOf(t, g.r, architect)); got != keptBound {
+		t.Errorf("stored retained filesystem launch bound = %s, want %s", got, keptBound)
+	}
+	siblingSpec := scopedIssueSpec(t, "LEGION-209", claim.RoleArchitect)
+	sibling := g.spawn(siblingSpec)
+	other := g.sandbox(sibling.Sandbox.Name)
+	if other == nil || !hasIssueBlockWork(&other.Spec.PodTemplate.Spec) || other.Spec.PodTemplate.Metadata.Annotations["legion.dev/workdisk-format"] == "" {
+		t.Fatal("the unlisted issue's Sandbox template lacks a block disk or format authorization")
+	}
+	if p := g.pod(other.Name); p == nil || !hasIssueBlockWork(&p.Spec) {
+		t.Fatal("the unlisted issue's pod did not receive the block disk")
+	}
+	selection := scopedIssueSpec(t, siblingSpec.Issue, claim.RoleImplementer)
+	selection.KeepIssueVolume = true
+	g.clearActions()
+	if _, err := g.r.Spawn(g.ctx, selection); err == nil || !strings.Contains(err.Error(), "existing") || !strings.Contains(err.Error(), "volume") {
+		t.Fatalf("launch over an existing block disk: %v", err)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("refused conversion wrote Kubernetes resources: %v", writes)
+	}
+	if kept := g.sandbox(other.Name); kept == nil || kept.UID != other.UID {
+		t.Fatal("the unlisted issue lost its original Sandbox")
+	}
+	if kept := g.pod(other.Name); kept == nil || string(kept.UID) != sibling.Sandbox.PodUID {
+		t.Fatal("the unlisted issue lost its original pod")
+	}
+	restarted := secondRuntime(t, g, scopedCodexOptions)()
+	if got, want := restarted.tryBound(launchOf(t, restarted, siblingSpec)), restarted.launchBound+2*workDiskSeedDeadline; got != want {
+		t.Errorf("stored block disk launch bound with the selection off = %s, want %s", got, want)
+	}
+}
+
 func TestScopedCodexIssueUsesARetainedDiskWhenItsRepositoryDefaultsToVirtual(t *testing.T) {
 	architect := rootSpec(t)
 	ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
