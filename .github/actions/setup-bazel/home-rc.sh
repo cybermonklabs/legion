@@ -16,7 +16,7 @@ esac
 
 cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
 
-clickhouse_tests=$(($(nproc) > 8 ? $(nproc) / 2 : 4))
+clickhouse_tests=$(($(nproc) > 6 ? $(nproc) / 2 : 3))
 
 # Use the same repository cache and downloader configuration in both worktrees.
 {
