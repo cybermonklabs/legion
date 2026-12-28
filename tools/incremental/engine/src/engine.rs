@@ -1452,6 +1452,24 @@ impl<'a> Engine<'a> {
         self.forbidden(record, withdrawn)
     }
 
+    /// Why a unit that [`Engine::hold`] said to restore runs all the same where [`Engine::give`] tries it now, or nothing.
+    /// It changes nothing.
+    pub fn why_not_restored(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Option<Why>> {
+        if let Some(why) = self.other_maker(unit, outputs) {
+            return Ok(Some(Why::Excluded(why)));
+        }
+        let places = self.world.places();
+        for (name, kept) in outputs {
+            if let Kept::Path(path, content) = kept
+                && !self.world.has(path, content)
+                && (places.at(path).filter(|_| places.is_below(path)).is_none() || !self.store.can_restore(content)?)
+            {
+                return Ok(Some(Why::OutputLost(name.clone())));
+            }
+        }
+        Ok(None)
+    }
+
     /// Gives out the result of a unit that [`Engine::hold`] said to keep or to restore: puts each output in its place, and
     /// settles the unit. Where that can no longer be done, the unit has to run. Where an output can not be put in its place,
     /// gives why: the unit can not be kept, and it does not run either.

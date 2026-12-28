@@ -700,6 +700,59 @@ fn the_status_says_what_holds_and_changes_nothing() {
 }
 
 #[test]
+fn the_status_says_a_unit_runs_where_the_store_does_not_have_what_it_would_put_back() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(name, "made");
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("c"), needs("d", &["c"])], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let now = |plugin: &mut Closures| {
+        let now = status(&mut scratch.engine(plugin), &[]).unwrap();
+        now.into_iter().map(|(unit, now)| format!("{unit}: {now:?}")).collect::<Vec<_>>().join(", ")
+    };
+    for lost in [true, false] {
+        fs::remove_file(scratch.path("c")).unwrap();
+        assert_eq!(now(&mut plugin), r#"c: Restores, d: Waits("c")"#, "the store has it");
+        let objects = fs::read_dir(scratch.store_dir().join("objects")).unwrap().map(|entry| entry.unwrap().path());
+        let object = objects.filter(|path| fs::read(path).is_ok_and(|bytes| bytes == b"made")).collect::<Vec<_>>();
+        assert_eq!(object.len(), 1, "the object of the output");
+        fs::remove_file(&object[0]).unwrap();
+        if !lost {
+            fs::write(&object[0], "other").unwrap();
+        }
+        let how = if lost { "the store lost it" } else { "the store has other bytes for it" };
+        assert_eq!(now(&mut plugin), r#"c: Runs(OutputLost("text")), d: Waits("c")"#, "{how}");
+        assert!(!scratch.path("c").exists(), "the status puts nothing back");
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(&ends["c"], End::Ran(Why::OutputLost(name), _) if name == "text"), "the run: {ends:?}");
+        assert_eq!(ends["d"], KEPT);
+    }
+}
+
+#[test]
+fn the_status_says_a_unit_runs_where_the_store_does_not_have_a_file_of_a_directory_that_it_would_put_back() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("{name}/inner"), "inner");
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("e")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let now = |plugin: &mut Closures| format!("{:?}", status(&mut scratch.engine(plugin), &[]).unwrap());
+    fs::remove_dir_all(scratch.path("e")).unwrap();
+    assert_eq!(now(&mut plugin), r#"{"e": Restores}"#, "the store has it");
+    let objects = fs::read_dir(scratch.store_dir().join("objects")).unwrap().map(|entry| entry.unwrap().path());
+    let inner = objects.filter(|path| fs::read(path).is_ok_and(|bytes| bytes == b"inner")).collect::<Vec<_>>();
+    assert_eq!(inner.len(), 1, "the object of the file in the directory");
+    fs::remove_file(&inner[0]).unwrap();
+    assert_eq!(now(&mut plugin), r#"{"e": Runs(OutputLost("text"))}"#, "the store lost a file of it");
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(&ends["e"], End::Ran(Why::OutputLost(name), _) if name == "text"), "the run: {ends:?}");
+}
+
+#[test]
 fn the_check_finds_an_answer_that_rests_on_too_little() {
     let scratch = Scratch::new();
     scratch.write("tests", "a b");

@@ -74,7 +74,7 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
 pub enum Now {
     /// Its result is still good and in its place. This one vouches for its record.
     Holds(Observer),
-    /// Its result is still good, and an output would be put back.
+    /// Its result is still good, and an output would be put back from the store, which has all of it.
     Restores,
     /// It would run.
     Runs(Why),
@@ -106,7 +106,11 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
                     engine.settle(&unit.unit);
                     Now::Holds(observed_by)
                 }
-                Verdict::Restore { .. } => Now::Restores,
+                // The run puts it back only where the store has it all, and runs the unit where not.
+                Verdict::Restore { outputs, .. } => match engine.why_not_restored(&unit.unit, &outputs)? {
+                    None => Now::Restores,
+                    Some(why) => Now::Runs(why),
+                },
                 Verdict::Run(why) => Now::Runs(why),
             };
             if matches!(is, Now::Holds(_)) {

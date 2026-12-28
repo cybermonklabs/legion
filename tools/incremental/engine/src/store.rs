@@ -592,6 +592,32 @@ impl Store {
         restored
     }
 
+    /// Whether the store has all of this content as it was, as [`Store::restore`] needs it. It changes nothing.
+    pub fn can_restore(&self, content: &str) -> Result<bool> {
+        self.has_whole(content).on(content)
+    }
+
+    fn has_whole(&self, content: &str) -> io::Result<bool> {
+        let (kind, digest) = world::kind_of(content);
+        let object = self.object(digest);
+        if !object.exists() {
+            return Ok(false);
+        }
+        if kind != Kind::Tree {
+            return Ok(world::copy(&object, None, &mut |_| {})? == digest);
+        }
+        let list = fs::read(&object)?;
+        let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
+            return Ok(false);
+        };
+        for (_, content) in entries {
+            if !content.starts_with(world::LINK) && !self.has_whole(&String::from_utf8_lossy(&content))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Keeps the content of a file of the project before a check gives it another one. Gives where, to be removed once the
     /// file is as it was.
     pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<PathBuf> {
