@@ -127,7 +127,15 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 
 var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
 
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet) }
+func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet, seedHiddenMuteMark) }
+
+func seedHiddenMuteMark(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	if replied := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
+		map[string]any{"body": "The control's reply on HIDDEN.", "reply_to": f.hidden.comment}, sightControl); replied.Code != http.StatusCreated {
+		t.Fatalf("reply to HIDDEN's remark as %s: %d %s", sightControl, replied.Code, replied.Body.String())
+	}
+}
 
 func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()

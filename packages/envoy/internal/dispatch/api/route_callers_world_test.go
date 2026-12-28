@@ -308,6 +308,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		store:                    database,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
+		inboxMuteEnabled:         true,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: callerAppKey(t)},
 		githubAPIBase:            githubURL,

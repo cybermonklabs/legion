@@ -122,12 +122,12 @@ func markAllProjects(t *testing.T, database *store.Store) []string {
 }
 
 type inboxReadSeed struct {
-	handler                        http.Handler
-	database                       *store.Store
-	first, second, other, document string
-	firstIssue, secondIssue        string
-	agent, agentReply              string
-	cutoff                         time.Time
+	handler                             http.Handler
+	database                            *store.Store
+	first, second, other, document      string
+	firstIssue, secondIssue, otherIssue string
+	agent, agentReply                   string
+	cutoff                              time.Time
 }
 
 func seedInboxRead(t *testing.T) inboxReadSeed {
@@ -159,6 +159,7 @@ func seedInboxReadOn(t *testing.T, options testServerOptions) inboxReadSeed {
 	seed.secondIssue = second.Key
 	seed.second = seedUnreadThread(t, handler, "/api/v1/issues/"+second.Key+"/comments", "Who reviews this?")
 	other := createInteractionIssue(t, handler, "OTHER", "Elsewhere", "A spec")
+	seed.otherIssue = other.Key
 	seed.other = seedUnreadThread(t, handler, "/api/v1/issues/"+other.Key+"/comments", "Is the runbook current?")
 	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
 	seed.document = seedUnreadThread(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", "Does step one still hold?")

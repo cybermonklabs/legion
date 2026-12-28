@@ -1099,12 +1099,12 @@ export function replyToMessageDelivery(
   messageID: string,
   input: Body<"/api/v1/messages/{id}/reply", "post">,
   actor: Actor,
-  { followUp = false }: { followUp?: boolean } = {}
+  { followUp = false, headers = {} }: { followUp?: boolean; headers?: ApiOptions["headers"] } = {}
 ) {
   return post(
     "/api/v1/messages/{id}/reply",
     { body: input, params: { id: messageID }, query: followUp ? { follow_up: true } : {} },
-    { actor, as: "agent" }
+    { actor, as: "agent", headers }
   );
 }
 

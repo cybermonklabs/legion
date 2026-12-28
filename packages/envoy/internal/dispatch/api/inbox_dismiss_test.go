@@ -228,6 +228,30 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 	}
 }
 
+func TestMuteKeepsAReplyOutAfterAnotherPersonWrites(t *testing.T) {
+	t.Parallel()
+	seed := seedInboxMute(t)
+	row := inboxDismissReplyPrefix + seed.first
+	if unread := unreadThreads(t, seed.handler, "alice"); !slices.Contains(unread, seed.first) {
+		t.Fatalf("before muting, unread threads = %v, want %s", unread, seed.first)
+	}
+
+	response := dispatchRequest(t, seed.handler, http.MethodPost, "/api/v2/me/inbox/mute",
+		dismissBody(t, seed.database, "alice", []string{row}), "alice")
+	if response.Code != http.StatusOK || dismissedBy(t, response) != 1 {
+		t.Fatalf("mute %s: status=%d body=%s, want one thread muted", row, response.Code, response.Body.String())
+	}
+
+	sessionComment(t, seed.handler, "/api/v1/issues/"+seed.firstIssue+"/comments",
+		map[string]any{"body": "A later reply.", "reply_to": seed.first})
+	if dismissed := threadsInState(t, seed.handler, "alice", myRepliesStateDismissed); !slices.Contains(dismissed, seed.first) {
+		t.Fatalf("after the reply, dismissed threads = %v, want %s", dismissed, seed.first)
+	}
+	if unread := unreadThreads(t, seed.handler, "alice"); slices.Contains(unread, seed.first) {
+		t.Fatalf("after the reply, unread threads = %v, want %s left out", unread, seed.first)
+	}
+}
+
 // A filtered request dismisses exactly the threads the list would answer under the same narrowing
 // whose newest reply is at or before dismiss_through: a thread written in since stays in the Inbox.
 // restore with the same filters puts back the ones dismissed at or before the mark.

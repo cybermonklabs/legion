@@ -103,6 +103,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	requests := newRouteRequests()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:                true,
+		inboxMuteEnabled:         true,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:            githubURL,

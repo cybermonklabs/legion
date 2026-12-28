@@ -63,6 +63,10 @@ func init() {
 	copyRead("/limit-set", "/limits", "/limit-set")
 	copyRead("/me", "/whoami", "/me")
 	copyRead("/me/signins", "/signins", "/me/signins")
+	copyRead("/me/inbox/dismissed", "/me/replies", "/me/inbox/dismissed")
+	dismissed := readRowDrives["GET /api/v2/me/inbox/dismissed"]
+	dismissed.statement = statementOf(`\bselect\s+1\s+from\s+user_threads\s+kept\b`)
+	readRowDrives["GET /api/v2/me/inbox/dismissed"] = dismissed
 	copyRead("/me/threads", "/me/replies", "/me/threads?state=inbox")
 	copyRead("/messages/{id}", "/messages/{id}", "/messages/$message?include=blocks")
 	copyRead("/messages/{id}/corrections", "/messages/{id}/history", "/messages/$correctedMessage/corrections")
@@ -111,6 +115,7 @@ func init() {
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
+	read("/me/inbox/dismissed/{kind}/{id}", "/me/inbox/dismissed/reply/$comment", `\bjoin\s+user_threads\s+t\s+on\s+t\.login\s*=\s*\$1\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)

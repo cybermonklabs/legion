@@ -78,6 +78,8 @@ export interface InboxThreadRows {
   readonly answersError: Error | undefined;
   readonly dismissedError: Error | undefined;
   readonly marks: DoneMarks;
+  readonly muteHeld: boolean | undefined;
+  readonly muteStatusUnavailable: boolean;
 }
 
 interface ThreadOutcome {
@@ -239,6 +241,11 @@ export function useInboxThreadRows({
   const listed = asksOnly ? NO_ROWS : (shownOutcome?.rows ?? NO_ROWS);
   const behind = doneRead?.behind;
   const more = behind === "answers" ? answers : dismissed;
+  const muteHeld = done
+    ? pages !== undefined && pages.every((page) => typeof page.mute_held === "boolean")
+      ? pages.some((page) => page.mute_held === true)
+      : undefined
+    : threads.data?.mute_held;
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
@@ -246,6 +253,8 @@ export function useInboxThreadRows({
     dismissedError: done && dismissed.isError ? dismissed.error : undefined,
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
+    muteHeld,
+    muteStatusUnavailable: done && pages !== undefined && muteHeld === undefined,
     ready: !reads || shownOutcome?.ready === true,
     refused: reads && shownOutcome?.refused === true,
     rows: listed,

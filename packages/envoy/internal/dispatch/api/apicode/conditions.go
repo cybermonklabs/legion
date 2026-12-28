@@ -50,7 +50,7 @@ var (
 	SigninMissing            = Condition{"sign-in missing"}
 	PushSubscriptionMissing  = Condition{"push subscription not held by the caller"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
-	// that names no thread's root: no ask, no root comment and no root message.
+	// that names no visible thread root: no ask, root comment or root message.
 	ThreadMissing = Condition{"thread missing"}
 	// StepMissing is a step record's {id} (PUT /api/v2/issues/{key}/steps/{id}, its /rating and
 	// its /experiment) that no record holds, under a write that does not name the run's identity:
@@ -321,6 +321,10 @@ var (
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
 	MarkStateInvalid = Condition{"mark state invalid"}
+	// InboxMuteInvalid is a mute request without named rows and their displayed replies, or with restore or filters.
+	InboxMuteInvalid = Condition{"inbox mute invalid"}
+	// InboxMuteDisabled refuses to create a mute while Inbox mute creation is held.
+	InboxMuteDisabled = Condition{"inbox mute creation disabled"}
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
 	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
