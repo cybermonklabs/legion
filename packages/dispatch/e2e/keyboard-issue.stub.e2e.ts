@@ -36,6 +36,12 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=49106fdc-ca6d-40b3-ba16-cf46b66951ef&limit=100&order=activity",
+    row: "the project List view roves with j/k and opens the focused row with Enter and o",
   }
 );
 

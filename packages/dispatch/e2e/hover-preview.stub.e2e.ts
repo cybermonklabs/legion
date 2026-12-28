@@ -21,31 +21,29 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-2/asks?document=39b3aacb-51c6-4f2f-8c1b-1fd49e7e59b8&include_issue_open=1&state=all",
+    request: "GET //stub/api/v1/agents/states?id=e2e-hover-agent",
     row: "a card survives a held-button drag that leaves its reference and comes back",
   },
   {
     project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-2/asks?document=3ce136d5-afbc-4f39-a96d-f1bb21f6e508&include_issue_open=1&state=all",
+    request: "GET //stub/api/v1/agents/states?id=e2e-hover-agent",
     row: "a card survives a held-button move from the card back onto its reference",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/396cbd48-59cb-446f-a490-dd7fcdadb444/blocks",
+    request: "GET //stub/api/v1/artifacts/14acda3e-76b6-4cac-bc2e-36a56ad415d6/blocks",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=396cbd48-59cb-446f-a490-dd7fcdadb444&include_issue_open=1&state=all",
+      "GET //stub/api/v1/issues/CORE-1/asks?document=14acda3e-76b6-4cac-bc2e-36a56ad415d6&include_issue_open=1&state=all",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=396cbd48-59cb-446f-a490-dd7fcdadb444&limit=100&order=activity",
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=14acda3e-76b6-4cac-bc2e-36a56ad415d6&limit=100&order=activity",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
@@ -70,24 +68,8 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/me/documents/396cbd48-59cb-446f-a490-dd7fcdadb444/read",
+    request: "GET //stub/api/v1/me/documents/14acda3e-76b6-4cac-bc2e-36a56ad415d6/read",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
-    row: "hovering a board card previews the issue and moving onto the card keeps it open",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
-    row: "hovering a board card previews the issue and moving onto the card keeps it open",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-2/asks?document=f6d19746-94c9-4071-8acb-475066d90522&include_issue_open=1&state=all",
-    row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
   },
   {
     project: "stub",

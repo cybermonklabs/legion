@@ -25,29 +25,14 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2Fe1796c5d-90c8-44d5-bdde-bafe603d2a66&read=%2Fapi%2Fv1%2Fasks%2Fe68f84fe-3297-4bc1-ae14-559095f763e6",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/references?kind=part_of&to=dispatch%3A%2F%2FAGT-1%2Fspec",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/projects/AGT/issues?limit=50&offset=0&status=needs_review",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/projects/AGT/issues?limit=50&offset=0&status=retro",
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F97e259ae-7558-44bf-b6df-12d789b53db6&read=%2Fapi%2Fv1%2Fasks%2F69495d61-2ef0-4db8-bc49-d56ca974d322",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/AGT-1/asks?document=eac05b5f-f365-4a3e-86e0-426cae6538d3&include_issue_open=1&state=all",
-    row: "a long agent name with no space never widens the Conversation tab",
+      "PUT //stub/api/v1/me/documents/069ae9ba-c9a2-4850-8f3d-d280e060c085/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
     project: "stub-phone",
