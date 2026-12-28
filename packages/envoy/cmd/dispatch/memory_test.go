@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -364,11 +365,104 @@ func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
 	})
 }
 
-func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings(t *testing.T) {
 	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+type shapePart struct {
+	test   func(*testing.T)
+	shapes []string
+}
+
+func shapesOfThisPart(t *testing.T, prefix string, shapes []string, parts []shapePart) map[string]bool {
+	t.Helper()
+	self := runtime.FuncForPC(reflect.ValueOf(shapesOfThisPart).Pointer()).Name()
+	pkg, named := strings.CutSuffix(self, ".shapesOfThisPart")
+	if !named || len(shapes) == 0 || len(parts) == 0 {
+		t.Fatalf("read %d shapes, %d parts and this helper's own name as %q, want shapes, parts and a name ending in .shapesOfThisPart", len(shapes), len(parts), self)
+	}
+	holders := make(map[string][]string, len(shapes))
+	for _, shape := range shapes {
+		if _, repeated := holders[shape]; repeated {
+			t.Fatalf("two shapes are named %q", shape)
+		}
+		holders[shape] = []string{}
+	}
+	var mine map[string]bool
+	tests := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		function := runtime.FuncForPC(reflect.ValueOf(part.test).Pointer()).Name()
+		test, top := strings.CutPrefix(function, pkg+".")
+		if !top || !strings.HasPrefix(test, prefix) || strings.ContainsAny(test, ".()[]") || tests[test] {
+			t.Fatalf("a part runs %q, want a top-level test of %s whose name starts with %s and that no other part runs", function, pkg, prefix)
+		}
+		tests[test] = true
+		for _, shape := range part.shapes {
+			held, known := holders[shape]
+			if !known {
+				t.Fatalf("%s names %q, which is none of the shapes its parts split", test, shape)
+			}
+			holders[shape] = append(held, test)
+		}
+		if test == t.Name() {
+			mine = make(map[string]bool, len(part.shapes))
+			for _, shape := range part.shapes {
+				mine[shape] = true
+			}
+		}
+	}
+	for _, shape := range shapes {
+		if held := holders[shape]; len(held) != 1 {
+			t.Fatalf("the shape %q is in %d parts %q, want exactly one, so that it runs once", shape, len(held), held)
+		}
+	}
+	if len(mine) == 0 {
+		t.Fatalf("%s is no part, or its part names no shape", t.Name())
+	}
+	return mine
+}
+
+func writeLimitParts() []shapePart {
+	return []shapePart{
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings, []string{"a thousand headings"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores, []string{"42 KB of )_"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows, []string{"a thousand table rows"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse, []string{"900 KB of prose"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems, []string{"three thousand list items"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode, []string{"two thousand hard breaks", "900 KB of a code block's text"}},
+	}
+}
+
+func requireWriteLimits(t *testing.T) {
 	const spec = "Before sentinel.\n"
 	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) }
-	for _, shape := range []struct {
+	shapes := []struct {
 		name, spec, after, chunk string
 		inserts                  int
 		byBytes                  bool
@@ -380,7 +474,16 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 		{"two thousand hard breaks", spec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, false},
 		{"three thousand list items", spec, "end", strings.Repeat("- a\n", 3_000), 6, false},
 		{"a thousand table rows", spec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
-	} {
+	}
+	names := make([]string, 0, len(shapes))
+	for _, shape := range shapes {
+		names = append(names, shape.name)
+	}
+	mine := shapesOfThisPart(t, "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold", names, writeLimitParts())
+	for _, shape := range shapes {
+		if !mine[shape.name] {
+			continue
+		}
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			memory := newMemoryHarness(t)

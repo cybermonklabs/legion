@@ -880,10 +880,19 @@ _MEMORY_DECODE_CAP = ["TestVersionsPastTheDecodeCapRebuildTheDocument"]
 
 # keep
 _MEMORY_WRITE_LIMITS = [
-    "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold",
     "TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
     "TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
 ]
+
+# keep
+_MEMORY_WRITE_LIMIT_PARTS = {
+    "dispatch_memory_write_limits_headings_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings",
+    "dispatch_memory_write_limits_paren_underscores_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores",
+    "dispatch_memory_write_limits_table_rows_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows",
+    "dispatch_memory_write_limits_prose_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse",
+    "dispatch_memory_write_limits_list_items_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems",
+    "dispatch_memory_write_limits_breaks_code_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode",
+}
 
 # keep
 go_tagged_test(
@@ -893,7 +902,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
+        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS + _MEMORY_WRITE_LIMIT_PARTS.values()),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -962,6 +971,24 @@ go_test_part(
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
     if name != "dispatch_full_margin_memory_other_test"
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_memory_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+    )
+    for name, case in _MEMORY_WRITE_LIMIT_PARTS.items()
 ]
 
 # keep
