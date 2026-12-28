@@ -279,6 +279,26 @@ func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) er
 	}
 }
 
+func resumeThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	r := newPauseRig(t, claim.RoleArchitect)
+	service := r.pauses.service
+	if _, err := service.Pause(r.ctx, pauseOperator, "a barrier row"); err != nil {
+		t.Fatalf("pause the project for its resume: %v", err)
+	}
+	return r.pool, func(ctx context.Context) error {
+		_, _, err := service.Resume(ctx, pauseOperator)
+		return err
+	}
+}
+
+func connectPastAGitHubConsumerGap(t *testing.T) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	cfg := daemonGrantConfig(workflowNATS(t))
+	w := grantWorkflow(t, &syncBuffer{})
+	return w.pool, func(ctx context.Context) error { return w.connect(ctx, cfg, natsConnection{}) }
+}
+
 func leftPodPass(t *testing.T) *ownerRig {
 	t.Helper()
 	rig := newLeftPodRig(t, true)
@@ -387,6 +407,11 @@ var writerRows = []writerRow{
 		return err
 	}),
 	{name: "store: Pause, through the pause service", prepare: pauseThroughTheService},
+	{name: "store: the resume of a pause, through the pause service", prepare: resumeThroughTheService},
+	onBarrierRig("store: StartProjectRelease", nil, func(ctx context.Context, rig *barrierRig) error {
+		_, _, err := rig.st.StartProjectRelease(ctx, testpg.Project, time.Now, time.Minute)
+		return err
+	}),
 	onBarrierRig("store: ReopenTreeForRetro", func(t *testing.T, rig *barrierRig) {
 		t.Helper()
 		if _, err := rig.st.OpenTreeLifecycle(context.Background(), testpg.Project, "TEST-1", treelifecycle.AuthorityOperator); err != nil {
@@ -445,6 +470,10 @@ var writerRows = []writerRow{
 	onOwner("daemon: the rename pass", renameWriteOwner),
 	onOwner("daemon: the backfill's fill of the records' repositories", backfillOwner("fill")),
 	onOwner("daemon: the backfill's naming of the records' repositories", backfillOwner("name")),
+	onBarrierRig("boot: RetireMergeForwardAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
+		return rig.st.RetireMergeForwardAtBoot(ctx, testpg.Project)
+	}),
+	{name: "boot: the reads owed after a GitHub consumer gap (connect)", prepare: connectPastAGitHubConsumerGap},
 	onBarrierRig("boot: OpenUncountedRuns", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.openUncountedRuns(ctx)
 	}),
