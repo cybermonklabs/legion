@@ -2671,9 +2671,9 @@ async function askAfterAPause(answerCard: boolean) {
   }
 }
 
-test("with the answer card preview off, a paused question draws no card and reads no capability", async () => {
+test("with the answer card preview off, a paused question draws no card and reads the capability only for changes", async () => {
   const off = await askAfterAPause(false);
-  expect(off.capabilityReads).toBe(0);
+  expect(off.capabilityReads).toBe(1);
   expect(off.card).toBeNull();
   expect(off.note).toBeNull();
 });
