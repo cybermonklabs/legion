@@ -29,12 +29,18 @@ if [ -r /proc/stat ] && { read -r stat </proc/self/stat; } 2>/dev/null; then
     [[ ${fields[1]:-} =~ ^[0-9]+$ && ${fields[19]:-} =~ ^[0-9]+$ ]] || break
     started=$((btime + fields[19] / hz))
     parent=${fields[1]}
-    [ -z "$root" ] && [ -n "${TEST_TIMEOUT:-}" ] && ((parent >= 1 && ++hops <= 64)) || break
+    [ -z "$root" ] && [ -n "${TEST_TIMEOUT:-}" ] && [ -n "${TEST_TMPDIR:-}" ] && ((parent >= 1 && ++hops <= 64)) || break
     { read -r stat <"/proc/$parent/stat"; } 2>/dev/null || break
+    grep -qzxF -- "TEST_TIMEOUT=$TEST_TIMEOUT" "/proc/$parent/environ" 2>/dev/null || break
+    tmpdir=$(grep -zm1 '^TEST_TMPDIR=' "/proc/$parent/environ" 2>/dev/null | tr -d '\0') || tmpdir=
+    tmpdir=${tmpdir#TEST_TMPDIR=}
+    [ -n "$tmpdir" ] && [[ $TEST_TMPDIR == "$tmpdir" || $TEST_TMPDIR == */"$tmpdir" ]] || break
     comm=${stat#*(}
-    case ${comm%)*} in
-      process-wrapper | linux-sandbox*) root=$parent ;;
-      *) ((parent > 1)) && grep -qzxF -- "TEST_TIMEOUT=$TEST_TIMEOUT" "/proc/$parent/environ" 2>/dev/null || break ;;
+    comm=${comm%)*}
+    case $comm in
+      linux-sandbox*) root=$parent ;;
+      process-wrapper) ((parent > 1)) && root=$parent || break ;;
+      *) ((parent > 1)) || break ;;
     esac
   done
   ((started <= now)) || started=$now

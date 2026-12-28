@@ -38,24 +38,38 @@ read -r root end budget timeout <<<"$(late exec 10 6 exec 10)"
 echo "deadline-end.test.sh: ok, time spent before deadline.sh in its own process counts"
 
 t0=$(date +%s)
-mkdir "$scratch/fork"
-read -r root end _ <<<"$(env TEST_TMPDIR="$scratch/fork" TEST_TIMEOUT=10 bash -c '
+read -r root end _ <<<"$(env TEST_TMPDIR=rel/fork TEST_TIMEOUT=10 bash -c '
   sleep 3
-  "$1" -c "printf \"%s \" \"\$(date +%s)\"; sleep 6; bash \"\$1\" 10 \"\$2\"; exit \"\$?\"" - "$2" "$3"
+  "$1" -c "printf \"%s \" \"\$(date +%s)\"; sleep 6; TEST_TMPDIR=\"\$PWD/rel/fork\" bash \"\$1\" 10 \"\$2\"; exit \"\$?\"" - "$2" "$3"
   exit "$?"' - "$scratch/process-wrapper" "$deadline" "$scratch/env-cmd")"
 ((end <= root + 5)) ||
   fail "a test whose process-wrapper started by $root and spent 6 s before it started deadline.sh 10 as a child got LEGION_DEADLINE_END $end, not 5 s after the process-wrapper's start"
 ((t0 + 3 + 5 - 1 <= end)) ||
   fail "deadline.sh counted from a process above Bazel's process-wrapper: LEGION_DEADLINE_END $end, before $((t0 + 7)), 5 s after the earliest start the process-wrapper could have"
-echo "deadline-end.test.sh: ok, the test's start is its process-wrapper's"
+echo "deadline-end.test.sh: ok, the test's start is its process-wrapper's, whose TEST_TMPDIR test-setup.sh made absolute"
 
 t0=$(date +%s)
+read -r end _ <<<"$(env TEST_TMPDIR="$scratch/fork" TEST_TIMEOUT=10 "$scratch/process-wrapper" -c '
+  sleep 3
+  out=$(TEST_TIMEOUT=7 bash "$1" 10 "$2")
+  echo "$out"' - "$deadline" "$scratch/env-cmd")"
+((t0 + 3 + 2 - 1 <= end && end <= $(date +%s) + 2)) ||
+  fail "deadline.sh 10 started 3 s late by a process-wrapper that passed it its own TEST_TIMEOUT of 7 got LEGION_DEADLINE_END $end, not 2 s after its own start"
 read -r end _ <<<"$(env TEST_TMPDIR="$scratch/fork" TEST_TIMEOUT=10 "$scratch/process-wrapper" -c '
   bash -c "sleep 3; out=\$(TEST_TIMEOUT=7 bash \"\$1\" 10 \"\$2\"); echo \"\$out\"" - "$1" "$2"
   exit "$?"' - "$deadline" "$scratch/env-cmd")"
 ((t0 + 3 + 2 - 1 <= end && end <= $(date +%s) + 2)) ||
   fail "deadline.sh 10 started 3 s late by a parent that passed it its own TEST_TIMEOUT of 7 got LEGION_DEADLINE_END $end, not 2 s after its own start"
 echo "deadline-end.test.sh: ok, a parent that sets its own TEST_TIMEOUT is not the test's start"
+
+t0=$(date +%s)
+read -r end _ <<<"$(env TEST_TMPDIR="$scratch/other" TEST_TIMEOUT=10 bash -c '
+  sleep 3
+  TEST_TMPDIR="$1/fork" bash "$2" 10 "$3"
+  exit "$?"' - "$scratch" "$deadline" "$scratch/env-cmd")"
+((t0 + 3 + 5 - 1 <= end && end <= $(date +%s) + 5)) ||
+  fail "deadline.sh under a parent of another test, with the same TEST_TIMEOUT and another TEST_TMPDIR, got LEGION_DEADLINE_END $end, not 5 s after its own start"
+echo "deadline-end.test.sh: ok, a parent of another test is not the test's start"
 
 t0=$(date +%s)
 read -r root end _ <<<"$(late short 10 0 exec 60)"
