@@ -3,6 +3,7 @@ package natscred
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -42,27 +43,52 @@ const placeholderJWT = "-"
 
 const signTimeout = 10 * time.Second
 
+// Session is the credential of client's session: each login presents the client's token with a proof
+// of its key, and the Keeper reconnects the connection with each renewed token. When the server
+// refuses a token for the second time, the client drops it and trades for another, once until the
+// server admits the session, and it is told of each admission (cipherclient.Client.Admitted).
+//
+// The option learns of both from ConnectedCB, ReconnectedCB and ReconnectErrCB, and calls the handler
+// that each holds already, so a host sets its own handlers of these three before it applies the
+// option. nats.go tells a refused first connection to the caller of Connect alone, unless it retries
+// that connection (RetryOnFailedConnect), so a login that no handler has answered by the time the
+// option is applied to another connection counts as refused.
 func Session(client *cipherclient.Client) (nats.Option, Keeper) {
 	credential := &sessionCredential{
-		key:     client.Key(),
-		current: client.Token,
-		run:     client.Run,
-		renewal: client.RenewalAt,
-		now:     client.Now,
+		key:      client.Key(),
+		current:  client.Token,
+		run:      client.Run,
+		renewal:  client.RenewalAt,
+		now:      client.Now,
+		drop:     client.Drop,
+		admitted: client.Admitted,
 	}
 	return credential.option(), credential
 }
 
+const refusalsBeforeDrop = 2
+
 type sessionCredential struct {
-	key     *ecdsa.PrivateKey
-	current func(context.Context) (*cipherclient.Token, error)
-	run     func(context.Context, func(context.Context, *cipherclient.Token) error) error
-	renewal func(*cipherclient.Token) time.Time
-	now     func() time.Time
+	key      *ecdsa.PrivateKey
+	current  func(context.Context) (*cipherclient.Token, error)
+	run      func(context.Context, func(context.Context, *cipherclient.Token) error) error
+	renewal  func(*cipherclient.Token) time.Time
+	now      func() time.Time
+	drop     func(*cipherclient.Token)
+	admitted func()
 
 	mu        sync.Mutex
-	presented string
-	expiry    time.Time
+	presented *cipherclient.Token
+	refusals  sessionRefusals
+}
+
+type sessionRefusals struct {
+	unanswered bool
+	token      string
+	count      int
+	dropped    bool
+	askFailed  error
+	askAgain   time.Time
 }
 
 func (c *sessionCredential) option() nats.Option {
@@ -70,13 +96,93 @@ func (c *sessionCredential) option() nats.Option {
 		nats.UserJWT(func() (string, error) { return placeholderJWT, nil }, c.sign),
 		nats.TokenHandler(c.token),
 		nats.IgnoreAuthErrorAbort(),
+		c.follow,
 	)
 }
 
-func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
+func (c *sessionCredential) follow(o *nats.Options) error {
+	c.mu.Lock()
+	unanswered := c.refusals.unanswered
+	c.mu.Unlock()
+	if unanswered {
+		c.failed(nats.ErrAuthorization)
+	}
+	connected, reconnected, failed := o.ConnectedCB, o.ReconnectedCB, o.ReconnectErrCB
+	o.ConnectedCB = func(nc *nats.Conn) {
+		c.admit()
+		if connected != nil {
+			connected(nc)
+		}
+	}
+	o.ReconnectedCB = func(nc *nats.Conn) {
+		c.admit()
+		if reconnected != nil {
+			reconnected(nc)
+		}
+	}
+	o.ReconnectErrCB = func(nc *nats.Conn, err error) {
+		c.failed(err)
+		if failed != nil {
+			failed(nc, err)
+		}
+	}
+	return nil
+}
+
+func (c *sessionCredential) admit() {
+	c.mu.Lock()
+	c.refusals = sessionRefusals{}
+	c.mu.Unlock()
+	c.admitted()
+}
+
+func (c *sessionCredential) failed(err error) {
+	c.mu.Lock()
+	c.refusals.unanswered = false
+	refused := c.presented
+	drop := errors.Is(err, nats.ErrAuthorization) && refused != nil && c.refusals.drops(refused)
+	c.mu.Unlock()
+	if drop {
+		c.drop(refused)
+	}
+}
+
+func (r *sessionRefusals) drops(refused *cipherclient.Token) bool {
+	if refused.PathProblem == cipherclient.PathTryAgain {
+		return false
+	}
+	if refused.AccessToken != r.token {
+		r.token, r.count = refused.AccessToken, 0
+	}
+	r.count++
+	if r.count < refusalsBeforeDrop || r.dropped {
+		return false
+	}
+	r.dropped = true
+	return true
+}
+
+func (c *sessionCredential) ask() (*cipherclient.Token, error) {
+	c.mu.Lock()
+	failed, again := c.refusals.askFailed, c.refusals.askAgain
+	c.mu.Unlock()
+	if failed != nil && c.now().Before(again) {
+		return nil, failed
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), signTimeout)
 	defer cancel()
 	token, err := c.current(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refusals.askFailed = nil
+	if c.refusals.dropped {
+		c.refusals.askFailed, c.refusals.askAgain = err, c.now().Add(cipherclient.PathAskEvery)
+	}
+	return token, err
+}
+
+func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
+	token, err := c.ask()
 	if err != nil {
 		return nil, fmt.Errorf("natscred: no broker access token for this session: %w", err)
 	}
@@ -85,7 +191,7 @@ func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
 		return nil, err
 	}
 	c.mu.Lock()
-	c.presented, c.expiry = token.AccessToken, token.Expiry
+	c.presented, c.refusals.unanswered = token, true
 	c.mu.Unlock()
 	return []byte(proof), nil
 }
@@ -98,7 +204,10 @@ func (c *sessionCredential) token() string {
 func (c *sessionCredential) presentedToken() (string, time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.presented, c.expiry
+	if c.presented == nil {
+		return "", time.Time{}
+	}
+	return c.presented.AccessToken, c.presented.Expiry
 }
 
 func (c *sessionCredential) Keep(ctx context.Context, nc *nats.Conn) {
@@ -114,6 +223,9 @@ type reconnector interface {
 func (c *sessionCredential) onToken(conn reconnector) func(context.Context, *cipherclient.Token) error {
 	first := true
 	return func(_ context.Context, token *cipherclient.Token) error {
+		if token.PathProblem == cipherclient.PathTryAgain {
+			return nil
+		}
 		presented, expiry := c.presentedToken()
 		outlives := first && expiry.After(c.renewal(token))
 		first = false
