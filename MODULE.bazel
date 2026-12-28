@@ -554,6 +554,10 @@ dispatch_release_sources.release(
     pin = "BASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_earlier_page_release_source",
+    pin = "EARLIER_PAGE_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_first_rollout_release_source",
     pin = "FIRST_ROLLOUT_COMMIT",
 )
@@ -578,6 +582,14 @@ dispatch_release_sources.release(
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_before_comment_body_release_source",
+    pin = "BEFORE_COMMENT_BODY_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_before_kept_edits_release_source",
+    pin = "BEFORE_KEPT_EDITS_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_issue_create_source",
     commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
 )
@@ -593,14 +605,17 @@ dispatch_release_sources.release(
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
+    "dispatch_before_comment_body_release_source",
+    "dispatch_before_kept_edits_release_source",
     "dispatch_composed_source",
+    "dispatch_earlier_page_release_source",
     "dispatch_first_rollout_release_source",
     "dispatch_include_parent_release_source",
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
-    "dispatch_release_recipes",
     "dispatch_rank_first_release_source",
+    "dispatch_release_recipes",
     "dispatch_retry_rollback_release_source",
     "dispatch_rollback_floor_release_source",
 )
