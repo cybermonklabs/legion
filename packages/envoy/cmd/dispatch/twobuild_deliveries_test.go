@@ -866,17 +866,22 @@ type storedTwoBuildHold struct {
 func storedTwoBuildHoldPeriods(t *testing.T, process *dispatchProcess) []storedTwoBuildHold {
 	t.Helper()
 	var periods []storedTwoBuildHold
-	for _, line := range process.linesMatching(logLineStarting("dispatch outbox: ")) {
-		switch line.Message {
+	for raw := range strings.Lines(process.Output.String()) {
+		line, whole := strings.CutSuffix(raw, "\n")
+		if !whole || !strings.Contains(line, `msg="dispatch outbox: `) {
+			continue
+		}
+		fields := logAttributes(line)
+		switch fields["msg"] {
 		case "dispatch outbox: took the publisher hold":
-			instance, _ := line.Field("instance")
-			if instance == "" {
-				t.Fatalf("read the previous publisher's hold log %q: it names no instance", line.Raw)
+			at, err := time.Parse(time.RFC3339Nano, fields["time"])
+			if err != nil || fields["instance"] == "" {
+				t.Fatalf("read the previous publisher's hold log %q: %v", line, err)
 			}
-			periods = append(periods, storedTwoBuildHold{instance: instance, from: lineTime(t, line), open: true})
+			periods = append(periods, storedTwoBuildHold{instance: fields["instance"], from: at, open: true})
 		case "dispatch outbox: released the publisher hold", "dispatch outbox: lost the publisher hold":
 			if len(periods) == 0 || !periods[len(periods)-1].open {
-				t.Fatalf("the previous publisher logged an end with no open hold: %s", line.Raw)
+				t.Fatalf("the previous publisher logged an end with no open hold: %s", line)
 			}
 			periods[len(periods)-1].open = false
 		}
