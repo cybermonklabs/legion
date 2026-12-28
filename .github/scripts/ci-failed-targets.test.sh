@@ -4,6 +4,7 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 python3 - "$script_dir/ci-failed-targets.py" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,12 +30,33 @@ def finish(name, code):
     return event('finished', {'exitCode': {'name': name, 'code': code}}, lastMessage=True)
 
 
+XML = '<testsuite><testcase name="one"/></testsuite>'
+OTHER_XML = '<testsuite><testcase name="two"/></testsuite>'
+
+
+def cas_uri(xml):
+    data = xml.encode()
+    return f'bytestream://127.0.0.1:9092/blobs/{hashlib.sha256(data).hexdigest()}/{len(data)}'
+
+
+def test_attempt(label, uri, **coordinate):
+    result = {'status': 'PASSED', 'testActionOutput': [{'name': 'test.xml', 'uri': uri}]}
+    return event('testResult', result, id={'testResult': {'label': label, **coordinate}})
+
+
 class FailedTargets(unittest.TestCase):
-    def record(self, command, termination, exit_code, events=(), tail=b'', missing=False, reports=None, stopped_at=None, earlier=None):
+    def record(self, command, termination, exit_code, events=(), tail=b'', missing=False, reports=None,
+               stopped_at=None, earlier=None, producer='fixture', archived=None, report_index=None):
         with tempfile.TemporaryDirectory() as directory:
             bep = Path(directory) / 'bep.json'
             out = Path(directory) / 'failed-targets.json'
             index = Path(directory) / 'xml-index.json'
+            for name, content in (archived or {}).items():
+                file = Path(directory) / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content)
+            if report_index is not None:
+                index.write_text(json.dumps(report_index))
             if reports is not None:
                 for xml in reports.values():
                     if xml is not None:
@@ -48,8 +70,8 @@ class FailedTargets(unittest.TestCase):
             result = subprocess.run([
                 sys.executable, writer, str(bep), str(out), '--command', command,
                 '--termination', termination, '--head-sha', 'a' * 40, '--base-sha', 'b' * 40,
-                '--producer', 'fixture', '--run-id', 'unit-1',
-                *(['--xml-index', str(index)] if reports is not None else []),
+                '--producer', producer, '--run-id', 'unit-1',
+                *(['--xml-index', str(index)] if reports is not None or report_index is not None else []),
                 *(['--exit-code', str(exit_code)] if exit_code is not None else []),
                 *(['--stopped-at', str(stopped_at)] if stopped_at is not None else []),
                 *(['--earlier', str(before)] if earlier is not None else []),
@@ -57,7 +79,7 @@ class FailedTargets(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             record = json.loads(out.read_text())
             self.assertEqual((record['version'], record['head_sha'], record['base_sha']), (1, 'a' * 40, 'b' * 40))
-            self.assertEqual((record['producer'], record['run_id']), ('fixture', 'unit-1'))
+            self.assertEqual((record['producer'], record['run_id']), (producer, 'unit-1'))
             self.assertEqual((record['command'], record['termination'], record['exit_code']), (command, termination, exit_code))
             return record
 
@@ -227,6 +249,92 @@ class FailedTargets(unittest.TestCase):
                          ['cfg', 2, 1, 3, True])
         self.assertEqual(attempt['xml_path'], 'saved-retry.xml')
         self.assertEqual(attempt['outputs']['test.xml'], 'file:///renamed.xml')
+
+    def hosted_attempts(self, events, archived, index=None):
+        result = self.record('test', 'exited', 0, [start('test'), *events, finish('SUCCESS', 0)],
+                             producer='github-actions', archived=archived, report_index=index)
+        self.assertEqual(result['event_file'], 'complete')
+        return [(row['label'], row['attempt'], row['case_evidence'], row['xml_path']) for row in result['test_attempts']]
+
+    def test_an_incomplete_archive_keeps_only_attempt_bound_reports_with_verified_bytes(self):
+        events = [
+            test_attempt('//demo:bad', cas_uri(XML.replace('one', 'bad'))),
+            test_attempt('//demo:kept', cas_uri(XML)),
+            test_attempt('//demo:missing', cas_uri(OTHER_XML), attempt=2),
+        ]
+        # A matching digest at another label or attempt is not a valid donor.
+        archived = {
+            'test-reports/demo/bad/test.xml': OTHER_XML,
+            'test-reports/demo/kept/test.xml': XML,
+            'test-reports/demo/missing/test.xml': OTHER_XML,
+            'test-reports/demo/unrelated/run-1-shard-1-attempt-2/test.xml': OTHER_XML,
+        }
+        self.assertEqual(self.hosted_attempts(events, archived), [
+            ('//demo:bad', 1, 'unreadable_xml', None),
+            ('//demo:kept', 1, 'reported_cases', 'test-reports/demo/kept/test.xml'),
+            ('//demo:missing', 2, 'missing_xml', None),
+        ])
+
+    def test_cas_evidence_can_be_shared_without_another_attempts_file_path(self):
+        uri = cas_uri(XML)
+        events = [test_attempt('//demo:shared', uri, attempt=number) for number in (1, 2)]
+        first = 'test-reports/demo/shared/test.xml'
+        second = 'test-reports/demo/shared/run-1-shard-1-attempt-2/test.xml'
+        for recorded_path in (None, second):
+            archived = {first: XML}
+            if recorded_path:
+                archived[recorded_path] = XML
+            with self.subTest(recorded_path=recorded_path):
+                self.assertEqual(self.hosted_attempts(events, archived, {uri: recorded_path or first}), [
+                    ('//demo:shared', 1, 'reported_cases', first),
+                    ('//demo:shared', 2, 'reported_cases', recorded_path),
+                ])
+        wrong_size = f'{uri.rsplit("/", 1)[0]}/{len(XML) + 1}'
+        self.assertEqual(self.hosted_attempts([test_attempt('//demo:shared', wrong_size)], {first: XML}), [
+            ('//demo:shared', 1, 'unreadable_xml', None),
+        ])
+
+    def test_archive_recovery_preserves_shard_and_configuration_paths(self):
+        configs = ['one-config', 'two-config']
+        uri = cas_uri(XML)
+        paths = [f'failed-tests/demo/mixed/run-2-shard-3-attempt-1/{hashlib.sha256(cfg.encode()).hexdigest()}/test.xml'
+                 for cfg in configs]
+        events = [event('testSummary', {'overallStatus': 'FLAKY'}, '//demo:mixed')]
+        events += [test_attempt('//demo:mixed', uri, configuration={'id': cfg}, run=2, shard=3) for cfg in configs]
+        self.assertEqual(self.hosted_attempts(events, dict.fromkeys(paths, XML)), [
+            ('//demo:mixed', 1, 'reported_cases', path) for path in paths
+        ])
+
+    def test_mutable_sources_require_both_an_indexed_file_and_the_right_attempt(self):
+        base = 'file:///runner/bazel-out/opt/testlogs/demo'
+        first_uri = f'{base}/owned/test_attempts/attempt_1.xml'
+        final_uri = f'{base}/owned/test.xml'
+        wrong_uri = f'{base}/other/test.xml'
+        first = 'test-reports/demo/owned/test.xml'
+        second = 'test-reports/demo/owned/run-1-shard-1-attempt-2/test.xml'
+        other = 'test-reports/demo/wrong-label/test.xml'
+        archive = dict.fromkeys((first, second, other), XML)
+        events = [test_attempt('//demo:owned', first_uri), test_attempt('//demo:owned', final_uri, attempt=2)]
+        self.assertEqual(self.hosted_attempts(events, archive), [
+            ('//demo:owned', 1, 'missing_xml', None),
+            ('//demo:owned', 2, 'missing_xml', None),
+        ])
+        self.assertEqual(self.hosted_attempts([*events, test_attempt('//demo:wrong-label', wrong_uri)], archive,
+                                              {first_uri: first, final_uri: second, wrong_uri: other}), [
+            ('//demo:owned', 1, 'reported_cases', first),
+            ('//demo:owned', 2, 'reported_cases', second),
+            ('//demo:wrong-label', 1, 'missing_xml', None),
+        ])
+        self.assertEqual(self.hosted_attempts([events[0], test_attempt('//demo:owned', first_uri, attempt=2)],
+                                              archive, {first_uri: first}), [
+            ('//demo:owned', 1, 'reported_cases', first),
+            ('//demo:owned', 2, 'missing_xml', None),
+        ])
+        self.assertEqual(self.hosted_attempts([events[0], test_attempt('//demo:owned', first_uri, attempt=2)],
+                                              archive, {first_uri: second}), [
+            ('//demo:owned', 1, 'missing_xml', None),
+            ('//demo:owned', 2, 'missing_xml', None),
+        ])
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux CI timeout')
