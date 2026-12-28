@@ -258,7 +258,6 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	if msg := next(t, pull); msg.StreamSeq != first {
 		t.Fatalf("pulled %d, want %d", msg.StreamSeq, first)
 	}
-	pull.Stop()
 	waitForAckPending(t, consumers, session, 1)
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -487,7 +486,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		for range 3 {
 			pull := pullSessionNamed(t, consumers, session, start.Name)
 			next(t, pull)
-			pull.Stop()
 			waitForAckPending(t, consumers, session, 1)
 			if err := madeAgainOnceBack(ctx, func() (err error) {
 				start, err = consumers.RestartAtFloor(ctx, session, filters)
@@ -498,7 +496,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 		pull := pullSessionNamed(t, consumers, session, start.Name)
 		next(t, pull)
-		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 		if err := madeAgainOnceBack(ctx, func() error {
@@ -947,7 +944,6 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	if msg := next(t, pull); msg.StreamSeq != first {
 		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, first)
 	}
-	pull.Stop()
 	waitForAckPending(t, consumers, session, 1)
 
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
@@ -1045,7 +1041,6 @@ func TestAFreshReplaceOfAConsumerWithAMessageAwaitingAnAckReportsTheRedeliveryAn
 	if msg := next(t, pull); msg.StreamSeq != held {
 		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, held)
 	}
-	pull.Stop()
 	before := waitForAckPending(t, consumers, session, 1)
 	if before.Delivered.Stream != held || before.Delivered.Consumer == 0 {
 		t.Fatalf("control: the predecessor reports its last delivery at %d after %d deliveries, want %d after at least one", before.Delivered.Stream, before.Delivered.Consumer, held)
