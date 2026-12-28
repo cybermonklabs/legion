@@ -374,17 +374,20 @@ create table if not exists side_by_side.changes (
 );
 create index if not exists changes_xact on side_by_side.changes (xact);
 create or replace function side_by_side.log() returns trigger language plpgsql as $$
+declare
+	-- A row of a partition fires the partition's own trigger.
+	of_table text := coalesce((select relname from pg_class where oid = pg_partition_root(tg_relid)), tg_table_name);
 begin
 	if tg_level = 'STATEMENT' then
-		insert into side_by_side.changes (tbl, op, depth) values (tg_table_name, tg_op, pg_trigger_depth());
+		insert into side_by_side.changes (tbl, op, depth) values (of_table, tg_op, pg_trigger_depth());
 	elsif tg_op = 'INSERT' then
-		insert into side_by_side.changes (tbl, op, new, depth) values (tg_table_name, tg_op, to_jsonb(new), pg_trigger_depth());
+		insert into side_by_side.changes (tbl, op, new, depth) values (of_table, tg_op, to_jsonb(new), pg_trigger_depth());
 	elsif tg_op = 'UPDATE' then
 		if to_jsonb(old) is distinct from to_jsonb(new) then
-			insert into side_by_side.changes (tbl, op, old, new, depth) values (tg_table_name, tg_op, to_jsonb(old), to_jsonb(new), pg_trigger_depth());
+			insert into side_by_side.changes (tbl, op, old, new, depth) values (of_table, tg_op, to_jsonb(old), to_jsonb(new), pg_trigger_depth());
 		end if;
 	else
-		insert into side_by_side.changes (tbl, op, old, depth) values (tg_table_name, tg_op, to_jsonb(old), pg_trigger_depth());
+		insert into side_by_side.changes (tbl, op, old, depth) values (of_table, tg_op, to_jsonb(old), pg_trigger_depth());
 	end if;
 	return null;
 end $$;

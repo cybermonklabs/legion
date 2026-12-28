@@ -35,7 +35,7 @@ type worldOptions struct {
 	binaries    [2]string
 	env         []string
 	holdsTables func(tables []string) error
-	accepted    []acceptedOrder
+	accepted    []acceptance
 }
 
 // worldRun is what the run of one world found: its requests are numbered from 0.

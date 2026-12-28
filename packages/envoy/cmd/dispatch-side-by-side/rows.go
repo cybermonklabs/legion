@@ -244,7 +244,7 @@ func (p *pairing) differences(c *comparer) []difference {
 		found = append(found, p.found[l]...)
 	}
 	for r, written := range p.right {
-		if !p.paired[r] {
+		if !p.paired[r] && !c.acceptsRow(p.table, written) {
 			found = append(found, c.unpaired(p.at, p.table, p.shape, written, head))
 		}
 	}
@@ -307,7 +307,7 @@ func (p *pairing) disordered(c *comparer) []difference {
 				}
 				break
 			}
-			if by := c.accepts(p.table, before.base.New, row.base.New); by >= 0 {
+			if by := c.acceptsOrder(p.table, before.base.New, row.base.New); by >= 0 {
 				accepted = by
 				continue
 			}

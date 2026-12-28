@@ -36,13 +36,14 @@
 //
 //	{"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...],
 //	 "accepted": [{"route": "<METHOD> <pattern>", "step": "<step>", "table": "<table>",
-//	               "groups": ["<column>", ...], "by": "<link>"}, ...]}
+//	               "groups": ["<column>", ...], "by": "<link>"},
+//	              {"route": ..., "table": ..., "row": {"<column>": <value>, ...}, "by": ...}, ...]}
 //
 // The report then names only the subject's routes sent nothing, its tables no request changed and the
 // fields of its tables left out, and every difference whatever route it is on; with no subject, it names
-// them for every route and table. An entry of accepted, which can be left out as its step can, lets the
-// rows of a table that differ in one of the columns change places at that route, and nothing else
-// (acceptedOrder).
+// them for every route and table. An entry of accepted, which can be left out as its step can, lets one
+// difference pass at that route, and nothing else (acceptance): with groups, the rows of a table that differ
+// in one of the columns change places; with row, the head writes that one row more.
 //
 // --steps names a _test.go file of package api whose tour steps (addTourSteps) the run sends too, each by
 // a name of its own: a pull request writes there the cases that it needs. The base's binary, which

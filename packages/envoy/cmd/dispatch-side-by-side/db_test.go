@@ -168,3 +168,38 @@ func TestARowThatNamesAnEventWithoutAForeignKeyIsHeldToThatEvent(t *testing.T) {
 	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(41, 41), wrote(57, 0)), column)
 	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(41, 0), wrote(57, 0)))
 }
+
+// A trigger on a partitioned table runs as each partition's own. A row logged under the partition's name
+// has no key the run knows, and the report says that no request changed the table.
+func TestARowOfAPartitionIsLoggedUnderItsTable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, testpg.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, pool.Close)
+	if _, err := pool.Exec(ctx, `create table trees (sum text, version int, primary key (sum, version)) partition by range (version);
+		create table trees_one partition of trees for values from (1) to (2)`); err != nil {
+		t.Fatal(err)
+	}
+	watched, err := sidebyside.InstallChangeLog(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into trees values ('a', 1); update trees set sum = 'b'; delete from trees`); err != nil {
+		t.Fatal(err)
+	}
+	var cursor sidebyside.ChangeCursor
+	changes, err := readChanges(ctx, pool, &cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	for _, written := range changes {
+		logged = append(logged, written.Op+" "+written.Table)
+	}
+	if want := []string{"INSERT trees", "UPDATE trees", "DELETE trees"}; !slices.Equal(logged, want) || !slices.Equal(watched, []string{"trees"}) {
+		t.Errorf("the log holds %q of the tables %q, want %q of trees", logged, watched, want)
+	}
+}

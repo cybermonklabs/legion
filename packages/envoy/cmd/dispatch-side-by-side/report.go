@@ -45,7 +45,7 @@ type runLog struct {
 	Worlds []worldCount
 	// Moved counts the requests that named a time their drive read from the recorder's clock.
 	Moved int
-	// Accepted counts, for each order the subject accepts, the rows it let lie elsewhere.
+	// Accepted counts, for each difference the subject accepts, the rows it let pass.
 	Accepted []int
 }
 
@@ -178,17 +178,17 @@ type scope struct {
 	tables  map[string]bool
 	filter  []string
 	steps   []stepsFile
-	// accepted are the orders of rows the subject's owner accepts.
-	accepted []acceptedOrder
+	// accepted are the differences the subject's owner accepts.
+	accepted []acceptance
 }
 
 // subjectFile is the --subject file: the subject's name, its routes as --route names them, its tables,
-// and the orders of rows its owner accepts.
+// and the differences its owner accepts.
 type subjectFile struct {
-	Name     string          `json:"name"`
-	Routes   []string        `json:"routes"`
-	Tables   []string        `json:"tables"`
-	Accepted []acceptedOrder `json:"accepted"`
+	Name     string       `json:"name"`
+	Routes   []string     `json:"routes"`
+	Tables   []string     `json:"tables"`
+	Accepted []acceptance `json:"accepted"`
 }
 
 // readSubject reads the --subject file. A route that names no mount is refused, as a mistyped one.
@@ -251,7 +251,7 @@ func (of scope) table(name string) bool {
 func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope) report {
 	r := report{Subject: of.subject, Filter: of.filter, Steps: of.steps}
 	for k, order := range of.accepted {
-		counted := acceptedCount{acceptedOrder: order}
+		counted := acceptedCount{acceptance: order}
 		if k < len(run.Accepted) {
 			counted.Count = run.Accepted[k]
 		}
@@ -485,7 +485,7 @@ func (r report) verdict() (int, string) {
 		accepted += order.Count
 	}
 	if accepted > 0 {
-		why += fmt.Sprintf("; besides %d orders of rows that the subject accepts", accepted)
+		why += fmt.Sprintf("; besides %d differences that the subject accepts", accepted)
 	}
 	if r.SameCode {
 		why += "; both sides are the same code, so the run judges no change"
@@ -629,7 +629,7 @@ func (r report) markdown() string {
 	}
 	if len(r.Accepted) > 0 {
 		line("")
-		line("## Orders of rows the subject accepts (%d)", len(r.Accepted))
+		line("## Differences the subject accepts (%d)", len(r.Accepted))
 		line("")
 		for _, order := range r.Accepted {
 			met := fmt.Sprintf("met %d times", order.Count)
