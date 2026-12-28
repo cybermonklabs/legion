@@ -1,0 +1,132 @@
+=== RUN   TestCaseClockParallelSubtests
+=== RUN   TestCaseClockParallelSubtests/outside_slot_contention
+    casecap_test.go:206: TestOne took 72 s (over 60 s cap: true); want 2.06 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/eleven_children_wait_for_outside_slots
+    casecap_test.go:206: TestOne took 71 s (over 60 s cap: true); want 1.06 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/own_work_overlaps
+=== RUN   TestCaseClockParallelSubtests/idle_again_between_children
+    casecap_test.go:206: TestOne took 72 s (over 60 s cap: true); want 2 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/nested_a/b/c
+    casecap_test.go:206: TestOne took 31 s (over 60 s cap: false); want 1.18 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/nested_parallel_descendants_wait_for_outside_slots
+    casecap_test.go:206: TestOne took 84.4 s (over 60 s cap: true); want 0.52 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/serial_reacquire_is_also_inside_the_top-level_body
+=== RUN   TestCaseClockParallelSubtests/nested_leaf_does_seventy_seconds_of_work
+    casecap_test.go:206: TestOne took 71 s (over 60 s cap: true); want 70.12 s (over cap: true)
+=== RUN   TestCaseClockParallelSubtests/nested_late_cleanup_counts_once
+    casecap_test.go:206: TestOne took 105 s (over 60 s cap: true); want 35.12 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/overlapping_nested_cleanup_uses_upper_bound
+    casecap_test.go:206: TestOne took 105 s (over 60 s cap: true); want 69.18 s (over cap: true)
+=== RUN   TestCaseClockParallelSubtests/serial_parent_with_work_after_launching_children
+    casecap_test.go:206: TestOne took 71 s (over 60 s cap: true); want 3.06 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/slash_in_sibling_name
+    casecap_test.go:206: TestOne took 72 s (over 60 s cap: true); want 2.06 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/slash_in_concurrent_sibling_name
+    casecap_test.go:206: TestOne took 71 s (over 60 s cap: true); want 1.08 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/concurrent_Run_does_not_stop_parent_body
+    casecap_test.go:206: TestOne took 81 s (over 60 s cap: true); want 66.06 s (over cap: true)
+=== RUN   TestCaseClockParallelSubtests/grandchild_continues_before_top_level_returns
+=== RUN   TestCaseClockParallelSubtests/cleanup_after_last_child
+=== RUN   TestCaseClockParallelSubtests/late_cleanup_counts_once
+    casecap_test.go:206: TestOne took 105 s (over 60 s cap: true); want 35.06 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/pre-pause_work_counts_once
+    casecap_test.go:206: TestOne took 105 s (over 60 s cap: true); want 35.06 s (over cap: false)
+=== RUN   TestCaseClockParallelSubtests/both_parts_of_the_parent_body_count
+    casecap_test.go:206: TestOne took 139 s (over 60 s cap: true); want 69.06 s (over cap: true)
+=== RUN   TestCaseClockParallelSubtests/serial_subtest_only
+=== RUN   TestCaseClockParallelSubtests/missing_duration
+=== RUN   TestCaseClockParallelSubtests/bad_duration
+--- FAIL: TestCaseClockParallelSubtests (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/outside_slot_contention (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/eleven_children_wait_for_outside_slots (0.00s)
+    --- PASS: TestCaseClockParallelSubtests/own_work_overlaps (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/idle_again_between_children (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/nested_a/b/c (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/nested_parallel_descendants_wait_for_outside_slots (0.00s)
+    --- PASS: TestCaseClockParallelSubtests/serial_reacquire_is_also_inside_the_top-level_body (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/nested_leaf_does_seventy_seconds_of_work (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/nested_late_cleanup_counts_once (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/overlapping_nested_cleanup_uses_upper_bound (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/serial_parent_with_work_after_launching_children (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/slash_in_sibling_name (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/slash_in_concurrent_sibling_name (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/concurrent_Run_does_not_stop_parent_body (0.00s)
+    --- PASS: TestCaseClockParallelSubtests/grandchild_continues_before_top_level_returns (0.00s)
+    --- PASS: TestCaseClockParallelSubtests/cleanup_after_last_child (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/late_cleanup_counts_once (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/pre-pause_work_counts_once (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/both_parts_of_the_parent_body_count (0.00s)
+    --- PASS: TestCaseClockParallelSubtests/serial_subtest_only (0.00s)
+    --- PASS: TestCaseClockParallelSubtests/missing_duration (0.00s)
+    --- PASS: TestCaseClockParallelSubtests/bad_duration (0.00s)
+=== RUN   TestCaseClockUnlocatedCleanup
+--- PASS: TestCaseClockUnlocatedCleanup (0.00s)
+=== RUN   TestCaseClockAtParse
+--- PASS: TestCaseClockAtParse (0.00s)
+=== RUN   TestCaseClockRequiresRunnerCompletion
+=== RUN   TestCaseClockRequiresRunnerCompletion/fake
+=== RUN   TestCaseClockRequiresRunnerCompletion/unfinished
+=== RUN   TestCaseClockRequiresRunnerCompletion/truncated
+=== RUN   TestCaseClockRequiresRunnerCompletion/unexpected_empty
+=== RUN   TestCaseClockRequiresRunnerCompletion/empty_shard
+=== RUN   TestCaseClockRequiresRunnerCompletion/every_run
+=== RUN   TestCaseClockRequiresRunnerCompletion/run_without_cases
+=== RUN   TestCaseClockRequiresRunnerCompletion/unterminated_run
+=== RUN   TestCaseClockRequiresRunnerCompletion/failed_run
+=== RUN   TestCaseClockRequiresRunnerCompletion/case_across_runs
+=== RUN   TestCaseClockRequiresRunnerCompletion/unexpected_CONT
+=== RUN   TestCaseClockRequiresRunnerCompletion/unfinished_subtest
+=== RUN   TestCaseClockRequiresRunnerCompletion/unexpected_subtest_CONT
+--- PASS: TestCaseClockRequiresRunnerCompletion (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/fake (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/unfinished (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/truncated (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/unexpected_empty (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/empty_shard (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/every_run (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/run_without_cases (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/unterminated_run (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/failed_run (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/case_across_runs (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/unexpected_CONT (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/unfinished_subtest (0.00s)
+    --- PASS: TestCaseClockRequiresRunnerCompletion/unexpected_subtest_CONT (0.00s)
+=== RUN   TestConvertCoverToLcov
+=== RUN   TestConvertCoverToLcov/empty
+=== RUN   TestConvertCoverToLcov/mode_only
+=== RUN   TestConvertCoverToLcov/single_file
+=== RUN   TestConvertCoverToLcov/blocks_without_statements
+=== RUN   TestConvertCoverToLcov/narrow_ranges
+--- PASS: TestConvertCoverToLcov (0.00s)
+    --- PASS: TestConvertCoverToLcov/empty (0.00s)
+    --- PASS: TestConvertCoverToLcov/mode_only (0.00s)
+    --- PASS: TestConvertCoverToLcov/single_file (0.00s)
+    --- PASS: TestConvertCoverToLcov/blocks_without_statements (0.00s)
+    --- PASS: TestConvertCoverToLcov/narrow_ranges (0.00s)
+=== RUN   TestConverter_AttrLineBecomesAttrEvent
+--- PASS: TestConverter_AttrLineBecomesAttrEvent (0.00s)
+=== RUN   TestConverter_ThenJSON2XML_AttrReachesProperty
+--- PASS: TestConverter_ThenJSON2XML_AttrReachesProperty (0.00s)
+=== RUN   TestConverter_AttrLineInSubtestScopesToSubtest
+--- PASS: TestConverter_AttrLineInSubtestScopesToSubtest (0.00s)
+=== RUN   TestShouldWrap
+=== RUN   TestShouldWrap/map[GO_TEST_WRAP:0_XML_OUTPUT_FILE:]
+=== RUN   TestShouldWrap/map[GO_TEST_WRAP:1_XML_OUTPUT_FILE:]
+=== RUN   TestShouldWrap/map[GO_TEST_WRAP:_XML_OUTPUT_FILE:path]
+--- PASS: TestShouldWrap (0.00s)
+    --- PASS: TestShouldWrap/map[GO_TEST_WRAP:0_XML_OUTPUT_FILE:] (0.00s)
+    --- PASS: TestShouldWrap/map[GO_TEST_WRAP:1_XML_OUTPUT_FILE:] (0.00s)
+    --- PASS: TestShouldWrap/map[GO_TEST_WRAP:_XML_OUTPUT_FILE:path] (0.00s)
+=== RUN   TestJSON2XML
+=== RUN   TestJSON2XML/attr
+=== RUN   TestJSON2XML/empty
+=== RUN   TestJSON2XML/report
+=== RUN   TestJSON2XML/timeout
+--- PASS: TestJSON2XML (0.02s)
+    --- PASS: TestJSON2XML/attr (0.00s)
+    --- PASS: TestJSON2XML/empty (0.00s)
+    --- PASS: TestJSON2XML/report (0.00s)
+    --- PASS: TestJSON2XML/timeout (0.01s)
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.040s
+FAIL

@@ -1,0 +1,17 @@
+=== RUN   TestCase
+=== PAUSE TestCase
+=== NAME  
+=== CONT  TestCase
+=== RUN   TestCase/0
+=== PAUSE TestCase/0
+=== NAME  TestCase
+=== RUN   TestCase/1
+=== PAUSE TestCase/1
+=== NAME  TestCase
+=== CONT  TestCase/0
+--- PASS: TestCase/0 (31.03s)
+=== CONT  TestCase/1
+--- PASS: TestCase/1 (31.03s)
+--- PASS: TestCase (0.00s)
+PASS
+//q:q_test: ["TestCase"] took 62.068256564 s; cap 60 s (default)

@@ -1,0 +1,25 @@
+F
+======================================================================
+FAIL: test_expects_a_refusal_for_the_small_declaration (planted_size_blind_test.BlindControl.test_expects_a_refusal_for_the_small_declaration)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/.tmp/rev13417-4595.HQ4sr40k/sizeplant.qjFsGihl/planted_size_blind_test.py", line 8, in test_expects_a_refusal_for_the_small_declaration
+    self.check(
+    ~~~~~~~~~~^
+        [t.rule(deadline=180), t.rule(NEW, size="small")],
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        t.row(),
+        ^^^^^^^^
+        errors=(f"{NEW}: unlisted test budget (medium, moderate, -)",),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/work/.tmp/rev13417-4595.HQ4sr40k/sizeplant.qjFsGihl/size_ratchet_test.py", line 140, in check
+    self.assertEqual(len(actual), len(errors), actual)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 1 : []
+
+----------------------------------------------------------------------
+Ran 1 test in 0.183s
+
+FAILED (failures=1)
