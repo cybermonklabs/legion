@@ -39,9 +39,9 @@ A document holding an unknown element writes a separate warning naming those ele
 The caller lookup of `POST /auth/logout`, `POST /api/v2/rum/forward` and `GET /api/github/rest/` writes a WARN line, `dispatch: caller lookup failed`, when it answers a `5xx`, with the route, the answer's `code` and the refusal's structured error fields.
 After its caller lookup, `GET /api/github/rest/` reads whether its caller is a restricted member; a failed read answers `500 INTERNAL` and writes an ERROR line, `dispatch: the GitHub proxy could not read whether its caller is a restricted member`, with the refusal's structured error fields.
 
-The handler, caller-lookup and restricted-member lines never contain the error's message, which can quote private document text even after formatting loses the identifying error chain.
+The handler, caller-lookup and restricted-member lines, and the GitHub proxy's WARN lines about a GitHub call, never contain the error's message, which can quote private document text or GitHub's own words even after formatting loses the identifying error chain.
 [`docs.LoggedFault`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/logged_fault.go) owns the handler line's structured error fields: fixed refusal and sentinel classes, SQLSTATE and constraint names without row values, and Go types in outermost-first order.
-[`apirefusal.LogFields`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/apirefusal/logfields.go) owns the refusal's structured error fields of the caller-lookup and restricted-member lines: the Go type of each error of the chain in outermost-first order, its context sentinels, the fields an error gives of its own, the SQLSTATE, constraint and table of a database error, and the call site.
+[`apirefusal.LogFields`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/apirefusal/logfields.go) owns the refusal's structured error fields of the caller-lookup and restricted-member lines and of the GitHub proxy's WARN lines about a GitHub call: the Go type of each error of the chain in outermost-first order, its context sentinels, the fields an error gives of its own, the SQLSTATE, constraint and table of a database error, and the call site.
 [`logHandlerError` and `handlerSite`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/handler_errors.go) add the answering function and line, past forwarding helpers, and the registered route pattern rather than the request path.
 Use that route and time to find the request's access-log line and its caller, path, status and duration.
 Document parsing and read-back refusals also omit document text while keeping the full refusal for the caller: a read-back mismatch logs its block id and difference kind, and a parse refusal logs its class.
@@ -51,7 +51,7 @@ Boot tasks use that group for a recognized document refusal; other boot failures
 Counts, retry decisions and caller refusals are unchanged.
 
 The GitHub proxy, `GET /api/github/rest/`, answers GitHub's failures itself (`proxyREST` in `internal/dispatch/githubapi/proxy.go`).
-Its WARN lines name the GitHub path, and beside it GitHub's status, the limit or the GitHub call's error as text where the failure has one.
+Its WARN lines about a GitHub call name the GitHub path, and beside it GitHub's status or the failure's structured error fields, such as a rate limit's status, wait, scope and hold, and never GitHub's message.
 When the installation lookup reports no installation for the repository, or a suspended one, the proxy answers `404 GITHUB_APP_NOT_INSTALLED`, whose error says when the installation is suspended, and writes no WARN or ERROR line.
 A server with no App key answers `503 GITHUB_TOKEN_UNAVAILABLE` and writes `dispatch: GitHub proxy has no App key`.
 A token mint that fails for a reason other than a rate limit answers `502 GITHUB_UPSTREAM` and writes `dispatch: GitHub proxy could not mint an installation token`.

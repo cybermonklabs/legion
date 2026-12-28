@@ -348,6 +348,15 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	})
 }
 
+func refusalGroup(refusals map[string][]tourRefusal, group, groups int) map[string][]tourRefusal {
+	routes := slices.Sorted(maps.Keys(refusals))
+	walk := map[string][]tourRefusal{}
+	for index := group; index < len(routes); index += groups {
+		walk[routes[index]] = refusals[routes[index]]
+	}
+	return walk
+}
+
 func (tour *routeTour) walkRefusals(t *testing.T, table string, refusals map[string][]tourRefusal, first map[string]tourStep,
 	routeOf func(*testing.T, tourStep) apiRoute, hold func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal)) {
 	t.Helper()

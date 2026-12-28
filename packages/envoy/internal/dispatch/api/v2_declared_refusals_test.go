@@ -125,15 +125,6 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	}
 }
 
-func refusalGroup(refusals map[string][]tourRefusal, group, groups int) map[string][]tourRefusal {
-	routes := slices.Sorted(maps.Keys(refusals))
-	walk := map[string][]tourRefusal{}
-	for index := group; index < len(routes); index += groups {
-		walk[routes[index]] = refusals[routes[index]]
-	}
-	return walk
-}
-
 func holdStep(t *testing.T, tour *routeTour, route apiRoute, step tourStep) {
 	tour, setup := step.setup(t, tour)
 	t.Run("its own request", func(t *testing.T) {
