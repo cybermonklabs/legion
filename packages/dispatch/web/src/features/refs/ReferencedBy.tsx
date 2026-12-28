@@ -433,11 +433,7 @@ export function ReferencedBy({
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
           {}
-          <button
-            className={`font-medium underline ${tokens.link}`}
-            {...again.props}
-            type="button"
-          >
+          <button className={`font-medium underline ${tokens.link}`} {...again.props} type="button">
             {again.label}
           </button>
         </p>

@@ -1445,9 +1445,7 @@ function ComposerSendStateSection({
   readonly anchorRefusal: AnchorRefusal | undefined;
   readonly canSubmit: boolean;
   readonly changedSave: number | undefined;
-  readonly readFailure:
-    | (FailedEditRead & { readonly words: string })
-    | undefined;
+  readonly readFailure: (FailedEditRead & { readonly words: string }) | undefined;
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
   readonly elsewhere: string | undefined;
