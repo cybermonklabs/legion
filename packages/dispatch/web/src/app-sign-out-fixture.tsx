@@ -11,7 +11,7 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { AuthGate } from "./app";
 import type { DurableDeleteRecord } from "./features/artifacts/document-delete-kind";
-import type { UnsentChange } from "./features/shell/sign-in-channel";
+import type { SignInChannel, UnsentChange } from "./features/shell/sign-in-channel";
 import { resetWriteStorage } from "./features/writes/write-storage";
 import { type ManagedDeletePress, plainWrite, writesOf } from "./features/writes/write-store";
 
@@ -20,12 +20,14 @@ export function renderApp({
   confirm = () => true,
   logout,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  signIns,
   whoAmI,
 }: {
   at?: string;
   confirm?: () => boolean;
   logout?: () => Promise<{ ok: true }>;
   queryClient?: QueryClient;
+  signIns?: SignInChannel;
   whoAmI?: () => Promise<{ event_head: string; kind: "user"; login: string }>;
 } = {}) {
   const sockets = installFakeLiveSockets();
@@ -64,7 +66,7 @@ export function renderApp({
   const view = render(
     <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={queryClient}>
-        <AuthGate />
+        <AuthGate signIns={signIns} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -309,8 +311,12 @@ export interface OtherTab {
   readonly told: unknown[];
 }
 
-export function otherTab(id: string, unsent: readonly UnsentChange[] | "silent" = []): OtherTab {
-  const channel = new BroadcastChannel("dispatch-sign-in");
+export function otherTab(
+  id: string,
+  unsent: readonly UnsentChange[] | "silent" = [],
+  channelName = "dispatch-sign-in"
+): OtherTab {
+  const channel = new BroadcastChannel(channelName);
   const told: unknown[] = [];
   let closed = false;
   channel.addEventListener("message", (event: MessageEvent) => {

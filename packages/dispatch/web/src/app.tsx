@@ -618,7 +618,13 @@ function LiveUpdatesStopped(): ReactNode {
   );
 }
 
-function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
+function AppShell({
+  user,
+  signIns,
+}: {
+  user: AuthenticatedUser;
+  signIns: SignInChannel;
+}): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
@@ -1189,7 +1195,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   );
 }
 
-function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
+function AuthenticatedApp({
+  user,
+  signIns,
+}: {
+  user: AuthenticatedUser;
+  signIns: SignInChannel;
+}): ReactNode {
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {
@@ -1214,13 +1226,13 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
         </Suspense>
       ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
-        <AppShell user={user} />
+        <AppShell user={user} signIns={signIns} />
       </TextAskCard.Provider>
     </KeymapProvider>
   );
 }
 
-const signIns = new SignInChannel(
+const browserSignIns = new SignInChannel(
   typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("dispatch-sign-in"),
   typeof window === "undefined" ? undefined : window,
   typeof navigator === "undefined" ? undefined : (navigator.locks ?? undefined)
@@ -1267,7 +1279,7 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (ordinaryIdentity !== login) void askSignInAgain(queryClient);
 }
 
-export function AuthGate(): ReactNode {
+export function AuthGate({ signIns = browserSignIns }: { signIns?: SignInChannel }): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
@@ -1299,7 +1311,7 @@ export function AuthGate(): ReactNode {
     draftStoresSignedIn(queryClient, login);
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
-  }, [known, login, queryClient]);
+  }, [known, login, queryClient, signIns]);
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
@@ -1316,7 +1328,7 @@ export function AuthGate(): ReactNode {
       },
       unsent: (of) => unsentChanges(writes.rows(), of),
     });
-  }, [queryClient]);
+  }, [queryClient, signIns]);
 
   if (whoAmI.isPending) {
     return <ShellSkeleton />;
@@ -1345,7 +1357,7 @@ export function AuthGate(): ReactNode {
   }
   if (whoAmI.data !== undefined) {
     return shellFor === whoAmI.data.login ? (
-      <AuthenticatedApp user={whoAmI.data} />
+      <AuthenticatedApp user={whoAmI.data} signIns={signIns} />
     ) : (
       <ShellSkeleton />
     );
