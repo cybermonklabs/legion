@@ -131,8 +131,8 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 		}
 		if recorded != nil && listingReadmits(*recorded, fact) {
-			_, moved, err := w.listingWrite(ctx, recorded, fact)
-			if err != nil || moved == 0 {
+			_, todo, err := w.listingProof(ctx, recorded, fact)
+			if err != nil || todo.move == 0 {
 				w.log.Warn("a listing re-admits no issue whose Dispatch event log proves no move back to todo; it reads the issue again",
 					"issue", fact.Key, "listed", fact.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
 				if w.taskIssues != nil {
@@ -140,10 +140,14 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				continue
 			}
-			fact.TodoMoveSeq = moved
+			if len(todo.replay) > 0 {
+				w.replayListedStops(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				continue
+			}
+			fact.TodoMoveSeq = todo.move
 		} else if recorded != nil && (unprovenTodoChild(*recorded, fact) || staleTodoChild(*recorded, fact)) {
-			moved, refused, err := w.unprovenTodoMove(ctx, *recorded, fact)
-			if err != nil || refused {
+			todo, err := w.unprovenTodoMove(ctx, *recorded, fact)
+			if err != nil || todo.refused {
 				if err != nil {
 					w.log.Warn("could not read the event log of a todo child whose move back to todo nothing proves", "issue", fact.Key, "error", err)
 				}
@@ -152,7 +156,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				continue
 			}
-			fact.TodoMoveSeq = moved
+			if len(todo.replay) > 0 {
+				w.replayListedStops(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				continue
+			}
+			fact.TodoMoveSeq = todo.move
 		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)

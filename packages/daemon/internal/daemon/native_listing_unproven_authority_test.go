@@ -46,7 +46,7 @@ func TestAListingOfAnUnprovenTodoChildTakesOnlyATodoThatMayOutdateTheNoticeBefor
 				listedProofMove(6, tc.mover, "todo", false),
 				listedProofMove(7, listedProofPerson, "todo", true, "labels"),
 			}
-			r := newListedProofRig(t, log, lingeringProofRoot(), child)
+			r := newListedProofRig(t, log, child, lingeringProofRoot())
 
 			r.listing(7, true)
 			got := r.child()

@@ -62,28 +62,39 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 // that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
 // event log up to the listing shows no such move.
 func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
+	change, todo, err := w.listingProof(ctx, recorded, listed)
+	return change, todo.move, err
+}
+
+type todoProof struct {
+	move    int64
+	refused bool
+	replay  []intake.IssueHint
+}
+
+func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) {
-		moved, _, err := w.unprovenTodoMove(ctx, *recorded, listed)
-		return nil, moved, err
+		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
+		return nil, todo, err
 	}
 	if !recorded.Behind(listed.Seq) {
-		return nil, 0, nil
+		return nil, todoProof{}, nil
 	}
 	var events []json.RawMessage
 	read := false
 	if recorded.StoppedBy != "" {
 		after, err := w.unappliedTodoFrom(ctx, *recorded)
 		if err != nil {
-			return nil, 0, err
+			return nil, todoProof{}, err
 		}
 		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
-			return nil, 0, err
+			return nil, todoProof{}, err
 		}
 		if err := w.applyStoppedTodo(ctx, recorded, events, listed.Seq); err != nil {
-			return nil, 0, err
+			return nil, todoProof{}, err
 		}
 		if !recorded.Behind(listed.Seq) {
-			return nil, 0, nil
+			return nil, todoProof{}, nil
 		}
 		events = slices.DeleteFunc(events, func(raw json.RawMessage) bool {
 			change, err := intake.StatusChangeOf(raw)
@@ -93,7 +104,7 @@ func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Iss
 	}
 	change, events, read, err := w.listedChange(ctx, *recorded, listed, events, read)
 	if err != nil || !listingReadmits(*recorded, listed) {
-		return change, 0, err
+		return change, todoProof{}, err
 	}
 	if change == nil && (!read || recorded.DispatchStatus == "todo") {
 		after := recorded.LastDispatchSeq
@@ -101,28 +112,63 @@ func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Iss
 			after = 0
 		}
 		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
-			return nil, 0, err
+			return nil, todoProof{}, err
 		}
 	}
-	moved, _, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
-	return change, moved, err
+	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
+	return change, todo, err
 }
 
-func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (int64, bool, error) {
+func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
 	moved, err := intake.NewestStatusChangeUpTo(events, upTo)
 	if err != nil || moved == nil || moved.Status != "todo" {
-		return 0, false, err
+		return todoProof{}, err
 	}
 	outdates, err := w.todoOutdatesStops(recorded, events, moved.Seq)
 	if err != nil {
-		return 0, false, err
+		return todoProof{}, err
 	}
 	if !outdates {
 		w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
 			"issue", recorded.Key, "todo", moved.Seq, "listed", upTo, "recorded", recorded.LastDispatchSeq)
-		return 0, true, nil
+		return todoProof{refused: true}, nil
 	}
-	return moved.Seq, false, nil
+	replay, err := stopsAfterTodo(recorded, events, moved.Seq, upTo)
+	return todoProof{move: moved.Seq, replay: replay}, err
+}
+
+func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo int64) ([]intake.IssueHint, error) {
+	var todo *intake.IssueHint
+	var replay []intake.IssueHint
+	for i, raw := range events {
+		var head struct {
+			ID   int64  `json:"id"`
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return nil, fmt.Errorf("read event %d of %d of %s for the stops after its todo at %d: %w", i+1, len(events), recorded.Key, move, err)
+		}
+		if head.Seq > upTo {
+			break
+		}
+		switch {
+		case head.Seq == move && move > recorded.LastDispatchSeq:
+			todo = &intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: head.Seq, Lifecycle: true}
+		case head.Type == intake.StopReachedEventType && head.Seq > max(move, recorded.LastDispatchSeq):
+			replay = append(replay, intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: head.Seq})
+		}
+	}
+	if len(replay) == 0 {
+		return nil, nil
+	}
+	if move > recorded.LastDispatchSeq {
+		if todo == nil {
+			return nil, fmt.Errorf("the event log of %s up to %d holds stops after its todo at %d but not that todo", recorded.Key, upTo, move)
+		}
+		replay = append([]intake.IssueHint{*todo}, replay...)
+	}
+	return replay, nil
 }
 
 // todoOutdatesStops answers whether a re-admission at the issue's move back to todo at seq may
@@ -197,11 +243,11 @@ func todoChildMayReadmit(recorded record.Issue, listed intake.DispatchIssue) boo
 	return recorded.Phase == phase.Done || listed.HandedOver && !recorded.HandedOver
 }
 
-func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (int64, bool, error) {
+func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
 	if recorded.StrandedTodo() && !(listed.HandedOver && !recorded.HandedOver) {
 		root, err := w.recordOf(ctx, recorded.Tree)
 		if err != nil || root == nil || root.Readmittable() {
-			return 0, false, err
+			return todoProof{}, err
 		}
 	}
 	if recorded.TodoMoveSeq > 0 {
@@ -209,28 +255,57 @@ func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.
 	}
 	events, err := w.listedEvents(ctx, recorded, 0)
 	if err != nil {
-		return 0, false, err
+		return todoProof{}, err
 	}
 	return w.authorizedTodoMove(recorded, events, listed.Seq)
 }
 
-func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (int64, bool, error) {
+func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
 	events, err := w.listedEvents(ctx, recorded, recorded.LastDispatchSeq)
 	if err != nil {
-		return 0, false, err
+		return todoProof{}, err
 	}
 	changed, err := intake.NewestStatusChange(events, listed.Seq)
 	if err != nil {
-		return 0, false, err
+		return todoProof{}, err
 	}
 	if changed == nil || changed.Seq <= recorded.LastDispatchSeq {
-		return recorded.TodoMoveSeq, false, nil
+		replay, err := stopsAfterTodo(recorded, events, recorded.TodoMoveSeq, listed.Seq)
+		return todoProof{move: recorded.TodoMoveSeq, replay: replay}, err
 	}
-	moved, refused, err := w.authorizedTodoMove(recorded, events, listed.Seq)
-	if err != nil {
-		return 0, false, err
+	todo, err := w.authorizedTodoMove(recorded, events, listed.Seq)
+	todo.refused = todo.refused || todo.move == 0
+	return todo, err
+}
+
+func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
+	queue := w.taskIssues
+	if queue == nil {
+		return
 	}
-	return moved, refused || moved == 0, nil
+	var offer func(int)
+	offer = func(i int) {
+		applied := func(err error) {
+			switch {
+			case err != nil:
+				if w.life == nil || w.life.Err() == nil {
+					w.log.Warn("could not replay an event a listing left to the issue worker; the listing reads the issue again",
+						"issue", events[i].Issue, "event", events[i].Event, "seq", events[i].Revision, "error", err)
+					queue.deferRead(listed)
+				}
+			case i+1 < len(events):
+				offer(i + 1)
+			}
+		}
+		if !queue.offer(ctx, events[i], applied) && ctx.Err() == nil {
+			w.log.Warn("could not schedule the replay of an event a listing left to the issue worker; the listing reads the issue again",
+				"issue", events[i].Issue, "event", events[i].Event, "seq", events[i].Revision)
+			queue.deferRead(listed)
+		}
+	}
+	w.log.Info("workflow: a listing re-admits no issue whose event log holds a stop after the move back to todo it proves; the issue worker applies the move and each stop at their own events",
+		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
+	offer(0)
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {

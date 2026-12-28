@@ -44,10 +44,12 @@ type listedProofRig struct {
 	snaps *listedProofSnapshots
 }
 
-func newListedProofRig(t *testing.T, log []json.RawMessage, root, child record.Issue) listedProofRig {
+func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
 	w, _, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
-	putOutboxIssue(t, w.pool, w.records, root)
+	for _, root := range roots {
+		putOutboxIssue(t, w.pool, w.records, root)
+	}
 	putOutboxIssue(t, w.pool, w.records, child)
 	w.engine.UseTaskSynchronize()
 	snaps := &listedProofSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
@@ -142,7 +144,7 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 		listedProofMove(4, listedProofPerson, "todo", true, "labels"),
 		listedProofMove(5, listedProofPerson, "todo", true),
 	}
-	r := newListedProofRig(t, log, lingeringProofRoot(), child)
+	r := newListedProofRig(t, log, child, lingeringProofRoot())
 	r.notice(3)
 	before := r.child()
 	if before.StoppedBy != listedProofSource {
