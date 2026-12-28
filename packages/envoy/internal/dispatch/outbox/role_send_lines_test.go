@@ -19,11 +19,10 @@ import (
 // pass releases the event for another of its sends, lost with the connection. A forward that
 // failed writes its line where its pass backs the event off, and none where the pass releases the
 // event: the pass that sends the event again writes it. So does a forward D4 skipped, the
-// mention's intent having delivered the comment to the holder, and a route the batch dropped
-// because its holder's own mention delivered the comment (batchEvent.leftToAMention), while a
-// forward that waits on a mention still being sent writes none. NATS stopping to answer mid-pass
-// settles a pass so: the read of the role's claim times out, which fails the forward, while the
-// issue's topic send is lost.
+// mention's intent having delivered the comment to the holder, while a forward that waits on a
+// mention still being sent writes none. NATS stopping to answer mid-pass settles a pass so: the
+// read of the role's claim times out, which fails the forward, while the issue's topic send is
+// lost.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
@@ -62,12 +61,6 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 		}
 		return event
 	}
-	withDroppedRoute := func(id int64, topicState sendState) *batchEvent {
-		event := commentCreated(id)
-		event.leftToAMention = "reviewer"
-		event.sends = []*chainSend{topic(event, topicState)}
-		return event
-	}
 	for _, row := range []struct {
 		event *batchEvent
 		want  outcomeState
@@ -79,8 +72,6 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 		{withForward(5, skipped, true), released},
 		{withForward(6, skipped, false), published},
 		{withForward(7, waiting, false), blocked},
-		{withDroppedRoute(8, lost), released},
-		{withDroppedRoute(9, reached), published},
 	} {
 		if got := (Deps{}).settleEvent(row.event, false); got.state != row.want {
 			t.Fatalf("event %d settled %v, want %v", row.event.event.ID, got.state, row.want)
@@ -92,8 +83,8 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 			written = append(written, fmt.Sprintf("%v %v %v", entry["event_id"], entry["role_route"], entry["actor"]))
 		}
 	}
-	want := []string{"2 role:reviewer alice", "3 role:reviewer alice", "4 role:reviewer alice", "6 role:reviewer alice", "9 role:reviewer alice"}
+	want := []string{"2 role:reviewer alice", "3 role:reviewer alice", "4 role:reviewer alice", "6 role:reviewer alice"}
 	if !slices.Equal(written, want) {
-		t.Fatalf("the role-send lines are %q, want %q: none for a released event's failed or skipped forward or dropped route or for a forward that waits on a mention, one for each role route a pass settled", written, want)
+		t.Fatalf("the role-send lines are %q, want %q: none for a released event's failed or skipped forward or for a forward that waits on a mention, one for each role route a pass settled", written, want)
 	}
 }

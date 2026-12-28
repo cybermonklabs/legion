@@ -61,15 +61,11 @@ const (
 	unresponsiveRole = "evl-unresponsive"
 	echoRole         = "evl-echo"
 	invalidRole      = "-evl-invalid"
-	droppedRole      = "evl-dropped"
 	skippedRole      = "evl-skipped"
-	blockedRole      = "evl-blocked"
+	keptRole         = "evl-kept"
 	behindRole       = "evl-behind"
-	rowRole          = "evl-row"
 	twinRole         = "evl-twin"
 	releasedRole     = "evl-released"
-	unnamedFirst     = "evl-unnamed-first"
-	unnamedSecond    = "evl-unnamed-second"
 	twinClaimant     = "ses_evl_twin_claimant"
 )
 
@@ -117,21 +113,20 @@ func (r *eventLinesRun) answered(facts ...ackFact) {
 }
 
 type eventLinesRig struct {
-	server     *testnats.Server
-	database   *store.Store
-	process    *dispatchProcess
-	listener   *eventLinesListener
-	publisher  *bus.Client
-	roles      *envoystore.Registry
-	sessions   *session.SessionRegistry
-	started    time.Time
-	project    string
-	issues     map[string]string
-	child      string
-	rowComment string
-	run        *eventLinesRun
-	liveMu     sync.Mutex
-	live       map[string]bool
+	server    *testnats.Server
+	database  *store.Store
+	process   *dispatchProcess
+	listener  *eventLinesListener
+	publisher *bus.Client
+	roles     *envoystore.Registry
+	sessions  *session.SessionRegistry
+	started   time.Time
+	project   string
+	issues    map[string]string
+	child     string
+	run       *eventLinesRun
+	liveMu    sync.Mutex
+	live      map[string]bool
 }
 
 func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
@@ -246,7 +241,7 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 	r.project = uniqueProjectKey(t, "EVL")
 	r.process.createProject(t, r.project, "Event lines")
 	for _, role := range []string{heldRole, unclaimedRole, unackedRole, unresponsiveRole, echoRole, invalidRole,
-		droppedRole, skippedRole, blockedRole, behindRole, rowRole, twinRole, releasedRole} {
+		skippedRole, keptRole, behindRole, twinRole, releasedRole} {
 		key, _ := r.process.createIssueIn(t, r.project, "Routed to "+role, "The issue routed to "+role+".")
 		r.issues[role] = key
 	}
@@ -262,7 +257,7 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 		r.issues[twinRole], fmt.Sprintf(`{"kind":"session","id":%q}`, twinClaimant)); err != nil {
 		t.Fatalf("claim the twin route's issue for %s: %v", twinClaimant, err)
 	}
-	for _, role := range []string{heldRole, unackedRole, echoRole, droppedRole, skippedRole, blockedRole, behindRole, rowRole, twinRole, releasedRole} {
+	for _, role := range []string{heldRole, unackedRole, echoRole, skippedRole, behindRole, twinRole, releasedRole} {
 		r.hold(t, role, holderOf(role))
 	}
 }
@@ -405,71 +400,6 @@ func (r *eventLinesRig) comment(t *testing.T, key, body string, targets ...strin
 	return commentID, r.eventOf(t, "comment.created", commentID)
 }
 
-type olderBuildMention struct {
-	target, session string
-	sent            bool
-}
-
-func (r *eventLinesRig) olderBuildComment(t *testing.T, key, body string, mentions ...olderBuildMention) (commentID, eventID string) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	author := model.Actor{Kind: "user", ID: dispatchTestLogin}
-	encoded, err := json.Marshal(author)
-	if err != nil {
-		t.Fatalf("encode the comment's author: %v", err)
-	}
-	tx, err := r.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the older build's comment: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var route *string
-	if err := tx.QueryRow(ctx, `select route from issues where key = $1`, key).Scan(&route); err != nil {
-		t.Fatalf("read the route of %s: %v", key, err)
-	}
-	if err := tx.QueryRow(ctx, `
-		insert into comments (issue_key, author, body) values ($1, $2, $3) returning id::text
-	`, key, encoded, body).Scan(&commentID); err != nil {
-		t.Fatalf("write the older build's comment on %s: %v", key, err)
-	}
-	payload := model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: &key, Author: author, Body: body}}
-	for _, mention := range mentions {
-		var session *string
-		if mention.session != "" {
-			session = &mention.session
-		}
-		state := "pending"
-		if mention.sent {
-			state = "sent"
-		}
-		payload.Mentions = append(payload.Mentions, model.Mention{Target: mention.target, Delivery: "steer", SessionID: session})
-		if route != nil && *route == mention.target {
-			payload.SuppressRoute, payload.SuppressedRoute, payload.SuppressedRouteSessionID = true, *route, session
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', $3)
-		`, commentID, mention.target, session); err != nil {
-			t.Fatalf("write the mention of %s: %v", mention.target, err)
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
-			values ($1, $2, 1, 'steer', $3, $4, now())
-		`, commentID, mention.target, session, state); err != nil {
-			t.Fatalf("write the attempt of the mention of %s: %v", mention.target, err)
-		}
-	}
-	event, err := events.NewBroker().Append(ctx, tx, model.Event{
-		IssueKey: &key, Type: "comment.created", Actor: author, Payload: payload,
-	})
-	if err != nil {
-		t.Fatalf("append the comment.created event of %s: %v", commentID, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the older build's comment: %v", err)
-	}
-	return commentID, strconv.FormatInt(event.ID, 10)
-}
-
 func (r *eventLinesRig) eventOf(t *testing.T, typ, commentID string) string {
 	t.Helper()
 	var id int64
@@ -570,11 +500,12 @@ type eventLinesListener struct {
 	mu      sync.Mutex
 	holders map[string]string
 	taken   map[string]bool
+	kept    map[string]bool
 }
 
 func newEventLinesListener(t *testing.T) *eventLinesListener {
 	t.Helper()
-	l := &eventLinesListener{holders: map[string]string{}, taken: map[string]bool{}}
+	l := &eventLinesListener{holders: map[string]string{}, taken: map[string]bool{}, kept: map[string]bool{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/")
@@ -595,13 +526,21 @@ func newEventLinesListener(t *testing.T) *eventLinesListener {
 		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/publish"):
 			var request struct {
 				TargetSession string `json:"target_session"`
+				Topic         string `json:"topic"`
 			}
 			body := new(bytes.Buffer)
 			_, _ = body.ReadFrom(r.Body)
 			_ = json.Unmarshal(body.Bytes(), &request)
 			l.mu.Lock()
 			taken := request.TargetSession != "" && l.taken[request.TargetSession]
+			kept := l.kept[strings.TrimPrefix(request.Topic, contracts.RoleTopicPrefix)]
 			l.mu.Unlock()
+			if kept {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = fmt.Fprintf(w, `{"event_id":"kept-envelope","topic":%q,"kept":true,"kept_reason":"unclaimed","kept_until":%d}`,
+					request.Topic, time.Now().Add(time.Hour).UnixMilli())
+				return
+			}
 			if !taken {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = fmt.Fprint(w, `{"error":"service starting"}`)
@@ -621,6 +560,12 @@ func (l *eventLinesListener) names(role, holder string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders[role] = holder
+}
+
+func (l *eventLinesListener) keeps(role string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.kept[role] = true
 }
 
 func (l *eventLinesListener) takes(session string) {

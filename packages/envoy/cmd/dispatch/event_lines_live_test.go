@@ -29,18 +29,16 @@ import (
 // test's own, with a stand-in listener and a stand-in GitHub. It keeps every line Dispatch writes
 // and makes it answer a message on each of its three service durables and hand two back until the
 // head-write cap, where it keeps one for reconcile and gives the other up; its outbox works out the
-// six of the fourteen role routes it settles with no hold, back-off or read again, each staged by a
-// subtest; and its held durables' first lookups, its CI notification lane's first read on the
+// six of the eleven role routes it settles with no back-off or read again, each staged by a subtest; and its held durables' first lookups, its CI notification lane's first read on the
 // fresh server and its github_rate pass's first read of ClickHouse's durable get 10014, and each
 // read of its CI copy and receipt lanes gets 10059, the server holding neither stream. Then it
 // checks the lines (check), runs the docs' query files over them, and shows that each control of
 // the check fails the lines or the queries (finish).
-// The tests after it stage the other eight routes, those the outbox holds back, backs off or reads
-// again before it settles them and the deleted route of the row route's comment, each test on a
-// Dispatch of its own that does not wait for the ClickHouse read, so that each test's waits end
-// well inside a short test's deadline.
-// Each route's subtest runs alone too (-run '<name>/<route>'), but for deleted, which deletes the
-// row route's comment; the controls are those of what the subtests that ran recorded.
+// The tests after it stage the other five routes, those the outbox backs off or reads again, each
+// test on a Dispatch of its own that does not wait for the ClickHouse read, so that each test's
+// waits end well inside a short test's deadline.
+// Each route's subtest runs alone too (-run '<name>/<route>'); the controls are those of what the
+// subtests that ran recorded.
 func TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute(t *testing.T) {
 	t.Parallel()
 	rig := newEventLinesRig(t, true)
@@ -51,24 +49,20 @@ func TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute(t *testing.T) {
 	t.Run("unclaimed", func(t *testing.T) { rig.plainRoute(t, "unclaimed", unclaimedRole) })
 	t.Run("echo", rig.echo)
 	t.Run("invalid", func(t *testing.T) { rig.plainRoute(t, "invalid", invalidRole) })
-	t.Run("dropped", rig.dropped)
 	t.Run("skipped", rig.skipped)
+	t.Run("kept", rig.kept)
 	rig.finish(t)
 }
 
-// TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderARowOrItsConnection runs the routes of
-// l-v-dispatch-lines that the outbox holds back before it settles them, as
-// TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the others: the unresponsive
-// route, backed off until its holder comes back; the row route, held as a comment_fallback_copies
-// row, and the deleted route of its comment; and the released route, whose forward was lost with
-// its connection.
-func TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderARowOrItsConnection(t *testing.T) {
+// TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection runs two routes of
+// l-v-dispatch-lines, as TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the
+// others: the unresponsive route, backed off until its holder comes back, and the released route,
+// whose forward was lost with its connection.
+func TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection(t *testing.T) {
 	t.Parallel()
 	rig := newEventLinesRig(t, false)
 
 	t.Run("unresponsive", rig.unresponsive)
-	t.Run("row", rig.row)
-	t.Run("deleted", rig.deleted)
 	t.Run("released", rig.released)
 	rig.finish(t)
 }
@@ -81,17 +75,6 @@ func TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward(t
 	rig := newEventLinesRig(t, false)
 
 	t.Run("unacknowledged", rig.unacknowledged)
-	rig.finish(t)
-}
-
-// TestDispatchWritesOneLineForTheRouteBlockedWhileItsHoldersMentionIsSent runs the blocked route
-// of l-v-dispatch-lines, as TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the
-// others: its forward, read again while its holder's mention is being sent.
-func TestDispatchWritesOneLineForTheRouteBlockedWhileItsHoldersMentionIsSent(t *testing.T) {
-	t.Parallel()
-	rig := newEventLinesRig(t, false)
-
-	t.Run("blocked", rig.blocked)
 	rig.finish(t)
 }
 
@@ -231,50 +214,36 @@ func (r *eventLinesRig) echo(t *testing.T) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-func (r *eventLinesRig) dropped(t *testing.T) {
-	holder := holderOf(droppedRole)
-	_, eventID := r.olderBuildComment(t, r.issues[droppedRole], "@role:"+droppedRole+" for the dropped route.",
-		olderBuildMention{target: "role:" + droppedRole, session: holder, sent: true})
-	r.leftToTheMention(t, "dropped", droppedRole, eventID)
-}
-
 func (r *eventLinesRig) skipped(t *testing.T) {
 	r.listener.names(skippedRole, holderOf(skippedRole))
 	r.listener.takes(holderOf(skippedRole))
-	_, eventID := r.comment(t, r.issues[skippedRole], "@role:"+skippedRole+" for the skipped route.", "role:"+skippedRole)
-	r.leftToTheMention(t, "skipped", skippedRole, eventID)
+	r.skippedForItsMention(t, "skipped", skippedRole)
 }
 
-func (r *eventLinesRig) leftToTheMention(t *testing.T, name, role, eventID string) {
+func (r *eventLinesRig) kept(t *testing.T) {
+	r.listener.keeps(keptRole)
+	r.skippedForItsMention(t, "kept", keptRole)
+}
+
+func (r *eventLinesRig) skippedForItsMention(t *testing.T, name, role string) {
 	t.Helper()
+	_, eventID := r.comment(t, r.issues[role], "@role:"+role+" for the "+name+" route.", "role:"+role)
 	fact := routeFact{name: name, role: role, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
-	r.awaitEvent(t, eventID, "published with its route left to the mention, the role's topic not reached",
+	r.awaitEvent(t, eventID, "published with its route skipped, the role's topic not reached",
 		fmt.Sprintf("published_at is not null and not (%s = any(coalesce(published_destinations, '{}')))", quoteSQL(contracts.RoleTopicPrefix+role)))
 	published := time.Now()
-	r.requireRoleSend(t, fact, "its event is published with its route left to the mention")
+	r.requireRoleSend(t, fact, "its event is published with its route skipped")
 	r.run.mark(name+" published", r.linesBefore(t, published))
-}
-
-func (r *eventLinesRig) blocked(t *testing.T) {
-	holder := holderOf(blockedRole)
-	commentID, eventID := r.olderBuildComment(t, r.issues[blockedRole], "For the blocked route.",
-		olderBuildMention{target: "session:" + holder, session: holder})
-	r.heldForTheMention(t, "blocked", blockedRole, commentID, eventID)
 }
 
 func (r *eventLinesRig) behind(t *testing.T) {
 	holder := holderOf(behindRole)
 	commentID, eventID := r.comment(t, r.issues[behindRole], "For the behind route.", "session:"+holder)
-	r.heldForTheMention(t, "behind", behindRole, commentID, eventID)
-}
-
-func (r *eventLinesRig) heldForTheMention(t *testing.T, name, role, commentID, eventID string) {
-	t.Helper()
-	fact := routeFact{name: name, role: role, eventID: eventID, actor: dispatchTestLogin}
+	fact := routeFact{name: "behind", role: behindRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
 	seen := map[time.Time]struct{}{}
-	testwait.Until(t, "the batch to read the "+name+" route's event three times, each leaving it unpublished (the reads seen)", func() (int, bool) {
+	testwait.Until(t, "the batch to read the behind route's event three times, each leaving it unpublished (the reads seen)", func() (int, bool) {
 		var next *time.Time
 		if err := r.database.Pool.QueryRow(context.Background(), `select next_attempt_at from events where id = $1::bigint`, eventID).Scan(&next); err != nil {
 			t.Fatalf("read event %s: %v", eventID, err)
@@ -287,53 +256,13 @@ func (r *eventLinesRig) heldForTheMention(t *testing.T, name, role, commentID, e
 	if r.published(t, eventID) {
 		t.Fatalf("event %s was published while its holder's mention is still being sent", eventID)
 	}
-	r.run.mark(name, len(r.keptLines(t)))
+	r.run.mark("behind", len(r.keptLines(t)))
 	if _, err := r.database.Pool.Exec(context.Background(), `
 		update comment_deliveries set state = 'sent' where comment_id = $1
 	`, commentID); err != nil {
-		t.Fatalf("settle the %s route's mention sent: %v", name, err)
+		t.Fatalf("settle the behind route's mention sent: %v", err)
 	}
 	r.awaitEvent(t, eventID, "published once its holder's mention is sent", "published_at is not null")
-	r.requireRoleSend(t, fact, "its event is published")
-}
-
-func (r *eventLinesRig) row(t *testing.T) {
-	commentID, eventID := r.olderBuildComment(t, r.issues[rowRole], "For the row route.",
-		olderBuildMention{target: "role:" + unnamedFirst}, olderBuildMention{target: "role:" + unnamedSecond})
-	r.rowComment = commentID
-	fact := routeFact{name: "row", role: rowRole, eventID: eventID, actor: dispatchTestLogin}
-	r.run.route(fact)
-	r.awaitEvent(t, eventID, "read and left waiting for its unnamed mentions",
-		"published_at is null and attempt_count = 0 and next_attempt_at is not null")
-	if _, err := r.database.Pool.Exec(context.Background(), `
-		update comment_deliveries set created_at = now() - interval '3 minutes', claimed_at = now() + $2::interval
-		where comment_id = $1
-	`, commentID, model.DeliveryClaimLapse); err != nil {
-		t.Fatalf("age the row route's attempts past the bound with live claims: %v", err)
-	}
-	roleTopic := contracts.RoleTopicPrefix + rowRole
-	created := testwait.Until(t, "the row route's forward held as a comment_fallback_copies row", func() (*time.Time, bool) {
-		var created *time.Time
-		if err := r.database.Pool.QueryRow(context.Background(), `
-			select (select created_at from comment_fallback_copies where comment_id = $1 and destination = $2)
-		`, commentID, roleTopic).Scan(&created); err != nil {
-			t.Fatalf("read the row route's fallback rows: %v", err)
-		}
-		return created, created != nil
-	})
-	r.requireRoleSend(t, fact, "the batch holds its forward as a row")
-	r.run.mark("row held", r.linesBefore(t, *created))
-}
-
-func (r *eventLinesRig) deleted(t *testing.T) {
-	if r.rowComment == "" {
-		t.Fatal("deleted deletes the row route's comment: run row first")
-	}
-	r.run.mark("row deleted", len(r.keptLines(t)))
-	r.process.call(t, http.MethodDelete, "/api/v1/comments/"+r.rowComment, "", http.StatusOK)
-	fact := routeFact{name: "deleted", role: rowRole, eventID: r.eventOf(t, "comment.deleted", r.rowComment), actor: dispatchTestLogin}
-	r.run.route(fact)
-	r.awaitEvent(t, fact.eventID, "published", "published_at is not null")
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
@@ -583,9 +512,7 @@ func acksBesideGiveUp(fact ackFact, acks int) string {
 
 const (
 	unresponsiveLate = "the unresponsive route has no line before its holder came back"
-	blockedEarly     = "the blocked route has a line while it is still blocked"
 	behindEarly      = "the behind route has a line while its forward is held behind its holder's mention"
-	rowEarly         = "the row route has a line before the batch held it as a row"
 	twinLate         = "the twin route has no line at its forward, while its event waits on a mention"
 )
 
@@ -623,24 +550,13 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []st
 			if at, ok := before("unresponsive back"); ok && first >= at {
 				failures = append(failures, unresponsiveLate)
 			}
-		case "dropped", "skipped":
+		case "skipped", "kept":
 			if at, ok := before(name + " published"); ok && first >= at {
-				failures = append(failures, "the "+name+" route has no line by the time the batch left it to the mention and published its event")
-			}
-		case "blocked":
-			if at, ok := before("blocked"); ok && first < at {
-				failures = append(failures, blockedEarly)
+				failures = append(failures, "the "+name+" route has no line by the time the batch skipped it and published its event")
 			}
 		case "behind":
 			if at, ok := before("behind"); ok && first < at {
 				failures = append(failures, behindEarly)
-			}
-		case "row":
-			if at, ok := before("row held"); ok && first < at {
-				failures = append(failures, rowEarly)
-			}
-			if at, ok := before("row deleted"); ok && first >= at {
-				failures = append(failures, "the row route has no line before its comment was deleted")
 			}
 		case "twin":
 			if at, ok := before("twin waiting"); ok && first >= at {
@@ -763,36 +679,19 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 				[]string{answerLines(owed, nil)}})
 		queryControls = append(queryControls, givenUpCounted(answered, want.acks))
 	}
-	if held := ranOf("unclaimed", "echo", "invalid", "dropped", "skipped", "behind"); len(held) > 0 {
+	if held := ranOf("unclaimed", "echo", "invalid", "skipped", "kept", "behind"); len(held) > 0 {
 		codeControls = append(codeControls, codeControl{"the role-send line only for a forward to a held role", without(func(_ int, line keptLine) bool {
 			return isRoute(line, held...)
 		}), noLine(held...)})
-	}
-	if ran("blocked") {
-		codeControls = append(codeControls, codeControl{"the line at each re-read of a blocked forward", withAfter(marks["blocked"]-1, lines[firstRoleSend(lines, routes["blocked"])]),
-			[]string{blockedEarly}})
 	}
 	if ran("behind") {
 		codeControls = append(codeControls, codeControl{"the line at each read of a forward held behind its holder's mention", withAfter(marks["behind"]-1, lines[firstRoleSend(lines, routes["behind"])]),
 			[]string{behindEarly}})
 	}
-	if ran("row") {
-		codeControls = append(codeControls,
-			codeControl{"no line where the batch first holds a route as a row", without(func(i int, line keptLine) bool {
-				return isRoute(line, "row") && i < marks["row deleted"]
-			}), noLine("row")},
-			codeControl{"the line at a read of a forward that waits for its unnamed attempts", withAfter(marks["row held"]-1, lines[firstRoleSend(lines, routes["row"])]),
-				[]string{rowEarly}})
-	}
-	if ran("dropped") {
-		codeControls = append(codeControls, codeControl{"no line where the batch drops a route for its holder's own mention", without(func(_ int, line keptLine) bool {
-			return isRoute(line, "dropped")
-		}), noLine("dropped")})
-	}
-	if ran("skipped") {
-		codeControls = append(codeControls, codeControl{"no line where the batch skips a route its holder's mention's intent delivered", without(func(_ int, line keptLine) bool {
-			return isRoute(line, "skipped")
-		}), noLine("skipped")})
+	if skips := ranOf("skipped", "kept"); len(skips) > 0 {
+		codeControls = append(codeControls, codeControl{"no line for a route skipped for its role's mention", without(func(_ int, line keptLine) bool {
+			return isRoute(line, skips...)
+		}), noLine(skips...)})
 	}
 	if ran("twin") {
 		late := edited(func(i int, line keptLine) bool {
@@ -805,7 +704,7 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 			}), noLine("twin")},
 			codeControl{"the line at a re-read of the route's event after its forward", late, []string{twinLate}})
 	}
-	if first := ranOf("echo", "invalid", "dropped", "skipped", "behind"); len(first) > 0 || ran("unresponsive") {
+	if first := ranOf("echo", "invalid", "skipped", "kept", "behind"); len(first) > 0 || ran("unresponsive") {
 		failures := noLine(first...)
 		if ran("unresponsive") {
 			failures = append(failures, unresponsiveLate)
