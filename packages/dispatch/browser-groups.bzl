@@ -827,7 +827,7 @@ BROWSER_SPLIT_SPECS = {
     "e2e/comment-focus.e2e.ts": {
         "seconds": 35,
         "size": "small",
-        "shards": [2195],
+        "shards": [2208],
     },
     "e2e/csp.e2e.ts": {
         "seconds": 51,
