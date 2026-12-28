@@ -644,7 +644,8 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	}
 	var file *mergebot.FailedTargetsFile
 	job := mergebot.CICheck
-	if run.Path == mainCacheWorkflowPath {
+	mainCache := run.Path == mainCacheWorkflowPath
+	if mainCache {
 		job = "main-cache"
 	}
 	err = c.artifactArchive(ctx, repo, *found, func(archive *zip.Reader) error {
@@ -661,6 +662,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 		scope := mergebotgithub.BazelArchiveRun{
 			ID:    fmt.Sprintf("%s/%d/%d/%s", repo, run.ID, run.Attempt, job),
 			Event: latest.Event, HeadSHA: latest.HeadSHA, BaseSHA: base,
+			MainCache: mainCache,
 		}
 		if len(latest.PullRequests) == 1 {
 			scope.PullRequest = latest.PullRequests[0].Number

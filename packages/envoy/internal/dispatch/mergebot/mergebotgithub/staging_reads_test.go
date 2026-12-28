@@ -83,7 +83,7 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 {"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"},"lastMessage":true}`, "pkg/source.go", "", "no failed-target file", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			zipped := stagingZip(t, "bep.json", []byte(row.events), row.extra...)
+			zipped := stagingZip(t, "bep.json", []byte(stagedBEP(row.events)), row.extra...)
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100":
@@ -102,7 +102,9 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
+			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{
+				ID: 100, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase, Completed: true, Conclusion: "failure",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

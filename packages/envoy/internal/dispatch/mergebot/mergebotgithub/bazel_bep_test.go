@@ -73,7 +73,11 @@ func oneJobBEPFailuresForEvent(t *testing.T, zipped []byte, event string, steps 
 			t.Fatalf("multiple step failures changed the recovery verdict: %+v, %v", jobs, err)
 		}
 	}
-	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
+	run := mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"}
+	if event == "push" {
+		run.HeadSHA, run.BaseSHA = head, mergeBase
+	}
+	failures, err := reads.FailedTargets(t.Context(), repo, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +332,7 @@ func TestStagingBazelPeerEvidence(t *testing.T) {
 		unknown      bool
 	}{
 		{"historical test", oneJobTestBEP, nil, "//pkg:x_test", false},
-		{"successful build", oneJobTestBEP, []stagingZipMember{{"build.json", []byte(success)}}, "//pkg:x_test", false},
+		{"successful build", oneJobTestBEP, []stagingZipMember{{"build.json", []byte(stagedBEP(success))}}, "//pkg:x_test", false},
 		{"historical build", failedBuildBEP, nil, "//:required", false},
 		{"test with own log", oneJobTestBEP, []stagingZipMember{testLog}, "//pkg:x_test", false},
 		{"incomplete summary", oneJobTestBEP, []stagingZipMember{testLog, {"ci-failed-targets.json", []byte(`{"version":1,"command":"test","exit_code":3}`)}}, "//pkg:x_test", true},
@@ -338,12 +342,12 @@ func TestStagingBazelPeerEvidence(t *testing.T) {
 		{"build missing after test", oneJobTestBEP, []stagingZipMember{buildSummary}, "//pkg:x_test", true},
 		{"build log survives", oneJobTestBEP, []stagingZipMember{buildLog}, "//pkg:x_test", true},
 		{"partial build summary", oneJobTestBEP, []stagingZipMember{{"ci-failed-targets-build.part", nil}}, "//pkg:x_test", true},
-		{"finished interrupted build", oneJobTestBEP, []stagingZipMember{{"build.json", []byte(interrupted)}}, "//pkg:x_test", true},
-		{"finished interrupted test", strings.Replace(interrupted, `"build"`, `"test"`, 1), []stagingZipMember{{"build.json", []byte(failedBuildBEP)}}, "//:required", true},
+		{"finished interrupted build", oneJobTestBEP, []stagingZipMember{{"build.json", []byte(stagedBEP(interrupted))}}, "//pkg:x_test", true},
+		{"finished interrupted test", strings.Replace(interrupted, `"build"`, `"test"`, 1), []stagingZipMember{{"build.json", []byte(stagedBEP(failedBuildBEP))}}, "//:required", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			members := append(tc.extra, stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
-			failures := oneJobBEPFailures(t, stagingZip(t, "bep.json", []byte(tc.stream), members...))
+			failures := oneJobBEPFailures(t, stagingZip(t, "bep.json", []byte(stagedBEP(tc.stream)), members...))
 			file := failures.Jobs[0].Evidence.File
 			if file == nil || len(file.Targets) != 1 || file.Targets[0].Label != tc.label || (file.Infrastructure != "") != tc.unknown {
 				t.Fatalf("want %s, unknown=%v, got %+v", tc.label, tc.unknown, file)
@@ -358,6 +362,10 @@ func TestStagingBazelPeerEvidence(t *testing.T) {
 
 func stampedBEP(stream, sha string) string {
 	return strings.Replace(stream, "\n", "\n"+`{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"`+sha+`"}}}`+"\n", 1)
+}
+
+func stagedBEP(stream string) string {
+	return `{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + mergeBase + `"]}}` + "\n" + stampedBEP(stream, head)
 }
 
 const mergeBase = "cccccccccccccccccccccccccccccccccccccccc"
@@ -484,8 +492,11 @@ func TestBazelCommandEvidence(t *testing.T) {
 		{"historical merge without recorder", "pull_request", other, strings.Replace(commandLine, `"1"`, `"0"`, 1), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stream := tc.options + "\n" + stampedBEP(oneJobTestBEP, tc.stamp)
-			archive := stagingZip(t, "bep.json", []byte(stream),
+			stream := stampedBEP(oneJobTestBEP, tc.stamp)
+			if tc.event == "push" {
+				stream = stagedBEP(oneJobTestBEP)
+			}
+			archive := stagingZip(t, "bep.json", []byte(tc.options+"\n"+stream),
 				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
 			cause := oneJobBEPFailuresForEvent(t, archive, tc.event).StagingCause(nil, nil)
 			if len(cause.Targets) != 1 || cause.Targets[0].Label != "//pkg:x_test" || (cause.Unknown != "") != tc.unknown {
@@ -554,11 +565,11 @@ func TestBazelSplitSummaries(t *testing.T) {
 			files := []stagingZipMember{
 				{"ci-failed-targets.json", []byte(tc.testRecord)},
 				{"ci-failed-targets-build.json", []byte(tc.buildRecord)},
-				{"build.json", []byte(stampedBEP(success, head))},
+				{"build.json", []byte(stagedBEP(success))},
 				{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)},
 			}
 			for range 2 {
-				archive := stagingZip(t, "bep.json", []byte(stampedBEP(oneJobTestBEP, head)), files...)
+				archive := stagingZip(t, "bep.json", []byte(stagedBEP(oneJobTestBEP)), files...)
 				cause := oneJobBEPFailures(t, archive).StagingCause(nil, nil)
 				if (cause.Unknown != "") != tc.unknown || len(cause.Targets) != 1 || cause.Targets[0].Label != "//pkg:x_test" {
 					t.Fatalf("want the failed test, unknown=%v, got %+v", tc.unknown, cause)
@@ -567,7 +578,7 @@ func TestBazelSplitSummaries(t *testing.T) {
 			}
 			if !tc.unknown {
 				for _, duplicate := range files[:2] {
-					archive := stagingZip(t, "bep.json", []byte(stampedBEP(oneJobTestBEP, head)), append(files, duplicate)...)
+					archive := stagingZip(t, "bep.json", []byte(stagedBEP(oneJobTestBEP)), append(files, duplicate)...)
 					cause := oneJobBEPFailures(t, archive).StagingCause(nil, nil)
 					if cause.Unknown == "" || len(cause.Targets) != 1 || cause.Targets[0].Label != "//pkg:x_test" {
 						t.Fatalf("duplicate summary permitted attribution or lost the test: %+v", cause)
@@ -580,6 +591,7 @@ func TestBazelSplitSummaries(t *testing.T) {
 
 func TestStagingCanonicalBazelSummary(t *testing.T) {
 	mergeBuild := stampedBEP(failedBuildBEP, other)
+	stageBuild, stageTest := stagedBEP(failedBuildBEP), stagedBEP(oneJobTestBEP)
 	const missingTest = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"1111111111111111111111111111111111111111","command":"test","termination":"exited","exit_code":3,"event_file":"missing","tests_judged":null}`
 	const legacyBuild = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"1111111111111111111111111111111111111111","command":"build","termination":"exited","exit_code":1,"event_file":"complete","tests_judged":0}`
 	const testOnly = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"1111111111111111111111111111111111111111","command":"test","termination":"exited","exit_code":3,"event_file":"complete","tests_judged":1}`
@@ -587,20 +599,22 @@ func TestStagingCanonicalBazelSummary(t *testing.T) {
 		name, stream, summary, label string
 		unknown                      bool
 	}{
-		{"promoted build beside test record", failedBuildBEP, missingTest, "//:required", true},
+		{"promoted build beside test record", stageBuild, missingTest, "//:required", true},
 		{"tested merge commit", mergeBuild, strings.Replace(missingTest, head, other, 1), "//:required", true},
 		{"wrong tested commit", mergeBuild, missingTest, "//:required", true},
-		{"test beside build record", oneJobTestBEP, legacyBuild, "//pkg:x_test", true},
-		{"legacy build record", failedBuildBEP, legacyBuild, "//:required", false},
-		{"test only", oneJobTestBEP, testOnly, "//pkg:x_test", false},
-		{"other version", failedBuildBEP, strings.Replace(missingTest, `"version":1`, `"version":2`, 1), "//:required", true},
-		{"other run", failedBuildBEP, strings.Replace(missingTest, "/100/1/ci", "/101/1/ci", 1), "//:required", true},
-		{"other attempt", failedBuildBEP, strings.Replace(missingTest, "/100/1/ci", "/100/2/ci", 1), "//:required", true},
-		{"other head", failedBuildBEP, strings.Replace(missingTest, head, other, 1), "//:required", true},
-		{"other head for same command", failedBuildBEP, strings.Replace(legacyBuild, head, other, 1), "//:required", true},
-		{"other producer", failedBuildBEP, strings.Replace(missingTest, "github-actions", "local", 1), "//:required", true},
-		{"not started", failedBuildBEP, strings.Replace(missingTest, `"exited"`, `"not_started"`, 1), "//:required", true},
-		{"truncated", failedBuildBEP, strings.TrimSuffix(missingTest, "}"), "//:required", true},
+		{"test beside build record", stageTest, legacyBuild, "//pkg:x_test", true},
+		{"legacy build record without stream identity", failedBuildBEP, legacyBuild, "//:required", true},
+		{"legacy build record with stream identity", stageBuild, legacyBuild, "//:required", false},
+		{"test only without stream identity", oneJobTestBEP, testOnly, "//pkg:x_test", true},
+		{"test only with stream identity", stageTest, testOnly, "//pkg:x_test", false},
+		{"other version", stageBuild, strings.Replace(legacyBuild, `"version":1`, `"version":2`, 1), "//:required", true},
+		{"other run", stageBuild, strings.Replace(legacyBuild, "/100/1/ci", "/101/1/ci", 1), "//:required", true},
+		{"other attempt", stageBuild, strings.Replace(legacyBuild, "/100/1/ci", "/100/2/ci", 1), "//:required", true},
+		{"other head", stageBuild, strings.Replace(missingTest, head, other, 1), "//:required", true},
+		{"other head for same command", stageBuild, strings.Replace(legacyBuild, head, other, 1), "//:required", true},
+		{"other producer", stageBuild, strings.Replace(legacyBuild, "github-actions", "local", 1), "//:required", true},
+		{"not started", stageBuild, strings.Replace(legacyBuild, `"exited"`, `"not_started"`, 1), "//:required", true},
+		{"truncated", stageBuild, strings.TrimSuffix(legacyBuild, "}"), "//:required", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			event := "push"
@@ -655,26 +669,33 @@ func TestBazelArchiveBinding(t *testing.T) {
 			}
 		})
 	}
-	t.Run("all archive records agree on the wrong staging base", func(t *testing.T) {
+	t.Run("the archive cannot supply the trusted staging base", func(t *testing.T) {
 		const record = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","command":"build","termination":"exited","event_file":"complete","exit_code":1,"head_sha":"` + head + `","base_sha":"` + group + `"}`
 		stream := wrongBase + "\n" + stampedBEP(failedBuildBEP, head)
 		archive := stagingZip(t, "bep.json", []byte(stream),
 			stagingZipMember{"ci-failed-targets.json", []byte(record)},
 			stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
 		reads := oneJobBEPReader(t, archive, []string{`{"name":"Build and test","status":"completed","conclusion":"failure"}`}, nil)
-		for _, base := range []string{group, mergeBase} {
-			failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, BaseSHA: base})
-			if err != nil || len(failures.Jobs) != 1 {
-				t.Fatalf("staging base %s: %+v, %v", base, failures, err)
-			}
-			file := failures.Jobs[0].Evidence.File
-			if file == nil || len(file.Targets) != 1 || file.Targets[0].Log != "compile failed" || (file.Infrastructure != "") != (base != group) {
-				t.Fatalf("staging base %s: %+v", base, file)
-			}
-			cause := failures.StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
-			if _, named := cause.Verdict(); base != group && (len(named) != 0 || cause.Unknown == "") {
-				t.Fatalf("wrong base attributed a staging failure: %+v", cause)
-			}
+		for _, tc := range []struct {
+			name, base, reason string
+		}{
+			{"matching staging base", group, ""},
+			{"different staging base", mergeBase, "comparison bases"},
+			{"missing staging base", "", "staging base"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, HeadSHA: head, BaseSHA: tc.base})
+				if err != nil || len(failures.Jobs) != 1 {
+					t.Fatalf("staging read: %+v, %v", failures, err)
+				}
+				cause := failures.StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
+				if cause.Complete || len(cause.Targets) != 1 || cause.Targets[0].Label != "//:required" || cause.Targets[0].Log != "compile failed" {
+					t.Fatalf("staging cause lost the build diagnostic: %+v", cause)
+				}
+				if _, named := cause.Verdict(); len(named) != 0 || (cause.Unknown != "") != (tc.reason != "") || !strings.Contains(cause.Unknown, tc.reason) {
+					t.Fatalf("staging cause should report %q: %+v", tc.reason, cause)
+				}
+			})
 		}
 	})
 	t.Run("unstamped test cannot borrow the build checkout identity", func(t *testing.T) {
@@ -729,8 +750,8 @@ func TestBazelArchiveBinding(t *testing.T) {
 }
 
 func TestStoppedBazelPrefix(t *testing.T) {
-	const summary = `{"producer":"github-actions","version":1,"run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","command":"build","termination":"interrupted","exit_code":137,"event_file":"incomplete","events_read":true,"first_error":{"phase":"build","text":"ERROR: fetch failed"},"failed_targets":[{"label":"//:required","phase":"build","kind":"build_failure","status":"FAILED_TO_BUILD"}]}`
-	stream := stampedBEP(strings.Replace(failedBuildBEP, `"BUILD_FAILURE","code":1`, `"INTERRUPTED","code":8`, 1), head)
+	const summary = `{"producer":"github-actions","version":1,"run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + mergeBase + `","command":"build","termination":"interrupted","exit_code":137,"event_file":"incomplete","events_read":true,"first_error":{"phase":"build","text":"ERROR: fetch failed"},"failed_targets":[{"label":"//:required","phase":"build","kind":"build_failure","status":"FAILED_TO_BUILD"}]}`
+	stream := stagedBEP(strings.Replace(failedBuildBEP, `"BUILD_FAILURE","code":1`, `"INTERRUPTED","code":8`, 1))
 	for _, tc := range []struct {
 		name, record string
 		want         bool
@@ -753,14 +774,14 @@ func TestStoppedBazelPrefix(t *testing.T) {
 			}
 		})
 	}
-	const completed = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","command":"build","termination":"exited","event_file":"complete","exit_code":1}`
+	const completed = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + mergeBase + `","command":"build","termination":"exited","event_file":"complete","exit_code":1}`
 	for _, tc := range []struct{ name, canonical, build string }{
 		{"canonical interruption", summary, completed},
 		{"build interruption", completed, summary},
 	} {
 		t.Run(tc.name+" cannot shadow a split build failure", func(t *testing.T) {
-			archive := stagingZip(t, "bep.json", []byte(stampedBEP(oneJobTestBEP, head)),
-				stagingZipMember{"build.json", []byte(stampedBEP(failedBuildBEP, head))},
+			archive := stagingZip(t, "bep.json", []byte(stagedBEP(oneJobTestBEP)),
+				stagingZipMember{"build.json", []byte(stagedBEP(failedBuildBEP))},
 				stagingZipMember{"ci-failed-targets.json", []byte(tc.canonical)},
 				stagingZipMember{"ci-failed-targets-build.json", []byte(tc.build)},
 				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})

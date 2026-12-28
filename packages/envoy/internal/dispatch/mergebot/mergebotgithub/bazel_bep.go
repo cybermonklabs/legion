@@ -99,6 +99,7 @@ type bazelArchive struct {
 	streamErr       error
 	verifiedBase    string
 	checkoutUnbound bool
+	baseUnbound     bool
 }
 
 func (a bazelArchive) has(name string) bool {
@@ -280,6 +281,9 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 	if tests.File == nil && tests.ExitCode != 0 && tests.ExitCode != 4 {
 		return "the test command has no usable result"
 	}
+	if a.baseUnbound {
+		return "the run has no independently recorded staging base"
+	}
 	if a.checkoutUnbound {
 		return "GitHub does not identify the tested merge for this pull request attempt"
 	}
@@ -292,6 +296,8 @@ type BazelArchiveRun struct {
 	HeadSHA     string
 	BaseSHA     string
 	PullRequest int
+	// MainCache marks a main-cache push whose diagnostics provide context.
+	MainCache bool
 }
 
 // FailedTargets reads diagnostics against GitHub's run and checkout identity.
@@ -310,6 +316,7 @@ func (run BazelArchiveRun) FailedTargets(archive *zip.Reader, pullBase func(int)
 		return a.failedTargets(head, false)
 	case mergebot.StagingRunEvent:
 		a.verifiedBase = run.BaseSHA
+		a.baseUnbound = !run.MainCache && !commitid.Valid(run.BaseSHA)
 		return a.failedTargets(run.HeadSHA, true)
 	default:
 		return nil, fmt.Errorf("%w: unrecognized workflow event %q", delivery.ErrArtifactShape, run.Event)
