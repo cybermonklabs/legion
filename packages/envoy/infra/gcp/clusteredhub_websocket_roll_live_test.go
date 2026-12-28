@@ -387,6 +387,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	args := websocketArgs(t, keys, adminKey, fallbackKey)
 	machineID := clusteredHubListenerLiveMachineID
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "roll-listener", NKey: listenerKey, ListenerMachineID: &machineID})
+	args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, machineID)
 	probe := testnats.NewRouteProbeUsers(t)
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "testnats-route-probe", NKey: probe.Probe.NKey, Permissions: &gcp.PermissionsArgs{
 		Publish: nats.RulesArgs{Allow: probe.Probe.Publish}, Subscribe: nats.RulesArgs{Allow: probe.Probe.Subscribe},
@@ -465,6 +466,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	for i, server := range cluster.Servers {
 		service, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{server.URL()},
 			SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
+			Protected:    websocketProtectedConsumers(t, args),
 			XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 		require.NoError(t, err, "start auth service %d", i)
 		t.Cleanup(service.Close)

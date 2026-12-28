@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -122,7 +123,7 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 	for i, target := range targets {
 		numbers[i], heads[i] = target.number, target.head
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
 		select distinct on (target.number) $1, target.number, target.head, clock_timestamp()
 		from unnest($2::integer[], $3::text[]) as target(number, head)
@@ -174,7 +175,7 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 }
 
 func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windowMergeableTarget, answer string, started time.Time) error {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
