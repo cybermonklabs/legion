@@ -71,9 +71,6 @@ func (w *returnWalk) check(head string) {
 		Key: w.issue.Key, Repo: w.issue.GitHubRepo, Head: head, Mark: record.EventMark{Seq: w.seq, At: stepClock},
 		Checks: []string{returnsCI}, Check: returnsCI, State: "yes", Roles: []string{"implementer", "tester", "reviewer"},
 	}))
-	if held, _ := heldStates(w.t, w.pool, w.issue.Key, head, id); held.States[returnsCI].State != "yes" {
-		w.t.Fatalf("CI at head %s = %+v, want pass", head, held)
-	}
 }
 
 func (w *returnWalk) push(task, head string, checkFirst bool) {

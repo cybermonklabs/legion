@@ -10,41 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cicase"
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Key)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
-	}
-	changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if fact.Check != "" {
-		state := record.HeldCheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
-			State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
-		stateChanged, err := e.store.PutCheckState(ctx, tx, state)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		changed = changed || stateChanged
-		if conclusion := cievidence.Conclusion(fact.CICase); stateChanged && len(fact.FailedCIRunIDs) > 0 && conclusion.Ended() && conclusion.Class() == cievidence.ClassFail {
-			if err := e.tellCheckFailure(ctx, tx, *issue, fact); err != nil {
-				return intake.Result{}, err
-			}
-		}
-	}
-	if changed {
-		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
-			"state", fact.State, "reason", fact.Reason)
-	}
-	return intake.Result{}, nil
-}
 
 const checkFailureDelivery = "check-failure-delivery"
 
@@ -65,72 +32,7 @@ func CIFailed(state, reason, ciCase string) bool {
 	return state == "no" && reason == "fail" && cicase.Ended(ciCase)
 }
 
-func (e *Engine) tellCheckFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchCheckState) error {
-	if !record.InWorkflow(issue) || issue.Phase == phase.AwaitingChildren {
-		return nil
-	}
-	for _, number := range fact.PullRequests {
-		pr, err := e.pullRequest(ctx, tx, fact.Repo, number)
-		if err != nil {
-			return err
-		}
-		if pr == nil || pr.Issue != issue.Key || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.Head {
-			continue
-		}
-		scope, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
-		if err != nil {
-			return err
-		}
-		at := scope.standsAt()
-		role, assigned := implementationAgent(scope.walk, at)
-		if !assigned || at == phase.Merging || at == phase.AwaitingChildren {
-			continue
-		}
-		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return err
-		}
-		worker, err := settlementWorker(scope, role, runs)
-		if err != nil {
-			return err
-		}
-		recipients := []roleRecipient{{issue: issue.Key, role: role, row: issue.Key, worker: worker}}
-		addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, runs)
-		if err != nil {
-			return err
-		}
-		if len(addressed) == 0 {
-			continue
-		}
-		recipient := string(addressed[0].token)
-		key := checkFailureHead(*pr) + scope.walk.Task + "/" + recipient + "/"
-		first, err := e.markCheckFailureDelivery(ctx, tx, key, fact.FailedCIRunIDs)
-		if err != nil {
-			return err
-		}
-		if first {
-			body := CheckFailureMessage(issue.Key, pr.Repo, pr.Number, fact.Check, fact.Head)
-			if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: recipient, Body: body}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 const ciRunPrefix = "ci-run:"
-
-func (e *Engine) markCheckFailureDelivery(ctx context.Context, tx pgx.Tx, key string, failedIDs []int64) (bool, error) {
-	first := false
-	for _, id := range failedIDs {
-		marked, err := e.store.MarkProcessed(ctx, tx, checkFailureDelivery, key+ciRunPrefix+strconv.FormatInt(id, 10))
-		if err != nil {
-			return false, err
-		}
-		first = first || marked
-	}
-	return first, nil
-}
 
 func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (map[string]map[int64]bool, error) {
 	if len(pr.Failing) == 0 || pr.CheckedHead != pr.HeadSHA {

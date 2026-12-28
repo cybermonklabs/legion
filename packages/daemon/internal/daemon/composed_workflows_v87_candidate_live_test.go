@@ -356,11 +356,10 @@ var v87RecordKeys = map[string][]string{
 	"issue_plans": {"issue", "generation", "version"}, "plan_tasks": {"issue", "generation", "task"},
 	"step_starts": {"issue"}, "phases": {"issue", "role"},
 	"task_attestations": {"issue", "generation", "task", "attester", "position"}, "defects": {"id"},
-	"check_states": {"issue", "repo", "head", "check_id"}, "check_state_sets": {"issue", "repo", "head"},
 	"close_reads": {"issue"}, "close_comments": {"key"}, "production_checks": {"issue", "opened_at"},
 }
 
-var v87EvidenceTables = []string{"check_state_sets", "check_states", "close_comments", "close_reads", "defects", "production_checks", "task_attestations"}
+var v87EvidenceTables = []string{"close_comments", "close_reads", "defects", "production_checks", "task_attestations"}
 
 func assertV87NoRecordDeleted(t *testing.T, before, after v87Snapshot, boundary string, tables ...string) {
 	t.Helper()
