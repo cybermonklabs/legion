@@ -19,7 +19,7 @@ func Vocabulary() []Fact {
 		ClaimWriteRefused{}, CloseChecksRead{}, CloseRoot{}, ConflictConfirmDone{}, ControllerMemoryGuardKill{},
 		ControllerTick{}, DaemonBooted{}, DefectReport{}, DefectWithdrawal{},
 		DispatchApprovalMoved{}, DispatchArtifact{}, DispatchAskClosed{}, DispatchAskOpened{}, DispatchAskReply{},
-		DispatchAskRestored{}, DispatchCheckState{}, DispatchClaim{}, DispatchConsumerPosition{}, DispatchIssue{},
+		DispatchAskRestored{}, DispatchCheckState{}, DispatchClaim{}, DispatchConsumerPosition{}, DispatchIssue{}, DispatchReport{},
 		DispatchResultChanged{}, EntrySweep{}, ForeignIssue{}, ForwardMergeComputed{}, GateAboveDispatch{},
 		GateRegistered{}, GateRequestFound{}, GoalCheckDue{}, HandoffComplete{}, Handover{}, LingerDeadline{}, LingerExpired{},
 		ListenerWake{}, MemoryGuardKill{}, MergeQueueReadDone{}, MergeRead{}, MergeSnapshotRead{}, MergeUnread{},
@@ -30,7 +30,7 @@ func Vocabulary() []Fact {
 		PullRequestOpened{}, PullRequestReview{}, PullRequestReviewRequests{}, PullRequestStreamRead{},
 		PullRequestSynchronized{}, PullRequestUnwatched{}, Push{}, RankDecisionRead{}, RankExpired{}, RankOrder{},
 		ReparentRead{}, RestartPhase{}, RetroBoundEnded{}, RetroReport{},
-		SessionLost{}, SessionStoreFault{}, SignOff{}, SignalDeadline{}, TaskConfirmed{}, TaskJoined{},
+		SessionLost{}, SessionStoreFault{}, SignOff{}, SignalDeadline{}, StopReached{}, TaskConfirmed{}, TaskJoined{},
 		TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{}, WaitNews{},
 	}
 }
@@ -92,6 +92,7 @@ var owned = []engine.Owned{
 	engine.Own[DispatchAskRestored](OwnerWorkflow, engine.Final),
 	engine.Own[DispatchCheckState](OwnerWorkflow, engine.Final),
 	engine.Own[DispatchIssue](OwnerWorkflow, engine.Final),
+	engine.Own[DispatchReport](OwnerWorkflow, engine.Final),
 	engine.Own[DispatchResultChanged](OwnerWorkflow, engine.Final),
 	engine.Own[EntrySweep](OwnerWorkflow, engine.Final),
 	engine.Own[ForwardMergeComputed](OwnerWorkflow, engine.Final),
@@ -128,6 +129,7 @@ var owned = []engine.Owned{
 	engine.Own[RetroBoundEnded](OwnerWorkflow, engine.Final),
 	engine.Own[SessionLost](OwnerWorkflow, engine.Final),
 	engine.Own[SessionStoreFault](OwnerWorkflow, engine.Final),
+	engine.Own[StopReached](OwnerWorkflow, engine.Final),
 	engine.Own[VolumeNearFull](OwnerWorkflow, engine.Final),
 	engine.Own[WaitDeclared](OwnerWorkflow, engine.Final),
 	engine.Own[WaitDue](OwnerWorkflow, engine.Final),
