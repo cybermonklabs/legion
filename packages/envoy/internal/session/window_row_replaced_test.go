@@ -131,8 +131,8 @@ func TestTheSessionCopyKeepsAWindowRowReplacedBeforeItsDelivery(t *testing.T) {
 			t.Parallel()
 			client := setupNATS(t)
 			r, other := givenUpRegistry(t, client), givenUpRegistry(t, client)
-			awaitFollowing(t, other, "the other listener's first read to complete")
-			awaitFollowing(t, r, "this listener's first read to complete")
+			awaitFollowing(t, "the other listener's first read to complete", other.watch())
+			awaitFollowing(t, "this listener's first read to complete", r.watch())
 			r.watcher.End(testwait.Context(t))
 			kv := r.watcher.KV()
 			paused := &pausingKV{KeyValue: kv.WatchHandle(), streams: kv.Streams(), hold: order.hold, made: make(chan struct{}), release: make(chan struct{})}
@@ -147,7 +147,7 @@ func TestTheSessionCopyKeepsAWindowRowReplacedBeforeItsDelivery(t *testing.T) {
 			t.Cleanup(let)
 			r.watcher.Start()
 			if order.hold == 2 {
-				awaitFollowing(t, r, "the first read to complete")
+				awaitFollowing(t, "the first read to complete", r.watch())
 				go waits.Armed().Fire()
 			}
 			testwait.Receive(t, "the read's consumer to be made and paused", paused.made)
