@@ -10,7 +10,7 @@ Their retry rules are defined in [`keyed-write.ts`](https://github.com/cybermonk
 No route requires the header: a write without one runs as it always did, unkeyed; Legion's outbox sends a key on comment posts.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
 on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
-The legacy-shaped delivery and Legion routes (`/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`) and the test hooks keep `/api/v1`'s rule.
+The legacy-shaped delivery and Legion routes (`/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…` but its `fence`) and the test hooks keep `/api/v1`'s rule.
 The privacy acknowledgement also runs unkeyed: a retry must check whether the project still has that open revision.
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
 a `/api/v2` `PUT` answers `200` with the object, the follower `PUT` included, which `/api/v1` answers `204`.
@@ -122,7 +122,7 @@ Each item below names a status and code, then its meaning.
 - `409 KEY_COMMITTED`, no `Retry-After`
 
   A repeat whose first request committed a write but whose answer was lost:
-  its lease lapsed in flight, or it ended in a 5xx or a panic after committing (every transaction a keyed request commits that wrote a row marks the key's `committed_at` in that same transaction;
+  its lease lapsed in flight, or it ended in a 5xx, a panic or a `409 STALE_EPOCH` after committing (every transaction a keyed request commits that wrote a row marks the key's `committed_at` in that same transaction, but one opened under `store.WithoutBeforeCommit`, such as the settling of a close's documents;
   a lock-only `SELECT … FOR UPDATE` marks nothing, and a COMMIT refused after the mark leaves none).
   The write landed and is not run again; there is no answer to replay, so the caller reads what it wrote.
   Also a repeat of a keyed `POST /api/v1/me/agent-tokens` or `POST /api/v2/me/agent-tokens` that minted, once that first request has finished, answer lost or not:
@@ -151,10 +151,18 @@ Each item below names a status and code, then its meaning.
   The keyed layer could not read the whole body, so the handler did not run and no key was claimed, and the same key may be sent again.
   [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) (`readKeyedBody` and `keyedWrites`) defines which read failures use this refusal.
 
-A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, a 408 and a 429 are not stored:
+A Legion daemon's write that the fence's first check refuses (`409 STALE_EPOCH`, `409 EPOCH_NOT_RAISED`, `400 EPOCH_INPUT`; [Legion status scope](/legion/dispatch/server/credentials-and-scopes/#legion-status-scope)) claims no key: the check runs before this layer, so a repeat under the same key is judged again, and runs once its epoch is the fence's.
+A stale-epoch refusal by the check of the fence before the `COMMIT` of a transaction whose error reaches the handler before it answers, the handler's own or the conditional-edit queue's admission, is the keyed write's answer, `409 STALE_EPOCH`, and is not stored, since it holds for that write's epoch alone: a later leader sends the same write under the same key at the fence's epoch, and it runs.
+What the write committed before the refusal stays.
+Where a part of it had marked the key, the key keeps that mark: a repeat of a status change runs the steps it still owes, and a repeat of any other write is answered from its recovery point or `409 KEY_COMMITTED`.
+A close's settling of its documents marks no key, so a repeat of a refused close runs.
+Where the fence refuses the record of the write's related checks or suggestions, written once the write has committed, the refusal is only logged, and the key keeps the write's own answer.
+The raise of the fence (`PUT /api/v2/projects/{key}/legion/fence`) is keyed, and its checks of its caller (`403 FENCE_WRITER`) and of its body (`400 FENCE_INPUT`) come before this layer, so no caller but the project's daemon is answered what a key kept for the daemon; its two `503`s are not kept, so a repeat of either runs again.
+
+A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, a 408, a `409 STALE_EPOCH` and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
 A `403 ISSUE_CREATE_SCOPE_REQUIRED` wrote nothing, and the grant it lacked can be turned on while the key is kept, so a repeat under the same key creates the issue once the credential or the project's outage grant allows it.
-Define is another exception, for a 5xx it answers once it has called its model: that 5xx is stored as its key's answer and replayed, so a repeat does not call the model again ([Define completion and recovery](/legion/dispatch/server/rewrite-and-define/#define-completion-and-recovery)).
+Define is another exception, for a 5xx it answers because storing the definition failed: that 5xx is stored as its key's answer and replayed, unless the definition had committed, which a repeat then answers ([Define completion and recovery](/legion/dispatch/server/rewrite-and-define/#define-completion-and-recovery)).
 A repeat of a write that committed can answer from its recovery point; if the key holds neither a recovery point nor an answer, the repeat answers `409 KEY_COMMITTED`.
 `503 CHECK_STATES_UNSETTLED` is also stored by the layer (`storedAnswer` in `api/request_keys.go`): a `test` handoff whose wait for its issue's check states ran out, which recorded nothing (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), is Dispatch's verdict rather than an outage, so a repeat under the key, such as the one a client sends after its attempt fell silent, is answered that refusal again and never writes the handoff once the states settle later; the caller writes the handoff again under a new key.
 `dispatch handoff-write` reports `CHECK_STATES_UNSETTLED` and exits 1 rather than retrying into a later settle.

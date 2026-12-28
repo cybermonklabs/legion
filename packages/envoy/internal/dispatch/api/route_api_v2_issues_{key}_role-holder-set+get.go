@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Read:  declaredRead("GET /api/v1/issues/{key}/role-holders"),
 		Description: "The fold of the set the Legion daemon last published, one session per role: " +
-			issueRoleHoldersText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
+			issueRoleHoldersText + ", and " + issueRoleHolderRevisionText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
 			"not exist.",
 		Handler:  s.getIssueRoleHolders,
 		Resource: "role-holder-set", Kind: kindSingleton,

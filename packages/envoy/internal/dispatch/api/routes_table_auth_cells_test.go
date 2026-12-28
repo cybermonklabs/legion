@@ -52,6 +52,9 @@ import (
 //     as the handler did: none is that daemon's own broker token, which the router test admits.
 //     callerReportSession and callerReportDaemon answer each of them the same way: none is a
 //     broker token that proves a session.
+//   - callerFenceRaiser refuses the cookie, the shared token, also where its body names the daemon of
+//     the path's project, and the person's tokens with its code, before the body is read: none
+//     proves that daemon's session.
 //   - callerResultsToken refuses the cookie, the shared token and the person's tokens with its
 //     code: none is a CI job's results token.
 //   - callerAuthor refuses the shared token, which names nobody, with its code, and admits the
@@ -216,6 +219,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefusedWith(t, route, cookie, http.StatusForbidden, rule.refusalCode())
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusBadRequest, apicode.ActorKind)
+				}
+			case callerFenceRaiser:
+				for _, caller := range []authProbe{cookie, bearer, daemon, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerResultsToken:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
