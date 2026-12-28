@@ -143,31 +143,6 @@ func (r *readyWorkerRig) bootSession(session string) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-func (r *readyWorkerRig) workTheTask() { r.workTheTaskWithStatus("completed") }
-
-func (r *readyWorkerRig) workTheTaskWithStatus(status string) {
-	r.t.Helper()
-	ctx := context.Background()
-	pending := r.claim().Pending
-	if pending == nil {
-		r.t.Fatal("the tester holds no task to work")
-	}
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: r.token},
-		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true, Status: status},
-	} {
-		if err := r.machine.Handle(ctx, ev); err != nil {
-			r.t.Fatalf("work the task: handle %T: %v", ev, err)
-		}
-	}
-	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
-	if held := r.claim().Pending; held != nil {
-		r.t.Fatalf("after its turn the tester still holds %+v, want the task retired with the turn", held)
-	}
-	r.report()
-}
-
 func (r *readyWorkerRig) report(kinds ...string) {
 	r.t.Helper()
 	putActivity(r.t, r.st, r.token, r.claim().Generation, kinds...)
