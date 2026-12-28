@@ -16,7 +16,10 @@
 // First useful content: navigation start to the first frame with the page's data in the viewport
 // and no loading or warming message (the Timeline also needs its rows and the bars of its chart).
 // Interaction: a press on the first collapsed row of the page to the first frame that shows the
-// row open with its content; a change of the window to the first frame with the new window's data.
+// row open with its content (on the Timeline, the rows under the group, which the page reads from
+// the server; `stateMs` is the frame that first shows the row as open); a change of the window to
+// the first frame with the new window's data. Each load also lists its reads and any read the
+// server preloaded that the page sent again (`unusedPreloads`).
 // The bounds: 2,000 ms for first content and for a change of window, 300 ms for a press.
 //
 // Two controls run with the samples:
@@ -173,8 +176,9 @@ const timingsScript = `(() => {
       return path.startsWith("/assets/") || path.startsWith("/api/"); })
     .map((entry) => { const url = new URL(entry.name);
       return { path: url.pathname, ...(url.pathname.startsWith("/api/") ? { query: url.search } : {}),
-        initiator: entry.initiatorType, start: at(entry.startTime), end: at(entry.responseEnd),
-        transfer: entry.transferSize, body: entry.encodedBodySize, decoded: entry.decodedBodySize }; });
+        initiator: entry.initiatorType, status: entry.responseStatus, start: at(entry.startTime),
+        end: at(entry.responseEnd), transfer: entry.transferSize, body: entry.encodedBodySize,
+        decoded: entry.decodedBodySize }; });
   return JSON.stringify({
     fetchStart: at(n.fetchStart), dnsStart: at(n.domainLookupStart), dnsEnd: at(n.domainLookupEnd),
     connectStart: at(n.connectStart), tlsStart: at(n.secureConnectionStart),
@@ -276,20 +280,33 @@ async function firstContent(cdp: Cdp, tab: Tab) {
     tab,
     `new Promise((done) => { const wait = () => window.__speedPaint ? done(window.__speedPaint) : setTimeout(wait, 20); wait(); })`
   );
-  const timings: { resources: { path: string; query?: string }[] } = JSON.parse(
-    await evaluate<string>(cdp, tab, timingsScript)
+  const timings: {
+    resources: { path: string; query?: string; initiator: string; status: number }[];
+  } = JSON.parse(await evaluate<string>(cdp, tab, timingsScript));
+  const reads = timings.resources.filter(({ path }) => path.startsWith("/api/"));
+  // The page takes a preloaded answer without a second request, so a read the page fetched as
+  // well names a preload it did not use. A preload answered 503 is sent again by design.
+  const preloaded = new Set(
+    reads
+      .filter(({ initiator, status }) => initiator === "link" && status === 200)
+      .map(({ path, query }) => `${path}${query ?? ""}`)
   );
   return {
     ms: paint?.ms === null || paint === null ? null : Math.round(paint.ms),
     state: paint?.state,
     timings,
-    reads: timings.resources
-      .filter(({ path }) => path.startsWith("/api/"))
-      .map(({ path, query }) => `${path}${query ?? ""}`),
+    reads: reads.map(({ path, query }) => `${path}${query ?? ""}`),
+    unusedPreloads: reads
+      .filter(({ initiator }) => initiator === "fetch")
+      .map(({ path, query }) => `${path}${query ?? ""}`)
+      .filter((read) => preloaded.has(read)),
   };
 }
 
-// A press on the first collapsed row of the page, to the first frame that shows it open.
+// A press on the first collapsed row of the page, to the first frame that shows the open row's
+// content: the details' body, or on the Timeline the rows under the group (which the page reads
+// from the server). `stateMs` is the first frame that shows the row as open. The Timeline draws
+// the row again when it opens, so its rows are found again by their labels, never kept.
 async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[number]) {
   const target =
     page === "timeline"
@@ -301,24 +318,35 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
     tab,
     `(() => { const t = ${target}; if (!t) return null; t.scrollIntoView({ block: "center" });
       const b = t.getBoundingClientRect(); window.__speedTarget = t;
+      window.__speedLabel = (t.getAttribute("aria-label") || "").replace(/^Expand /, "");
+      window.__speedRows = document.querySelectorAll('[data-testid="timeline-result"] .row-label[data-level="role"]').length;
       return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`
   );
   if (!box) return null;
-  // The open row's content: the timeline's roles under the row, or the details' body.
-  const opened =
+  const [state, content] =
     page === "timeline"
-      ? `() => { const t = window.__speedTarget; return t.getAttribute("aria-expanded") === "true" ||
-           (t.getAttribute("aria-label") || "").startsWith("Collapse"); }`
-      : `() => { const d = window.__speedTarget.parentElement; if (!d.open) return false;
-           return [...d.children].some((c) => c.tagName !== "SUMMARY" && c.getBoundingClientRect().height > 0); }`;
-  const done = evaluate<{ ms: number | null }>(
+      ? [
+          `() => !!document.querySelector('[data-testid="timeline-result"] button[aria-label="Collapse ' +
+             CSS.escape(window.__speedLabel) + '"]')`,
+          `() => document.querySelectorAll('[data-testid="timeline-result"] .row-label[data-level="role"]').length > window.__speedRows`,
+        ]
+      : [
+          `() => window.__speedTarget.parentElement.open`,
+          `() => { const d = window.__speedTarget.parentElement; if (!d.open) return false;
+             return [...d.children].some((c) => c.tagName !== "SUMMARY" && c.getBoundingClientRect().height > 0); }`,
+        ];
+  const done = evaluate<{ ms: number | null; stateMs: number | null; clicked: string | null }>(
     cdp,
     tab,
     `new Promise((resolve) => {
-       setTimeout(() => resolve({ ms: null }), 10000);
+       setTimeout(() => resolve({ ms: null, stateMs: null, clicked: null }), 12000);
        addEventListener("click", (event) => {
          const at = event.timeStamp;
-         window.__speedFrame(${opened}, 10000).then(({ ms }) => resolve({ ms: ms === null ? null : ms - at }));
+         const control = event.target.closest?.("button, summary, a");
+         const clicked = control ? (control.getAttribute("aria-label") || control.textContent.trim()).slice(0, 60) : event.target.tagName;
+         const since = ({ ms }) => (ms === null ? null : ms - at);
+         Promise.all([window.__speedFrame(${state}, 10000), window.__speedFrame(${content}, 10000)])
+           .then(([s, c]) => resolve({ ms: since(c), stateMs: since(s), clicked }));
        }, { once: true, capture: true });
      })`
   );
@@ -340,7 +368,11 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
     }
   }
   const result = await done;
-  return result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms);
+  return {
+    ms: result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms),
+    stateMs: result.stateMs === null ? null : Math.round(result.stateMs),
+    clicked: result.clicked,
+  };
 }
 
 // A change of the window, to the first frame with the new window's data.
@@ -387,12 +419,22 @@ interface Sample {
   timings?: unknown;
   /** The API reads of a load, path and query, in the order the browser sent them. */
   reads?: string[];
+  /** Reads the server preloaded and the page sent again: each cost the server a second read. */
+  unusedPreloads?: string[];
+  /** A press: the first frame that shows the row open, and the control the press reached. */
+  stateMs?: number | null;
+  clicked?: string | null;
+}
+
+/** A `JSON.stringify` replacer: a sample that never reached its frame reads "timeout", not null. */
+function timeoutAsText(_key: string, item: unknown) {
+  return item === Number.POSITIVE_INFINITY ? "timeout" : item;
 }
 
 const results: Sample[] = [];
 function record(sample: Sample) {
   results.push(sample);
-  console.log(JSON.stringify(sample));
+  console.log(JSON.stringify(sample, timeoutAsText));
 }
 
 async function readyAfterRestart() {
@@ -492,6 +534,7 @@ async function measureCell(
         state: paint.state,
         timings: paint.timings,
         reads: paint.reads,
+        unusedPreloads: paint.unusedPreloads,
       });
       if (control || paint.state !== "content") continue;
       const pressed = await press(cdp, tab, page, size);
@@ -505,7 +548,7 @@ async function measureCell(
               bound: pressBoundMs,
               state: "no target",
             }
-          : { kind: "press", ...where, phase, ms: pressed, bound: pressBoundMs }
+          : { kind: "press", ...where, phase, bound: pressBoundMs, ...pressed }
       );
     }
     if (!control) {
@@ -592,8 +635,8 @@ const summary = {
     1
   ),
   pressesWithoutTarget: unknown.length,
-  // A read sent twice by one load: the server's preload named a read the page did not send.
-  loadsWithRepeatedRead: loads.filter(({ reads = [] }) => new Set(reads).size !== reads.length)
+  // A read the server preloaded and the page sent again: the preload named the wrong read.
+  loadsWithUnusedPreload: loads.filter(({ unusedPreloads = [] }) => unusedPreloads.length > 0)
     .length,
   windowChanges: measured.filter((r) => r.kind === "window").length,
   windowChangesOver: measured.filter((r) => r.kind === "window" && over.includes(r)).length,
@@ -605,11 +648,11 @@ const summary = {
         ? `fails as it must: ${controls.length} of ${controls.length} over ${loadBoundMs} ms`
         : `BROKEN: ${controlPassed.length} of ${controls.length} delayed loads within the bound`,
 };
-console.log(JSON.stringify({ summary }));
+console.log(JSON.stringify({ summary }, timeoutAsText));
 if (values.out) {
   await mkdir(values.out, { recursive: true });
-  await writeFile(join(values.out, "samples.json"), JSON.stringify(results, null, 1));
-  await writeFile(join(values.out, "summary.json"), JSON.stringify(summary, null, 1));
+  await writeFile(join(values.out, "samples.json"), JSON.stringify(results, timeoutAsText, 1));
+  await writeFile(join(values.out, "summary.json"), JSON.stringify(summary, timeoutAsText, 1));
 }
 const verdict =
   loads.length === 0
