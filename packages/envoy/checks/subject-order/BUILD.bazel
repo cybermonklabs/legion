@@ -1,8 +1,12 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 all_files()
 
+# The linter skips a file that its build tags or platform leave out. The run without tags reads what
+# ships, the run with every tag that a package of this module declares reads the files behind one,
+# and the run on darwin with the tag race reads those for another platform and for the race detector.
 # keep
 [with_tools_test(
     name = name,
@@ -13,6 +17,7 @@ all_files()
         "--",
         "env",
         "GOLANGCI_LINT_CACHE=$${TEST_TMPDIR}/golangci-lint",
+    ] + env + [
         "golangci-lint",
         "run",
         "--allow-parallel-runners",
@@ -43,6 +48,7 @@ all_files()
         "depguard.yml",
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
+        "//packages/envoy:tree",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
@@ -50,7 +56,14 @@ all_files()
         "golangci_lint",
         "source_tree",
     ],
-) for name, flags in {
-    "subject_order_test": [],
-    "subject_order_testhooks_test": ["--build-tags=testhooks"],
+) for name, (env, flags) in {
+    "subject_order_test": ([], []),
+    "subject_order_tags_test": (
+        [],
+        ["--build-tags=" + vet_tag_sets("packages/envoy")[0]],
+    ),
+    "subject_order_darwin_test": (
+        ["GOOS=darwin"],
+        ["--build-tags=race"],
+    ),
 }.items()]

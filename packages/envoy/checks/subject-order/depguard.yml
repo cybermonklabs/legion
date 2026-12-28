@@ -16,9 +16,17 @@
 # the Envoy module only its own packages and what lib's note depends on outside Dispatch.
 # An independent evaluation imports nothing of the code that it evaluates: nothing of the
 # Envoy module but its own package.
+# Dispatch and its load test import none of the internal packages of Envoy that a public package has
+# replaced for them, so Dispatch can leave this module: dispatch-not-replaced refuses those that no
+# production file imports, and dispatch-tests-not-replaced those that production still does, in
+# test files and the load test. Their ! lines name the files that still import one, by folder and
+# first letter, and no folder below it; what no ! line names takes no such import back.
+# A rule with no !$test line reads test files too. BUILD.bazel runs the linter without build tags,
+# with every one, and on darwin with the tag race, so each rule reads what ships, the files behind a
+# tag and those for another platform.
 version: "2"
 run:
-  tests: false
+  tests: true
 linters:
   default: none
   enable: [depguard]
@@ -1354,6 +1362,138 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/evals/independent$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "an independent evaluation imports nothing of the code that it evaluates"}
+        dispatch-not-replaced:
+          list-mode: lax
+          files:
+            - "**/packages/envoy/cmd/dispatch/**"
+            - "**/packages/envoy/cmd/dispatch-freeze-test/**"
+            - "**/packages/envoy/cmd/dispatch-grant/**"
+            - "**/packages/envoy/cmd/dispatch-migrate/**"
+            - "**/packages/envoy/cmd/dispatch-seed/**"
+            - "**/packages/envoy/cmd/dispatch-write-counts-test/**"
+            - "**/packages/envoy/cmd/merge-bot-check/**"
+            - "**/packages/envoy/cmd/merge-groups/**"
+            - "**/packages/envoy/cmd/merge-window/**"
+            - "**/packages/envoy/dispatchbody/**"
+            - "**/packages/envoy/dispatchwire/**"
+            - "**/packages/envoy/going/**"
+            - "**/packages/envoy/internal/dispatch/**"
+            - "**/packages/envoy/internal/tests3/**"
+            - "**/packages/envoy/loadtest/**"
+            - "**/packages/envoy/mergegroupcancel/**"
+            - "**/packages/envoy/poolguard/**"
+            - "**/packages/envoy/steprecord/**"
+            # cmd/dispatch a-m
+            - "!**/packages/envoy/cmd/dispatch/[a-m]*_test.go"
+            # cmd/dispatch n-z
+            - "!**/packages/envoy/cmd/dispatch/[n-z]*_test.go"
+            # api
+            - "!**/packages/envoy/internal/dispatch/api/*_test.go"
+            # cievents, cireconcile, mergebot, redeliver
+            - "!**/packages/envoy/internal/dispatch/cievents/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/cireconcile/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/mergebot/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/redeliver/*_test.go"
+            # delivery a-h
+            - "!**/packages/envoy/internal/dispatch/delivery/[a-h]*_test.go"
+            # delivery i
+            - "!**/packages/envoy/internal/dispatch/delivery/i*_test.go"
+            # delivery j-z
+            - "!**/packages/envoy/internal/dispatch/delivery/[j-z]*_test.go"
+            # outbox a-n
+            - "!**/packages/envoy/internal/dispatch/outbox/[a-n]*_test.go"
+            # outbox o-z
+            - "!**/packages/envoy/internal/dispatch/outbox/[o-z]*_test.go"
+            # the small folders and the load test
+            - "!**/packages/envoy/internal/dispatch/architecture/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/deliveryaudit/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/graphcensus/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/lanerepair/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/legion/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/privateprojects/*_test.go"
+            - "!**/packages/envoy/loadtest/*_test.go"
+            - "!**/packages/envoy/loadtest/cmd/ci-webhook-replay/*.go"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/bodybudget$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/bodybudget/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/bus/bustest$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/bus/bustest/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/listenertest$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/listenertest/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/routing$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/routing/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/store$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/store/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/verify$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/verify/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/webhook$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/webhook/", desc: "Dispatch uses the public package that replaced it"}
+        dispatch-tests-not-replaced:
+          list-mode: lax
+          files:
+            - "**/packages/envoy/cmd/dispatch/**_test.go"
+            - "**/packages/envoy/cmd/dispatch-freeze-test/**_test.go"
+            - "**/packages/envoy/cmd/dispatch-grant/**_test.go"
+            - "**/packages/envoy/cmd/dispatch-migrate/**_test.go"
+            - "**/packages/envoy/cmd/dispatch-seed/**_test.go"
+            - "**/packages/envoy/cmd/dispatch-write-counts-test/**_test.go"
+            - "**/packages/envoy/cmd/merge-bot-check/**_test.go"
+            - "**/packages/envoy/cmd/merge-groups/**_test.go"
+            - "**/packages/envoy/cmd/merge-window/**_test.go"
+            - "**/packages/envoy/dispatchbody/**_test.go"
+            - "**/packages/envoy/dispatchwire/**_test.go"
+            - "**/packages/envoy/going/**_test.go"
+            - "**/packages/envoy/internal/dispatch/**_test.go"
+            - "**/packages/envoy/internal/tests3/**_test.go"
+            - "**/packages/envoy/loadtest/**"
+            - "**/packages/envoy/mergegroupcancel/**_test.go"
+            - "**/packages/envoy/poolguard/**_test.go"
+            - "**/packages/envoy/steprecord/**_test.go"
+            # cmd/dispatch a-m
+            - "!**/packages/envoy/cmd/dispatch/[a-m]*_test.go"
+            # cmd/dispatch n-z
+            - "!**/packages/envoy/cmd/dispatch/[n-z]*_test.go"
+            # api
+            - "!**/packages/envoy/internal/dispatch/api/*_test.go"
+            # cievents, cireconcile, mergebot, redeliver
+            - "!**/packages/envoy/internal/dispatch/cievents/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/cireconcile/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/mergebot/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/redeliver/*_test.go"
+            # delivery a-h
+            - "!**/packages/envoy/internal/dispatch/delivery/[a-h]*_test.go"
+            # delivery i
+            - "!**/packages/envoy/internal/dispatch/delivery/i*_test.go"
+            # delivery j-z
+            - "!**/packages/envoy/internal/dispatch/delivery/[j-z]*_test.go"
+            # outbox a-n
+            - "!**/packages/envoy/internal/dispatch/outbox/[a-n]*_test.go"
+            # outbox o-z
+            - "!**/packages/envoy/internal/dispatch/outbox/[o-z]*_test.go"
+            # the small folders and the load test
+            - "!**/packages/envoy/internal/dispatch/agentstream/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/architecture/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/deliveryaudit/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/graphcensus/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/lanerepair/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/legion/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/privateprojects/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/telemetry/*_test.go"
+            - "!**/packages/envoy/loadtest/*.go"
+            - "!**/packages/envoy/loadtest/cmd/ci-webhook-replay/*.go"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/bus$", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/bus/", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/cistore$", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/cistore/", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/kvwatch$", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/kvwatch/", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/roles$", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/roles/", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/session$", desc: "Dispatch's tests use the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/session/", desc: "Dispatch's tests use the public package that replaced it"}
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
