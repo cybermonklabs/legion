@@ -157,7 +157,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return intake.Result{}, nil
 	}
-	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !(parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)) {
+	// A child's authorized move back to todo is a move though its record already shows todo, as a todo
+	// kept while the child was held leaves it. On the native route the custody write cleared the
+	// child's stop on this same move (TodoMoveClearsStop), and the child re-enters on it.
+	moveBack := !claim.IsTreeRoot(issue.Key, issue.Tree) && TodoMoveClearsStop(*issue, fact) ||
+		parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)
+	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if staleOwnEcho(fact) {
@@ -317,14 +322,23 @@ func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.ControllerMove() || fact.ControllerStatusMove
 }
 
-// authorizedStoppedTodo is a todo that clears a stop: a person's own move, the daemon's own move a
-// person asked for (the approval write the outbox matched to the person's current approval of the
-// root's primary spec), or the controller's move of a child. The status-move clause is the same for
-// each, so a person's edit that only carries an earlier move's status and sequence stays refused.
-func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
-	return issue.StoppedBy != "" && fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
+// TodoMoveClearsStop is an authorized move of issue back to todo: the issue's own status change to
+// todo, or the daemon's own write that proves that move, by a person, by the daemon for a person who
+// asked (the approval write the outbox matched to the person's current approval of the root's
+// primary spec), or by the controller for a child. A retitle, label or other edit while at todo is
+// none. The native custody write clears a stop only on such a move, and the workflow re-enters a
+// child on it though the record already shows todo, so a stop the custody write clears re-enters.
+func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
+	return fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
 		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+}
+
+// authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped
+// issue. The status-move clause is the same for each mover, so a person's edit that only carries an
+// earlier move's status and sequence stays refused.
+func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
+	return issue.StoppedBy != "" && TodoMoveClearsStop(issue, fact)
 }
 
 // StoppedTodoEvent identifies a decoded Dispatch event of a stopped issue that resumes it when its
