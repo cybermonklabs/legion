@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 type approveRoute struct {
@@ -217,7 +218,7 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
 			err = askNotFoundV2(id)
 		case err == nil:
-			err = approveOnlyAnswerRefusal(true, kind)
+			err = asking.RefuseApproveOnly(kind)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -268,12 +269,4 @@ func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request,
 func personPodDecisionRefusal(why string) string {
 	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
 		why + ": nothing was recorded"
-}
-
-func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {
-	if approveOnly && kind != "approval" {
-		return errorf(apicode.ApproveOnlyToken,
-			"this request's credential is an approve-only token, which answers an approval request and no other ask, and this ask is a %s: nothing was recorded", kind)
-	}
-	return nil
 }

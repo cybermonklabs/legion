@@ -738,7 +738,7 @@ var (
 	// ApproveOnlyToken is an approve-only token's call outside the approve list and
 	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
 	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
-	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
+	// an ask that is no approval request (gateApproveOnlyAskAnswer).
 	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 	// DelegationOnlyToken is a delegated token's call of a route its delegation does not admit
 	// (delegationAdmits, refuseLimitedToken), or its write of a body, anchor, target or delivery
@@ -936,7 +936,7 @@ var (
 	// /api/v2 names the object in the path.
 	BlockNotFound = renamed("TARGET_NOT_FOUND", http.StatusNotFound, "BLOCK_NOT_FOUND")
 
-	// AskClosed is a first answer to an ask somebody has already answered (transitionAskTx),
+	// AskClosed is a first answer to an ask somebody has already answered (usecases/asking),
 	// which /api/v1 answered under a code of its own. /api/v2 answers it as it answers another
 	// transition of an answered ask (AskAnswered), so one condition takes one code there (R7).
 	AskClosed = renamed("ASK_CLOSED", http.StatusConflict, "ASK_ANSWERED")

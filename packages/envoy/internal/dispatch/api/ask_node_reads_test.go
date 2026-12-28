@@ -24,7 +24,7 @@ func settleAskAsTheCatchUp(t *testing.T, database *store.Store, askID string, ch
 		t.Fatalf("begin the catch-up's write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := asks.Settle(ctx, tx, askID, change); err != nil {
+	if _, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil {
 		t.Fatalf("state the answer state of ask %s: %v", askID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

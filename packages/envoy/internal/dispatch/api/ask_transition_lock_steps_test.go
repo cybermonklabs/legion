@@ -54,7 +54,7 @@ func runOwnerLockStep(issue *string) storeStep {
 
 func (r *storeWriterRig) askAnswer() storeWriter {
 	return storeWriter{
-		name: "closeAskTx answering",
+		name: "an ask's answer",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -106,7 +106,7 @@ func plainTupleAppendStep() storeStep {
 func (r *storeWriterRig) issueCloseWithdrawing() storeWriter {
 	var issue string
 	return storeWriter{
-		name: "recordWithdrawnAsksTx closing", projectKeyShare: true,
+		name: "an issue's close withdrawing its asks", projectKeyShare: true,
 		steps: patchIssueSteps(&issue),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue = r.plainIssueWithAsk(t)
@@ -122,7 +122,7 @@ func (r *storeWriterRig) issueCloseWithdrawing() storeWriter {
 func (r *storeWriterRig) issueReopenRestoring() storeWriter {
 	var issue string
 	return storeWriter{
-		name: "queueRestoredAskEvents reopening", projectKeyShare: true,
+		name: "an issue's reopen restoring its asks", projectKeyShare: true,
 		steps: patchIssueSteps(&issue),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue = r.plainIssueWithAsk(t)
