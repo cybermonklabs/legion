@@ -346,9 +346,9 @@ func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 }
 
 // TestAPassStopsAtAMessagePastTheEndOfItsNewList holds a pass whose stream loses its newest messages
-// while the pass holds one of them, and then stores another message of the former holder at an
-// earlier place. The pass fails there and does not go on past the end of its new list, so the next
-// sweep takes the other message.
+// while the pass holds one of them, and then stores two more messages of the former holder at earlier
+// places: one on the subject whose message the pass holds, and one behind it on a form. The pass
+// fails at its new list and copies neither, so the next sweep takes both.
 func TestAPassStopsAtAMessagePastTheEndOfItsNewList(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -368,26 +368,26 @@ func TestAPassStopsAtAMessagePastTheEndOfItsNewList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("take a snapshot of the stream: %v", err)
 	}
-	for range 3 {
+	for range 5 {
 		rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
 	}
 	rig.store(t, agent)
 	var lost sync.Once
-	stored := make(chan string, 1)
+	stored := make(chan []string, 1)
 	reads.Before(func(read bustest.StoredRead) {
 		if read.Kind == bustest.NextRead && read.Subject == form {
 			lost.Do(func() {
 				restoreNotificationStream(t, rig.owner, snap)
-				stored <- rig.store(t, agent)
+				stored <- []string{rig.store(t, agent), rig.store(t, form)}
 			})
 		}
 	})
 
-	if _, err := runTakeoverPass(ctx, cfg, records[0]); err == nil {
-		t.Error("the pass went on past the end of its new list")
+	if _, err := runTakeoverPass(ctx, cfg, records[0]); err == nil || !strings.Contains(err.Error(), "the new list ends at") {
+		t.Errorf("the pass whose new list ends before a message that it holds answered %v", err)
 	}
 
 	rig.requireKept(t, "after the pass", copied)
 	sweepOnce(ctx, rig.harness.config)
-	rig.requireKept(t, "after the next sweep", copied, testwait.Receive(t, "the message stored after the loss", stored))
+	rig.requireKept(t, "after the next sweep", append([]string{copied}, testwait.Receive(t, "the messages stored after the loss", stored)...)...)
 }

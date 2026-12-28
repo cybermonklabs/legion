@@ -2181,8 +2181,8 @@ A list that fails, that the stream's leader did not answer, or that holds fewer 
 The list decides about the forms alone: every pass reads the agent subject by one stored-message read past the record's saved sequence.
 The scan reads each subject by one `next_by_subj` request from the replay position, and keeps each answer until it returns it, so the messages keep their stream order.
 A refresh that fails returns no message.
-Neither does one whose list ends before the message that the scan already holds: the stream then lost its newest messages, or a former leader answered, and an earlier message can be missing from what the scan read.
-The next call lists the subjects again, or reads those that are still unread, so it skips no earlier mail.
+The pass then ends at its place, and the next pass starts a new scan, so it skips no earlier mail.
+A new list that ends before a message that the scan holds fails in the same way: the stream lost its newest messages, or a former leader answered, and mail can stand at a place that the scan has passed.
 A read that finds nothing then reads the subject's end (`bus.Client.NextStoredMessage`), and a failed read of the end never means empty.
 Every read of a form names the former holder's session to the bus (`bus.WithStoredReadOwner`), so a message the leader lists and cannot read holds the pass and is logged at ERROR under that session.
 A pass with no saved sequence and no floor starts at the lowest message it finds, and never past the end that the stream had before the first of those reads (`takenStart`).

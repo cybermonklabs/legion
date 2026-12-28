@@ -140,17 +140,18 @@ func (s *takenSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMes
 	if err := s.list(ctx); err != nil {
 		return bus.StoredMessage{}, err
 	}
-	first, err = s.first(ctx, from)
-	if err == nil && first.Sequence > s.mail.last {
-		return bus.StoredMessage{}, fmt.Errorf("the list of the forms ends at %d, before the message at %d that was read first", s.mail.last, first.Sequence)
-	}
-	return first, err
+	return s.first(ctx, from)
 }
 
 func (s *takenSubjectScan) list(ctx context.Context) error {
 	mail, err := listSessionMail(ctx, s.client, s.session)
 	if err != nil {
 		return err
+	}
+	for _, head := range s.heads {
+		if head.message.Sequence > mail.last {
+			return fmt.Errorf("the new list ends at %d, before the message at %d that the scan holds from %s", mail.last, head.message.Sequence, head.subject)
+		}
 	}
 	s.take(mail)
 	return nil
