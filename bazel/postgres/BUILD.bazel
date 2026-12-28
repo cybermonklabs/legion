@@ -178,6 +178,12 @@ postgres_server(
 )
 
 postgres_server(
+    name = "server_large",
+    shm_mib = 2048,
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
     name = "server_pg_stat",
     args = [
         "-c",

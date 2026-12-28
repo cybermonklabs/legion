@@ -2,9 +2,6 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
-_SHM_MIB = 512
-_SHM_STOP_MIB = 1024
-
 def postgres_server(
         name,
         args = [],
@@ -12,6 +9,7 @@ def postgres_server(
         postgres = "//bazel/postgres:bin_postgres",
         tree = "//bazel/postgres:postgres",
         init_sql = None,
+        shm_mib = 512,
         visibility = None):
     """An itest_service of a PostgreSQL server, a new cluster on the port svcinit assigns it.
 
@@ -24,7 +22,7 @@ def postgres_server(
     room before the SIGKILL.
 
     pg_server_in_memory.sh keeps a small test's server in /dev/shm where that has room for the
-    _SHM_MIB that the server reserves, and every other server in the test's directories. Only small
+    shm_mib that the server reserves, and every other server in the test's directories. Only small
     tests run before a merge, and a larger test's server can take more than 1 GiB. The directory of
     a server is named <MiB>.<random> in /dev/shm/legion-test-servers-<uid>, so that the launchers of
     every kind of server see what the others reserved. Of the free space, the launcher leaves the
@@ -32,9 +30,9 @@ def postgres_server(
     have written little. At 512 MiB each, 16 servers fit in 8 GiB.
 
     A healthy server can take more than it reserves, such as one that a test gives 200 MiB of
-    history. So the launcher stops a server only when its files pass _SHM_STOP_MIB, as a guard
-    against a runaway, and that fails the server's own test. Until then such a server takes up to
-    512 MiB, and what it writes between two checks a second apart, from the room that others
+    history. So the launcher stops a server only when its files pass twice its shm_mib, as a guard
+    against a runaway, and that fails the server's own test. Until then such a server takes up to as
+    much again, and what it writes between two checks a second apart, from the room that others
     reserved. Where that fills /dev/shm, any server there can fail, of another kind too.
 
     Args:
@@ -47,6 +45,8 @@ def postgres_server(
       tree: the files of the tree that postgres runs from.
       init_sql: a file of statements run in template1 before the server starts, one on each line,
         since single-user mode ends a statement at the line's end.
+      shm_mib: the MiB that the server reserves in /dev/shm. A server that takes about 1 GiB or more
+        names more than the default, so that it uses the disk where /dev/shm is that small.
       visibility: the service's visibility.
     """
     itest_service(
@@ -63,8 +63,7 @@ def postgres_server(
             "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
             "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
             "PG_SHM": "/dev/shm",
-            "PG_SHM_MIB": str(_SHM_MIB),
-            "PG_SHM_STOP_MIB": str(_SHM_STOP_MIB),
+            "PG_SHM_MIB": str(shm_mib),
             "PORT": "$${PORT}",
             "POSTGRES": "$(rlocationpath %s)" % postgres,
             "SCRAM_ITERATIONS": str(scram_iterations),

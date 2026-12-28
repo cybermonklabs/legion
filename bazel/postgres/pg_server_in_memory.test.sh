@@ -59,7 +59,7 @@ start() {
   port=$((port + 1))
   mkdir -p -- "$work/$name/tmp" "$work/$name/outputs"
   env PATH="$work/bin:$PATH" ON_DISK="$work/$name/tmp" WHERE="$work/$name/where" TEST_SIZE="${size:-small}" \
-    TOTAL_MIB="${total:-1000}" PORT=$port PG_SHM="$in_memory" PG_SHM_MIB="$mib" PG_SHM_STOP_MIB="${stop:-1000}" \
+    TOTAL_MIB="${total:-1000}" PORT=$port PG_SHM="$in_memory" PG_SHM_MIB="$mib" \
     PG_SERVER=server RUNFILES_DIR="$work" \
     TEST_TMPDIR="$own" TEST_UNDECLARED_OUTPUTS_DIR="$work/$name/outputs" \
     "$launcher" -c max_connections=9 2>"$work/$name/stderr" &
@@ -95,7 +95,7 @@ check "a test directory in memory keeps the server's files" "$(is "$directory" "
 size=medium start larger-test 1
 check "a larger test's server keeps its files in the test's directory" "$(is "$directory" "$work/larger-test/tmp")"
 
-GROW_MIB=20 start past-its-room 2
+GROW_MIB=20 start past-its-room 12
 past=$launched
 total=40 start beside-past-its-room 25
 check "what a server wrote past its reservation is no room for the next" "$(is "$directory" "$work/beside-past-its-room/tmp")"
@@ -139,11 +139,11 @@ kill -KILL "$server"
 wait "$launched" || true
 check "a killed server's files are gone" "$(absent "$directory")"
 
-GROW_MIB=3 stop=3 start runaway 2
+GROW_MIB=4 start runaway 2
 timeout 10 tail -f --pid="$launched" /dev/null || true
-check "a server whose files pass the limit is stopped" "$(kill -0 "$launched" 2>/dev/null && echo false || echo true)"
-check "and one line names the limit, what the server reserved and what to change" \
-  "$(is "$(grep -c 'stopped: its files take 4 MiB of .*, over the limit of 3 MiB .* reserves 2 MiB .*_SHM_STOP_MIB' "$work/runaway/stderr")" 1)"
+check "a server whose files pass twice what it reserved is stopped" "$(kill -0 "$launched" 2>/dev/null && echo false || echo true)"
+check "and one line names what it took, what it reserved and what to change" \
+  "$(is "$(grep -c 'stopped: its files take 5 MiB of .*, over twice the 2 MiB .*shm_mib in' "$work/runaway/stderr")" 1)"
 check "and its files are gone" "$(absent "$directory")"
 check "a server that only takes more than it reserved runs on" "$(kill -0 "$past" 2>/dev/null && echo true || echo false)"
 

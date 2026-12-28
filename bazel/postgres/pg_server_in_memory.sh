@@ -4,7 +4,6 @@ set -euo pipefail
 : "${PORT:?pg_server_in_memory.sh: PORT names no port (the itest_service passes the one svcinit assigned)}"
 : "${PG_SHM:?pg_server_in_memory.sh: PG_SHM names no memory filesystem}"
 : "${PG_SHM_MIB:?pg_server_in_memory.sh: PG_SHM_MIB names no memory for a server to reserve, in MiB}"
-: "${PG_SHM_STOP_MIB:?pg_server_in_memory.sh: PG_SHM_STOP_MIB names no size at which to stop a server, in MiB}"
 : "${TEST_TMPDIR:?pg_server_in_memory.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}"
 launcher="${RUNFILES_DIR:-${TEST_SRCDIR:?}}/${PG_SERVER:?}"
 shm=$PG_SHM
@@ -113,8 +112,8 @@ done
   trap '' HUP INT QUIT TERM
   while sleep 1 2>/dev/null >&2 && kill -0 "$server" 2>/dev/null; do
     used=$(du -sm -- "$memory" 2>/dev/null | cut -f 1) || true
-    if ((used > PG_SHM_STOP_MIB)); then
-      say "stopped: its files take $used MiB of $shm, over the limit of $PG_SHM_STOP_MIB MiB for a server that reserves $PG_SHM_MIB MiB (_SHM_STOP_MIB and _SHM_MIB in bazel/postgres/defs.bzl)"
+    if ((used > 2 * PG_SHM_MIB)); then
+      say "stopped: its files take $used MiB of $shm, over twice the $PG_SHM_MIB MiB that it reserved (shm_mib in bazel/postgres/defs.bzl)"
       kill -KILL "$server"
     fi
   done
