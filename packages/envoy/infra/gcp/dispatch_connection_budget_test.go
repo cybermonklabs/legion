@@ -424,13 +424,18 @@ func TestTheConnectionBudgetCountsEachRoleEntrysOldPods(t *testing.T) {
 		name                   string
 		previous               map[string]int
 		fixedWorker            bool
+		rolledAutoscaler       bool
 		apiOldPods, workerPods int
 		workerTerms            string
 	}{
-		{"the worker recreated from 6", map[string]int{"server": 3, roleDispatchWorker: 6}, false, 3, 6, "pods 6 × %d"},
-		{"the worker recreated from 2, under its maximum of 4", map[string]int{"server": 3, roleDispatchWorker: 2}, false, 3, 4, "pods 4 × %d"},
-		{"both entries rolled at 2 fixed replicas with no previousReplicas", nil, true, 2, 5,
+		{"the worker recreated from 6", map[string]int{"server": 3, roleDispatchWorker: 6}, false, false, 3, 6, "pods 6 × %d"},
+		{"the worker recreated from 2, under its maximum of 4", map[string]int{"server": 3, roleDispatchWorker: 2}, false, false, 3, 4, "pods 4 × %d"},
+		{"both entries rolled at 2 fixed replicas with no previousReplicas", nil, true, false, 2, 5,
 			"new pods 2 × %[1]d + surge pods 1 × %[1]d + terminating pods 2 × %[1]d"},
+		{"the worker rolled from 5 to 2 fixed replicas", map[string]int{"server": 3, roleDispatchWorker: 5}, true, false, 3, 8,
+			"new pods 2 × %[1]d + surge pods 1 × %[1]d + terminating pods 5 × %[1]d"},
+		{"the worker rolled while its autoscaler still allows 5, lowered to 2", map[string]int{"server": 3, roleDispatchWorker: 5}, false, true, 3, 11,
+			"new pods 5 × %[1]d + surge pods 1 × %[1]d + terminating pods 5 × %[1]d"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -442,6 +447,9 @@ func TestTheConnectionBudgetCountsEachRoleEntrysOldPods(t *testing.T) {
 				args.MigrateStep = true
 				if row.fixedWorker {
 					args.Roles[1].Replicas, args.Roles[1].Autoscaler = pulumi.IntRef(2), nil
+				}
+				if row.rolledAutoscaler {
+					args.Roles[1].Autoscaler = &gcp.DispatchAutoscalerArgs{MinReplicas: 2, MaxReplicas: 2, TargetCpuUtilization: 70}
 				}
 				args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
 					MaxConnections:   apiBudget + workerBudget + 3,

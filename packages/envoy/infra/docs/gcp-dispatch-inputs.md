@@ -485,6 +485,7 @@ The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
 Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
 For a rolling update, count that many new pods, the entry's `maxSurge` pods (one by default), and as many terminating pods as the larger of that count and the count an apply lowers it from.
+Count the new pods of an autoscaled entry at the larger of the two as well: its autoscaler changes only after the roll, which so runs under the old maximum.
 For `Recreate`, including under `replaceUnderHold`, count only the pods, as many as the larger of the same two counts.
 Multiply each entry's peak pod count by its per-pod demand and add the results.
 With `migrateStep`, count two more pods in the entry that runs `api`: the migrate Job, and the one that an interrupted apply can leave beside it, each run that entry's pod beside the entry's pods, at the same per-pod demand; without `roles`, that demand is `ConnectionsPerProcess`.
@@ -599,9 +600,12 @@ Its fields:
 - `previousReplicas`, optional: under the key that `roles` gives a Deployment, the replicas that an apply lowering that Deployment's replicas lowers from, at least 1; for an autoscaled entry, the maximum it lowers from.
   Set it in such an apply: the Deployment's old pods in their grace period are counted at the larger of the two counts.
   A Deployment with no key counts them at its own count, and a key that names no Deployment is refused.
+  An apply that moves an entry from an autoscaler to fixed replicas deletes the autoscaler only after the roll, and the component does not see it.
+  To lower such an entry, first lower its autoscaler to the new count in an apply of its own.
 
 `DISPATCH_CONNECTION_PROCESSES` is the most processes of that Deployment that hold connections at one time: its pods under its update rule ([The pods](gcp-dispatch-operations.md#the-pods)) and, with `migrateStep`, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
 Rolled, the pods are the new replicas, the `maxSurge` pods, and the old pods still in their grace period, as many as the larger of the replicas and the Deployment's `previousReplicas`.
+The new replicas of an autoscaled Deployment count at the larger of the two as well, because its autoscaler changes only after the roll.
 Recreated, including under `replaceUnderHold`, the pods are one set, as many as the larger of the two counts.
 An autoscaled Deployment uses its minimum to select the update rule and its maximum to count the pods.
 With `migrateStep`, the Deployment of the entry that runs `api`, or the single app Deployment without role entries, counts two migrate Jobs as two more processes in either rule: the Job, and the one that an interrupted apply can leave beside it, whose pod keeps its connections until it ends.
@@ -837,7 +841,7 @@ before updating the app Deployment, or with `roles` every Deployment of the comp
 pod of the entry that runs `api` ([Dispatch role Deployments](gcp-dispatch.md#dispatch-role-deployments)).
 Set it only with an `envoyImage` that contains the migrate command.
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
-The Job can use up to one pod's Postgres connections, of the entry that runs `api` or of the
+Each migrate Job can use up to one pod's Postgres connections, of the entry that runs `api` or of the
 single app, while the existing pods still serve: allow for that demand when sizing the instance.
 With `connectionBudget`, the Deployment that `roles.server` budgets, the entry that runs `api` or
 the single app, counts two migrate Jobs, the Job and the one that an interrupted apply can leave
