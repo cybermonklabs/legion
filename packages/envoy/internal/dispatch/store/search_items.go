@@ -16,10 +16,14 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// SearchNameWords is the words of a name as search_items.name holds them and as a search reads
+// its query against them: lower-cased, split at '-', '_', '.', '/' and white space, and joined by
+// one space. PostgreSQL's parser reads "dispatch/legion" or "main.go" as one token, so a name
+// left whole there would match none of its words.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
-		case '-', '_', '.':
+		case '-', '_', '.', '/':
 			return true
 		}
 		return unicode.IsSpace(r)
