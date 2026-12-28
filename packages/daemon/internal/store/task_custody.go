@@ -57,6 +57,24 @@ func ReadIssueStopSource(ctx context.Context, pool TxPool, issue string) (string
 	})
 }
 
+// IssueReadmission reads the re-admission that began the issue's current run, a person's move of it or of its
+// tree's root back to todo (record.Issue.Readmitted). It reads none for a run no re-admission began, and for
+// an issue the store does not hold.
+func (s *Store) IssueReadmission(ctx context.Context, issue string) (supervise.Readmission, error) {
+	return ReadOnly(ctx, s.pool, "read the re-admission of the issue's run", func(ctx context.Context, tx pgx.Tx) (supervise.Readmission, error) {
+		var seq int64
+		err := tx.QueryRow(ctx, `select readmitted_seq from issues
+			where key = $1 and readmitted_generation <> 0 and readmitted_generation = generation`, issue).Scan(&seq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return supervise.Readmission{}, nil
+		}
+		if err != nil {
+			return supervise.Readmission{}, err
+		}
+		return supervise.Readmission{Issue: issue, Seq: seq}, nil
+	})
+}
+
 func (s *Store) HeldTaskIssues(ctx context.Context, project string) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read the project’s task custody roster", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select c.issue from task_issue_custody c
