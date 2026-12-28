@@ -13,7 +13,8 @@ The head boot runs a published worker image, which the script resolves by digest
 When the checkout differs from an ancestor only in the driver package's Go tests (`packages/daemon/internal/daemon/*_test.go`) and under `scripts/e2e`, set `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` to that ancestor, and the head boot uses the ancestor's image; no image is built.
 Otherwise the script uses the image of the checkout's own commit, which must be published first: `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` starts that build, for those allowed to run it, and its test image publisher pushes the image.
 In both cases the commits between the image's commit and `HEAD`, compared with renames split into deletion and addition, may change only those paths.
-The script also refuses any uncommitted change, since its receipt names `HEAD` as the code that ran, and any untracked or ignored file of the checkout except under a `node_modules/` directory, where the broker step's `bun install` writes from the tracked lockfiles; that exception matches the path only, does not check what those directories hold, and does not cover a tracked file.
+The script also refuses every change Git reports in a tracked file and every untracked or ignored file of the checkout outside a `node_modules/` directory, so its receipt names the checked-out commit.
+It allows untracked and ignored paths under `node_modules/`, where the broker step's `bun install` writes from the tracked lockfiles; it matches the path only and does not inspect what those directories hold, which the fake broker can bundle.
 It also refuses an image commit that is not an ancestor of `HEAD`, and a driver package that embeds files by a pattern that could take in a test file.
 Go builds leave test files out and no stage of the worker image copies `scripts/e2e`, so that image holds the checkout's code; the driver, and the daemon it boots, are built from the checkout itself.
 Run it from a clean checkout, and keep `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` outside it.
@@ -80,7 +81,7 @@ The launches are:
 1. `A-new-older`: issue A's implementer starts on Claude Code in a new pod of the pinned older image, in that image's own credential layout.
 
 2. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
-   The driver waits for A's first-generation worker to send its worker-stream hello to the head daemon.
+   The driver waits for the worker-stream hello that the shim of A's first generation sends the head daemon, matched by claim and generation.
    It then checks that A's restored claim is idle and still has the same generation, session and pod.
    The operator API stops A, then the driver saves the pre-retry pod log and checks the stored claim before requesting one retry.
    The driver requires the next generation to keep the same session, pod UID and actual imageID, and still run the older image in its own layout.
