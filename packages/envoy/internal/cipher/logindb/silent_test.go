@@ -101,7 +101,7 @@ func copyThrough(to io.Writer, from io.Reader, passes func([]byte) bool) {
 }
 
 // lostAnswers is the address of a relay to databaseURL that a program reaches over TLS. Once a connection
-// has sent statement, the relay passes on neither an answer to it nor its end.
+// has sent statement, the relay passes on nothing more of it in either direction, and no end of it.
 func lostAnswers(t *testing.T, databaseURL, statement string) string {
 	t.Helper()
 	certified := httptest.NewTLSServer(nil)
@@ -119,12 +119,15 @@ func lostAnswers(t *testing.T, databaseURL, statement string) string {
 		var answers sync.WaitGroup
 		answers.Go(func() {
 			copyThrough(client, server, func([]byte) bool { return !lost.Load() })
-			_ = client.Close()
+			if !lost.Load() {
+				_ = client.Close()
+			}
 		})
 		copyThrough(server, client, func(sent []byte) bool {
-			if bytes.Contains(sent, []byte(statement)) {
-				lost.Store(true)
+			if lost.Load() {
+				return false
 			}
+			lost.Store(bytes.Contains(sent, []byte(statement)))
 			return true
 		})
 		if lost.Load() {
