@@ -234,28 +234,28 @@ type Webhook struct {
 
 // NewWebhook is a webhook of route: event is GitHub's event or the Slack delivery's kind
 // (contracts.SlackKind), action the payload's action and hook the hook's id, each empty where the
-// delivery has none, and bodyBytes the size of its body. event and hook are written in their fixed
-// forms (webhookEvent, webhookHook).
+// delivery has none, and bodyBytes the size of its body. event and action are written in one fixed
+// form and hook in another (webhookWord, webhookHook).
 func NewWebhook(route WebhookRoute, event, action, hook string, result WebhookResult, bodyBytes int) Webhook {
-	return Webhook{route: route, event: webhookEvent(event), action: action, hook: webhookHook(hook), result: result, bodyBytes: bodyBytes}
+	return Webhook{route: route, event: webhookWord(event), action: webhookWord(action), hook: webhookHook(hook), result: result, bodyBytes: bodyBytes}
 }
 
 // NewCheckRunWebhook is a GitHub check run the listener records, with what the record made of it.
 // Only such a webhook carries an observation.
 func NewCheckRunWebhook(action, hook string, result WebhookResult, bodyBytes int, observation Observation) Webhook {
 	return Webhook{
-		route: RouteGitHub, event: "check_run", action: action, hook: webhookHook(hook), result: result,
+		route: RouteGitHub, event: "check_run", action: webhookWord(action), hook: webhookHook(hook), result: result,
 		bodyBytes: bodyBytes, observation: observation,
 	}
 }
 
 const webhookOther = "other"
 
-func webhookEvent(event string) string {
-	if len(event) > 64 || strings.ContainsFunc(event, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' }) {
+func webhookWord(word string) string {
+	if len(word) > 64 || strings.ContainsFunc(word, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' }) {
 		return webhookOther
 	}
-	return event
+	return word
 }
 
 func webhookHook(hook string) string {
