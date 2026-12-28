@@ -45,7 +45,7 @@ func (r behindReader) requireReadsTheStore(t *testing.T, database *store.Store, 
 		t.Fatal("the reader's room stands at the head, so nothing here is tested")
 	}
 	before := r.loads.loads.Load()
-	text, token, err := r.TextWithToken(context.Background(), artifactID)
+	text, token, _, err := r.TextWithTokenAndBlocks(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the room behind the head: %v", err)
 	}
