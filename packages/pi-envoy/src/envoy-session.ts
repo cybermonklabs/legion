@@ -9,9 +9,11 @@ type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | 
 export interface SubagentTopicTarget {
   readonly topics: Map<string, number>;
   readonly open: () => boolean;
+  /** `writtenLate` is called when the message is written after the returned promise rejected. */
   readonly deliver: (
     frame: SubagentTopicFrame,
-    direct?: RenderInboundResult
+    direct?: RenderInboundResult,
+    writtenLate?: () => void
   ) => void | Promise<void>;
 }
 
@@ -232,12 +234,13 @@ async function waitForDirectResult(
   requestID: number,
   send: () => void,
   timeoutMs: number,
-  timeoutMessage: string
+  timeoutMessage: string,
+  late?: PromiseWithResolvers<string>
 ): Promise<string> {
   const waiter = Promise.withResolvers<string>();
   waiters.set(requestID, waiter);
   const timer = setTimeout(() => {
-    waiters.delete(requestID);
+    if (late !== undefined) waiters.set(requestID, late);
     waiter.reject(new Error(timeoutMessage));
   }, timeoutMs);
   try {
@@ -245,7 +248,7 @@ async function waitForDirectResult(
     return await waiter.promise;
   } finally {
     clearTimeout(timer);
-    waiters.delete(requestID);
+    if (waiters.get(requestID) === waiter) waiters.delete(requestID);
   }
 }
 
@@ -303,11 +306,13 @@ function openMainWorkerDirectLink(
   const target: SubagentTopicTarget = {
     topics: new Map(),
     open: () => open,
-    async deliver({ data, subject, streamID, streamSeq }, render) {
+    async deliver({ data, subject, streamID, streamSeq }, render, writtenLate) {
       if (!open || render === undefined) {
         throw new Error("the worker reply link cannot take the frame");
       }
       const requestID = ++nextDelivery;
+      const late = Promise.withResolvers<string>();
+      late.promise.then(writtenLate, () => undefined);
       await waitForDirectResult(
         pending,
         requestID,
@@ -319,7 +324,8 @@ function openMainWorkerDirectLink(
             render,
           }),
         WORKER_DELIVERY_MS,
-        "the worker did not write its direct Envoy message in time"
+        "the worker did not write its direct Envoy message in time",
+        late
       );
     },
   };
