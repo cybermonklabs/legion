@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-const ReadGrantTargetVar = "LEGION_LEAK_CHECK_READ_TARGET"
+const ReadGrantTargetVar = "LEAK_CHECK_READ_TARGET"
 
 const readGrantName = "GITHUB_READ"
 

@@ -1150,7 +1150,7 @@ COPY --chmod=0755 packages/daemon/docker/githooks/prepush-work /opt/legion/githo
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
 ARG LEAK_CHECK_READ_TARGET=
-ENV LEGION_LEAK_CHECK_READ_TARGET=${LEAK_CHECK_READ_TARGET}
+ENV LEAK_CHECK_READ_TARGET=${LEAK_CHECK_READ_TARGET}
 ARG GH_STACK_TOOL
 RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
     sh /tmp/legion-carry-check.sh

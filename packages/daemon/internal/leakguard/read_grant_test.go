@@ -39,7 +39,7 @@ exec "$@"
 func TestUnderTheAirlockThePushChecksReadsCarryAReadGrantWhenTheCallerHasNoToken(t *testing.T) {
 	t.Parallel()
 	const (
-		target      = "LEGION_LEAK_CHECK_READ_TARGET=invented-org"
+		target      = "LEAK_CHECK_READ_TARGET=invented-org"
 		read        = cipheraddr.PlaceholderPrefix + "read-not-a-secret"
 		callers     = "callers-token-not-a-secret"
 		wantAsked   = "GITHUB_READ --target invented-org --ttl 5m --wait 20s --reason"
@@ -154,7 +154,7 @@ func TestAPushTheCheckRefusesUnderTheReadGrantReportsTheChecksLinesAlone(t *test
 		"PATH="+bin+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin",
 		"LEAK_TEST_BROKER_RECORD="+brokerRecord,
 		"HTTPS_PROXY=http://"+cipheraddr.AirlockProxyUser+":placeholder@127.0.0.1:13381",
-		"LEGION_LEAK_CHECK_READ_TARGET=invented-org")
+		"LEAK_CHECK_READ_TARGET=invented-org")
 	err := guard.Push(bound(t), PushRequest{
 		Dir:     t.TempDir(),
 		Remote:  "origin",
