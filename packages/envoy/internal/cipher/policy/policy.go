@@ -701,9 +701,10 @@ func ParseTypeSource(source string) (secretType, storeSource string, minted bool
 	return secretType, storeSource, true, nil
 }
 
-// ErrUnknownSecret is a name no secret the policy serves carries: none exists under the namespace
-// prefix, or the one that does was refused.
-var ErrUnknownSecret = errors.New("no agent secret has this name")
+// ErrUnknownSecret is a name the policy serves no secret by: none exists under the namespace
+// prefix, or the one that does is deleted or was refused. Its text is the same for each, so the
+// refusal does not say which.
+var ErrUnknownSecret = errors.New("the broker does not serve a secret by this name to this session")
 
 // ErrPendingValue is a name whose secret exists and waits for its first value
 // (ReasonPendingValue): `agent-secrets secret create` made it and its owner has not yet stored the

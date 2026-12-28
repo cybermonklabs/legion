@@ -894,17 +894,53 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
+	purgeAt := time.Now().Add(24 * time.Hour)
+	deleted := policytest.Secret("DELETED_KEY", testApprover, policy.TierHuman, "v1")
+	deleted.DeletedAt = &purgeAt
+	ts.Secrets.Put(deleted)
+	ts.Secrets.Put(refusedSecret("UNOWNED_KEY"))
+	for name, want := range map[string]string{"NOT_A_REAL_SECRET": "absent", "DELETED_KEY": "deleted, human tier", "UNOWNED_KEY": "held, no owner"} {
+		held, ok := ts.Secrets.Get(policytest.ID(name))
+		got := "held"
+		switch {
+		case !ok:
+			got = "absent"
+		case held.DeletedAt != nil:
+			got = "deleted, " + held.Tags[policy.TagTier] + " tier"
+		case held.Tags[policy.TagOwner] == "":
+			got = "held, no owner"
+		}
+		if got != want {
+			t.Fatalf("the store holds %s as %q before the requests, want %q", name, got, want)
+		}
+	}
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion"} {
+	ask := func(name string) (int, []byte) {
+		t.Helper()
 		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
-		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+		return ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": compact, "session_id": nil})
+	}
+	answers := map[string]answerRead{}
+	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion", "DELETED_KEY", "UNOWNED_KEY"} {
+		status, body := ask(name)
 		if status != http.StatusBadRequest {
 			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
 		}
 		werr := decode[wireError](t, body)
 		if werr.Code != "UNKNOWN_SECRET" {
 			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+		}
+		answers[name] = answerOf(t, status, body)
+	}
+	requireSameAnswers(t, "a request", answers)
+
+	deleted.DeletedAt = nil
+	for name, repaired := range map[string]memory.Secret{"DELETED_KEY": deleted, "UNOWNED_KEY": policytest.Secret("UNOWNED_KEY", testApprover, policy.TierAgent, "v1")} {
+		ts.Secrets.Put(repaired)
+		status, body := ask(name)
+		if status != http.StatusOK || decode[wireCreateRequestResponse](t, body).State != "pending" {
+			t.Fatalf("POST /v1/requests (%s) once nothing is wrong with the secret = %d %s; want 200 pending", name, status, body)
 		}
 	}
 }
