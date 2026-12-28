@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The fork point's fetch from a git cache (virtualFetch.heads) brings the default branch's commits and
-// no tree but the empty tree, the root of the rig's first commit, which holds nothing, and no blob,
-// from a git cache that serves with the cache's own upload-pack settings
-// (fixturegit.ServeGitCache), which allow tree:0 and no other tree filter. It answers the head of
-// the default branch as the one head of itself. The control is the same fetch with blob:none, which
-// the cache serves too: it brings the trees the count is to find.
 func TestTheForkPointFetchFromAGitCacheIsTreeless(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
@@ -54,11 +48,8 @@ func TestTheForkPointFetchFromAGitCacheIsTreeless(t *testing.T) {
 	}
 }
 
-// emptyTree is the id of the tree that holds nothing.
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
-// objectKinds counts the objects of the repository at gitDir by kind, the empty tree aside, with
-// no lazy fetch.
 func objectKinds(t *testing.T, gitDir string) map[string]int {
 	t.Helper()
 	cmd := exec.Command("git", "--git-dir="+gitDir, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")

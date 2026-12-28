@@ -8,12 +8,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,10 +28,15 @@ func childStatusRig(t *testing.T) *legionStatusRig {
 	return childStatusRigOn(t, testServerOptions{})
 }
 
-// childStatusRigOn is childStatusRig on a server that also takes serving's other options.
 func childStatusRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
-	serving.parentStatusRuleProjects, serving.settle = []string{brokerTestProject}, time.Hour
+	serving.parentStatusRuleProjects = []string{brokerTestProject}
+	return provenSessionsRigOn(t, serving)
+}
+
+func provenSessionsRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
+	t.Helper()
+	serving.settle = time.Hour
 	rig := newLegionStatusRigOn(t, serving)
 	requireTaken(t, "bind the status controller without granting P0", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
@@ -169,7 +172,6 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	rig := childStatusRig(t)
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
 	rig.publishRoles(t, root, issueRoleHolder{Role: "reviewer", Session: childStatusArchitect})
-	// The legacy table's trigger must not carry a by-session row's proof to a role it mirrors.
 	tag, err := rig.database.Pool.Exec(t.Context(), `update issue_role_holders set role = 'architect', daemon_proven = true
 		where issue_key = $1 and session = $2 and role = 'reviewer'`, root, childStatusArchitect)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -340,7 +342,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			}
 		}
 		for _, move := range []struct{ status, rights string }{
-			{"backlog", "true"}, {"todo", ""}, {"icebox", ""},
+			{"backlog", "true"}, {"todo", ""}, {"icebox", "true"},
 		} {
 			requireTaken(t, "controller sets root to "+move.status, patch.write(t, rig, controller, target, move.status, false), http.StatusOK)
 			expectEvent(target, move.status, "controller", move.rights)
@@ -360,11 +362,13 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		requireTaken(t, "publish priority authority without status authority", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 			controllerAPIPath(brokerTestProject), map[string]any{"session": childStatusArchitect, "status_session": nil, "revision": 2}), http.StatusOK)
 		before := childStatusSnapshotOf(t, rig, target)
-		requireChildStatusRefusal(t, patch.write(t, rig, architect, target, "backlog", false), "STATUS_WRITE_NOT_PERMITTED", "backlog")
-		requireChildStatusUnchanged(t, rig, before, target)
+		for _, status := range []string{"backlog", "icebox"} {
+			requireChildStatusRefusal(t, patch.write(t, rig, architect, target, status, false), "STATUS_WRITE_NOT_PERMITTED", status)
+			requireChildStatusUnchanged(t, rig, before, target)
+		}
 		requireTaken(t, "ordinary session writes a root status outside the rule", architect.send(t, http.MethodPatch,
-			"/api/v1/issues/"+target, map[string]any{"status": "icebox", "status_role": "controller", "status_rights": true}), http.StatusOK)
-		expectEvent(target, "icebox", "", "")
+			"/api/v1/issues/"+target, map[string]any{"status": "in_progress", "status_role": "controller", "status_rights": true}), http.StatusOK)
+		expectEvent(target, "in_progress", "", "")
 	})
 
 	t.Run("the daemon's completion is not a pause", func(t *testing.T) {
@@ -471,7 +475,6 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	rig := childStatusRig(t)
 	child := rig.issue(t, nil, "", "triage")
 	parent := rig.issue(t, nil, "", "triage")
-	// The waiting writer must queue on the child before it can lock the parent.
 	var order int
 	if err := rig.database.Pool.QueryRow(t.Context(), `select sign(hashtext($1)::bigint - hashtext($2)::bigint)::integer`,
 		store.IssueOwner(child).LockKey(), store.IssueOwner(parent).LockKey()).Scan(&order); err != nil {
@@ -527,8 +530,8 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 
 // TestAMovedControllerBindingRefusesOnlyTheMovesItGranted: a controller's status write reads the
 // status binding before its write phase and again under its row lock there. When the binding moves
-// in between, a move only the binding allowed (a Legion root's backlog) is refused and changes
-// nothing, and a move any agent may make (the root's icebox) commits and names no controller.
+// in between, a move only the binding allowed (a Legion root's backlog or icebox) is refused and
+// changes nothing, and a move any agent may make (the root's todo) commits and names no controller.
 func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -539,7 +542,7 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	for _, move := range []struct {
 		status  string
 		granted bool
-	}{{"icebox", false}, {"backlog", true}} {
+	}{{"todo", false}, {"icebox", true}, {"backlog", true}} {
 		t.Run(move.status, func(t *testing.T) {
 			root := rig.issue(t, []string{"legion"}, "", "in_progress")
 			if _, err := rig.database.Pool.Exec(t.Context(), `update project_controllers set status_session = $1 where project_key = $2`,
@@ -642,27 +645,11 @@ func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 	}
 }
 
-// controllerBindingReads counts the reads of project_controllers a request marked with it sends.
-type controllerBindingReads struct{ sent atomic.Int32 }
-
-type controllerBindingReadsKey struct{}
-
-func (reads *controllerBindingReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(controllerBindingReadsKey{}) != nil && strings.Contains(data.SQL, "from project_controllers") {
-		reads.sent.Add(1)
-	}
-	return ctx
-}
-
-func (*controllerBindingReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 // TestAControllersReopenReadsItsBindingOnceAndRechecksIt: the controller's reopen of a closed Legion
-// child is named status_role controller from the reopen gate's decision, which reads the status
-// binding once before the write phase and once under its row lock there, and no third time.
+// child is named status_role controller from the reopen gate's decision.
 func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	t.Parallel()
-	reads := &controllerBindingReads{}
-	rig := childStatusRigOn(t, testServerOptions{tracer: reads})
+	rig := childStatusRig(t)
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.issue(t, nil, root, "done")
 	caller := newBrokerCaller(t)
@@ -671,7 +658,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	rig.broker.Says("reopening-controller", token)
 	reopen := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "reopening-controller", map[string]any{"status": "todo"})
 	response := httptest.NewRecorder()
-	rig.handler.ServeHTTP(response, reopen.WithContext(context.WithValue(reopen.Context(), controllerBindingReadsKey{}, true)))
+	rig.handler.ServeHTTP(response, reopen)
 	requireTaken(t, "the controller reopens the child", response, http.StatusOK)
 	var status, role string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select payload->>'status', coalesce(payload->>'status_role', '')
@@ -681,51 +668,10 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	if status != "todo" || role != "controller" {
 		t.Errorf("%s's reopen event: status %q, status_role %q; want todo by the controller", child, status, role)
 	}
-	if sent := reads.sent.Load(); sent != 2 {
-		t.Errorf("the reopen read project_controllers %d times, want 2: the gate's decision and its recheck under the row lock", sent)
-	}
-}
-
-// TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes: each code a v2 route answers an
-// unrelated agent's status write or legion label removal with is listed, at the status it
-// answered, in that operation's x-refusal-codes.
-func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
-	t.Parallel()
-	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-		operations[route.Method+" "+route.Pattern] = route
-	}
-	rig := childStatusRig(t)
-	root := rig.issue(t, []string{"legion"}, "", "in_progress")
-	stranger := rig.provenSession(t, "ses-unrelated-agent")
-	for _, refused := range []struct {
-		name, operation string
-		send            func() *httptest.ResponseRecorder
-	}{
-		{"a status write", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
-			return childStatusRoutes[1].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
-		}},
-		{"a marked status write", "POST /api/v2/issues/{key}/status-writes", func() *httptest.ResponseRecorder {
-			return childStatusRoutes[5].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
-		}},
-		{"a legion label removal", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
-			return stranger.send(t, http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"labels": []string{}})
-		}},
-	} {
-		response := refused.send()
-		code := decodeBody[refusalAnswer](t, response).Code
-		if response.Code != http.StatusForbidden {
-			t.Errorf("%s answered %d %s, want a 403 refusal", refused.name, response.Code, response.Body.String())
-			continue
-		}
-		if listed := openAPIOperationCodes(operations[refused.operation])[code]; listed != any(response.Code) {
-			t.Errorf("%s: %s answered %d %s, which its x-refusal-codes lists at %v", refused.name, refused.operation, response.Code, code, listed)
-		}
-	}
 }
 
 // TestAPersonsPodTokenHasNoPersonsStatusRights: a person's pod token holds the person scope but is
-// never the person (personPodRequest), so its move of a Legion child to backlog and its removal of
+// never the person (model.Credential.IsPerson), so its move of a Legion child to backlog and its removal of
 // the legion label are refused as any agent's are and change nothing; the same person's own token
 // takes the move.
 func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {

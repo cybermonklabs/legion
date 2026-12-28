@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// The Kubernetes runtime's factory gives the runtime a reader of origin's branches and tags beside
-// its provisioning tokens (implementLeases), so every workspace read that lists work is weighed
-// against origin as it stands: the reader reaches the deployment's git origin under its base,
-// trusting its bundle, and presents the implement App's read lease of the repository the rename map
-// serves, the token a pod clones with. A bundle that holds no certificate is refused at boot.
 func TestTheFactoryGivesTheRuntimeAReaderOfOriginWithTheImplementLease(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")

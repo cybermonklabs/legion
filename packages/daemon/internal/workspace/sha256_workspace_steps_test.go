@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// A workspace of an issue pod's clone of either format whose git worktree entry a bare prune
-// deleted has it restored at the next provision at the working copy's parent, a commit id in the
-// clone's format, with an index to match and the working copy untouched, and locked.
 func TestProvisionRestoresALostGitWorktreeInEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -63,8 +60,6 @@ func TestProvisionRestoresALostGitWorktreeInEitherFormat(t *testing.T) {
 	}
 }
 
-// noRecordedGitHead is a recordingRunner whose jj view holds no git head for any workspace, the
-// case where restoredHead reads the working copy's first parent from jj instead.
 type noRecordedGitHead struct{ *recordingRunner }
 
 func (r noRecordedGitHead) Run(ctx context.Context, command Command) (Result, error) {
@@ -74,8 +69,6 @@ func (r noRecordedGitHead) Run(ctx context.Context, command Command) (Result, er
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// A workspace of an issue pod's clone of either format whose jj view records no git head for it
-// is restored at its working copy's first parent, a commit id in the clone's format.
 func TestARestoreWithNoRecordedGitHeadTakesTheParentInEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -100,10 +93,6 @@ func TestARestoreWithNoRecordedGitHeadTakesTheParentInEitherFormat(t *testing.T)
 	}
 }
 
-// The working copy of a task of an issue's plan, on an issue pod's clone of either format, is a
-// jj workspace of that clone beside the issue's, on the task's branch as origin has it; once a bare
-// prune deleted its git worktree entry, the task's next provision restores the entry at that
-// branch's head, with an index to match.
 func TestATasksWorkingCopyIsAWorkspaceOfAnIssuePodsCloneInEitherFormat(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/WIDGETS-42.d"
@@ -120,8 +109,6 @@ func TestATasksWorkingCopyIsAWorkspaceOfAnIssuePodsCloneInEitherFormat(t *testin
 				t.Fatalf("an issue pod's provision from a %s origin: %v", format, err)
 			}
 			head := pushRemoteBranch(t, origin.remote, branch, "d.txt")
-			// The task's `jj git fetch` reaches the origin the issue pod's clone names, GitHub, whose URL
-			// the recording runner rewrites in a git command's argv alone.
 			task := fetchesAtLocalRemote{recordingRunner: run, urls: []string{GitHubURL(req.Repo)}}
 
 			working, err := ProvisionTask(ctx, ctx, task, issue.Dir, branch, req.Log)
@@ -157,9 +144,6 @@ func TestATasksWorkingCopyIsAWorkspaceOfAnIssuePodsCloneInEitherFormat(t *testin
 	}
 }
 
-// An issue pod's kept clone of either format takes GitHub's delta at its next provision: once the
-// origin gained a commit, the clone, still in its origin's format, holds the origin's new head, jj
-// names it main@origin, and the provision says it fetched only the delta into the clone it kept.
 func TestAnIssuePodsKeptCloneTakesGitHubsDeltaInEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {

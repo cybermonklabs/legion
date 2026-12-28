@@ -29,7 +29,12 @@ const AskReplyChains = `
 			where c.ask_id = any($1::uuid[])
 			union
 			select r.thread_id, ` + CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + CommentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + CommentColumns + `, thread_id::text
 		from replies
@@ -105,7 +110,7 @@ var AskRewrites = `
 		order by payload->>'id', id desc
 	)
 	select k.id::text, e.created_at, e.payload->'previous', e.payload->'rewrite',
-		r.state, r.started_at, r.finished_at, r.heartbeat_at, r.original, coalesce(r.reason, ''),
+		r.state, r.started_at, r.finished_at, r.heartbeat_at, r.original, coalesce(r.reason, ''), coalesce(r.instructions, ''),
 		coalesce(r.state = 'rewriting' and not ` + StoppedRewrite("r", "$2::interval") + `, false)
 	from unnest($1::uuid[]) as k(id)
 	left join newest e on e.ask_id = k.id::text

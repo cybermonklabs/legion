@@ -11,8 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -26,8 +26,6 @@ var memoryKillPodKinds = []struct {
 	{"controller_pod", "", controllerToken},
 }
 
-// heldMemoryKillLossLog holds the first loss warning before it reaches the sink, so a shutdown
-// wait must include the warning's write as well as the receiver's return.
 type heldMemoryKillLossLog struct {
 	lockedLog
 	writing chan struct{}
@@ -45,8 +43,6 @@ func (l *heldMemoryKillLossLog) Write(p []byte) (int, error) {
 	return l.lockedLog.Write(p)
 }
 
-// retryKillReceivers keeps both pod kinds on the same controlled receiver without changing the
-// identity each production callback receives.
 func retryKillReceivers(receive func(context.Context, memoryKillCall) error) (runtime.MemoryGuardKilled, runtime.ControllerMemoryGuardKilled) {
 	return func(ctx context.Context, issue string, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error {
 			return receive(ctx, memoryKillCall{issue: issue, token: token, podUID: podUID, report: report})
@@ -74,8 +70,6 @@ func awaitKillFailure(t *testing.T, logs *lockedLog, attempt int) {
 	})
 }
 
-// A failed call stops its attempt timer before it logs, so after awaitKillFailure the two armed
-// waits are this report's arrival deadline and its backoff, never the finished call's deadline.
 func stepKillRetry(t *testing.T, fc *clocktest.Fake) {
 	t.Helper()
 	armed := fc.AwaitArmed(t, "the kill report's backoff and arrival deadline", 2)
@@ -222,8 +216,6 @@ func TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextC
 			writer, _ = serveLauncherPipe(t, redialed)
 			sendFrame(t, writer, second)
 			sendFrame(t, writer, shimwire.LauncherState{})
-			// Replacement also changes the authenticated pod: old queued reports must keep the
-			// original identity, while the replacement's report must keep its own.
 			hello.PodUID, hello.LauncherID = "replacement-pod", "replacement"
 			replacement := launchers.accept(tc.token, tc.issue, time.Time{}, hello)
 			writer, _ = serveLauncherPipe(t, replacement)
@@ -319,8 +311,6 @@ func checkQueuedMemoryKillArrivalAge(t *testing.T) {
 
 func TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore(t *testing.T) {
 	t.Parallel()
-	// Keep the real rig's cancellation wiring outside the bubble: its event-wait helpers read
-	// the test binary's deadline. The bubble below exercises the real queue and runtime join.
 	for _, tc := range memoryKillPodKinds {
 		var logs lockedLog
 		calls := make(chan memoryKillCall, 1)

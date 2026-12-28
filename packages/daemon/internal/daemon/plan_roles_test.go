@@ -1,20 +1,3 @@
-// The whole daemon runs a role an owner's plan defines with a role block, and a role its issue's
-// repository defines with a role file: the role's prompt, its model and a step record of its type.
-// An issue that ran before a plan could define a role goes on.
-//
-// The file holds two tests. TestARoleThePlanDefinesRunsWithItsPromptAndModel boots the whole daemon
-// over the rig of an owner's plan (newPlanRolesRig over newOwnerStepsRig, owner_steps_rig_test.go):
-// the real store, the real outbox and the real Dispatch of this package's tests, each role's agent
-// over the worker stream, the owner's plan given with register_plan. GitHub's REST API and the
-// panes are stood in for, each pane answering with the model its launch's spec named; the GitHub
-// stand-in holds the repository's role file .legion/roles/fuzzer.md. It lists the model
-// prober-model. TestAnIssueThatRanBeforePlanRolesGoesOn boots it over the rig of an earlier
-// release's store (newEarlierReleaseRig, deployment_roles_test.go), stopped below the migration of
-// the roles a plan defines.
-//
-// Dispatch's block-schema manifest reads plan_role from version 13, its since, and this build
-// creates it (pmdoc/schema/blocks.json), so each test that defines a role writes the role block
-// through Dispatch's own routes.
 package daemon
 
 import (
@@ -35,51 +18,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
-	// planProber is the role the owner's plan defines, of the type testing, with planProberModel,
-	// the one model the deployment lists, and planProberPrompt, the block's text.
 	planProber       claim.Role = "prober"
 	planProberModel             = "prober-model"
 	planProberPrompt            = "# Prober\n\nProbe the change."
-	// planFuzzer is the role the issues' repository defines with its role file planFuzzerFile, of
-	// the type testing, on planProberModel, with the prompt planFuzzerPrompt.
 	planFuzzer       claim.Role = "fuzzer"
 	planFuzzerPrompt            = "# Fuzzer\n\nFuzz the change."
 	planFuzzerFile              = "---\ntype: testing\nmodel: " + planProberModel + "\n---\n" + planFuzzerPrompt + "\n"
 )
 
-// planRolesMigration ends the name of the migration of the roles a plan defines (plan_roles). It is
-// found by its name rather than its number, as deploymentRolesMigration is.
 const planRolesMigration = "_plan_roles.up.sql"
 
-// planRolesRig is the walk's rig of an owner's plan (ownerStepsRig) under settings of the test's
-// own: the listed models it is booted with.
 type planRolesRig struct {
 	*ownerStepsRig
 }
 
-// newPlanRolesRig is the rig of an owner's plan over issues issues (newOwnerStepsRig); each issue
-// stands at admitted with no design gate and no pull request until its owner gives its plan and
-// its gate opens. configure runs before boot, as newOwnerStepsRig's does.
 func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, configure ...func(*ownerStepsRig)) *planRolesRig {
 	t.Helper()
 	return &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, dispatch, issues, config.Project{}, configure...)}
 }
 
-// servingRoleFile has the rig's GitHub hold text's answer as liveRepo's role file for role at every
-// commit, read at each request, and GitHub's 404 for a file the commit does not hold where text
-// answers "", in front of the walk's stand-in (newStepRecordsGitHub), which answers every other
-// request. The rig's GitHub lists the directory `.legion/roles` as GitHub does: each role file the
-// rig serves (ownerStepsRig.roleFiles) whose text answers one, with its size, and 404 for the
-// directory where none does (register_plan's read lists the directory before it reads a file). The
-// first call puts the one stand-in in front; each later call adds its role to it. The daemon reads
-// GitHub at the stand-in's url as it stands when the daemon boots.
 func servingRoleFile(role claim.Role, text func() string) func(*ownerStepsRig) {
 	return func(r *ownerStepsRig) {
 		if r.roleFiles != nil {
@@ -130,9 +94,6 @@ func servingRoleFile(role claim.Role, text func() string) func(*ownerStepsRig) {
 	}
 }
 
-// planWithProber is the text of a plan.md whose task a names `implementer prober`
-// (deploymentPlanOf), after a role block of prober of the type testing on model, or with no role
-// block where block is false.
 func planWithProber(model string, block bool) string {
 	text := deploymentPlanOf("implementer", string(planProber))
 	if !block {
@@ -141,8 +102,6 @@ func planWithProber(model string, block bool) string {
 	return ":::plan_role{#prober type=\"testing\" model=\"" + model + "\"}\n" + planProberPrompt + "\n:::\n\n" + text
 }
 
-// servedBlockSchema is what GET /api/v1/schema/blocks answers of the schema Dispatch installed:
-// its version and, of each typed block, its name and from which version a build creates it.
 type servedBlockSchema struct {
 	Version int `json:"version"`
 	Types   []struct {
@@ -151,11 +110,6 @@ type servedBlockSchema struct {
 	} `json:"types"`
 }
 
-// requirePlanRoleCreatable fails the test unless the schema Dispatch serves creates plan_role: it
-// declares the type, with a creatable_since (1 where it names none, as pmdoc's normalizeVersions
-// reads it) at or below its version. Every test below writes a role block through Dispatch, so a
-// build or a store that stages the type fails here, naming what Dispatch serves, rather than on
-// the write's refusal.
 func (r *planRolesRig) requirePlanRoleCreatable() {
 	t := r.t
 	t.Helper()
@@ -175,26 +129,6 @@ func (r *planRolesRig) requirePlanRoleCreatable() {
 	t.Fatalf("Dispatch serves a schema at version %d that declares no plan_role", served.Version)
 }
 
-// The deployment lists prober-model; the owner's plan defines prober (type testing,
-// that model, a prompt) and task a with `implementer prober`. The prober starts after the
-// implementer's step passed, with the plan's prompt between Legion's parts and the plan's model; its
-// task holds the task block's text and the implementer's report; it completes with the verdict
-// pass and its commit, as a step of a role outside Legion's six does, and the read of the issue's
-// steps names step 2 prober, type testing, model prober-model, the model that answered, ended
-// passed. A plan that gives
-// prober another model is refused, naming the model and the list. A plan whose task a names
-// `implementer fuzzer` with no role block is taken with the role the repository's file
-// .legion/roles/fuzzer.md defines, and walks as the prober's plan does: the fuzzer starts with the
-// file's prompt and its model, and its step record has the file's type. A role of a file is the
-// plan's from the first version that names it: on an issue whose task a, `implementer fuzzer`,
-// runs fuzzer's step while task b, which needs a, waits, the file changes, and version 2 of the
-// plan, which adds task c, needing b, and leaves task a as it was, is taken (a running task's steps
-// may not change), and the plan in force still defines fuzzer with the prompt and type the file held
-// at version 1.
-//
-// Control (the check's own): the plan without its role block is refused, naming prober and the
-// three places a role comes from, so no plan is in force and the issue's gate opens at planning,
-// which the walk's assertion fails on.
 func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -274,14 +208,6 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	}
 }
 
-// A role a block of the plan in force defines is no role a role file gave it: a later version
-// that drops the block reads the role's file, and is judged with the role the file defines, never
-// with the block's role the plan in force records. On each of two issues, version 1 defines
-// fuzzer by a block (type testing, the block's prompt) for task b, `implementer fuzzer`, which
-// waits on task a, and version 2 drops the block. Where the repository's file defines fuzzer (type
-// review, the file's prompt), version 2 is taken and the plan in force defines fuzzer as the file
-// does. Where the repository holds no file for fuzzer, version 2 is refused, naming fuzzer and the
-// three places a role comes from, and the plan in force still defines fuzzer as the block did.
 func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -292,8 +218,6 @@ func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
 		servingRoleFile(planFuzzer, func() string { return *fuzzerFile.Load() }))
 	withFile, withoutFile := r.issues[0].key, r.issues[1].key
 	r.requirePlanRoleCreatable()
-	// dropBlock registers version 1 of key's plan, with fuzzer's block, then version 2 without it,
-	// and answers register_plan's answer to version 2 and the fuzzer the plan in force then defines.
 	dropBlock := func(key string) (int, string, record.PlanRole) {
 		r.on(key)
 		document := r.document("plan.md", ":::plan_role{#fuzzer type=\"testing\"}\n"+blockPrompt+"\n:::\n\n"+deploymentPlanOf("implementer", "tester")+
@@ -324,20 +248,6 @@ func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
 	}
 }
 
-// An issue that ran before a plan could define a role goes on under this release. The store holds
-// every migration below plan_roles, applied by hand (storeBelow), and the record of one issue
-// whose owner's plan `implementer tester reviewer` stands at step 2, the implementer's step done
-// and the tester's claim a launch the earlier daemon began (seedEarlierReleaseIssue). This release's
-// migrations then run on it, plan_roles among them, as a deploy runs them, and the whole daemon
-// boots on it. The tester's pass moves task a to step 3, the reviewer starts with the task of step 3
-// of 3, and plan_roles holds no row of the issue: the plan of the release before stays a plan that
-// defines no role.
-//
-// The fault: a daemon that needs a plan_roles row of the plan in force could not read the issue's
-// plan, since that plan has none, and the issue would not go on. The control is a mutation of the
-// release's code, run by hand: record.Postgres.Plan failing where the generation's plan has no
-// plan_roles row; the daemon's boot then fails at its read of the issue's plan, and the test fails
-// before the tester's pass.
 func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t, planRolesMigration)
@@ -359,20 +269,11 @@ func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 	}
 }
 
-// walkImplementerProber is the walk of `implementer prober` on the walk's issue, with the role
-// block's model and prompt (walkImplementerThen).
 func (r *planRolesRig) walkImplementerProber() error {
 	r.t.Helper()
 	return r.walkImplementerThen(planProber, planProberModel, planProberPrompt)
 }
 
-// walkImplementerThen is the walk of `implementer <role>` on the walk's issue: its gate opens at
-// implementing, the implementer works its step, role launches with model and a prompt that holds
-// prompt between the two parts Legion puts around the prompt of a role outside Legion's six
-// (prompts.Composer.ComposeStep), its task names the issue, the task's text and the implementer's
-// report, and its completion, the verdict pass with its commit, as every role outside Legion's six
-// reports its step, moves the issue to merging with the retro beside the merge (lastStepInto), and
-// the retro and the merge then run to done. The error names the first thing that does not hold.
 func (r *planRolesRig) walkImplementerThen(role claim.Role, model, prompt string) error {
 	r.t.Helper()
 	if first := r.firstStep(); first != phase.Implementing {
@@ -391,9 +292,6 @@ func (r *planRolesRig) walkImplementerThen(role claim.Role, model, prompt string
 	if !strings.Contains(composed, prompt) {
 		return fmt.Errorf("the %s's launch prompt lacks %q:\n%s", role, prompt, composed)
 	}
-	// The part ComposeStep puts before a role's prompt and the part it puts after it, in the
-	// snapshot the daemon booted from below its state directory, which this read leaves as it is
-	// (prompts.New writes no part that already holds its text).
 	composer, err := prompts.New(r.cfg.StateDir)
 	if err != nil {
 		return fmt.Errorf("read the daemon's prompt snapshot: %w", err)

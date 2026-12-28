@@ -15,10 +15,6 @@ func buildStampedAgentSecrets(t *testing.T) string {
 		Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.tag=legion-envoy-v9.9.9"}})
 }
 
-// TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel: the release_build job stamps its tag into
-// the binary (release-envoy-listener.yaml), and the sitting runbook checks a restart with
-// `--version`, so a stamped build prints exactly the tag. Any other build says devel rather than
-// naming a release it is not.
 func TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel(t *testing.T) {
 	t.Parallel()
 	stamped := buildStampedAgentSecrets(t)

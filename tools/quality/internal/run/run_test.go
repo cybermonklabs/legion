@@ -41,7 +41,6 @@ func (f *fakeTool) Name() string       { return f.name }
 func (f *fakeTool) Triggers() []string { return f.triggers }
 func (f *fakeTool) Configs() []string  { return f.configs }
 
-// Plan is the test's plan, with the tool's pin where it names none.
 func (f *fakeTool) Plan(ctx context.Context, env Env, base, head []string, whole bool) (Plan, error) {
 	f.record("plan")
 	plan := Plan{Whole: whole}
@@ -127,8 +126,6 @@ func requireReason(t *testing.T, row Row, part string) {
 	}
 }
 
-// TestRowIsPartialWhenTheToolLeftChangedFilesUnread: a tool that ran but could not read some
-// changed files keeps what it read and names each file it did not; PARTIAL is not clean.
 func TestRowIsPartialWhenTheToolLeftChangedFilesUnread(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"a.sh": "shell", "b.sh": "shell"})
 	tool := shellTool()
@@ -153,7 +150,6 @@ func TestRowIsPartialWhenTheToolLeftChangedFilesUnread(t *testing.T) {
 	}
 }
 
-// TestRowWithUnreadFilesAndNoInputIsStillFailed: zero inputs stay FAILED, whatever is unread.
 func TestRowWithUnreadFilesAndNoInputIsStillFailed(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
 	tool := shellTool()
@@ -164,8 +160,6 @@ func TestRowWithUnreadFilesAndNoInputIsStillFailed(t *testing.T) {
 	requireStatus(t, row, StatusFailed)
 }
 
-// TestZeroInputsReasonNamesTheUnreadFiles: when every changed file of a side is one the tool did
-// not read (no tsc program holds any of them), the FAILED reason names those files.
 func TestZeroInputsReasonNamesTheUnreadFiles(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"scripts/a.ts": "typescript", "scripts/b.ts": "typescript"})
 	tool := &fakeTool{name: "tsc", pin: "5.9.3"}
@@ -315,11 +309,6 @@ func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
 	}
 }
 
-// TestToolsOwnDeadlineReplacesTheEnvsDeadline: a tool that env.Deadlines names runs each side
-// under that deadline: a side longer than env.Deadline and shorter than the tool's own is compared,
-// and one longer than the tool's own is FAILED with it and compares nothing. A tool it does not
-// name keeps env.Deadline. It runs in a testing/synctest bubble for the reason
-// TestSideDeadlineWaitsForTheRunsCleanupError gives.
 func TestToolsOwnDeadlineReplacesTheEnvsDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		env := fakeEnv(t, map[string]string{"a.go": "go", "a.sh": "shell"})
@@ -378,10 +367,6 @@ func TestToolsOwnDeadlineReplacesTheEnvsDeadline(t *testing.T) {
 	})
 }
 
-// TestRunThatIgnoresItsDeadlineIsAbandoned: a base Run that ignores its context is left behind
-// once its side's deadline and sideAbandonAfter have passed, and the row names the deadline. It
-// runs in a testing/synctest bubble for the reason TestSideDeadlineWaitsForTheRunsCleanupError
-// gives.
 func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, 20*time.Millisecond
@@ -410,11 +395,6 @@ func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 	})
 }
 
-// TestSideDeadlineWaitsForTheRunsCleanupError: a Run that returns its own error some time after
-// its side's deadline, later than abandonAfter and sooner than sideAbandonAfter, reaches the row
-// with that error. It runs in a testing/synctest bubble, whose clock moves only while every
-// goroutine of the bubble is durably blocked: the Plan runs under the side's deadline too, so on
-// the machine's clock a loaded machine could end the Plan's deadline rather than the Run's.
 func TestSideDeadlineWaitsForTheRunsCleanupError(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
@@ -439,14 +419,6 @@ func TestSideDeadlineWaitsForTheRunsCleanupError(t *testing.T) {
 	})
 }
 
-// TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon: once the report's context has ended, a Run
-// that ignores its context is left behind after abandonAfter, not sideAbandonAfter, whether the
-// report's context ends first or ends while within waits on the side's own deadline, and the row
-// names the report's cause. The Run records whether the report's context had ended when its own
-// context did, so each subtest fails unless its order held. Each subtest runs in a testing/synctest
-// bubble, whose clock moves only while every goroutine of the bubble is durably blocked: the
-// report's deadline also covers the configs and the Plan, and the side's deadline the Plan, so on
-// the machine's clock a loaded machine could spend either before the base side's Run starts.
 func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
@@ -497,9 +469,6 @@ func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
 	}
 }
 
-// TestReportContextEndingNamesItsCause: the base side's Run, which the report's context ends, is
-// FAILED with the report's cause. It runs in a testing/synctest bubble for the reason
-// TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon gives.
 func TestReportContextEndingNamesItsCause(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tool := shellTool()
@@ -557,8 +526,6 @@ func TestVersionOtherThanThePinIsFailed(t *testing.T) {
 	requireReason(t, row, "0.11.0")
 }
 
-// TestPlanWithNoPinIsFailed: the plan names the version each side must be at, so a plan that
-// names none can hold no side to anything.
 func TestPlanWithNoPinIsFailed(t *testing.T) {
 	tool := &fakeTool{name: "shellcheck"}
 	env := fakeEnv(t, map[string]string{"a.sh": "shell"})

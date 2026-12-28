@@ -873,6 +873,21 @@ func (secret Secret) PersonApprovesEveryRelease() bool {
 	return secret.Admin || secret.Type() == TypeAnthropicFederation
 }
 
+// LegionSlackBotToken is the stored secret that holds the Legion Slack app's bot token, by the
+// name slack_post asks for (SLACK_BOT_TOKEN_SECRET in packages/envoy-client/src/slack-post.ts).
+// Legion posts only in Slack channels and never sends a person a direct message, so the
+// airlock's proxy holds every grant of it to that (requests.AirlockSecret.ChannelsOnly).
+const LegionSlackBotToken = "LEGION_SLACK_BOT_TOKEN"
+
+// ServesLegionSlackBotToken reports whether the secret serves LegionSlackBotToken's credential:
+// that stored secret by its own name, or a profile whose source it is, under any name.
+func (secret Secret) ServesLegionSlackBotToken() bool {
+	if secret.Profile != nil {
+		return secret.Profile.Source == LegionSlackBotToken
+	}
+	return secret.Name == LegionSlackBotToken
+}
+
 // GitHubOwnerLogins is GitHubOwners as a list of lowercase logins, nil when it is "".
 func (secret Secret) GitHubOwnerLogins() []string {
 	if secret.GitHubOwners == "" {
@@ -1100,8 +1115,6 @@ func NewSet(secrets map[string]Secret) *Set {
 		if s.secret.Admin {
 			admin = "\tadmin=true"
 		}
-		// The project and project-channels fields: both are written only by a secret that
-		// carries the tag, project first.
 		projectTags := ""
 		if s.secret.Project != "" {
 			projectTags = "\tproject=" + s.secret.Project

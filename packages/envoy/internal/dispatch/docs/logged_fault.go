@@ -32,10 +32,6 @@ var faultSentinels = [...]error{
 	pgx.ErrTxCommitRollback,
 }
 
-// LoggedFault describes a handler's fault without reading any error message or message field.
-// Unlike LoggedError it is safe when a document refusal was formatted with %v and lost its chain.
-// The group holds the refusal class, known sentinels' fixed messages, Postgres SQLSTATE and
-// constraint name, and each error's Go type; database row values are never included.
 func LoggedFault(err error) slog.Value {
 	attrs := make([]slog.Attr, 0, 5)
 	if class := RefusalClass(err); class != "" {

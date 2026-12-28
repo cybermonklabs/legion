@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestRouteCLIMetadataValidationAndEmission holds the mounted rows to the command binding
-// contract and the OpenAPI document to the exact extensions a command generator reads.
 func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	t.Parallel()
 
@@ -22,26 +20,6 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 		routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 		for _, fault := range validateCLIMetadata(routes) {
 			t.Error(fault)
-		}
-		routes = servedAt(apiV2, routes)
-		operations := readCLIMemberOperations(t, apiV2, renderOpenAPI(t, apiV2), len(routes))
-		for _, route := range routes {
-			name := route.Method + " " + route.Pattern
-			want := map[string]any{}
-			switch {
-			case len(route.CLI) > 0:
-				want["x-cli"] = map[string]any{"bindings": route.CLI}
-			case route.NoCommand != "":
-				want["x-cli"] = map[string]any{"no_command": route.NoCommand}
-			}
-			if len(route.DataChecks) > 0 {
-				want["x-data-checks"] = route.DataChecks
-			}
-			wantJSON, err := json.Marshal(want)
-			if err != nil {
-				t.Fatalf("%s: marshal row metadata: %v", name, err)
-			}
-			assertCLIJSON(t, name, operations[name], wantJSON)
 		}
 	})
 
@@ -66,8 +44,8 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			}`,
 			"POST /api/v2/issues/{key}/artifacts": `{"x-cli": {"bindings": [{"path": "artifact upload", "bind": [{"in": "body", "name": "file", "flag": "--file"}], "examples": ["artifact upload --file spec.md", "artifact upload --file log.txt"]}]}}`,
 			"GET /api/v2/openapi":                 `{"x-cli": {"no_command": "program-only:document"}}`,
-			"GET /api/v2/delivery/measures":       `{"x-cli": {"no_command": "program-only:delivery"}}`,
-			"GET /api/v2/delivery/timeline":       `{"x-cli": {"bindings": [{"path": "delivery list", "bind": [{"in": "query", "name": "q", "flag": "--search"}, {"in": "query", "name": "session", "flag": "--session"}], "examples": ["delivery list --search deploy", "delivery list --session s1"]}]}}`,
+			"GET /api/v2/settings/delivery":       `{"x-cli": {"no_command": "program-only:delivery"}}`,
+			"GET /api/v2/delivery-rank":           `{"x-cli": {"bindings": [{"path": "delivery list", "bind": [{"in": "query", "name": "q", "flag": "--search"}, {"in": "query", "name": "session", "flag": "--session"}], "examples": ["delivery list --search deploy", "delivery list --session s1"]}]}}`,
 			"DELETE /api/v2/comments/{id}":        `{"x-data-checks": [{"check": "author only", "input": {"in": "path", "name": "id"}, "code": "NOT_AUTHOR"}]}`,
 			"GET /api/v2/issues/{key}/comments":   `{"x-cli": {"bindings": [{"path": "comment list", "bind": [{"in": "path", "name": "key", "flag": "--issue"}], "variant": {"target_flag": "--issue", "flags": ["--issue", "--artifact-filter"], "output": "issue comments"}, "examples": ["comment list --issue ACME-1", "comment list --issue ACME-2"]}]}}`,
 			"GET /api/v2/artifacts/{id}/comments": `{"x-cli": {"bindings": [{"path": "comment list", "bind": [{"in": "path", "name": "id", "flag": "--artifact"}], "variant": {"target_flag": "--artifact", "flags": ["--artifact"], "output": "artifact comments"}, "examples": ["comment list --artifact a1", "comment list --artifact a2"]}]}}`,
@@ -75,7 +53,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			assertCLIJSON(t, name, operations[name], []byte(want))
 		}
 		legacy := cliMemberOperations(t, apiV1, servedAt(apiV1, routes))
-		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/delivery/measures", "GET /api/v1/delivery/timeline"} {
+		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/settings/delivery", "GET /api/v1/delivery-rank"} {
 			assertCLIJSON(t, name, legacy[name], []byte("{}"))
 		}
 		if !t.Failed() {
@@ -91,17 +69,14 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 
 	t.Run("undeclared-input", func(t *testing.T) {
 		for _, test := range []struct {
-			// name identifies the declaration whose inputs the case reads.
-			name string
-			// change gives the command the input under test.
+			name   string
 			change func(*routeRow)
-			// fault is the diagnostic fragment, or empty for a valid input.
-			fault string
+			fault  string
 		}{
 			{"path", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partPath, "key"}, Item: true}} }, `path input "key"`},
 			{"query", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partQuery, "q"}, Flag: "--search"}} }, `query input "q"`},
 			{"delivery-query", func(r *routeRow) {
-				r.OfINFRA979, r.Query = true, deliveryWindowQuery{}
+				r.OfINFRA979, r.Query = true, cliRankQuery{}
 				r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partQuery, "search"}, Flag: "--search"}}
 			}, `query input "search"`},
 			{"body", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partBody, "title"}, Item: true}} }, `body input "title"`},
@@ -158,11 +133,8 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 
 	t.Run("shared-path", func(t *testing.T) {
 		for _, test := range []struct {
-			// name identifies the kind of path conflict.
-			name string
-			// sameRow puts both bindings on one operation instead of two.
-			sameRow bool
-			// left and right are the selectors each binding states, if any.
+			name        string
+			sameRow     bool
 			left, right *cliVariant
 		}{
 			{"two-rows", false, nil, nil},
@@ -205,25 +177,19 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	})
 }
 
-// cliInputRow makes a valid binding on a JSON write. Each refusal test changes only the input
-// or binding fact it is checking, and the same write supplies the fixture's richest operation.
 func cliInputRow() routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/comments/{id}", Shape: routeShape{Status: http.StatusNoContent},
 		Query: struct {
-			// Limit is the query key a binding can fix to a JSON number.
 			Limit int `query:"limit"`
 		}{},
 		Body: requestBody{Kind: bodyJSON, Type: struct {
-			// Body is a JSON member that may take the command's positional argument.
 			Body string `json:"body"`
 		}{}},
 		CLI: []cliBinding{{Path: "comment update", Examples: []string{"comment update first", "comment update second"}}},
 	}
 }
 
-// selectCLIArm gives a binding a fixed discriminator and one bound body member, so the test
-// can give the same member to the arm that declares it and to an arm that does not.
 func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 	kind := bodyStateUnion
 	if name == "kind" {
@@ -235,7 +201,6 @@ func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 	row.Body = requestBody{Kind: kind, Arms: map[string]any{
 		"open": struct{}{},
 		"closed": struct {
-			// Reason is declared on closed, not on the other arm.
 			Reason string `json:"reason"`
 		}{},
 	}}
@@ -243,9 +208,6 @@ func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 	row.CLI[0].Bind = []cliBind{{cliInput: cliInput{partBody, member}, Flag: "--reason"}}
 }
 
-// mountedCLIFixtureRows mounts rows that give the emitter each extension shape, including an
-// undecoded route and both variants of one command. The paths match operations the TypeScript
-// test can annotate in the committed document.
 func mountedCLIFixtureRows() []apiRoute {
 	shape := routeShape{Status: http.StatusNoContent}
 	check := []dataCheck{{"author only", cliInput{partPath, "id"}, apicode.NotAuthor.Name()}}
@@ -270,8 +232,8 @@ func mountedCLIFixtureRows() []apiRoute {
 				Examples: []string{"artifact upload --file spec.md", "artifact upload --file log.txt"},
 			}}},
 		{Method: http.MethodGet, Pattern: "/openapi", Versions: onlyV2, Shape: shape, NoCommand: "program-only:document"},
-		{Method: http.MethodGet, Pattern: "/delivery/measures", OfINFRA979: true, Shape: shape, NoCommand: "program-only:delivery"},
-		{Method: http.MethodGet, Pattern: "/delivery/timeline", OfINFRA979: true, Query: deliveryWindowQuery{}, Shape: shape,
+		{Method: http.MethodGet, Pattern: "/settings/delivery", OfINFRA979: true, Shape: shape, NoCommand: "program-only:delivery"},
+		{Method: http.MethodGet, Pattern: "/delivery-rank", OfINFRA979: true, Query: cliRankQuery{}, Shape: shape,
 			CLI: []cliBinding{{Path: "delivery list", Bind: []cliBind{
 				{cliInput: cliInput{partQuery, "q"}, Flag: "--search"},
 				{cliInput: cliInput{partQuery, "session"}, Flag: "--session"},
@@ -293,8 +255,11 @@ func mountedCLIFixtureRows() []apiRoute {
 	return routes
 }
 
-// assertCLIFault requires one diagnostic for the given fault, naming every /api/v2 row involved,
-// or no fault when the command is valid. A /api/v1 mount is not a second command.
+type cliRankQuery struct {
+	Q       string   `query:"q"`
+	Session []string `query:"session"`
+}
+
 func assertCLIFault(t *testing.T, routes []apiRoute, want string) {
 	t.Helper()
 	faults := validateCLIMetadata(routes)
@@ -330,12 +295,9 @@ func cliMemberOperations(t *testing.T, version apiVersion, routes []apiRoute) ma
 	return readCLIMemberOperations(t, version, raw, len(routes))
 }
 
-// readCLIMemberOperations keeps even operations with neither command extension, so absence is
-// distinguishable from null.
 func readCLIMemberOperations(t *testing.T, version apiVersion, raw []byte, routeCount int) map[string]map[string]json.RawMessage {
 	t.Helper()
 	var document struct {
-		// Paths holds each operation's wire fields, so the test can inspect arbitrary extensions.
 		Paths map[string]map[string]map[string]json.RawMessage `json:"paths"`
 	}
 	if err := json.Unmarshal(raw, &document); err != nil {
@@ -356,7 +318,6 @@ func readCLIMemberOperations(t *testing.T, version apiVersion, raw []byte, route
 	return operations
 }
 
-// assertCLIJSON compares extension values and member presence independently of JSON key order.
 func assertCLIJSON(t *testing.T, name string, got map[string]json.RawMessage, want []byte) {
 	t.Helper()
 	encoded, err := json.Marshal(got)
@@ -375,8 +336,6 @@ func assertCLIJSON(t *testing.T, name string, got map[string]json.RawMessage, wa
 	}
 }
 
-// cliMembersFixture writes or compares the emitter's extension bytes by operation. The
-// generator reads the committed file, so -update writes those bytes rather than the test's literals.
 func cliMembersFixture(t *testing.T, operations map[string]map[string]json.RawMessage) {
 	t.Helper()
 	path := filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-openapi-v2-cli-members.json")

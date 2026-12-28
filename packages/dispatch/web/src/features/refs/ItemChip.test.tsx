@@ -7,11 +7,6 @@ import type { IssueReferenceSummary } from "../../api/types";
 import { pageStatusProgressText } from "../../theme/classes";
 import { ItemChip } from "./ItemChip";
 
-// An issue the command bar names (design v3, state 4) is a chip: its key, a dot in its status's
-// colour and its title on one line, read from the issue's summary; the key alone until that read
-// answers, and for an issue the reader cannot read. `MarkdownBody.test.tsx` draws one in an
-// answer's body.
-
 afterEach(cleanup);
 
 test("a chip reads its key, a dot in its status's colour, and its title from the issue's summary", async () => {
@@ -37,9 +32,6 @@ test("a chip reads its key, a dot in its status's colour, and its title from the
   }
 });
 
-// A chip is one box on one line (design v3, state 4): it never breaks inside itself, so it goes to
-// the next line whole, and a title longer than the line is cut with "…", the whole title on hover.
-// As its own box it takes no underline from the link it sits in.
 test("a chip is one box that never wraps: a long title is cut, and shows whole on hover", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
@@ -66,9 +58,6 @@ test("a chip is one box that never wraps: a long title is cut, and shows whole o
   }
 });
 
-// A chip drawn for a time link's words (`MarkdownBody`, `TimedWords`) shows the time on hover
-// after its whole title, which the chip cuts with "…" where the line is narrower than it; until
-// the issue's summary answers, the time alone.
 test("a chip given what it shows on hover shows that after its whole title, and alone until the title is read", async () => {
   const read = Promise.withResolvers<IssueReferenceSummary>();
   const summary = spyOn(api, "getIssueSummary").mockReturnValue(read.promise);

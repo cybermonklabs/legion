@@ -28,6 +28,7 @@ function shutdownRace(deregistration: Promise<void>, draining: Promise<void> = P
   return { warned, deadline, ran };
 }
 
+// If this test fails because it is brittle, delete it.
 test("the shutdown deadline falls inside the host's limit, and holds the release, the settle and the DELETE's own budget", () => {
   expect(SHUTDOWN_DEADLINE_MS).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
   expect(SHUTDOWN_DEADLINE_MS).toBeGreaterThanOrEqual(

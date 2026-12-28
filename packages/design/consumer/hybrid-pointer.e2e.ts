@@ -1,10 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { tapListbox } from "./listbox-taps";
 import { measureTargets, openControls, pointers } from "./rows";
-
-// Review Focus 3 of INFRA-8370's plan: a laptop with a fine primary pointer and a touch screen.
-// `hasTouch` makes the primary pointer coarse in both engines, so this file launches Chromium
-// with Blink's pointer settings instead. Launch options force a worker of their own, so the row
-// has a file of its own.
 
 test.skip(
   ({ browserName }) => browserName !== "chromium",
@@ -16,6 +12,12 @@ test.use({
       "--blink-settings=primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=3",
     ],
   },
+});
+
+test.describe("native touch input with a mouse", () => {
+  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({page}) => {
+    await tapListbox(page, 1024, true);
+  });
 });
 
 test("fine pointer with touch keeps 28 px faces and 44 px targets", async ({ page }) => {

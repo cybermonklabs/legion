@@ -42,7 +42,6 @@ test("an element three-quarters on screen for a second dwells, once", () => {
     act(() => {
       jest.advanceTimersByTime(1);
     });
-    // onDwell runs from a resolved promise, after the timer fires.
     return Promise.resolve().then(() => {
       expectSameElements(dwelled, [element]);
     });
@@ -93,8 +92,6 @@ test("an element less than three-quarters on screen does not dwell", async () =>
   }
 });
 
-// A thread taller than the screen can never have three-quarters of itself on screen; it counts
-// once it fills three-quarters of the screen, and not while only a sliver of it shows.
 test("an element taller than the screen dwells once it fills three-quarters of the screen", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -120,10 +117,6 @@ test("an element taller than the screen dwells once it fills three-quarters of t
   }
 });
 
-// The Inbox's reading pane is an inner scroller shorter than the window, so a reply taller than
-// it fills the pane and still covers only part of the window. The rule reads the box the element
-// is in rather than the window, or such a reply could never be marked read however long it was
-// read (INFRA-450).
 test("an element taller than its own scroller dwells once it fills that scroller", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -137,8 +130,6 @@ test("an element taller than its own scroller dwells once it fills that scroller
     const element = view.getByTestId("watched");
     const scroller = view.getByTestId("scroller");
     Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 519 });
-    // What the pane can ever show of a 1,461 px reply at a 720 px window: less than the
-    // three-quarters of the window the rule used to ask for, and all of the pane.
     act(() => screen.show(element, { height: 1_461, screen: 720, visible: 519 }));
     act(() => {
       jest.advanceTimersByTime(1_000);
@@ -151,7 +142,6 @@ test("an element taller than its own scroller dwells once it fills that scroller
   }
 });
 
-// A sliver of a long reply at the top of the pane is not reading it.
 test("an element taller than its own scroller does not dwell on a sliver", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -197,8 +187,6 @@ test("an element that needs no dwell starts no timer", async () => {
   }
 });
 
-// A write the server refuses is sent again while the element stays on screen, as the
-// Conversation's issue read mark always retried a failed write.
 test("a dwell whose write fails dwells again while the element stays on screen", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -245,8 +233,7 @@ function Pair({
   );
 }
 
-// Every thread on a page mounts a watch of its own; they share one IntersectionObserver, and one
-// watch ending leaves the others watched.
+// If this test fails because it is brittle, delete it.
 test("every watch on the page shares one observer, and one ending leaves the rest", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();

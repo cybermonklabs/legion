@@ -11,8 +11,6 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// seedSearchDocument makes a project, an issue and a document artifact to hang versions on, and
-// returns the artifact id.
 func seedSearchDocument(t *testing.T, ctx context.Context, store *Store) string {
 	t.Helper()
 	var artifactID string
@@ -27,11 +25,6 @@ func seedSearchDocument(t *testing.T, ctx context.Context, store *Store) string 
 	return artifactID
 }
 
-// Search indexing takes time linear in the text (LEGION-465). Postgres's parser rescans a run
-// such as `a_a_a_…` from every letter in it: to_tsvector('english', …) alone took 5.0 s, 21 s and
-// 84 s for 25, 50 and 100 KB of `a_` on Postgres 16.15, so a 1 MiB body took hours and this
-// statement timeout cancelled every shape below on the generated columns 0010 declared. Through
-// search_text each takes under a second (0.85 s for 1 MiB of `a_`).
 func TestSearchIndexesAPathologicalBodyInBoundedTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,8 +33,6 @@ func TestSearchIndexesAPathologicalBodyInBoundedTime(t *testing.T) {
 	for number, shape := range []string{"a_", "1_", "a-b_", "1.2_", "a_1_"} {
 		body := strings.Repeat(shape, (1<<20)/len(shape))
 		started := time.Now()
-		// The insert runs in its own transaction so a statement_timeout bounds it; the rollback
-		// releases the connection whatever happened, since Pool.Close waits for every connection.
 		err := func() error {
 			tx, err := store.Pool.Begin(ctx)
 			if err != nil {
@@ -66,17 +57,6 @@ func TestSearchIndexesAPathologicalBodyInBoundedTime(t *testing.T) {
 	}
 }
 
-// search_text changes no lexeme of ordinary text, and none of a pathological body it breaks: a
-// run split at an underscore gives the words the parser read between the underscores anyway.
-//
-// The corpus is a fixed copy of five Markdown files from packages/envoy at db272fbb. It is the
-// smallest set by total size that covers every PostgreSQL token type found in the module's 294
-// Markdown files under both C and C.UTF-8 ctype.
-//
-// The parser classifies characters by the database's ctype. A C database reads non-ASCII
-// punctuation such as — and … as letters, so only C yields hword and hword_part in this corpus.
-// The test requires the 21 token types both locales yield. Editing documentation elsewhere
-// changes no input of this test.
 func TestSearchTextKeepsEveryLexeme(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -140,8 +120,6 @@ func TestSearchTextKeepsEveryLexeme(t *testing.T) {
 		t.Errorf("corpus is missing PostgreSQL token types: %q", missing)
 	}
 
-	// A pathological body the function breaks, small enough for the raw parse to finish; an empty
-	// text (a binary artifact version's, after its coalesce); and snake-case identifiers.
 	same("x_ run", strings.Repeat("x_", 5000))
 	same("empty", "")
 	same("snake runs", strings.Repeat("alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa_lambda_mu_nu_xi_omicron_pi_rho_sigma_tau ", 50))

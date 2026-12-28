@@ -1,26 +1,14 @@
-// Oh My Pi's native modules for the tests that run the real binary under a fresh HOME
-// (omp-harness.ts's ompRoot). Oh My Pi extracts the one its CPU needs from its own binary into
-// .omp/natives/<version>-<digest prefix> (the version and the first 12 hexadecimal digits of the
-// embedded addons' digest) under any HOME that lacks it, about 125 MiB at the pin. It reads that
-// directory from elsewhere only under a variable a test would have to set (getNativesDir,
-// @oh-my-pi/pi-natives native/natives-dir.js, in this order): PI_NATIVES_DIR or
-// OMP_DOWNLOAD_ROOT, which no pod or pane sets, then $XDG_CACHE_HOME/omp/natives when
-// $XDG_CACHE_HOME/omp exists, then natives under OMP_CONFIG_ROOT, which moves its whole config
-// root, else under ~/$PI_CONFIG_DIR, which is .omp unless set. Each HOME's natives are instead
-// hardlinks to one copy per binary under the user's cache directory, or symlinks to it where the
-// HOME is on another filesystem than the cache (`linkTree`).
-//
-// The copy is the one the Go tests keep (packages/daemon/internal/testbin/natives.go,
-// testbin.OMPHome): the same directory, name, layout, lock, fill and links, so a machine holds one
-// copy per pin for both languages and either fills it for the other. A change to one is a change to
-// both.
+import { randomUUID } from "node:crypto";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import {
   chmod,
+  copyFile,
   link,
   lstat,
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rename,
   rm,
@@ -29,33 +17,34 @@ import {
   writeFile,
 } from "node:fs/promises";
 import * as path from "node:path";
+import { spawnWatched, type WatchedCommand } from "@legion/envoy-client/process-group";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 
-/** Each binary's one lookup in this process, since naming its cache reads the whole binary. */
+const PRIVATE_BUILD_HANG_MS = 300_000;
+
 const caches = new Map<string, Promise<string>>();
 
-/**
- * Links `binary`'s natives into `home`'s .omp/natives from the shared copy, filling the copy first
- * if no process has. The environment the binary runs under must name no XDG_CACHE_HOME, as
- * omp-harness.ts's ompEnv names none: Oh My Pi keeps its natives under $XDG_CACHE_HOME/omp when
- * that directory exists.
- */
 export async function linkOmpNatives(binary: string, home: string): Promise<void> {
   await linkTree(await nativesCache(binary), path.join(home, ".omp", "natives"));
 }
 
-/** The shared copy of `binary`'s natives (fillNativesCache), filled once in this process: the
- *  directory named for the binary's content, which omp-parse-cache.ts keeps its file beside. */
 export function nativesCache(binary: string): Promise<string> {
   let cache = caches.get(binary);
   if (cache === undefined) {
-    cache = fillNativesCache(nativesCacheRoot(), binary);
+    const root = nativesCacheRoot();
+    const built = builtCacheRoot();
+    cache =
+      built === undefined
+        ? fillNativesCache(root, binary)
+        : takeBuiltCache(built, path.join(root, "built"), binary);
     caches.set(binary, cache);
+    cache.catch(() => caches.delete(binary));
   }
   return cache;
 }
 
-/** Where the Go tests' os.UserCacheDir puts the cache on Linux, with its refusals. */
 function nativesCacheRoot(): string {
   const { XDG_CACHE_HOME: xdg } = process.env;
   if (xdg) {
@@ -68,113 +57,391 @@ function nativesCacheRoot(): string {
   return path.join(home, ".cache", "legion", "test-omp-natives");
 }
 
-/**
- * Returns the directory under `root` holding the natives `binary` extracts, named for the binary's
- * content. The first process to ask fills it under an exclusive lock on its own lock file, so of
- * the processes that ask at once, Go test binaries included, one runs the binary and the rest wait
- * and find it filled. The binary extracts into a staging HOME, and its natives directory is renamed
- * into place whole once every file in it is one the binary embeds, at its embedded size, so a
- * directory that exists is complete. A staging directory the lock's holder finds is a dead
- * filler's, which it removes.
- *
- * Which natives a binary writes is its own choice: the pin writes only the variant its CPU
- * selects, and earlier binaries wrote every variant they embed. So the check reads what was
- * extracted rather than demanding each embedded name. What it refuses is a file that is not a
- * whole native of this binary: the binary writes each native to a `.tmp.<pid>.<uuid>` file and
- * renames it only once it is whole, so a failed write leaves nothing (refused as an empty
- * extraction), or a leftover temporary file when the cleanup fails too (refused by its name), and
- * anything that is not a regular file, or not at its embedded size, is refused as well. Among the
- * fills a failed write can leave, one is accepted: a failed write of the selected variant whose
- * fallback variant was then written whole. That set loads, so it is a usable cache.
- */
-export async function fillNativesCache(root: string, binary: string): Promise<string> {
+async function fillNativesCache(root: string, binary: string): Promise<string> {
+  const { digest, embedded } = await readBinary(binary);
+  const cache = path.join(root, digest);
+  const release = await lockCache(root, digest);
+  const failures: unknown[] = [];
+  try {
+    requireOmpCacheTime("native cache acquisition");
+    if (!(await exists(cache))) {
+      for (const name of await readdir(root)) {
+        requireOmpCacheTime("abandoned native staging cleanup");
+        if (name.startsWith(`${digest}.fill-`)) {
+          await rm(path.join(root, name), { recursive: true });
+        }
+      }
+      await stageNatives(cache, async (staging, home) => {
+        await runOmpCacheCommand(
+          `${binary} config get under the fresh HOME ${home}`,
+          [binary, "config", "get", "compaction.remoteEndpoint", "--json"],
+          {
+            cwd: staging,
+            env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" },
+            stdout: "capture",
+          }
+        );
+        requireOmpCacheTime("native validation");
+        const natives = await validateNatives(home, binary, embedded);
+        requireOmpCacheTime("native cache publication");
+        await rename(natives, cache);
+      });
+    }
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await release();
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "native cache acquisition failed", { cause: failures[0] });
+  }
+  requireOmpCacheTime("native cache acquisition completion");
+  return cache;
+}
+
+export async function populatePrivateBuildNatives(root: string, binary: string): Promise<string> {
   const { digest, embedded } = await readBinary(binary);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const cache = path.join(root, digest);
-  const lockFile = `${cache}.lock`;
-  await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
-  const release = await holdLock(lockFile);
+  if (await exists(cache)) return cache;
+  return stageNatives(cache, async (staging, home) => {
+    await runPrivateBuildOmp(
+      "the unpacking of its natives",
+      [binary, "config", "get", "compaction.remoteEndpoint", "--json"],
+      { cwd: staging, env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" } }
+    );
+    await rename(await validateNatives(home, binary, embedded), cache);
+  });
+}
+
+export async function runPrivateBuildOmp(
+  step: string,
+  command: string[],
+  { cwd, env }: { readonly cwd: string; readonly env: Record<string, string> }
+): Promise<string> {
+  const stdout = Bun.file(path.join(cwd, "stdout"));
+  const stderr = Bun.file(path.join(cwd, "stderr"));
+  const started = performance.now();
+  const run = Bun.spawn(command, {
+    cwd,
+    env,
+    stdin: "ignore",
+    stdout,
+    stderr,
+    timeout: PRIVATE_BUILD_HANG_MS,
+    killSignal: "SIGKILL",
+  });
+  const code = await run.exited;
+  const errors = await stderr.text();
+  if (code !== 0) {
+    const seconds = Math.round((performance.now() - started) / 1000);
+    const end = run.signalCode === null ? `exited ${code}` : `was ended by ${run.signalCode}`;
+    throw new Error(
+      `Oh My Pi ${end} after ${seconds} s in ${step}, which the build ends at ` +
+        `${PRIVATE_BUILD_HANG_MS / 1000} s: ${await stdout.text()}${errors}`
+    );
+  }
+  return errors;
+}
+
+async function stageNatives(
+  cache: string,
+  populate: (staging: string, home: string) => Promise<void>
+): Promise<string> {
+  const staging = await mkdtemp(`${cache}.fill-`);
+  const failures: unknown[] = [];
   try {
-    if (await exists(cache)) return cache;
-    for (const name of await readdir(root)) {
-      if (name.startsWith(`${digest}.fill-`)) await rm(path.join(root, name), { recursive: true });
+    await populate(staging, path.join(staging, "home"));
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await rm(staging, { recursive: true, force: true });
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "native cache staging failed", { cause: failures[0] });
+  }
+  return cache;
+}
+
+async function validateNatives(
+  home: string,
+  binary: string,
+  embedded: ReadonlyMap<string, number>
+): Promise<string> {
+  const natives = path.join(home, ".omp", "natives");
+  const extracted = new Map<string, number>();
+  for (const relative of await readdir(natives, { recursive: true })) {
+    const file = path.join(natives, relative);
+    const info = await lstat(file);
+    if (info.isDirectory()) continue;
+    if (!info.isFile()) {
+      throw new Error(`${file} is not a regular file, so nothing is cached`);
     }
-    const staging = await mkdtemp(path.join(root, `${digest}.fill-`));
+    extracted.set(path.basename(file), info.size);
+    await chmod(file, 0o500);
+  }
+  if (extracted.size === 0) {
+    throw new Error(
+      `${binary} extracted no native under ${natives} (its write failed), so nothing is cached`
+    );
+  }
+  for (const name of [...extracted.keys()].sort()) {
+    const size = embedded.get(name);
+    if (size === undefined) {
+      throw new Error(
+        `${binary} extracted ${name} under ${natives}, which it embeds no native of that name for, so nothing is cached`
+      );
+    }
+    if (size !== extracted.get(name)) {
+      throw new Error(
+        `${binary} embeds ${name} at ${size} bytes, but extracted it at ${extracted.get(name)} under ${natives}, so nothing is cached`
+      );
+    }
+  }
+  return natives;
+}
+
+export function requireOmpCacheTime(stage: string): void {
+  if (timeLeft() > 0) return;
+  const { source } = deadlineFor(performance.now(), stage);
+  throw new Error(`${stage} did not finish ${source}`);
+}
+
+export async function runOmpCacheCommand(
+  stage: string,
+  argv: readonly string[],
+  options: {
+    readonly cwd: string;
+    readonly env: Record<string, string>;
+    readonly stdout: "capture" | "ignore";
+  }
+): Promise<void> {
+  requireOmpCacheTime(`${stage} capture setup`);
+  const scratch = await mkdtemp(path.join(options.cwd, "omp-command-"));
+  const files: { readonly name: string; readonly fd: number }[] = [];
+  const failures: unknown[] = [];
+  const output: string[] = [];
+  let watched: WatchedCommand<number | "ignore", number> | undefined;
+  let endInvoked = false;
+  try {
+    requireOmpCacheTime(`${stage} capture setup`);
+    let stdout: number | "ignore" = "ignore";
+    if (options.stdout === "capture") {
+      stdout = openSync(path.join(scratch, "stdout"), "a+", 0o600);
+      files.push({ name: "stdout", fd: stdout });
+    }
+    const stderr = openSync(path.join(scratch, "stderr"), "a+", 0o600);
+    files.push({ name: "stderr", fd: stderr });
+    requireOmpCacheTime(`${stage} launch`);
+    watched = spawnWatched(argv, { cwd: options.cwd, env: options.env, stdout, stderr });
+    const { child, endGroup } = watched;
+    const completed = child.exited.then(
+      (code) => {
+        if (code !== 0) {
+          failures.push(new Error(`${stage} exited with ${child.signalCode ?? `status ${code}`}`));
+        }
+      },
+      (error: unknown) => {
+        failures.push(error);
+      }
+    );
     try {
-      const home = path.join(staging, "home");
-      // Any command that loads the natives extracts them; this one reads a setting and calls nothing.
-      const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
-        cwd: staging,
-        env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [out, err, code] = await Promise.all([
-        new Response(extract.stdout).text(),
-        new Response(extract.stderr).text(),
-        extract.exited,
-      ]);
-      if (code !== 0) {
-        throw new Error(
-          `${binary} config get under the fresh HOME ${home} exited ${code}\n${out}${err}`
-        );
-      }
-      const natives = path.join(home, ".omp", "natives");
-      const extracted = new Map<string, number>();
-      for (const relative of await readdir(natives, { recursive: true })) {
-        const file = path.join(natives, relative);
-        const info = await lstat(file);
-        if (info.isDirectory()) continue;
-        if (!info.isFile()) {
-          throw new Error(`${file} is not a regular file, so nothing is cached`);
-        }
-        extracted.set(path.basename(file), info.size);
-        await chmod(file, 0o500);
-      }
-      if (extracted.size === 0) {
-        throw new Error(
-          `${binary} extracted no native under ${natives} (its write failed), so nothing is cached`
-        );
-      }
-      for (const name of [...extracted.keys()].sort()) {
-        const size = embedded.get(name);
-        if (size === undefined) {
-          throw new Error(
-            `${binary} extracted ${name} under ${natives}, which it embeds no native of that name for, so nothing is cached`
-          );
-        }
-        if (size !== extracted.get(name)) {
-          throw new Error(
-            `${binary} embeds ${name} at ${size} bytes, but extracted it at ${extracted.get(name)} under ${natives}, so nothing is cached`
-          );
-        }
-      }
-      await rename(natives, cache);
-      return cache;
-    } finally {
-      await rm(staging, { recursive: true, force: true });
+      await settled(`${stage} direct child to exit`, completed);
+    } catch (error) {
+      failures.push(error);
     }
+    endInvoked = true;
+    try {
+      endGroup();
+    } catch (error) {
+      failures.push(error);
+    }
+    if (timeLeft() > 0) {
+      try {
+        await until(`${stage} process group to disappear`, () => {
+          try {
+            process.kill(-child.pid, 0);
+            return false;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+            throw new Error(`${stage} could not observe process group ${child.pid}`, {
+              cause: error,
+            });
+          }
+        });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 0) requireOmpCacheTime(`${stage} process group completion`);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (watched !== undefined && !endInvoked) {
+    endInvoked = true;
+    try {
+      watched.endGroup();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  for (const { name, fd } of files) {
+    if (failures.length > 0) {
+      try {
+        const bytes = Buffer.alloc(fstatSync(fd).size);
+        let received = 0;
+        while (received < bytes.length) {
+          const read = readSync(fd, bytes, received, bytes.length - received, received);
+          if (read === 0) break;
+          received += read;
+        }
+        if (received > 0) {
+          output.push(`${name}:\n${bytes.toString("utf8", 0, received)}`);
+        }
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    try {
+      closeSync(fd);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  try {
+    await rm(scratch, { recursive: true, force: true });
+  } catch (error) {
+    failures.push(error);
+  }
+  if (output.length > 0) {
+    failures.push(new Error(`${stage} output:\n${output.join("\n")}`));
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    const message = `${stage} failed:\n${failures.map(String).join("\n")}`;
+    throw new AggregateError(failures, message, { cause: failures[0] });
+  }
+  requireOmpCacheTime(`${stage} completion`);
+}
+
+const DIGEST = /^[0-9a-f]{32}$/;
+
+function builtCacheRoot(): string | undefined {
+  const { LEGION_TEST_OMP_CACHE: built, TEST_SRCDIR: runfiles } = process.env;
+  if (!built) return undefined;
+  if (path.isAbsolute(built)) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE is the absolute path ${JSON.stringify(built)}, not a runfiles path, which it is read as`
+    );
+  }
+  if (!runfiles) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE is the runfiles path ${JSON.stringify(built)}, and TEST_SRCDIR, which it is read under, is unset`
+    );
+  }
+  return path.join(runfiles, built);
+}
+
+export function parseCachePath(cache: string): string {
+  return `${cache}.parse-cache.db`;
+}
+
+export async function writeBuiltSize(cache: string, binary: string): Promise<void> {
+  await writeFile(`${cache}.size`, await binarySize(binary));
+}
+
+export async function writeOrdinaryCacheSize(cache: string, binary: string): Promise<void> {
+  requireOmpCacheTime("native size metadata setup");
+  const release = await lockCache(path.dirname(cache), path.basename(cache));
+  const staging = `${cache}.size.${process.pid}.${randomUUID()}.tmp`;
+  const failures: unknown[] = [];
+  try {
+    requireOmpCacheTime("native size metadata staging");
+    const size = await binarySize(binary);
+    requireOmpCacheTime("native size metadata write");
+    await writeFile(staging, size, { flag: "wx", mode: 0o600 });
+    requireOmpCacheTime("native size metadata publication");
+    await rename(staging, `${cache}.size`);
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await rm(staging, { force: true });
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await release();
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "native size metadata publication failed", {
+      cause: failures[0],
+    });
+  }
+  requireOmpCacheTime("native size metadata completion");
+}
+
+async function binarySize(binary: string): Promise<string> {
+  return String((await stat(await resolveBinary(binary))).size);
+}
+
+async function builtDigest(built: string, binary: string): Promise<string> {
+  const digests = (await readdir(built)).filter((name) => DIGEST.test(name));
+  const [digest] = digests;
+  if (digest === undefined || digests.length > 1) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE ${built} holds ${digests.length} natives caches, not one`
+    );
+  }
+  const builtFrom = await readFile(path.join(built, `${digest}.size`), "utf8");
+  const size = await binarySize(binary);
+  if (builtFrom !== size) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE ${built} was built from a binary of ${builtFrom} bytes, not ${binary} (${size} bytes)`
+    );
+  }
+  return digest;
+}
+
+async function takeBuiltCache(built: string, root: string, binary: string): Promise<string> {
+  const digest = await builtDigest(built, binary);
+  const cache = path.join(root, digest);
+  const release = await lockCache(root, digest);
+  try {
+    if (!(await exists(cache))) {
+      const kept = parseCachePath(cache);
+      await rm(cache, { force: true });
+      await rm(kept, { force: true });
+      await copyFile(parseCachePath(path.join(built, digest)), kept);
+      await symlink(path.join(built, digest), cache);
+    }
+    return cache;
   } finally {
     await release();
   }
 }
 
-/**
- * One native file the binary embeds, as pi-natives' scripts/embed-native.ts writes each into the
- * compiled binary: `{ variant: "modern", filename: "pi_natives.linux-x64-modern.node", size:
- * 185671184 },`. The scan finds each by its marker, since a regular expression over the whole
- * binary takes seconds.
- */
+async function lockCache(root: string, digest: string): Promise<() => Promise<void>> {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const lockFile = path.join(root, `${digest}.lock`);
+  await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
+  return holdLock(lockFile);
+}
+
 const embeddedMarker = Buffer.from('filename: "pi_natives.');
 const embeddedNative = /^filename: "(pi_natives\.[^"/]+)", size: ([0-9]+)/;
 
-/**
- * The digest that names the binary's cache (the first 16 bytes of its sha256, in hex, as the Go
- * tests name it) and the native files it embeds, each with its size, which every extracted file
- * must match, both read from the file `resolveBinary` returns. A binary that lists none is
- * refused, since then no file it extracted could be checked. The binary is read, not mapped: while
- * a Bun.mmap of it is live, spawning it fails with ETXTBSY.
- */
 async function readBinary(
   binary: string
 ): Promise<{ digest: string; embedded: Map<string, number> }> {
@@ -208,18 +475,8 @@ async function readBinary(
   return { digest, embedded };
 }
 
-/** The agent-session omp wrapper's first bytes, as lookpath.ResolveSessionAgent reads them. */
 const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
 
-/**
- * The file whose natives list and digest name `binary`'s cache: a marked agent-session wrapper (a
- * Legion pod's /opt/omp/bin/omp) is read through its sibling omp.real, by the rule the launcher
- * applies, lookpath.ResolveSessionAgent (packages/daemon/internal/lookpath/lookpath.go), while the
- * harness still runs the given path, which execs omp.real when no session id is set. Any other
- * file is read where its symlinks resolve. This is lookpath.ResolveSessionAgent's copy in
- * TypeScript: the two decide which file names the natives cache that this file and the Go tests'
- * testbin.OMPHome share, so a change to one is a change to both.
- */
 async function resolveBinary(binary: string): Promise<string> {
   const resolved = await realpath(binary);
   if (path.basename(resolved) !== "omp") return resolved;
@@ -244,20 +501,18 @@ async function resolveBinary(binary: string): Promise<string> {
   return backing;
 }
 
-/**
- * Holds the exclusive flock(2) lock the Go fill takes on `lockFile`, through util-linux `flock`:
- * the shell prints a line once flock holds the lock and blocks on its stdin, so the lock lasts
- * until the returned release closes that stdin, or until this process dies and the pipe closes.
- */
 export async function holdLock(lockFile: string): Promise<() => Promise<void>> {
-  const holder = Bun.spawn(["flock", "--exclusive", lockFile, "sh", "-c", "echo && read _"], {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "inherit",
-  });
+  const { source } = deadlineFor(performance.now(), "holdLock");
+  const seconds = (timeLeft() / 1_000).toFixed(3);
+  const holder = Bun.spawn(
+    ["flock", "--exclusive", "--timeout", seconds, lockFile, "sh", "-c", "echo && read _"],
+    { stdin: "pipe", stdout: "pipe", stderr: "inherit" }
+  );
   const { done } = await holder.stdout.getReader().read();
   if (done)
-    throw new Error(`flock --exclusive ${lockFile} exited ${await holder.exited} without the lock`);
+    throw new Error(
+      `flock --exclusive ${lockFile} exited ${await holder.exited} without the lock; its wait ends ${source}`
+    );
   return async () => {
     holder.stdin.end();
     await holder.exited;
@@ -274,18 +529,6 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/**
- * Makes each directory under `source` at `destination` and hardlinks each file into it. A file
- * whose hardlink fails with EXDEV, since `destination` is on another filesystem than `source` (a
- * TMPDIR on a data disk, the cache under $HOME), is a symlink to the cached file instead, so the
- * HOME works wherever the machine puts the two. Oh My Pi stats a native through the link, finds it
- * at its embedded size and loads it, and writes none. A symlink costs the HOME no bytes, where a
- * copy would cost each HOME the whole native and a second copy on the HOME's filesystem would be
- * one more cache that no hook of `bun test` or `go test` can remove. The cached files are
- * read-only, so neither kind of link lets a write reach the copy, and Oh My Pi replaces a native
- * only by renaming a file over it, which replaces the link. `hardLink` is `link(2)`, which a test
- * replaces to fail with EXDEV on one filesystem.
- */
 export async function linkTree(
   source: string,
   destination: string,

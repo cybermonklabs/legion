@@ -107,6 +107,9 @@ never to another series or vendor. It also adds that model to `enabledModels` an
 and `models-key-file.yml`. A gateway serves only the ids it was set up for and answers any other
 with 404, so on the gateway route run one `omp -p --model @<role> "Reply ok."` turn through the new
 `models.yml` for each new model id before applying.
+Run that turn at `--thinking off` too: for a turn with thinking off, the pinned Oh My Pi asks
+`claude-sonnet-5-6` for `between_tools` thinking, which the model refuses with a 400, so its entry
+in both model files sets `compat.supportsBetweenToolsThinking: false`.
 An older model can leave all three once no role, no plan and no fallback chain names it.
 A resumed session does not need it, since each launch names its model with `--model`.
 The pinned Oh My Pi restores a session's saved model only for a launch that names none
@@ -131,7 +134,7 @@ this one.
 The example runs the roles that write on Claude and the cross-check roles on GPT. `default`,
 `plan` and `deep` (the deep-worker agent) name `anthropic/claude-fable-5-1`; `review` and `oracle`
 name `openai/gpt-6.2-sol`. The agents that read a plan, a spec, a design or a change run on
-those two: plan-reviewer, fresh-reader, goal-red-team and the thermonuclear reviewers on `@review`,
+those two: plan-reviewer, fresh-reader, goal-red-team, goal-council and the thermonuclear reviewers on `@review`,
 and spec-reviewer and design-outsider on `@oracle`.
 So the work is read on another vendor's model than the one that wrote it.
 This is the example's default, not a rule:

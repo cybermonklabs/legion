@@ -7,8 +7,6 @@ import { node } from "./verification-filter/verification-fixtures";
 const READER = { id: "alice", kind: "user" as const };
 const OTHER = { id: "bob", kind: "user" as const };
 
-// An ask or a comment the reader wrote that begins a thread is an entry. A reply, another
-// person's comment thread, and a transcluded copy are not.
 test("an entry of the Contents list is an ask or a comment thread the reader began", () => {
   const ask = node({ id: "ask", type: "ask" });
   const begun = node({ author: READER, id: "begun", type: "comment" });
@@ -34,9 +32,6 @@ test("an entry of the Contents list is an ask or a comment thread the reader beg
   expect(entry(root, begun, undefined), "a thread with no reader is an entry").toBe(false);
 });
 
-// A thread of messages alone produced no node, so it has no entry; one under which the tree
-// places a node that is no message - at any depth of the thread - is an entry. A transcluded copy
-// is drawn at a second place, where it was not produced, so it makes no thread an entry.
 test("a message thread the reader began is an entry only where a node that is no message sits under it", () => {
   const message = (id: string, children: readonly TreeNode[] = [], author = READER) =>
     node({ author, children, id, type: "message" });

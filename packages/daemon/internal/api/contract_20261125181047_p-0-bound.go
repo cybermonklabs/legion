@@ -41,8 +41,8 @@ package api
 // Legion tree root (with an older Dispatch release that sends no `resolved_priority`, line order
 // uses the issue's own priority else its tree root's, without making an issue P0). `settings` gains
 // `admission_p0_bound`, absent where the file gives none, which
-// no supported reader types. A caller whose contract (the one it states, else its pod's) is below
-// this entry is served the state without the four keys (the entry's two bands, `withoutP0Start` and
+// no supported reader types. A caller that states a contract below this entry is served the state
+// without the four keys (the entry's two bands, `withoutP0Start` and
 // `withoutResolvedPriority`). No value of an enumerated field moves.
 //
 // p0BoundContract is this entry's id: the four P0 bound routes, the controller's answer
@@ -58,8 +58,6 @@ func init() {
 			{contract: p0BoundContract, issue: withoutResolvedPriority, dropped: "the issues' resolvedPriority and priorityFrom"},
 		},
 		answers: []Answer{
-			// The P0 bound the controller's set or clear left in force (`api.P0BoundView`). The two
-			// routes arrive with the answer, so no contract below this entry records either.
 			{ID: AnswerP0Bound, Routes: []string{
 				"POST /legion/v1/project/p0-bound",
 				"POST /legion/v1/project/p0-bound/clear",

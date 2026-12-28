@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// writeNodeVisibility writes the store's node of kind and id at visibility, by privateAuthor and
-// under no event (graphstore.NoEvent): a write that moves the node's visibility and nothing a
-// route writes beside it, as reserving a node for its author or giving it back to its project is.
-// The node is of the type its own writer gives it, which the store holds
-// (graphstore.ErrSupertagNotHeld): a document's is `document`, and an ask's, a comment's and a
-// message's their kind's. A node reserved for its author is seeded straight into the store as such
-// a write would store it (graphseedtest.SeedAuthorOnly), since the store's writers take no node
-// reserved for its author of these kinds (graphstore.ErrVisibilityNotAdmitted); one given back
-// goes through the writer.
 func writeNodeVisibility(t *testing.T, tx pgx.Tx, kind, id, visibility string) {
 	t.Helper()
 	supertag := kind
@@ -41,7 +32,6 @@ func writeNodeVisibility(t *testing.T, tx pgx.Tx, kind, id, visibility string) {
 	}
 }
 
-// documentAddress is the ref_key of the document id, the id the store keys its node by.
 func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 	t.Helper()
 	var address string
@@ -85,15 +75,11 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// The marking triggers are deferred to the commit, and this transaction never commits: each
-	// fires at the end of its statement instead, so each step's marks are read after it.
 	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
 		t.Fatalf("fire the marking triggers at each statement: %v", err)
 	}
 	const (
-		issue = "ACME-1"
-		// bare is an issue whose spec a step makes and takes away, other one whose document a
-		// comment of issue is anchored to, and unrelated one no source reads anything of.
+		issue     = "ACME-1"
 		bare      = "ACME-2"
 		other     = "ACME-4"
 		unrelated = "ACME-5"
@@ -132,8 +118,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	notesAddress := documentAddress(t, tx, notes)
 	elsewhereAddress := documentAddress(t, tx, elsewhere)
 	unrelatedAddress := documentAddress(t, tx, unrelatedDocument)
-	// Every node a step moves starts out written at project, so a step that gives it back to its
-	// project leaves its row as it was before the step that reserved it.
 	for _, node := range []struct{ kind, id string }{
 		{"comment", root}, {"comment", reply}, {"ask", issueAsk}, {"message", message},
 		{"artifact", specAddress}, {"artifact", notesAddress}, {"artifact", elsewhereAddress},
@@ -176,13 +160,8 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		{"another person", privateReader},
 		{"every reader", model.Actor{}},
 	}
-	// scopes is the scope each reader reads, in readers' order: author for the author, others
-	// for another person and for every reader alike, since neither proves the author.
 	scopes := func(author, others string) [3]string { return [3]string{author, others, others} }
 
-	// state is what one moment of the fixture answers: each source's evidence and the scope each
-	// reader reads of it; each comment's evidence with that of the item it quotes a block of, and
-	// the value its mark holds (0 for none); and the watermark of the issue's comment list.
 	type state struct {
 		evidence  map[Target]string
 		scopes    map[Target][3]string
@@ -263,18 +242,11 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		before, after [3]string
 	}
 	type evidenceStep struct {
-		name  string
-		apply func(t *testing.T)
-		// changes are the sources whose scope moves for some reader, each with what every
-		// reader reads before and after: exactly the sources whose evidence moves.
+		name    string
+		apply   func(t *testing.T)
 		changes []change
-		// list is whether the watermark of the issue's comment list moves.
-		list bool
-		// undoes is the step this one reverses, by its place, where the evidence must not come
-		// back with what that step moved: a visibility, whose evidence is durable. It is -1 for a
-		// step that reverses none, and for one that reverses a row the evidence reads as it stands
-		// (which document is an issue's spec), whose evidence comes back with the row.
-		undoes int
+		list    bool
+		undoes  int
 	}
 	visibility := func(kind, id, to string) func(t *testing.T) {
 		return func(t *testing.T) { writeNodeVisibility(t, tx, kind, id, to) }
@@ -286,8 +258,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			}
 		}
 	}
-	// hidden and shown are a step's changes for sources whose document the author reads
-	// throughout and other readers stop reading (hidden) or read again (shown).
 	hidden := func(document string, targets ...Target) []change {
 		changes := make([]change, len(targets))
 		for index, target := range targets {
@@ -302,7 +272,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		}
 		return changes
 	}
-	// moved is a step's changes for sources every reader reads alike before and after.
 	moved := func(targets []Target, before, after [3]string) []change {
 		changes := make([]change, len(targets))
 		for index, target := range targets {
@@ -310,7 +279,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		}
 		return changes
 	}
-	// anchor anchors the comment id to document, or to none where document is "".
 	anchor := func(id, document string) func(t *testing.T) {
 		return func(t *testing.T) {
 			if _, err := tx.Exec(ctx, `update comments set anchor = case when $2 = '' then null else jsonb_build_object('artifact_id', $2::text) end
@@ -319,7 +287,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			}
 		}
 	}
-	// blockOn moves the block of the ask id to document.
 	blockOn := func(id, document string) func(t *testing.T) {
 		return func(t *testing.T) {
 			if _, err := tx.Exec(ctx, `update asks set block_artifact_id = $2 where id = $1`, id, document); err != nil {
@@ -353,8 +320,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			hidden(spec, readsSpec...), true, -1},
 		{"give the spec back to its project", visibility("artifact", specAddress, graphstore.VisibilityProject),
 			shown(spec, readsSpec...), true, 8},
-		// The quoting comment's own scope is the spec throughout: only the quoted ask's moves,
-		// and with it the list that quotes it.
 		{"reserve the ask a comment quotes a block of", visibility("ask", issueAsk, graphstore.VisibilityAuthor),
 			hidden(spec, Target{"ask", issueAsk}), true, -1},
 		{"give the ask back to its project", visibility("ask", issueAsk, graphstore.VisibilityProject),
@@ -424,8 +389,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		if step.undoes < 0 {
 			continue
 		}
-		// The step put back what the step it undoes moved: every reader reads what it read
-		// before that step, and the evidence is evidence none of the three moments held.
 		earlier := history[step.undoes]
 		for _, c := range step.changes {
 			if after.scopes[c.source] != earlier.scopes[c.source] {
@@ -440,7 +403,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	}
 	final := history[len(history)-1]
 
-	// A kind ScopeOf answers no document for has no evidence.
 	for _, none := range []struct {
 		name, statement string
 		args            []any
@@ -457,9 +419,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		}
 	}
 
-	// Each kind's evidence read beside the rows of that kind's table, under the alias the
-	// evidence's own read of that kind uses, answers each row its own: the evidence of the same
-	// id read alone, and, for a source above, what the read of every source answered.
 	for _, table := range []struct{ kind, from, alias string }{
 		{"comment", "comments", "c"},
 		{"ask", "asks", "k"},

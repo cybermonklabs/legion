@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// TestTheKeptInputsOfTheSeedsLargestTree measures, on the database cmd/dispatch-seed --scale 1
-// wrote, what the process keeps after one cold pass over the seed's largest tree by stored rows:
-// the rows and issues it holds (metrics.Kept) and the heap they take once the pass's population is
-// gone, which the pull request records beside the production-shaped measurement of
-// metrics' TestTheKeptInputsCostWhatTheBudgetSays.
-//
 //nolint:paralleltest // it reads the process's heap, and mutates one disposable seed.
 func TestTheKeptInputsOfTheSeedsLargestTree(t *testing.T) {
 	m := openFarmMeasurementOn(t, os.Getenv(benchtime.DatabaseURLEnv), nil)

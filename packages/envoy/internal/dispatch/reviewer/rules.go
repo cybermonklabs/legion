@@ -88,8 +88,17 @@ type promptData struct {
 	Ask, Block, Comment, Issue bool
 	// Answer says the call reads the writer's answer, and Define that it defines words.
 	Answer, Define bool
+	// Instructions says the call reads the reader's own instructions for a rewrite, and Keeps
+	// are then the rules of a text of its kind that its reply names where it kept one against
+	// them (keptRules).
+	Instructions bool
+	Keeps        []keepLine
 	// Noslop and Phrases are the texts of those two rule sets.
 	Noslop, Phrases string
+}
+
+type keepLine struct {
+	Name, Sentence string
 }
 
 // kindNames are the kinds as a reader says them.
@@ -139,6 +148,11 @@ func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) promptData {
 // that apply, and the user message with the parts of x the call reads.
 func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, error) {
 	data := systemPrompt(rules, record.Text.Kind, x.answer != "", x.words != nil)
+	if data.Instructions = x.instructions != ""; data.Instructions {
+		for _, keep := range keptRules(record.Text.Kind) {
+			data.Keeps = append(data.Keeps, keepLine{Name: string(keep), Sentence: keep.Sentence()})
+		}
+	}
 	x.readerWords = data.On[string(RuleReaderWords)]
 	system, err := render(prompt, data)
 	if err != nil {

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// schemaProperty is the part of a schema property refuseFractionalIntegers reads: its type, the
-// object type it refers to, and the element type of an array or a map.
 type schemaProperty struct {
 	Type                 string          `json:"type"`
 	Ref                  string          `json:"$ref"`
@@ -24,8 +22,6 @@ type schemaProperty struct {
 	AdditionalProperties *schemaProperty `json:"additionalProperties"`
 }
 
-// integerSchema is the plugin's schema as refuseFractionalIntegers walks it: each component's
-// inputs, by token, and each object type's properties, by $ref.
 type integerSchema struct {
 	Resources map[string]struct {
 		InputProperties map[string]schemaProperty `json:"inputProperties"`
@@ -35,15 +31,6 @@ type integerSchema struct {
 	} `json:"types"`
 }
 
-// refuseFractionalIntegers wraps prov's Construct so a number in an input the schema types
-// integer, at any depth, is refused unless it is a whole number within int64's range. Pulumi
-// decodes such an input into a Go int by conversion (SDK v3.265.0 go/pulumi/rpc.go,
-// unmarshalOutput: SetInt(int64(v))), so 2.5 would become 2 with no error, and a value past the
-// range would become whatever the conversion gives; a typed SDK in another language, or Pulumi
-// YAML, sends any number the schema's integer allows in JSON. The refusal names the component,
-// its name and the input's path, and quotes the value unless it is secret. The schema is read from
-// prov itself, once, on the first Construct, so every integer the components declare is covered
-// without a list to keep.
 func refuseFractionalIntegers(prov p.Provider) p.Provider {
 	getSchema, construct := prov.GetSchema, prov.Construct
 	var once sync.Once
@@ -51,9 +38,6 @@ func refuseFractionalIntegers(prov p.Provider) p.Provider {
 	var schemaErr error
 	prov.Construct = func(ctx context.Context, req p.ConstructRequest) (p.ConstructResponse, error) {
 		once.Do(func() {
-			// The result is cached for every later Construct, so the read keeps the request's
-			// values (the run info the schema is named from) but not its cancellation: a first
-			// request cancelled mid-read must not fail every Construct after it.
 			resp, err := getSchema(context.WithoutCancel(ctx), p.GetSchemaRequest{})
 			if err != nil {
 				schemaErr = fmt.Errorf("reading the schema to check integer inputs: %w", err)
@@ -67,8 +51,6 @@ func refuseFractionalIntegers(prov p.Provider) p.Provider {
 			return p.ConstructResponse{}, schemaErr
 		}
 		typ, name := string(req.Urn.Type()), req.Urn.Name()
-		// A name holding an nkey seed is the component's own to refuse, first and without quoting
-		// it, so the check, whose refusal quotes the name, leaves that request to the component.
 		if bus.HoldsSeed(name) {
 			return construct(ctx, req)
 		}
@@ -80,10 +62,6 @@ func refuseFractionalIntegers(prov p.Provider) p.Provider {
 	return prov
 }
 
-// fractional is the refusal of the first integer in inputs, whose properties are props, that is
-// not a whole number within int64's range, or "" when there is none. A key the schema does not
-// list is left to the decoder. secret is whether a container holding inputs is secret: a secret
-// flag marks the value it is set on and not the values inside it, so it is carried down.
 func (s integerSchema) fractional(props map[string]schemaProperty, inputs property.Map, prefix string, secret bool) string {
 	for key, value := range inputs.AllStable {
 		spec, ok := props[key]
@@ -109,7 +87,6 @@ func (s integerSchema) fractionalValue(spec schemaProperty, value property.Value
 	case spec.Type == "integer" && value.IsNumber():
 		n := value.AsNumber()
 		whole := n == math.Trunc(n)
-		// -2^63 and 2^63 are exact as float64; int64 holds the first and not the second.
 		inRange := n >= math.MinInt64 && n < math.MaxInt64
 		switch {
 		case whole && inRange:

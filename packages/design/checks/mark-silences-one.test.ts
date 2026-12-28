@@ -4,9 +4,6 @@ import { join } from "node:path";
 
 import { designViolations, themeTokens } from "./index";
 
-// A `// design-allow <rule>: <reason>` comment on the line above silences one finding of that
-// rule, not every one on the line.
-
 const STYLESHEET = join(import.meta.dir, "fixtures/app.css");
 const theme = themeTokens(
   readFileSync(join(import.meta.dir, "../src/theme.css"), "utf8"),

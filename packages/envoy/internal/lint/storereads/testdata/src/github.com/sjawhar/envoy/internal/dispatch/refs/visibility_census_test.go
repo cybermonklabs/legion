@@ -42,6 +42,7 @@ func graphReads(ctx context.Context, q store.Queryer, record recordCall) {
 	record("Edges", "Edges of CORE-1", func() error { return Edges(ctx, q, who, "CORE-1") })
 	record("ResolvePrefixes", "ResolvePrefixes", func() error { return ResolvePrefixes(ctx, q, &who) })
 	record("QueueBacklinkCounts", "QueueBacklinkCounts", func() error { return QueueBacklinkCounts(ctx, nil, who) })
+	record("ReferencedBy", "ReferencedBy of CORE-1", func() error { return ReferencedBy(ctx, q, who, "CORE-1") })
 	for _, name := range []string{"Closure"} {
 		record(name, "a read named at run time", func() error { return nil }) // want `^storereads: a record call of graphReads whose read the rule cannot read as a string constant$`
 	}

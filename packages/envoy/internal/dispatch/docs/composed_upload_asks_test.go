@@ -33,12 +33,6 @@ var composedUploadAnsweredAt = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 
 var composedUploadAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 
-// An agent that composes a document's body again writes each ask it holds from the question
-// alone: no id, since a body written rather than rendered names none, and none of the attributes
-// the server keeps, which the text it reads does not print. The upload leaves that ask where it
-// stands, so the block keeps the id the document gave it, the row holding the person's answer
-// stays the issue's one row for the question, and the document reads as it read before the
-// upload: the block under its id, and the person's answer in the asks member of the text read.
 // If this test fails because it is brittle, delete it.
 func TestAnAgentsComposedUploadLeavesTheAnsweredAskOnItsBlockAndItsRow(t *testing.T) {
 	t.Parallel()
@@ -85,13 +79,6 @@ func TestAnAgentsComposedUploadLeavesTheAnsweredAskOnItsBlockAndItsRow(t *testin
 	}
 }
 
-// An agent that composes the body with another question writes an ask the document does not hold:
-// the block is not the one the person answered, so it takes a fresh id and opens an ask of its
-// own, and the answered row stays as the record of the question it was given on. This is where
-// the rule above stops. Written in place of the answered question, the other question would take
-// the answered ask's block out of the document, which no writer but a person may do
-// (ErrAnsweredAskKept): that body is refused and writes nothing, so the agent asks it beside the
-// answered question, which it writes from the question alone as above.
 // If this test fails because it is brittle, delete it.
 func TestAnAgentsComposedUploadOfAnotherQuestionOpensAnAskOfItsOwn(t *testing.T) {
 	t.Parallel()
@@ -158,19 +145,6 @@ func TestAnAgentsComposedUploadOfAnotherQuestionOpensAnAskOfItsOwn(t *testing.T)
 	}
 }
 
-// The shape the orphaned answer was first measured in is wider than the two cases above: the
-// agent writes the question word for word, and rewrites the paragraph above the ask and the
-// paragraph below it, and puts a heading, a block of another type, above the ask. The alignment
-// the upload's write uses pairs the uploaded children with the live ones from both ends
-// (pmdoc.carryChildren). Both ends are a paragraph facing a paragraph, and the two are equally
-// changed, so the left end is taken first and the rewritten opening paragraphs are paired and
-// consumed. The heading then faces the live ask and is no pair for it, so the right end is taken
-// instead, pairing the rewritten closing paragraphs. That leaves the live ask at both ends at
-// once, and it is paired with the uploaded ask from the right. The pair is unchanged outside the
-// server state an upload resets, so the id is carried: a block of another type inserted above
-// the ask does not cost the ask its id, and the heading alone takes a fresh one. The row holding
-// the person's answer stays the issue's one row for the question, and the text read answers that
-// answer for the block in its asks member.
 // If this test fails because it is brittle, delete it.
 func TestAnAgentsComposedUploadKeepsTheAnsweredAskWhenItsNeighboursChange(t *testing.T) {
 	t.Parallel()

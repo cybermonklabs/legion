@@ -14,9 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -86,15 +87,6 @@ func editNoticeRows(t *testing.T, database *store.Store, artifactID string, held
 	return count
 }
 
-// A settlement of a closed issue's document wakes nobody (commitVersion). Two people are
-// connected when one of them edits, so the version over that edit names nobody and leaves the
-// document a held notice (holdEditNotice); then alice edits alone, and her edit is still pending
-// when DOC-1 closes. The settlement the resumption runs on the closed issue versions alice's edit
-// and lists her, but records no edit notice and deletes the held one, and every event it appends
-// notifies nobody, none of them an ask's or an approval's. DOC-1 then reopens inside what would
-// have been the notice's quiet time, and once that time has passed the sweep sends no notice; bob's
-// edit after the reopen opens a notice that starts at the settled version, so it never carries
-// alice's edit, which the settlement saved while DOC-1 was closed.
 func TestASettlementAfterACloseWakesNobody(t *testing.T) {
 	t.Parallel()
 	service, artifactID, fake := newClosedAskServiceOnFake(t)
@@ -213,16 +205,6 @@ func (f closedSettlementFixture) requireNothingStored(t *testing.T, what string,
 	}
 }
 
-// A closed issue's document still refuses every write that adds a person's or a session's text
-// once a settlement has run on the closed issue (R4). alice's browser is admitted writable while
-// CORE-1 is open, and CORE-1 then closes two minutes back in the database alone, as on a process
-// that has not heard the close, so the room's record still reads the issue open. The resumption
-// settles the document on the closed issue. After it, each of these answers ErrIssueClosed and
-// stores no version and no update: the edit of the document mutation route (ApplyOps), a named
-// version, a snapshot version without the owner-verified mark, and an injection through the
-// document socket without it (allowInject). alice's keystroke, which her room takes past the close
-// margin, is refused at the store (gateAppend), and the refusal closes her room. Once no room holds
-// the document, a rebuild carrying markdown of a history that does not load is refused too.
 // If this test fails because it is brittle, delete it.
 func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 	t.Parallel()
@@ -285,17 +267,6 @@ func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 	f.requireRefusedStoringNothing(t, "a rebuild carrying markdown", err, unloadable)
 }
 
-// An ask block a browser writes into a room whose process has not heard its issue close gets no ask
-// row, whatever that room reads (R2): the settlement goes by the issue row it reads under the
-// issue's owner lock (settlement.issueClosed), not by the room's record (roomState.closed). Task
-// B's room loads while DOC-1 is open and runs no room sync, so nothing tells B of the close, which
-// is written by SQL a day ahead: the issue row reads closed from then on, and the store's close
-// margin admits B's browser's block throughout the run (observedBeforeClose). B's own timer
-// settles the document when the test moves the pair's fake clock past B's settle delay; its record
-// reads the issue open when the settlement holds the document's owner lock, and the block is saved
-// with no row, its author recorded for the reopen. Another build serves beside this one
-// (serveTwoBuilds), so the block is saved resolved for that build's pages, which read a block's
-// state from its markdown (unindexedAskWrite).
 // If this test fails because it is brittle, delete it.
 func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	t.Parallel()
@@ -355,15 +326,6 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	}
 }
 
-// An ask a settlement retracted when its block left is restored once its issue reopens, though
-// its block came back while the issue was closed (R2). alice deletes the block of an open ask,
-// and the settlement retracts the ask. DOC-1 then closes, written by SQL a day ahead with
-// nothing telling the room, so the store's close margin admits alice's undo, which brings the
-// block back (observedBeforeClose). The settlement the resumption runs on the closed issue leaves
-// the ask retracted and saves its block resolved, as its retracted ask's node holds it
-// (keptAskState), and deletes the document's pending row. The reopen marks the document owed
-// (MarkReopenOwedAskDocuments), and one resumption pass settles it on the open issue, which
-// restores the ask as a returning block's ask is restored.
 func TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _, fake := settleReturnedAskBlockWhileClosed(t)
@@ -374,17 +336,6 @@ func TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen(t *testi
 	}
 }
 
-// The settlement after a reopen names the editor whose edit the closed issue's settlement saved,
-// as the first settlement after a reopen named that editor before a closed issue's document
-// settled: the closed issue's settlement keeps the editor it credited when its commit deletes the
-// document's pending row (clearSettlementPending, doc_closed_edit_sources), and the reopen's mark,
-// which writes the row again naming no editor of its own, takes that one
-// (settlementPendingStatement). The setup is
-// TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen's: alice's undo brings back
-// the block of an ask a settlement retracted, inside the close margin, and the closed issue's
-// settlement saves it. After the reopen the pending row names alice, and the settlement on the
-// open issue restores the ask with an ask.opened in her name, which notifies, as her own
-// edit's restoration of an ask does on an open issue.
 func TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice, fake := settleReturnedAskBlockWhileClosed(t)
@@ -503,14 +454,6 @@ func keptClosedEditSource(t *testing.T, service *Service, artifactID string) *mo
 	return &kept
 }
 
-// A reopen forgets the editor a closed issue's settlement kept for a document the reopen leaves
-// owing no settlement (FollowClosedIssueVersions): no settlement left owed by the reopen names that
-// editor, and a later write that names no editor of its own would otherwise write it back into the
-// pending row it inserts (settlementPendingStatement). alice's edit inside the close margin is
-// settled on the closed issue, which keeps her as the document's closed edit source. The document
-// holds no ask block, so the reopen marks it owing nothing, and forgets alice. A server lifecycle
-// write after it, which credits no one as the reopen's ask-state write does (withLifecycleWrite),
-// leaves the pending row naming nobody, and its settlement's version is SettlementActor's.
 func TestAReopenForgetsTheKeptEditorOfADocumentThatOwesNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _ := settleEditWhileClosed(t)
@@ -576,16 +519,6 @@ func settleEditWhileClosed(t *testing.T) (*Service, string, model.Actor) {
 	return service, artifactID, alice
 }
 
-// A closed issue's settlement that saves nothing keeps the editor the settlement before it kept
-// (settlement.savedNothing): it credits SettlementActor only because it finds nothing to credit, so
-// the reopen after it still moves the document's approval request in that editor's name
-// (FollowClosedIssueVersions), and a move that hands the request to its agent wakes the agent
-// (events.Broker.Notify). Such a settlement runs when the document's settlement is armed while a
-// settlement is past its last generation check, as the resumption's pick of the pending row that
-// settlement is about to delete arms it. alice's edit inside the close margin is settled on the
-// closed issue, which keeps alice. A second settlement then finds nothing owed; one more finds a
-// pending row naming no editor and nothing else, whose deletion shows that it committed. Neither
-// writes a version or stores an update, and the document still keeps alice after each.
 func TestAClosedIssuesSettlementThatSavesNothingKeepsTheKeptEditor(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice := settleEditWhileClosed(t)
@@ -615,12 +548,46 @@ func TestAClosedIssuesSettlementThatSavesNothingKeepsTheKeptEditor(t *testing.T)
 	savesNothing("a settlement of a pending row that names no editor")
 }
 
-// A settlement on an open issue forgets the editor a closed issue's settlement kept for its
-// document (clearSettlementPending with no kept editor): it named its editor itself. The setup is
-// TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved's: alice's undo brings back
-// the block of an ask a settlement retracted, inside the close margin, and the closed issue's
-// settlement saves it and keeps alice. The reopen marks the document owed, so it keeps alice for
-// that settlement, and the settlement on the open issue deletes her.
+func TestAClosedIssuesSettlementThatStoresOnlyItsStampKeepsTheKeptEditor(t *testing.T) {
+	t.Parallel()
+	service, artifactID, alice := settleEditWhileClosed(t)
+	ctx := context.Background()
+	version, _, _ := latestDocumentVersion(t, service.store, artifactID)
+	approval := openStoredApprovalAsk(t, service.store, artifactID, version-1)
+	editAsPeer(t, service, artifactID, appendUnidentifiedBlocks(t, "Typed while no one was connected.\n"))
+	waitForLandedAppends(t, service, artifactID)
+	if _, err := service.store.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("take out the document's pending row: %v", err)
+	}
+	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
+	if err != nil {
+		t.Fatalf("read the room's tree: %v", err)
+	}
+	if repairs := pmdoc.BlockIDRepairCount(tree); repairs == 0 {
+		t.Fatal("the room has no block to stamp, so nothing here is tested")
+	}
+	head := storedHead(t, service.store, artifactID)
+	settleNow(service, artifactID)
+	if now := storedHead(t, service.store, artifactID); now != head+1 {
+		t.Fatalf("the settlement left the stored head at %d, want %d: this test is for a settlement that stores its stamp alone", now, head+1)
+	}
+	if now, markdown, _ := latestDocumentVersion(t, service.store, artifactID); now != version+1 || !strings.Contains(markdown, "Typed while no one was connected.") {
+		t.Fatalf("the settlement left version %d reading:\n%s\nwant version %d holding the typed paragraph", now, markdown, version+1)
+	}
+	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || owed {
+		t.Fatalf("after the settlement the document owes a settlement = %t (%v), want none", owed, err)
+	}
+	if kept := keptClosedEditSource(t, service, artifactID); kept == nil || !kept.SameAs(alice) {
+		t.Errorf("the settlement kept %+v as the document's closed edit source, want alice: it stored nothing but its own stamp", kept)
+	}
+	lastEvent := latestEventID(t, service.store)
+	reopenTestIssue(t, service)
+	moves := askEventsOf(t, eventsAfter(t, service.store, lastEvent), "ask.edited", approval)
+	if len(moves) != 1 || !moves[0].actor.SameAs(alice) {
+		t.Errorf("the reopen moved the approval request with the ask.edited events %+v, want one in alice's name, whose text the closed issue's versions hold", moves)
+	}
+}
+
 func TestAnOpenIssuesSettlementForgetsTheKeptEditor(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice, fake := settleReturnedAskBlockWhileClosed(t)

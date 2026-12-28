@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// A stored default step takes the type of its role among Legion's own: an engine whose
-// configuration names no deployment stores the project's default steps with the types Legion's
-// roles have. A role the plan defines takes the plan's type
-// (TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask).
 func TestAStoredStepTakesTheTypeOfItsRoleInTheDeployment(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

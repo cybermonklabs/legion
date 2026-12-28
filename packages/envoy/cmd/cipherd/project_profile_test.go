@@ -1,5 +1,3 @@
-// Drive account-wide and fixed-repository profiles through the broker and agent-secrets binaries.
-// Dispatch's project-access and project-repositories routes have separate stand-ins.
 package main
 
 import (
@@ -23,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// A session naming PRIV can mint an account-wide role token for acme/other, which PRIV does not
-// name, and can mint the whole installation even when the repositories route is down. A fixed
-// profile still refuses acme/other and releases acme/widgets.
 func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -68,7 +63,9 @@ func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 	store.write(t)
 	cli := buildAgentSecrets(t)
 
-	broker := startBroker(t, brokerOptions{Env: []string{
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
+		giveUp,
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

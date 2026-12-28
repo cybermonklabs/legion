@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/stands.go
-// The six stand-ins a Service answers as: Google's token endpoint, Microsoft's authority, an
-// AWS service that checks the signature it was sent, the WebSocket upgrade a bound host answers,
-// and two the broker's model judge reads — Dispatch's two issue reads, and the Compute Engine
-// metadata server a machine reads its own identity token from. The model endpoint the judge
-// calls is in model.go, and GitHub's App endpoints are in github.go, beside this file. Each is a
-// value holding what it answers and what it was asked, and each installs its Answer on a Service
-// (Service.AnswerWith), so one of them may play a host of its own in the command and the same
-// one may play the bound host of a row that already has a service.
 package proxyrulestest
 
 import (
@@ -628,8 +619,9 @@ type DispatchOptions struct {
 // /api/v1/asks/{id}, which answers one ask of an issue. It answers all three from a fixture,
 // since a Dispatch of its own would want Postgres and a sign-in, and it keeps the one thing of
 // the real API a fixture could quietly lose: a request carrying no bearer is refused 401 before
-// any route is read (api.requireAuthenticated), so a caller that presented no token reads that
-// refusal rather than an issue.
+// the route reads anything (the scope part of the caller gate, api.gateCallerScopes, which holds
+// each of the three routes to its caller rule, callerSignedIn), so a caller that presented no
+// token reads that refusal rather than an issue.
 //
 // Each answer carries the fields of the real one that a reader of those routes reads — key,
 // title and status of api.getIssue's issue, the markdown of api.getArtifactText's document, and
@@ -662,9 +654,9 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 	if !ok {
 		return false
 	}
-	token, bearer := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")
-	if !bearer || token == "" {
-		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch takes a bearer token")
+	token, dpop := strings.CutPrefix(seen.Header.Get("Authorization"), "DPoP ")
+	if !dpop || token == "" || seen.Header.Get("DPoP") == "" {
+		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch expects a token and its proof")
 		return true
 	}
 	if kind == dispatchAskRoute {

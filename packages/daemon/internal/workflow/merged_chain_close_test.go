@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// One departure can end the wait of more than one merged issue above it, and closing the nearest
-// one is itself a departure that may end the next one's. A chain of merged issues therefore closes
-// whole once the last issue beneath it leaves, one read after each departure: a merged issue in
-// verifying is in the workflow, holds no admission slot, since verifying keeps none
-// (record.KeepsSlot), stands in neither part of the waiting line, and refuses its tree root's
-// sign_off for as long as it stands there.
 func TestAChainOfMergedIssuesClosesWhenTheLastIssueBeneathItLeaves(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -55,7 +49,6 @@ func TestAChainOfMergedIssuesClosesWhenTheLastIssueBeneathItLeaves(t *testing.T)
 			t.Fatalf("%s stands at %s after its merge, want verifying", key, at)
 		}
 	}
-	// The reads each merge queued run out, as their executor finishing them does.
 	if _, err := pool.Exec(t.Context(), "delete from outbox where kind = 'close_read'"); err != nil {
 		t.Fatalf("finish the reads of the merges: %v", err)
 	}

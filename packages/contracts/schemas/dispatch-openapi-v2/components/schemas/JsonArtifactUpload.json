@@ -16,6 +16,14 @@
         "string"
       ]
     },
+    "delete_count": {
+      "description": "The document's count of deletes (the delete_count its text read answers) the content was made at; absent is 0. An upload over a document at another count is refused 409 and stores nothing.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "name": {
       "type": "string"
     },

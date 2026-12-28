@@ -138,8 +138,7 @@ revision:
   `Config.Metadata` and `Config.CheckKey` from it.
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only
   `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
-  daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
-  `github`, `wake` and `ready`, and the session store a key `CheckKey` passes or the `DurableKey` of
+  daemon's store only the names `DaemonDurables` gives for its own project, and the session store a key `CheckKey` passes or the `DurableKey` of
   a listener's durable (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any
   other key is `ErrInvalidKey`, naming it, and the `Naming` it gives carries the family's rule
   (`Naming.CheckKey`), so a `Names` built from it refuses another family's key before it reads the
@@ -210,7 +209,10 @@ revision:
   replace stays open, naming it, until the server confirms its delete, so a failed delete is
   retried by the next call's Step 0.
 - **Delete:** reserve, read and save the floor (one that cannot be read stops the call), delete,
-  clear the current.
+  clear the current. It answers the floor it saved, whether the server deleted the current, and
+  the current's info the floor was read from (`Deletion`), so a family can count what the deleted
+  consumer still owed; a round a record conflict sends back after the delete answers the round
+  that deleted it.
 - **At a full cap:** the retired names the server holds are deleted, those it does not hold are
   dropped by `DropRetired`'s rule, and the create is tried once more with a fresh candidate. The
   refused candidate is not retired: the server answered its create, so it names no consumer, now

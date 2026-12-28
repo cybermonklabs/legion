@@ -11,17 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// The mark of the owner's sign-off rides on the merger's start in merging, the start the move
-// into merging owes after the sign-off, and on the start a pause owes that merger when it stopped
-// the launch that start raised (workflow.PauseWakeRow): the outbox marks the claim a row carrying
-// it starts, and its launch waits in the wake pacing's first queue. Each other shape below is a
-// row the outbox queues and decodes without the mark: another role's start, the merger's start of
-// another phase, a start with no task or no entry, another op, a pause's start of another role or
-// one that names a phase, an entry or a task, another wake of the merger. With the mark each is
-// refused before it is queued and refused again where a stored row is decoded, so no other start
-// can take the first queue by it. The two starts that carry it are queued and decode as they were
-// written.
 func TestOnlyTheMergersStartInMergingCarriesTheSignOffMark(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 	for _, marked := range []SuperviseRequest{
 		{Op: "start", Tree: "LEGION-208", Role: claim.RoleMerger, Generation: 3, Phase: phase.Merging,
@@ -53,7 +44,7 @@ func TestOnlyTheMergersStartInMergingCarriesTheSignOffMark(t *testing.T) {
 			Generation: 3, Phase: phase.Merging}},
 		{name: "the merger's start in merging with no entry", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleMerger,
 			Generation: 3, Phase: phase.Merging, Task: "Merge LEGION-208."}},
-		{name: "the merger's suspend in merging", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleMerger, Generation: 3,
+		{name: "the merger's suspend in merging", payload: SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleMerger, Generation: 3,
 			Phase: phase.Merging, Reason: "its pod was released"}},
 		{name: "a pause's start of the tester", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3,
 			WakeKind: pods.WakePause, Pause: 7}},

@@ -14,45 +14,26 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
-// PolicyQueryer permits the same head read on a pool, a read-only transaction, or a transaction
-// that already holds the head lock. A caller adds no lock unless its own operation requires one.
 type PolicyQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// PolicyHead is ReadPolicyHead on the store's pool: the head read of policy.Revisions.
 func (s *Store) PolicyHead(ctx context.Context) (policyrev.Head, error) {
 	return ReadPolicyHead(ctx, s.Pool)
 }
 
-// PolicyIdentity is ReadPolicyIdentity on the store's pool: the identity read of
-// policy.Revisions.
 func (s *Store) PolicyIdentity(ctx context.Context) (policyrev.Head, error) {
 	return ReadPolicyIdentity(ctx, s.Pool)
 }
 
-// ReadPolicyHead reads the head and its stored identity in one statement. A database whose first
-// complete load has not committed answers Revision zero, not an invented identity.
 func ReadPolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	return readPolicyHead(ctx, q, true)
 }
 
-// ReadPolicyIdentity is ReadPolicyHead without the stored snapshot: the identity and the
-// validation pair alone, for a reader that compares the head rather than rebuilds it (the
-// broker_policy_age_seconds scrape).
 func ReadPolicyIdentity(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	return readPolicyHead(ctx, q, false)
 }
 
-// SharePolicyHead takes the head row for share in q's transaction and then reads its identity
-// (ReadPolicyIdentity): the head read of every fenced transaction (requests' fence). The share
-// lock lets fenced operations run beside each other and makes CommitPolicyRevision, which locks
-// the row for update, wait until each of them has committed or rolled back; it holds until q's
-// transaction ends. The lock is a statement of its own, as CommitPolicyRevision's is: under READ
-// COMMITTED a statement that waited on the lock reads the locked row again once the commit it
-// waited for lands, and nothing else it read, so a lock taken in the statement that also joins the
-// revision row would answer the new revision beside the old revision's row, which the join drops,
-// and so with no identity.
 func SharePolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	if err := q.QueryRow(ctx, `select 1 from policy_head where singleton for share`).Scan(new(int)); err != nil {
 		return policyrev.Head{}, err
@@ -60,8 +41,6 @@ func SharePolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, erro
 	return ReadPolicyIdentity(ctx, q)
 }
 
-// readPolicyHead is the one statement the head reads make: the identity, the validation pair and,
-// with snapshot, the stored snapshot.
 func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policyrev.Head, error) {
 	var h policyrev.Head
 	var revision, validated *int64
@@ -91,15 +70,6 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policy
 	return h, nil
 }
 
-// CommitPolicyRevision serializes complete observed snapshots, not provider writes: the commit of
-// policy.Revisions. It locks the singleton even for the first revision, checks immutable
-// activation identity and Base, holds a candidate of a higher generation than the head's to every
-// serving address (activationWaiting), inserts any new revision and its per-name policy.changed
-// rows, and stamps only this full load's own observation. Any error rolls back all of them. Equal
-// identity creates neither revision nor row. It runs at READ COMMITTED whatever the pool's
-// default: a commit whose lock waited behind another commit reads the head that commit left and
-// answers policyrev.ErrHeadMoved, or commits over it, where REPEATABLE READ would fail the lock
-// with SQLSTATE 40001.
 func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
 	candidate.Started = candidate.Started.UTC().Truncate(time.Microsecond)
 	var committed policyrev.Head
@@ -178,12 +148,6 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 	return committed, nil
 }
 
-// PolicyReplica is one broker process's row of policy_replicas (migration 0069): Process, the id
-// it drew at its start; Serves, the address callers reach it at, the origin of its
-// BROKER_PUBLIC_URL; the profile generation, profile-file digest and configuration digest of its
-// immutable profile file and configuration; SnapshotDigest, the snapshot digest of the complete
-// load it holds ready or serves; Serving, whether it serves its API yet; and LiveFor, how long
-// after a beat its row still counts.
 type PolicyReplica struct {
 	Process             string
 	Serves              string
@@ -195,11 +159,6 @@ type PolicyReplica struct {
 	LiveFor             time.Duration
 }
 
-// BeatPolicyReplica records r.Serves in policy_addresses where it is not there yet, writes r's row
-// as of now, by the database's clock, never moving seen_at backward and taking r's snapshot digest
-// and serving, and deletes every other row an hour past its own live_for, which a process that died
-// leaves. r's own row is left out of that delete, which one statement could not both update and
-// delete with a defined outcome, so a beat after a long run of failed ones writes the row again.
 func (s *Store) BeatPolicyReplica(ctx context.Context, r PolicyReplica) error {
 	_, err := s.Pool.Exec(ctx, `with address as (
 			insert into policy_addresses (serves, registered_at) values ($2, clock_timestamp())
@@ -217,10 +176,6 @@ func (s *Store) BeatPolicyReplica(ctx context.Context, r PolicyReplica) error {
 	return err
 }
 
-// ServingSuccessor reports whether serves has a live row, serving, of head's generation, profile
-// file and configuration: a process there that decides under head and takes traffic, so a process
-// at serves that head has left behind may leave readiness without leaving serves with no ready
-// process.
 func (s *Store) ServingSuccessor(ctx context.Context, serves string, head policyrev.Head) (bool, error) {
 	var found bool
 	err := s.Pool.QueryRow(ctx, `select exists (select from policy_replicas
@@ -230,23 +185,14 @@ func (s *Store) ServingSuccessor(ctx context.Context, serves string, head policy
 	return found, err
 }
 
-// EndPolicyReplica deletes process's row: a process that stops counts at its address no longer.
-// Its address stays in policy_addresses. It holds the head as WithdrawPolicyCandidacy does.
 func (s *Store) EndPolicyReplica(ctx context.Context, process string) error {
 	return s.underSharedHead(ctx, `delete from policy_replicas where process = $1`, process)
 }
 
-// WithdrawPolicyCandidacy clears the snapshot process's row offers, so no commit counts the row
-// toward any snapshot until the process offers one again (BeatPolicyReplica). It takes the policy
-// head for share first, as a fenced operation does: it waits for a commit under way, which may
-// count the offer and has landed once this returns, and no commit that begins after it counts the
-// offer.
 func (s *Store) WithdrawPolicyCandidacy(ctx context.Context, process string) error {
 	return s.underSharedHead(ctx, `update policy_replicas set snapshot_digest = '' where process = $1`, process)
 }
 
-// underSharedHead runs statement with args in a transaction that holds the policy head for share
-// first, at READ COMMITTED.
 func (s *Store) underSharedHead(ctx context.Context, statement string, args ...any) error {
 	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select from policy_head where singleton for share`); err != nil {
@@ -257,16 +203,11 @@ func (s *Store) underSharedHead(ctx context.Context, statement string, args ...a
 	})
 }
 
-// PolicyAddress is one address of policy_addresses and the live processes at it, as
-// PolicyAddresses reads them: Processes holds each live row's process, generation, digests and
-// serving, with no LiveFor.
 type PolicyAddress struct {
 	Serves    string
 	Processes []PolicyReplica
 }
 
-// PolicyAddresses reads every address of policy_addresses, in order, with its live rows, ordered by
-// generation and then process.
 func (s *Store) PolicyAddresses(ctx context.Context) ([]PolicyAddress, error) {
 	rows, err := s.Pool.Query(ctx, `select a.serves, r.process, r.profile_generation, r.profile_file_digest, r.configuration_digest, r.snapshot_digest, r.serving
 		from policy_addresses a
@@ -297,11 +238,6 @@ func (s *Store) PolicyAddresses(ctx context.Context) ([]PolicyAddress, error) {
 	return addresses, rows.Err()
 }
 
-// RetirePolicyAddress deletes serves from policy_addresses, and its rows with it, so a commit of a
-// higher generation waits there no longer, and reports whether it did and how many live processes
-// serves had. An address with a live process is left as it is unless force is set, since its
-// process records it again only at its next beat and a commit in between would leave that process
-// behind the head.
 func (s *Store) RetirePolicyAddress(ctx context.Context, serves string, force bool) (retired bool, live int, err error) {
 	err = s.Pool.QueryRow(ctx, `with alive as (
 			select count(*) as n from policy_replicas where serves = $1 and seen_at + live_for >= clock_timestamp()),
@@ -311,11 +247,6 @@ func (s *Store) RetirePolicyAddress(ctx context.Context, serves string, force bo
 	return retired, live, err
 }
 
-// ActivationWaiting answers the addresses a commit of candidate would wait at now
-// (activationWaiting), and none once the head is at candidate's generation or later, or there is
-// no head: no such commit activates a generation then. It reads the head and the rows apart, on
-// the store's pool; the commit itself asks again under the head's lock. Of candidate it reads the
-// generation and the three digests alone.
 func (s *Store) ActivationWaiting(ctx context.Context, candidate policyrev.Candidate) ([]string, error) {
 	head, err := ReadPolicyIdentity(ctx, s.Pool)
 	if err != nil {
@@ -327,13 +258,6 @@ func (s *Store) ActivationWaiting(ctx context.Context, candidate policyrev.Candi
 	return activationWaiting(ctx, s.Pool, candidate)
 }
 
-// activationWaiting answers, in order, each address of policy_addresses with no live
-// policy_replicas row of candidate's generation, profile-file digest, configuration digest and
-// snapshot digest: a head of candidate would leave every process still serving there unable to
-// decide, with no process there holding that very snapshot ready to take over without another read
-// of the secret store. A row is live while seen_at + live_for is not past, by the database's clock.
-// Whether the address still has a live process of a lower generation does not matter: a process
-// whose row aged out may still be serving.
 func activationWaiting(ctx context.Context, q PolicyQueryer, candidate policyrev.Candidate) ([]string, error) {
 	var waiting []string
 	err := q.QueryRow(ctx, `select coalesce(array_agg(a.serves order by a.serves), '{}')

@@ -55,7 +55,7 @@ func newRepo(t *testing.T) repo {
 func newRepoOf(t *testing.T, files map[string]string) repo {
 	t.Helper()
 	dir := testrepo.Init(t, files)
-	r, err := gitx.Open(context.Background(), dir)
+	r, err := gitx.Open(testrepo.Context(context.Background()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func loaded(t *testing.T, x repo, head string) manifest.Loaded {
 
 func commitOn(t *testing.T, x repo, tree string, parents ...string) string {
 	t.Helper()
-	c, err := x.r.CommitTree(context.Background(), nil, tree, parents, "commit\n")
+	c, err := x.r.CommitTree(testrepo.Context(context.Background()), nil, tree, parents, "commit\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,12 +98,9 @@ func edit(t *testing.T, x repo, tree string, files map[string]string) string {
 	return out
 }
 
-// A move's head equals its map applied to its base on its write set, and changes nothing else:
-// a move made by the map passes; one that hand-edits a file the map writes, edits a file outside
-// the map's writes, or whose map writes outside its own writes fails.
 func TestMoveRegeneratesItsWriteSet(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	good := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 	if err := check.CheckRegenerates(ctx, x.r, good, x.main, loaded(t, x, good)); err != nil {
@@ -145,15 +142,10 @@ func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 	}
 }
 
-// A TypeScript move's map test holds the moved files and the importers its map rewrites at once:
-// the move of web/src/features/shell to web/src/lib/shell made by its own map passes, with the
-// specifier of web/src/main.ts rewritten and other/app.ts, which the map does not read, left as
-// it is. The same move whose map also reads other/**, and so rewrites other/app.ts, which its
-// writes do not hold, fails, naming that importer.
 func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	const (
 		importer = "web/src/main.ts"
 		outside  = "other/app.ts"
@@ -196,14 +188,12 @@ func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
 	}
 }
 
-// A move map mismatch is distinct from history that cannot identify one base: unrelated
-// histories, a shallow checkout hiding shared history and a criss-cross history preserve their
-// history-specific refusals and recovery advice.
 func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("no merge base", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 		unrelated := commitOn(t, x, x.main+"^{tree}")
@@ -216,6 +206,7 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 	})
 
 	t.Run("shallow checkout without a visible merge base", func(t *testing.T) {
+		t.Parallel()
 		source := newRepo(t)
 		testrepo.Git(t, source.dir, "checkout", "-q", "-b", "move", source.main)
 		data, err := json.Marshal(asksMap())
@@ -265,6 +256,7 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 	})
 
 	t.Run("multiple merge bases", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		base := x.main
 		first := commitOn(t, x, edit(t, x, base+"^{tree}", map[string]string{"README.md": "first\n"}), base)
@@ -293,13 +285,9 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 	})
 }
 
-// After main moved on and added a file under the move's source directory and a caller of the old
-// path, a move that took main by applying its map again to main's tree (the merge of main into
-// the move, parents the move then main) passes against its merge base with main, which is main's
-// commit, not its first parent. One that took main by an ordinary merge fails.
 func TestMoveRegeneratesAfterForwardMerge(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 	mainNext := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{
@@ -326,11 +314,9 @@ func TestMoveRegeneratesAfterForwardMerge(t *testing.T) {
 	}
 }
 
-// A merged map is never edited: a branch that edits it or adds a file under its directory fails,
-// and one that deletes its whole directory, adds a map of its own or edits other files passes.
 func TestMergedMoveMapImmutability(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	merged := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 	testrepo.Git(t, x.dir, "update-ref", "refs/heads/main", merged)
@@ -348,6 +334,7 @@ func TestMergedMoveMapImmutability(t *testing.T) {
 		{"an edit outside the registry", map[string]string{"README.md": "changed\n"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tree := edit(t, x, merged+"^{tree}", tc.files)
 			if tc.gone {
 				var err error
@@ -370,12 +357,9 @@ func TestMergedMoveMapImmutability(t *testing.T) {
 	}
 }
 
-// A file split whose map names a joiner holds the split of its base to the join: a move made by
-// the map passes its map test, and one whose shipped joiner gives back other bytes than the
-// shared file of the move's base is refused as malformed-split, which is no regeneration mismatch.
 func TestMoveMapTestRefusesAJoinerThatDoesNotGiveTheBaseBack(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepoOf(t, map[string]string{"docs/guide.md": "Read each entry.\n\nentry alpha\n  value 1\n\nentry beta\n  value 2\n", "README.md": "readme\n"})
 	good := splittest.JoinedMap(moveID, "docs/guide.md", "docs/guide", "^entry ")
 	moved := splittest.MoveTree(t, x.r, x.main+"^{tree}", good)

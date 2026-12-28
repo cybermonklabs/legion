@@ -54,10 +54,8 @@ func init() {
 	})
 }
 
-// The two answers this entry adds, each written from the body its answer rows above record:
-// wait.json is a declared wait as `claims/wait` answers it, and wait-news.json is the news of a
-// wait that ended with an update asked for, each key the answer can carry.
 func TestStepRunWaitAnswerGoldens(t *testing.T) {
+	t.Parallel()
 	golden(t, "wait.json", WaitResponse{Wait: waitContractView()})
 	golden(t, "wait-news.json", WaitNewsResponse{Ended: true, UpdateAsk: true})
 }

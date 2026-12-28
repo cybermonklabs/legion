@@ -8,22 +8,12 @@ import { LabelPill } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
 import { type PageWords, usePageWords } from "../tooltips";
 
-/** Which issues' labels the reader opened past their "+N", by issue key (`useOpenedGroups`). The
- *  table or the board holds it, not the labels: the table draws only the rows in its window, so a
- *  row that scrolls out unmounts its cell, and the board draws a card again when it moves between
- *  columns or lanes; labels a reader opened would fold again either way. */
 export const OpenedLabelsContext = createContext<OpenedGroups | undefined>(undefined);
 
-/** An issue's labels as a list row or a card reads them, one group: a list as long as the issue's
- *  data, so the first ten, then "+N", wrapping inside the group. A label with no break in it
- *  shortens to an ellipsis inside its own pill, with the whole label as its title. Which issues'
- *  labels are open is the `OpenedLabelsContext` holder's, where there is one. Read-only: the
- *  issue page's labels, which a reader edits, are `features/issue/IssueLabels.tsx`. */
 export function LabelsGroup({
   className,
   issue,
 }: {
-  /** The group's own box: a flex row that wraps, bounded by its host. */
   className: string;
   issue: Pick<IssueSummary, "key" | "labels">;
 }): ReactNode {
@@ -51,7 +41,6 @@ export function LabelsGroup({
   );
 }
 
-/** The preview's labels, each keeping its pill and its key with no group box. */
 export function LabelsInline({ labels }: { labels: readonly string[] }): ReactNode {
   return labels.map((label) => (
     <LabelPill data-list-part="labels" data-list-form="inline" key={label}>
@@ -60,12 +49,10 @@ export function LabelsInline({ labels }: { labels: readonly string[] }): ReactNo
   ));
 }
 
-/** The issue editor's two chip shapes; a host chooses a shape, never its own classes. */
 export type LabelChipShape = "default" | "details";
 
 const detailsChip = `rounded-md border px-[7px] text-xs leading-[18px] font-medium ${pageLabelChip}`;
 
-/** The editor's chips, capped outside the page and uncapped inside it, before its picker. */
 export function EditorLabels({
   chip = "default",
   labels,
@@ -102,7 +89,6 @@ export function EditorLabels({
   );
 }
 
-/** One chip in the header's measured labels line; the header keeps the fit calculation. */
 export function HeaderLabelChip({
   label,
   words,

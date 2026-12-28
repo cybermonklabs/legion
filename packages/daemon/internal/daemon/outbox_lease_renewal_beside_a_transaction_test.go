@@ -15,18 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A running row's lease is renewed while the row's own effect is inside a transaction of the
-// pool. The renewal's tick runs beside the row, on a timer goroutine of its own (renewLease), so
-// it is a second caller of the pool and not a second connection of the row's: it must be served
-// its own connection, as it was before the pool refused nested connections (INFRA-3169).
-//
-// Here the row's read of its hand-over (handOverHolds) waits on a lock the test holds, which is
-// the shape INFRA-3169 measured: a transaction that waits while it holds its connection, as a fact
-// that queues on the fact serializer does. A tick that comes in that wait has to move the lease a
-// whole lease ahead, as it does for a row blocked outside any transaction
-// (TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain). A tick refused instead leaves the
-// lease where it was, and three refused ticks in a row lapse it while the database answers, so
-// the sweep runs the row a second time beside the first.
 func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -34,8 +22,6 @@ func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	clock := microClock()
 	ctx := context.Background()
 	const issue = "LEGION-208"
-	// The issue the hand-over's read finds first, so the read goes on to the hand-over table the
-	// test locks.
 	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Implementing))
 	client := &blockingDispatch{issue: dispatch.Issue{Key: issue, Status: "todo"}}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
@@ -79,18 +65,6 @@ func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	testwait.Eventually(t, "the row finished once the lock went", func() bool { return outboxRows(t, pool) == 0 })
 }
 
-// A renewal tick that finds its row no longer under its lease says why, from the row it runs. A row
-// another lane leases is a lost lease, at Warn. A left pod's close check (record.IssueWorkspaceCheck
-// with CloseRoles, or, where no role runs in the pod, the launcher's check with Close: R6 of
-// #5285, the Legion reviewer's point 8) finishes its own row inside its run
-// (checkLeftPodWorkspace), so that row found finished is logged as that, at Info. The idle release's
-// check is the same kind and never finishes its own row, so that one found gone was finished by
-// another lane after this lease lapsed, at Warn. A status write found gone may also have been
-// dropped by a newer write of its issue (record's DropStatusWrites, which deletes a leased row), at
-// Warn, and the line says so. Each
-// finish or drop here runs as it does in a daemon: in a transaction that holds the row while the
-// tick's renewal waits on its lock, and commits under it, so the tick reads the row gone only by the
-// statement after its update (record's RenewOutboxLease).
 func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -101,8 +75,8 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 		mustOutboxRow(t, "LEGION-208", record.HandOverStatusWrite("todo", "todo", "LEGION-1", 1), now),
 		mustOutboxRow(t, "LEGION-209", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,
 			Role: claim.RolePlanner, CloseRoles: []claim.Role{claim.RolePlanner}}, now),
-		mustOutboxRow(t, "LEGION-210", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,
-			Role: claim.RoleImplementer}, now),
+		mustOutboxRow(t, "LEGION-210", record.SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleImplementer,
+			Generation: 3, Reason: "the issue is done"}, now),
 		mustOutboxRow(t, "LEGION-211", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,
 			Launcher: true, Close: true, PodUID: "pod-a"}, now),
 	}
@@ -112,7 +86,7 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	for i, id := range outboxIDs(t, pool) {
 		rows[i].ID, rows[i].LeaseToken = id, "this-run"
 	}
-	status, closeCheck, idleCheck, launcherClose := rows[0], rows[1], rows[2], rows[3]
+	status, closeCheck, endSession, launcherClose := rows[0], rows[1], rows[2], rows[3]
 	logs, log := watchedLog()
 	runner := &outbox{pool: pool, records: records, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	lease := func(row record.OutboxRow, token string) {
@@ -125,8 +99,6 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	tick := func(row record.OutboxRow) {
 		runner.renewOnce(ctx, row, &leaseRenewal{warned: map[int64]bool{}}, now)
 	}
-	// goneUnderTick deletes row by remove, in a transaction of its own, and runs one tick while that
-	// transaction holds the row, committing it once the tick's renewal waits on its lock.
 	goneUnderTick := func(row record.OutboxRow, remove func(tx pgx.Tx) error) {
 		t.Helper()
 		lease(row, row.LeaseToken)
@@ -178,8 +150,8 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	want("after a tick that found the close's check finished", map[string]int{"lost": 1, "finished": 1})
 	goneUnderTick(launcherClose, finish(launcherClose))
 	want("after a tick that found the launcher's close check finished", map[string]int{"lost": 1, "finished": 2})
-	goneUnderTick(idleCheck, finish(idleCheck))
-	want("after a tick that found the idle release's check finished", map[string]int{"lost": 1, "finished": 2, "lapsed": 1})
+	goneUnderTick(endSession, finish(endSession))
+	want("after a tick that found a session's end finished by another lane", map[string]int{"lost": 1, "finished": 2, "lapsed": 1})
 	goneUnderTick(status, func(tx pgx.Tx) error { return records.DropStatusWrites(ctx, tx, status.Issue) })
 	want("after a tick that found the status write dropped", map[string]int{"lost": 1, "finished": 2, "lapsed": 1, "dropped": 1})
 }

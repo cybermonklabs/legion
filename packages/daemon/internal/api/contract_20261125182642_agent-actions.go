@@ -82,10 +82,9 @@ import (
 // The agent actions' `state`, `suspendedBy` and `suspensionHeldBy` are enumerated rows of the entry
 // (`enumeratedFields`), each recorded whole at it, so no value of them is held back, and the plugin
 // reads every field of both answers as optional, since its code hands each answer on whole and
-// reads none of them (`LEGION_ANSWER_READS`). Every refusal of the five routes is the refusal
-// answer: `PROJECT_PAUSED` is an `api.PauseFailure`, placed by the caller's pod where it states no
-// contract and served without its `pause` below 178, and every other code, from
-// `CONTROLLER_REQUIRED` to `POD_HELD_BY_PAUSE`, is an `api.Failure`, which no contract shapes. The
+// reads none of them (`LEGION_ANSWER_READS`). At this entry's release, `PROJECT_PAUSED` was an
+// `api.PauseFailure` and omitted `pause` for callers served below contract 178. The other
+// refusals, from `CONTROLLER_REQUIRED` to `POD_HELD_BY_PAUSE`, used `api.Failure`. The
 // five routes' request records start at this entry: its fixture holds them (`routes` of
 // `packages/contracts/fixtures/daemon-api/contracts/20261125182642_agent-actions.json`), and its
 // test rows give each route's request type (`requests` of
@@ -115,26 +114,16 @@ func init() {
 	registerEntry(contractEntry{
 		id: agentActionsContract, slug: "agent-actions",
 		answers: []Answer{
-			// The claim's state after one of the controller's four agent actions on the `agents/`
-			// routes (`api.AgentActionResponse`). The routes arrive with the answer, so no contract
-			// below this entry records either.
 			{ID: AnswerAgentAction, Routes: []string{
 				"POST /legion/v1/agents/stop",
 				"POST /legion/v1/agents/retry",
 				"POST /legion/v1/agents/suspend",
 				"POST /legion/v1/agents/resume",
 			}, Since: agentActionsContract},
-			// The update round the controller's pod update opened or found open over the issue's
-			// pod (`api.PodUpdateResponse`), arrived with its route as the agent actions' answer
-			// did.
 			{ID: AnswerPodUpdate, Routes: []string{"POST /legion/v1/issues/pod-update"}, Since: agentActionsContract},
 		},
 		identityAnswers: []AnswerID{AnswerPodUpdate},
 		enumeratedFields: []EnumeratedField{
-			// `state`, `suspendedBy` and `suspensionHeldBy` of what four of the six agent actions
-			// answer (AgentActionResponse). All three arrived with that answer at
-			// agentActionsContract, so no value of any of them is served down. `suspensionHeld` is
-			// a `z.literal` and no row.
 			{Answer: AnswerAgentAction, KeyPath: "state", Values: agentActionStates},
 			{Answer: AnswerAgentAction, KeyPath: "suspendedBy", Values: suspendSources},
 			{Answer: AnswerAgentAction, KeyPath: "suspensionHeldBy", Values: suspendSources},
@@ -142,24 +131,14 @@ func init() {
 	})
 }
 
-// agentActionStates is every value of the agent actions' `state` (AgentActionResponse,
-// AnswerAgentAction): the claim view's states, recorded at agentActionsContract, the
-// contract the answer arrived at with its four routes, since no reader below it parses that
-// answer at all.
 var agentActionStates = valuesFrom(agentActionsContract,
-	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+	supervise.StateQueued, supervise.ClaimState("launch_uncertain"), supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
-	supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
-	supervise.StateRetired)
+	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
+	supervise.ClaimState("retired"))
 
-// suspendSources is every source a suspension can be recorded under (supervise.SuspendSource),
-// which the agent actions' `suspendedBy` and `suspensionHeldBy` share. Both arrived with that
-// answer at agentActionsContract, so the list is recorded there whole, `controller` among it. It
-// names each constant rather than reading a roster, as failureCauses does its causes, because a
-// source added later arrives at its own contract.
 var suspendSources = valuesFrom(agentActionsContract,
-	supervise.SuspendedByUnknown, supervise.SuspendedByOperator, supervise.SuspendedByController,
-	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
+	"unknown", "operator", "controller", "daemon", "exit", "released")
 
 const AnswerAgentAction AnswerID = "agent-action"
 

@@ -58,7 +58,6 @@ func firstTableCell(node *Node) *Node {
 	return nil
 }
 
-// Only this helper reads the attribute representation so the test can run at both revisions.
 func cellColspan(t *testing.T, cell *Node) any {
 	t.Helper()
 	if cell == nil {

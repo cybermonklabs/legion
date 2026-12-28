@@ -21,34 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// STSAPI is the one STS call the writer makes: whose sign-in this is.
 type STSAPI interface {
 	GetCallerIdentity(ctx context.Context, in *sts.GetCallerIdentityInput, o ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error)
 }
 
-// loadClients is the AWS SDK's own loading, its container-credentials endpoint client on the SDK's
-// own retryer (loadClientsWith, with none). It is Options.Clients's production default.
 func loadClients(ctx context.Context, region string) (WriterAPI, STSAPI, []aws.CredentialSource, error) {
 	return loadClientsWith(ctx, region, nil)
 }
 
-// loadClientsWith loads the AWS sign-in the command's environment gives it, pinned to the broker's
-// region, and answers the credential sources the SDK resolved it from
-// (aws.CredentialProviderSource, read without asking for a credential): the SDK reads every
-// source from the environment itself, in its own order (awsSourceOf), so this takes none. A
-// profile AWS_PROFILE or AWS_DEFAULT_PROFILE names that the shared config and credentials files do
-// not hold is refused, as R1 refuses a source that is present but fails: the SDK refuses such an
-// AWS_PROFILE itself, and ignores such an AWS_DEFAULT_PROFILE
-// (config.loadSharedConfigIgnoreNotExist), which would sign in under the rest of its chain - an
-// instance role among them - while the profile was the caller's choice. Where the sign-in is the
-// web identity token file AWS_WEB_IDENTITY_TOKEN_FILE names, the file is read here first, and the
-// SDK reads it through webIdentityToken every time after, so a file that cannot be read is refused
-// naming the variable, never the path the SDK's own error quotes. The SDK's own log lines go
-// nowhere (logging.Nop): it writes them to the process's stderr with no redaction - a response's
-// Date header it cannot parse, quoted whole, which whoever answers at the store's or STS's address
-// writes, among them - as the GCP writer discards Secret Manager's. The SDK's container-credentials
-// endpoint client takes the retryer endpointRetryer answers, and its own where endpointRetryer is
-// nil (sdkLoadOptions).
 func loadClientsWith(ctx context.Context, region string, endpointRetryer func() aws.Retryer) (WriterAPI, STSAPI, []aws.CredentialSource, error) {
 	options := sdkLoadOptions(region, endpointRetryer)
 	if file := awsWebIdentityTokenFile(); file != "" {
@@ -78,15 +58,6 @@ func loadClientsWith(ctx context.Context, region string, endpointRetryer func() 
 	return writer, caller, sources, nil
 }
 
-// sdkLoadOptions are the options loadClientsWith loads the SDK's config with, to which it adds the
-// web identity token's: pinned to region, the SDK's own log lines discarded, and, where
-// endpointRetryer is set, the retryer it answers given to the container-credentials endpoint
-// client alone (sdkconfig.WithEndpointCredentialOptions, which the SDK applies after its own
-// options for that client, and only where it signs in at that endpoint:
-// AWS_CONTAINER_CREDENTIALS_FULL_URI, AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, or a profile's
-// credential_source = EcsContainer). Never sdkconfig.WithRetryer: the SDK then skips
-// AWS_MAX_ATTEMPTS (config's resolveRetryer returns before resolveRetryMaxAttempts), and every STS
-// and Secrets Manager client takes that retryer.
 func sdkLoadOptions(region string, endpointRetryer func() aws.Retryer) []func(*sdkconfig.LoadOptions) error {
 	options := []func(*sdkconfig.LoadOptions) error{sdkconfig.WithRegion(region), sdkconfig.WithLogger(logging.Nop{})}
 	if endpointRetryer != nil {
@@ -97,20 +68,11 @@ func sdkLoadOptions(region string, endpointRetryer func() aws.Retryer) []func(*s
 	return options
 }
 
-// writerClientsOn is the Secrets Manager and STS clients over cfg that the writer writes and signs
-// in with. Each sends its requests through awsbody.Client, so an answered call over HTTP/1.1 is not
-// failed by smithy-go closing its request body early (the awsbody package comment), as the store's
-// own clients do (storeOn).
 func writerClientsOn(cfg aws.Config) (*secretsmanager.Client, *sts.Client) {
 	return secretsmanager.NewFromConfig(cfg, func(o *secretsmanager.Options) { o.HTTPClient = awsbody.Client(o.HTTPClient) }),
 		sts.NewFromConfig(cfg, func(o *sts.Options) { o.HTTPClient = awsbody.Client(o.HTTPClient) })
 }
 
-// webIdentityToken is the web identity token file AWS_WEB_IDENTITY_TOKEN_FILE names, as the AWS
-// SDK's stscreds.IdentityTokenRetriever reads it: a file that cannot be read is refused naming the
-// variable and the system's reason alone (redact.File). The SDK's own IdentityTokenFile quotes the
-// path twice ("unable to read file at <path>: open <path>: ..."), with %v, so no redaction of its
-// error can reach the path, and the variable is where a person who pasted the token itself puts it.
 type webIdentityToken string
 
 func (f webIdentityToken) GetIdentityToken() ([]byte, error) {
@@ -121,8 +83,6 @@ func (f webIdentityToken) GetIdentityToken() ([]byte, error) {
 	return data, nil
 }
 
-// awsWebIdentityTokenFile is the file AWS_WEB_IDENTITY_TOKEN_FILE names where it is the source the
-// SDK signs in with (awsSourceOf: no access keys in the environment outrank it), else "".
 func awsWebIdentityTokenFile() webIdentityToken {
 	idVar, _ := firstSet("AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY")
 	secretVar, _ := firstSet("AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY")
@@ -132,9 +92,6 @@ func awsWebIdentityTokenFile() webIdentityToken {
 	return webIdentityToken(os.Getenv("AWS_WEB_IDENTITY_TOKEN_FILE"))
 }
 
-// loadedProfile reports whether the SDK found the profile it looked for in the shared config and
-// credentials files: the config.SharedConfig among cfg's sources names it, and is empty where the
-// SDK ignored a profile it did not find.
 func loadedProfile(cfg aws.Config) bool {
 	for _, source := range cfg.ConfigSources {
 		if shared, ok := source.(sdkconfig.SharedConfig); ok && shared.Profile != "" {
@@ -144,15 +101,8 @@ func loadedProfile(cfg aws.Config) bool {
 	return false
 }
 
-// ssoRole matches an IAM Identity Center sign-in and captures its session name. The deployment
-// repository's Identity Center permission sets map the session name to the person's userName,
-// which is their email: --owner me reads it there (writer.PersonEmail).
 var ssoRole = regexp.MustCompile(`^arn:aws[a-z-]*:sts::[0-9]{12}:assumed-role/AWSReservedSSO_[^/]+/(.+)$`)
 
-// requireAccount refuses, before any read or write, a sign-in in an account other than the
-// broker's, naming both accounts and how to choose another sign-in (another, awsSource.another): a
-// read there would list another account's secrets as if they were the agent secrets. It answers
-// the sign-in's ARN.
 func requireAccount(ctx context.Context, st STSAPI, settings writerSettings, another string) (arn string, err error) {
 	id, err := st.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
@@ -170,9 +120,6 @@ type awsSource struct {
 	phrase, another, prefix string
 }
 
-// firstSet is the first of names the environment sets to a value that is not empty, and that
-// value, as the SDK reads a variable and its older name (config.setStringFromEnvVal); "", "" where
-// none is set.
 func firstSet(names ...string) (name, value string) {
 	for _, name := range names {
 		if value := os.Getenv(name); value != "" {
@@ -182,29 +129,6 @@ func firstSet(names ...string) (name, value string) {
 	return "", ""
 }
 
-// awsSourceOf is the source the AWS SDK takes the sign-in loadClients loads from, in the SDK's own
-// order (aws-sdk-go-v2/config, resolveCredentialChain), as this command's environment sets it:
-//
-//  1. access keys in the environment, both an access key id (AWS_ACCESS_KEY_ID, else
-//     AWS_ACCESS_KEY) and a secret access key (AWS_SECRET_ACCESS_KEY, else AWS_SECRET_KEY);
-//  2. a web identity token file, AWS_WEB_IDENTITY_TOKEN_FILE, with the role in AWS_ROLE_ARN;
-//  3. the profile AWS_PROFILE, else AWS_DEFAULT_PROFILE, names;
-//  4. the rest of the SDK's default chain: the default profile, a container's credentials, the
-//     instance's role.
-//
-// Only a profile set in code outranks 1 and 2, and this command sets none, as the AWS CLI does not
-// for AWS_PROFILE: so where keys or a token file are set, a profile variable chooses nothing, and
-// the phrase says so. A profile that holds no credential of its own (no keys, sign-in, process,
-// source profile or credential source) chooses nothing either: the SDK goes on to a container's
-// credentials endpoint or the instance's role (resolveCredsFromProfile), and sources, the ones it
-// resolved, then start with that one (profileFellThrough), so the phrase names it too. The phrase
-// names no key and no token, and no file's path: the web identity token file holds a token, so it
-// is named by its variable, as every file that holds a credential is, and AWS_WEB_IDENTITY_TOKEN_FILE
-// is where a person who pasted the token itself puts it. Only the prefix, the command a person
-// pastes to run again (RerunPrefix), carries the path, once STS took the token the file holds
-// (the pasted commands follow requireAccount): the file was read and signed in with, so its path
-// is no token pasted in its place. A file that cannot be read is refused naming the variable alone
-// (webIdentityToken).
 func awsSourceOf(sources []aws.CredentialSource) awsSource {
 	profileVar, profile := firstSet("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
 	outranks := func(verb string) string {
@@ -252,11 +176,6 @@ func awsSourceOf(sources []aws.CredentialSource) awsSource {
 	return awsSource{phrase: "the AWS SDK's default credential chain", another: "choose another with AWS_PROFILE"}
 }
 
-// profileFellThrough names what signed in where the profile the SDK loaded holds no credential of
-// its own: the SDK records the profile's own kind of credential first in sources (keys, a sign-in,
-// a process, a source profile, a named credential source), and only where it holds none does the
-// first one name the container's credentials endpoint or the instance's role, which it then
-// reached on its own. "" for any other sources, none included.
 func profileFellThrough(sources []aws.CredentialSource) string {
 	if len(sources) == 0 {
 		return ""
@@ -279,10 +198,6 @@ func (b *writer) RequireAccount(ctx context.Context) error {
 	return err
 }
 
-// PersonEmail answers, for --owner me, the session name of an Identity Center sign-in, lowercased,
-// which is the person's email. Any other sign-in - a machine's role, an assumed service role, an
-// IAM user - names no person. It reads the ARN RequireAccount read, which every form reads before
-// it calls anything else.
 func (b *writer) PersonEmail(context.Context) (string, error) {
 	m := ssoRole.FindStringSubmatch(b.arn)
 	if m == nil {

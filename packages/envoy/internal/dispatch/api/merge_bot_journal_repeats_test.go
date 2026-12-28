@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
-// A refusal and a failure post the bot records again keep the time it first recorded them, which
-// GET /api/v2/merge-bot/journal answers as refused_at and failure_posted_at.
 func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -34,7 +32,6 @@ func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing
 	fail()
 	first := journalEntry(t, handler, staging, 5, before, databaseClock(t, db))
 	refused, failed := entryTime(t, first, "refused_at", before, databaseClock(t, db)), entryTime(t, first, "failure_posted_at", before, databaseClock(t, db))
-	// Each write once the database's clock is past both times would stamp a later one.
 	awaitDatabasePast(t, db, failed)
 	refuse()
 	fail()
@@ -46,8 +43,6 @@ func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing
 	}
 }
 
-// A refusal must name its kind: the bot refuses to record one of kind "", which the journal's
-// check admits only for a row no refusal stopped, and the row keeps no refusal.
 func TestMergeBotJournalRefusesToRecordARefusalWithNoKind(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -64,10 +59,6 @@ func TestMergeBotJournalRefusesToRecordARefusalWithNoKind(t *testing.T) {
 	}
 }
 
-// A refusal that the release before refused_kind recorded, its words and no kind, takes its kind
-// when the bot records the same refusal again, and keeps the null refused_at that release left:
-// the bot did not see when that release refused it. A refusal of another kind, or with other
-// words, is refused and changes nothing.
 func TestMergeBotJournalTakesTheKindOfARefusalAnEarlierReleaseRecorded(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -76,7 +67,6 @@ func TestMergeBotJournalTakesTheKindOfARefusalAnEarlierReleaseRecorded(t *testin
 	staging := landingStaging(t, db)
 	id := intendMerge(t, bot, staging, 5)
 	const reason = "Pull Request is not mergeable"
-	// The release before wrote a refusal as `set refused_reason=$2` alone.
 	seedExec(t, db, "the earlier release's refusal", `update merge_bot_merges set refused_reason=$2 where id=$1`, id, reason)
 	if err := bot.RefuseMerge(t.Context(), id, mergebot.RefusedByGitHub, reason); err != nil {
 		t.Fatalf("record the earlier release's refusal again: %v", err)

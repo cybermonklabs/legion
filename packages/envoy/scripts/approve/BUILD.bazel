@@ -3,10 +3,12 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "../envoy/scripts/approve",
@@ -17,6 +19,7 @@ bun_script_test(
     ],
     directory = "packages/envoy-client",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 all_files()

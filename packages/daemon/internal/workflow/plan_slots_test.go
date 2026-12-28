@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A lasting key reserves the role's first name. The next key gets a numbered claim,
-// whose real slot must pass the runtime's collision checks before the version writes anything.
 func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -33,8 +31,6 @@ func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T)
 				t.Parallel()
 				pool := migratedPool(t)
 				engine := returnEngine()
-				// The twin runs the same names under the other runtime: tmux has no pod
-				// volumes, and Kubernetes keeps no GitHub directory beside claim files.
 				if tc.volume != "" && collides {
 					engine.cfg.Deployment.PodVolumes = []string{tc.volume}
 				}
@@ -74,7 +70,7 @@ func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T)
 				var reason string
 				switch {
 				case tc.volume != "":
-					reason = fmt.Sprintf("the role %s has the agent %s-2, whose slot would hold the volume %s, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.", tc.role, tc.role, tc.volume)
+					reason = fmt.Sprintf("the role %s has the agent %s-2, whose slot in the earlier issue-pod layout would hold the volume %s, already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods.", tc.role, tc.role, tc.volume)
 				default:
 					reason = fmt.Sprintf("the plan defines the role %s, the name of the GitHub directory the tmux runtime keeps for the agent %s-2 beside its files: the claim of that role would write its file where the directory is, and the later of the two to launch fails.", tc.planDirectory, tc.role)
 				}
@@ -85,7 +81,6 @@ func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T)
 	}
 }
 
-// The owner's acceptance step runs on the tree architect, not a slot named acceptance.
 func TestAssignedSlotChecksExcludeTheOwner(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -105,8 +100,6 @@ func TestAssignedSlotChecksExcludeTheOwner(t *testing.T) {
 	}
 }
 
-// A kept legacy step can start on its role's claim even though its stored agent name is empty.
-// Its effective slot must be checked before a later version writes anything.
 func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 	t.Parallel()
 	for _, collides := range []bool{true, false} {
@@ -153,14 +146,12 @@ func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 				}
 				return
 			}
-			want := intake.PlanRefused([]plan.Refusal{{Reason: "the role implementer has the agent implementer, whose slot would hold the volume gh-implementer, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name."}})
+			want := intake.PlanRefused([]plan.Refusal{{Reason: "the role implementer has the agent implementer, whose slot in the earlier issue-pod layout would hold the volume gh-implementer, already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods."}})
 			assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, result, want, before)
 		})
 	}
 }
 
-// A real transition names the prober's own claim even though both steps retain key a's stored
-// name. The production inventory must include that claim before the outbox attempts its start.
 func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -177,8 +168,6 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	if len(starts) != 1 || starts[0].Agent != "key:a" {
 		t.Fatalf("the workflow's prober starts = %+v, want one for key:a", starts)
 	}
-	// A start of a role's own claim names none (record.SuperviseRequest.Claim); ClaimOf is the one
-	// reading of the claim a start runs on.
 	if got, err := starts[0].ClaimOf("legion", root.Key); err != nil || got != wantClaim {
 		t.Fatalf("the workflow's prober start runs on %s, %v, want %s", got, err, wantClaim)
 	}
@@ -193,32 +182,26 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	}
 }
 
-// Defaulting builtin roles must not erase the caller's models or runtime slot restrictions.
-// Each case gives a real plan to a newly constructed engine rather than inspecting config fields.
 func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 	t.Parallel()
 	besideReviewer := plan.Deployment{GHDirBesideFiles: true}
-	// reviewerVolume is a deployment whose pods hold the volume of the reviewer's canonical slot, so
-	// a reviewer that falls back to the name `reviewer` collides with it and one that keeps another
-	// name does not.
 	reviewerVolume := plan.Deployment{PodSlots: true, PodVolumes: []string{"gh-reviewer"}}
 	for _, tc := range []struct {
 		name, role, model, refusal string
 		deployment                 plan.Deployment
-		// defines are the roles the plan defines beside each role of its steps none of Legion's.
-		defines   []string
-		steps     []string
-		heldName  claim.Agent
-		heldKey   string
-		claimRole claim.Role
-		refuse    bool
-		keep      bool
-		wantNames []claim.Agent
-		wantClaim claim.Agent
+		defines                    []string
+		steps                      []string
+		heldName                   claim.Agent
+		heldKey                    string
+		claimRole                  claim.Role
+		refuse                     bool
+		keep                       bool
+		wantNames                  []claim.Agent
+		wantClaim                  claim.Agent
 	}{
 		{name: "a configured model stays listed", role: "prober", model: "m-one",
 			deployment: plan.Deployment{Models: []string{"m-one"}, ModelsShown: []string{"m-one"}}},
-		{name: "a configured pod volume still collides", role: "prober", refusal: "whose slot would hold the volume gh-prober",
+		{name: "a configured pod volume still collides", role: "prober", refusal: "would hold the volume gh-prober",
 			deployment: plan.Deployment{PodSlots: true, PodVolumes: []string{"gh-prober"}}},
 		{name: "tmux still reserves the reviewer directory", role: "reviewer-gh", refusal: "the name of the GitHub directory",
 			deployment: plan.Deployment{GHDirBesideFiles: true}},
@@ -238,14 +221,14 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 			heldName: "tester-7", heldKey: "k", keep: true,
 			wantNames: []claim.Agent{"implementer", "tester-7"}, wantClaim: "tester-7"},
 		{name: "a retained claim owns the name before the current first step", role: "reviewer",
-			refusal: "whose slot would hold the volume gh-reviewer", steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
+			refusal: "would hold the volume gh-reviewer", steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
 			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleTester, refuse: true},
 		{name: "a retained claim of the current role keeps its differently spelled name", role: "reviewer",
 			steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
 			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleReviewer,
 			wantNames: []claim.Agent{"implementer", "tester-7"}, wantClaim: "tester-7"},
 		{name: "another canonical identity is reserved even when the claim holds this role", role: "reviewer",
-			refusal: "whose slot would hold the volume gh-reviewer", steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
+			refusal: "would hold the volume gh-reviewer", steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
 			heldName: "tester", heldKey: "k", claimRole: claim.RoleReviewer, refuse: true},
 		{name: "a materialized retained name still has its volume checked", role: "reviewer",
 			steps:      []string{"implementer", "reviewer:k"},

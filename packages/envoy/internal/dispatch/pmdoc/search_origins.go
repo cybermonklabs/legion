@@ -10,16 +10,8 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// SearchWindowChars is how many characters of a hit's text, from WindowStart, the search
-// statement selects as the window its headline is cut from (api's searchPageAndTailReading).
-// The origins read the same window back out of the source, so both take this one width.
 const SearchWindowChars = 4000
 
-// SearchSource is the source selected by the search statement alongside its normalized window.
-// WindowStart is PostgreSQL's one-based character position, not a Go byte offset. Pieces are
-// independently authored fields, including joining spaces, whose concatenation is Text. A
-// document has one piece; an ask has question, label, description, answer and selected pieces.
-// None of these values are stored in a display tree or its cache.
 type SearchSource struct {
 	Text        string
 	WindowStart int
@@ -31,9 +23,6 @@ type htmlSourceSpan struct {
 	form bool
 }
 
-// htmlSourceRead is an optional side collector on the existing display driver. It observes
-// goldmark's original parent relations before drawing, then only the atoms the driver actually
-// converts. It changes neither the parse nor a Node. Ordinary display reads do not construct it.
 type htmlSourceRead struct {
 	body       int
 	qualify    bool
@@ -88,7 +77,6 @@ func (read *htmlSourceRead) drawn(root ast.Node, source []byte, offset int) {
 		default:
 			return ast.WalkContinue, nil
 		}
-		// A segmented atom can be untraceable; never join its source gaps into a comment.
 		if span.start < 0 || span.stop > len(source) || span.stop-span.start != len(TaskFormComment) || string(source[span.start:span.stop]) != TaskFormComment {
 			span.start, span.stop, span.form = -1, -1, false
 		} else {
@@ -102,9 +90,6 @@ func (read *htmlSourceRead) drawn(root ast.Node, source []byte, offset int) {
 
 func (read *htmlSourceRead) literal() { read.comments = nil }
 
-// htmlNodeSpans associates the collector with converted nodes before highlighting. The converted
-// paragraph, not a second inline parse, decides sole-content status. A highlight-created HTML
-// run has no entry and is therefore untraceable, but still counts in the final ordinal walk.
 func htmlNodeSpans(tree *Node, spans []htmlSourceSpan) (map[*Node]htmlSourceSpan, error) {
 	var placed map[*Node]htmlSourceSpan
 	index := 0
@@ -132,9 +117,6 @@ func htmlNodeSpans(tree *Node, spans []htmlSourceSpan) (map[*Node]htmlSourceSpan
 	return placed, nil
 }
 
-// DisplaySearchSnippetJSON returns exactly DisplaySnippetJSON's tree plus eligible ordinals among
-// only its exact TaskFormComment HTML nodes. It parses the actual snippet once, and each needed
-// authored piece once per hit. It never reconstructs task context from the cut's list shape.
 func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode DisplayMode, source SearchSource) (json.RawMessage, []int, error) {
 	if mode == DisplayBody || source.Text == "" || !strings.Contains(cut.Markdown, TaskFormComment) {
 		return DisplaySnippetJSON(cut.Markdown, start, stop, mode), nil, nil
@@ -246,8 +228,6 @@ func newSearchOrigins(window string, source SearchSource) (*searchOrigins, error
 	end, _ := runeByteAt(source.Text[start:], SearchWindowChars)
 	raw := source.Text[start : start+end]
 	origins := &searchOrigins{source: source, windowStart: start}
-	// search_text inserts spaces only. Match the original bytes in order and record runs
-	// of bytes that really came from raw; unmatched normalized spaces map nowhere.
 	rawAt, run, rawRun := 0, 0, 0
 	for at := range len(window) {
 		if rawAt < len(raw) && window[at] == raw[rawAt] {
@@ -323,6 +303,5 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 		}
 		return piece.forms[fullAt-piece.from], nil
 	}
-	// The comment crosses authored fields. Joining them cannot create an occurrence.
 	return false, nil
 }

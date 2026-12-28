@@ -18,9 +18,26 @@ answered. One list, one bar over it, one place to look.
   <track kind="captions" src="/legion/media/videos/answer-an-ask.vtt" srclang="en" label="English" default>
 </video>
 
+## Phone notifications
+
+In **Settings → Phone notifications**, select **Notify me on this device** and allow notifications when the browser asks.
+The setting is off until you turn it on, and you set it separately on each device.
+On an iPhone or iPad, add Dispatch to the Home Screen and open it from there before turning on notifications.
+
+A notification tells you that a new ask is waiting for you.
+It shows the issue and the start of the question, which can be visible on your lock screen depending on your device settings.
+Tap the notification to open the ask in Dispatch.
+To stop notifications on this device, clear the checkbox in Settings.
+Signing out on this device turns notifications off here.
+If the session expires or is ended from another device, signing back in to the same account restores notifications.
+If someone signs in to a different account on this device, notifications turn off.
+Each person must opt in again, including the first person if they sign back in.
+If Dispatch moved to a new address, opening the old app clears its displayed notifications.
+Tap the link to open the new address.
+
 ## The two columns
 
-From a window 1280 px wide or wider, the Inbox page is two columns. The left column lists
+From a window 1024 px wide or wider, the Inbox page is two columns. The left column lists
 everything waiting for you, each as a short row: what kind of row it is, what it is about, when
 it was last written in, and the issue or document it belongs to. The right column holds the row
 you selected, whole.
@@ -62,25 +79,22 @@ into, which is shown closed with your text to copy; a question whose answer you 
 server has not decided yet; and a thread you have just read, which is drawn as read where it
 stands rather than disappearing under you.
 
-## Below 1280 px
+## Below 1024 px
 
-In a window narrower than 1280 px the Inbox page lists the same short rows, and opens nothing by
-itself. Click a row, or focus it and press `Enter`, and what the right column would show takes the
-place of the list, full width: the same head with **Priority**, **Assign to me**, **Snooze** and
-the copy button, then the question's card, the document or the thread. A phone draws the list and
-the opened row in its own way ([On a phone](#on-a-phone)): its strip's **←** stands for
-**← Inbox**, and the rest of this section holds there too.
+In a window narrower than 1024 px the Inbox page lists the same short rows, and opens nothing by
+itself. Click a row, or focus it and press `Enter`, to open its question, document or thread in
+place of the list. **More** on the reading strip opens the item's controls.
 
-**← Inbox**, above the opened row, goes back to the list, at the row you opened, and so do the
-browser's **Back** and `Escape`; a screen reader names it "Back to the Inbox list". The opened row
-has no checkbox: `x` marks it, or its row's checkbox in the list. Answering, snoozing or
-dismissing the row opens the next one, as the right column does; after the last one you are back
-at the list. A row that leaves your Inbox while you read it - the agent withdraws it, or it is
-answered elsewhere - takes you back to the list at its place, which says "This item left your
-Inbox." until your next key or click, or until the window is 1280 px wide.
+**←** on the reading strip, the browser's **Back**, and `Escape` from the reading view go back
+to the list at the row you opened. A screen reader names the strip button "Back to the Inbox
+list". The opened row has no checkbox. Press `x` to mark it, or use its checkbox in the list.
+Answering, snoozing or dismissing the row opens the next one, as the right column does.
+After the last one you are back at the list. If the agent withdraws an item or somebody answers
+it elsewhere while you read it, the list returns to where the row stood. It says "This item left
+your Inbox." until your next key or click, or until the window is at least 1024 px wide.
 
 The row you opened is in the address, so a link or a reload opens it again. The first row the
-right column picks by itself at 1280 px is not one you opened: when the window narrows, the list
+right column picks by itself at 1024 px is not one you opened: when the window narrows, the list
 shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
@@ -143,9 +157,9 @@ Project and Assignee. Each opens a list you can search, and every value in it ca
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
 reads 3 has three rows behind it, and picking it never empties the list.
 
-Type is the field that tells the kinds apart: Question, Decision, Approval, Comment, Message and
-Agent message. A thread row takes the type of the item its thread starts from, so the thread of an
-answered question is a Question, and an approval request's thread is an Approval.
+Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
+ask type after the answer. **Threads** includes comment threads, messages on issues and direct
+conversations with agents.
 
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
@@ -193,6 +207,9 @@ own list, and your counts, from then on. An ask on a project document belongs to
 never has one.
 
 To hand an open question to somebody else, choose **Hand this question to…** in the card's menu, or press `a`, and pick the person.
+For a limited member, the API accepts themselves, the project owner, or someone who wrote,
+acted, or was named on an item the member can read in that project. The web picker does not
+list people for limited members.
 An open question waits on its explicit recipient, named when it was asked or by a hand-on; without one it waits on the issue's assignee, or on the project's default assignee when nobody holds the issue or the question is on a project document.
 Hand a question on and it leaves your list and joins theirs, wherever its issue goes after that; hand it back to the issue's assignee and it follows the issue again.
 The card works the same wherever the question is drawn: the Inbox, the issue page and a document's margin.
@@ -280,11 +297,10 @@ shift-click selects no text on the page.
 
 Some rows in the Inbox are threads rather than open questions:
 
-- A thread you wrote in — an ask, a comment thread, a message thread on an issue — that somebody
-  else has written in too, whether you have read it or not. Its row has the type of the item the
-  thread starts from: an ask's thread is a **Question**, a **Decision** or an **Approval**, as its
-  ask is, a comment thread is a **Comment**, and a message thread on an issue is a **Message**.
-- An **Agent message** row is a direct message you sent an agent session that the session has
+- A thread you wrote in — an ask, a comment thread or a message thread on an issue — that
+  somebody else has written in too, whether you have read it or not. An ask's thread keeps its
+  type: **Question**, **Decision** or **Approval**. A comment or message thread is under **Threads**.
+- A direct message you sent an agent session is also under **Threads** when the session has
   answered, including a message it took as a turn of its live conversation.
   A message starting with `/` or `!` that the session took as a turn is not an Agent row:
   its command output is in the live conversation.
@@ -296,8 +312,7 @@ A reply you write here goes exactly where one written on the thread's own page g
 
 Reading a thread marks it read and leaves its row in place.
 **Mark all read**, in the bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the filtered list shows.
-Under the **Type** filter it marks only the threads of the types you picked, so **Comment** and
-**Message** leave every ask's thread unread.
+With **Threads** selected under **Type**, it leaves every ask's thread unread.
 The marks change at once.
 If the server refuses the request, the marks come back and the line under the bar says `Nothing was marked read.`
 A reply that arrived after the list loaded stays unread.
@@ -326,8 +341,7 @@ If no row follows, focus moves to the nearest row before it that you did not act
 If no row remains, focus moves to the empty message.
 **Clear selection** returns focus to the last checkbox you marked if its row is still listed.
 
-The **Type** filter has a value for each type, so **Comment** and **Message** narrow the list to
-the comment threads and the issue message threads, which is also what the address `/replies` opens.
+The address `/replies` opens the Inbox with **Threads** selected.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
 **Mark read** and **Dismiss**.
@@ -365,7 +379,8 @@ Under those two lines the row has its own line of controls:
   **Agree** is shown only while your newest answer is the ask's current answer.
   If Dispatch cannot load your marks, Done says `Could not load your Agree marks:` and why, and **Agree** takes no press until they load.
 - **Change answer** opens the ask's card with your answer in its form, without leaving the list ([Changing your answer](#changing-your-answer)).
-  From 1280 px the card opens in the right column; below 1280 px the row opens in place of the list; in the drawer the card opens in the row.
+  From 1024 px the card opens in the right column. Below 1024 px the row opens in place of the
+  list. In the drawer the card opens in the row.
   After **Save answer** the row stays where it was and reads **Answer changed**.
 - Where Dispatch takes no change, the reason stands in its place: `An approval can't be changed`, `Closed, so it can't be changed`, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
 
@@ -420,7 +435,7 @@ anything.
 
 With no issue picked, a message to one recipient goes to the session directly. A message to two
 or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own
-thread, which appears as an **Agent message** row. References in a broadcast's text do not add
+thread, which appears under **Threads**. References in a broadcast's text do not add
 recipients. Your message stays as you add or remove recipients, or pick or clear the issue.
 If you close the dialog with **Cancel**, `Escape` or a click outside it while it holds a message,
 it asks **Discard draft?** first, and **Keep** leaves the message as it was.
@@ -460,7 +475,7 @@ session. Opening **New message** again does not reopen that draft.
 ## Answering an ask
 
 An ask card holds the question and the answer. The Inbox page draws it in the right column, or
-below 1280 px in place of the list, for a question anchored on a quote and a question on no
+below 1024 px in place of the list, for a question anchored on a quote and a question on no
 document, and in the document itself for an ask block. The drawer draws it in the ask's own
 row.
 
@@ -497,6 +512,9 @@ The chevron on its right half opens every other action of the card, each with it
 
 - **Rewrite** (`r`) asks Dispatch to rewrite the question for you ([Rewrite](#rewrite)).
 
+- **Rewrite with instructions…** (`Shift+R`) opens a box above the question for how to rewrite it
+  ([Rewrite with instructions](#rewrite-with-instructions)).
+
 - **Ask back** (`b`) sends what the answer box holds as a question back to the agent, in one press
   ([Ask back](#ask-back)). The menu holds it wherever the card's action reads **Answer**; where
   the action already reads **Ask back**, that press is the same send.
@@ -508,7 +526,7 @@ The chevron on its right half opens every other action of the card, each with it
 
 - **Define selected words** (`d`) says what the words you selected in the question mean ([Define](#define)).
 
-An approval request offers no Rewrite and no Decline.
+An approval request offers no Rewrite, no Rewrite with instructions… and no Decline.
 The keys work while the card holds the focus, or while its row is selected in the Inbox.
 Inside the answer box they type text.
 
@@ -523,6 +541,26 @@ Dispatch keeps the agent's wording whenever a rewrite would lose what the questi
 It keeps it too when the agent changed, answered or closed the question meanwhile.
 The badge then reads **Rewrite failed** and says why in its tooltip, and `r` tries again.
 Rewrite and Define work only where the deployment gives them a model ([Running Dispatch](/legion/dispatch/running-dispatch/#rewrite-and-define)).
+
+### Rewrite with instructions
+
+**Rewrite with instructions…** (`Shift+R`) opens a box between the card's header and the question, with the cursor in it.
+In a document's decision block the box stands under the block's header, above the question the document holds.
+Type how to rewrite the question, such as "shorter, and keep the term lease mirror", and press `Enter`; `Shift+Enter` adds a line.
+Or press one of the ready choices: **Shorter**, **Plainer** or **More detail**.
+The box closes, the focus goes back to the card's menu that holds Rewrite, and the rewrite runs as a [Rewrite](#rewrite) does, following your instructions.
+`Escape` closes it with nothing sent and gives the focus back to that menu; a press outside the box closes it too.
+The box keeps what you typed for its next opening.
+Instructions hold at most 2,000 characters; past 1,800 the box shows the count.
+If another rewrite of the question already runs, the box stays open with your instructions and says **A rewrite is running**; press `Enter` again when it ends.
+
+Instructions change the words, the length, the order, the language and the emphasis of the question.
+They add no fact that the issue's record does not hold.
+They change nothing that a rewrite keeps: each option's label, the number and order of the options, a first line of 12 words or fewer, each `Ref:` line, each picture and each link.
+When the rewrite breaks one of these, the badge reads **Rewrite failed**, its tooltip names the rule and what the rewrite changed, and a press on the badge, or `Shift+R`, opens the box again with your instructions selected.
+When the rewrite keeps the question as a rule says instead, the badge reads **Rewritten**, and its tooltip names the rule first.
+On a screen narrower than 1,280 pixels, such as a phone, the rule stands on a line under the badge.
+`r` still rewrites with no instructions.
 
 ### Define
 
@@ -684,7 +722,7 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 ## On a phone
 
-On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
+Below 1024 px the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
 the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
 **Inbox options**, which opens **Done**, the **All** / **Blocked on you** switch,
 **Filter**, **Mark all read** and **View** in a panel over the list, and **New message** last
@@ -701,10 +739,11 @@ thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it.
 One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and **Request changes** for an approval.
+Swipe left across an open item to read the next one, or right to read the previous one.
 An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.
 The item's words start right under the strip, also while the keyboard is up.
-The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the search box.
+`h` and `y` open **More** on the reading strip. To search, go back to the list and press `f`.
 
 Under the question of an opened approval, the item shows the name and version of the one
 document known to await you, or a count if several documents wait.

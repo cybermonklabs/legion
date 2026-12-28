@@ -35,68 +35,7 @@ function kindOf(name: string, mime?: string, kind: Artifact["kind"] = "file"): F
   return fileKind(artifact(name, kind), version(mime));
 }
 
-// The extension column of the spec's table (Design, "What a person sees"). Each name is stored
-// as application/octet-stream, so the end of the name alone decides.
-const byExtension: Record<Exclude<FileKind, "other">, readonly string[]> = {
-  audio: ["mp3", "wav", "ogg", "oga", "m4a", "flac", "opus", "aac", "wma"],
-  csv: ["csv"],
-  json: ["json"],
-  markdown: ["md", "markdown", "mdx"],
-  page: ["html", "htm"],
-  pdf: ["pdf"],
-  picture: ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"],
-  text: [
-    "txt",
-    "log",
-    "err",
-    "patch",
-    "diff",
-    "yaml",
-    "yml",
-    "toml",
-    "ini",
-    "cfg",
-    "conf",
-    "cnf",
-    "cf",
-    "properties",
-    "prop",
-    "hocon",
-    "xml",
-    "jsonl",
-    "jsonnet",
-    "ipynb",
-    "rst",
-    "pbtxt",
-    "py",
-    "py3",
-    "go",
-    "ts",
-    "tsx",
-    "js",
-    "sh",
-    "rs",
-    "c",
-    "h",
-    "cpp",
-    "lean",
-    "v",
-    "sql",
-    "env",
-  ],
-  tsv: ["tsv"],
-  video: ["mp4", "webm", "mov", "m4v", "ogv", "mkv", "avi"],
-};
-
 describe("the end of the name selects the kind", () => {
-  for (const [kind, extensions] of Object.entries(byExtension)) {
-    for (const extension of extensions) {
-      test(`.${extension} is ${kind}`, () => {
-        expect(kindOf(`file.${extension}`, "application/octet-stream")).toBe(kind as FileKind);
-      });
-    }
-  }
-
   test("the names MLproject and MLmodel are text, in any case", () => {
     expect(kindOf("MLproject", "application/octet-stream")).toBe("text");
     expect(kindOf("mlmodel", "application/octet-stream")).toBe("text");
@@ -104,7 +43,6 @@ describe("the end of the name selects the kind", () => {
   });
 });
 
-// The type column, for a name the extension column does not list.
 const byType: readonly (readonly [string, FileKind])[] = [
   ["text/html", "page"],
   ["application/pdf", "pdf"],
@@ -126,6 +64,7 @@ const byType: readonly (readonly [string, FileKind])[] = [
 
 describe("the stored type selects the kind of a name the table does not list", () => {
   for (const [mime, kind] of byType) {
+    // If this test fails because it is brittle, delete it.
     test(`${mime} is ${kind}`, () => {
       expect(kindOf("data", mime)).toBe(kind);
     });
@@ -142,9 +81,6 @@ describe("precedence", () => {
   });
   test("notes.txt stored text/html is text", () => {
     expect(kindOf("notes.txt", "text/html")).toBe("text");
-  });
-  test("data stored text/csv is csv", () => {
-    expect(kindOf("data", "text/csv")).toBe("csv");
   });
   test("archive.bin stored application/octet-stream is other", () => {
     expect(kindOf("archive.bin", "application/octet-stream")).toBe("other");

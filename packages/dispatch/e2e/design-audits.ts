@@ -1,58 +1,41 @@
-/**
- * The design language's audits (INFRA-6758 spec R4; the design's Part 3, 15.1, and Part 5,
- * 22.3), as functions a row calls on the parts of a page its pull request changes. Each reads
- * every drawn element under `roots`, a CSS selector of those parts, and answers one line for each
- * element off the rule, naming the element and the value it breaks the rule with:
- *
- * - `controls`: each control is the one control height for the primary pointer, 28 px with a
- *   mouse and 36 px with a finger at every width, and a checkbox or a radio is 16 by 16 px.
- * - `presses`: with a coarse pointer, a press anywhere on the 44 by 44 px square centred on each
- *   control lands on that control, on its label, or on another control; and a press anywhere on
- *   the control's own drawn box lands on it, never on another control's press square that reaches
- *   over it. A control a scroll box cuts off takes no press where it is cut, and is read once it
- *   is scrolled into view.
- * - `spacing`: each padding, margin and gap is a step of the spacing scale.
- * - `type`: each text size is one of the design language's three, and no word is in capitals.
- * - `icons`: each icon is 16 by 16 px.
- * - `overflow`: no box's content runs past its own box, no box scrolls sideways, and nor does
- *   the page.
- * - `glued`: no two words of two elements are drawn with no space between them.
- * - `dots`: no line starts or ends with a middle dot.
- *
- * An audit that finds nothing of its kind under `roots` - no drawn element, no control, no icon,
- * no words - answers that it read nothing, never an empty list: a clean reading of nothing is no
- * pass (`e2e/design-audits-controls.ts` holds each audit to its own seeded fault and to its own
- * empty reading).
- */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-/** The spacing scale: every gap, padding and margin is one of these, in px. */
 export const SPACING_SCALE: readonly number[] = [0, 4, 8, 12, 16, 24, 32];
 
-/** The design language's three text sizes. */
 export const TYPE_SIZES: readonly string[] = ["12px", "14px", "20px"];
 
-/** The one icon size, and the size of a checkbox's or a radio's mark, in px. */
 export const ICON_SIZE = 16;
 
-/** The least press square of a design control with a coarse pointer, in px (WCAG 2.2, 2.5.5). */
 export const PRESS_SQUARE = 44;
 
-/** The design language's one control height, by the primary pointer, at every width: 28 px with
- *  a mouse and 36 px with a finger (the owner's ruling on the design's Part 3, 15.1). */
 export const CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
 
-/** How an audit's one line starts where it read nothing under its roots: a reading of nothing,
- *  which `expectDesignAudits` tells from a finding by this prefix alone. */
 export const NOTHING_READ = "nothing read:";
 
-/** Holds `row`, a row of the compact popover's field list (`field-control`,
- *  `components/field-list.tsx`), to the one control height with a finger: the rows stand one
- *  under the other with no gap, as a list's rows do, and each takes its 44 px press square apart
- *  (`styles.css`), which its box does not draw. */
 export async function expectFieldRow(row: Locator): Promise<void> {
   const box = await row.boundingBox();
   expect(Math.round(box?.height ?? 0)).toBe(CONTROL_HEIGHT.coarse);
+  await row.scrollIntoViewIfNeeded();
+  const misses = await row.evaluate((control, side) => {
+    const rect = control.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const radius = side / 2 - 1;
+    const misses: string[] = [];
+    for (const dx of [-radius, 0, radius]) {
+      for (const dy of [-radius, 0, radius]) {
+        const hit = document.elementFromPoint(x + dx, y + dy);
+        if (control.contains(hit)) continue;
+        if (control instanceof HTMLInputElement && Math.abs(dy) < rect.height / 2) {
+          misses.push(`native input at ${dx},${dy}`);
+        } else if (hit?.closest("label")?.control !== control) {
+          misses.push(`${dx},${dy}`);
+        }
+      }
+    }
+    return misses;
+  }, PRESS_SQUARE);
+  expect(misses).toEqual([]);
 }
 
 export type DesignAudit =
@@ -65,7 +48,6 @@ export type DesignAudit =
   | "spacing"
   | "type";
 
-/** Every audit, in the order a row reads them. `presses` reads only with a coarse pointer. */
 export const DESIGN_AUDITS: readonly DesignAudit[] = [
   "controls",
   "presses",
@@ -77,8 +59,6 @@ export const DESIGN_AUDITS: readonly DesignAudit[] = [
   "dots",
 ];
 
-/** What a control is, to the `controls` and `presses` audits. A link inside running text is
- *  words, not a control, and stands apart (`inline` below). */
 const CONTROLS = [
   "button",
   "a[href]",
@@ -94,8 +74,6 @@ const CONTROLS = [
   '[role="tab"]',
 ].join(", ");
 
-/** What `audit` finds off the design language under `roots`: one line for each element, and the
- *  same line found more than once says how many times. */
 export async function designFindings(
   page: Page,
   roots: string,
@@ -106,8 +84,6 @@ export async function designFindings(
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
 
-      // What a screen reader alone reads stands in a 1 px box that clips it (`sr-only`): it is in
-      // the page but draws nothing, and nor does anything inside it.
       const clipped = (element: Element | null): boolean => {
         for (let at = element; at !== null; at = at.parentElement) {
           const box = at.getBoundingClientRect();
@@ -121,8 +97,6 @@ export async function designFindings(
         element.getClientRects().length > 0 &&
         getComputedStyle(element).visibility === "visible" &&
         !clipped(element);
-      // An element as a failure names it: its tag, its first data, role or label attribute, its
-      // first words.
       const nameOf = (element: Element) => {
         const mark = [...element.attributes]
           .filter(({ name }) => /^(data-|role$|aria-label$)/u.test(name))
@@ -144,18 +118,12 @@ export async function designFindings(
           }
         }
       }
-      // Every drawn box under the roots, an SVG's shapes aside: what `spacing` and `overflow` read.
       const boxes = [...elements].filter(
         (element) => drawn(element) && !(element instanceof SVGElement)
       );
       const height = matchMedia("(pointer: coarse)").matches ? heights.coarse : heights.fine;
-      // A link inside running text is words, not a control.
       const inline = (element: Element) =>
         element.matches("a") && getComputedStyle(element).display === "inline";
-      // A field inside a design control's label, or inside the bar's search wrapper that paints
-      // it (`bar-control`, `components/SearchBox.tsx`), is the wrapper's press target and taller
-      // than the box drawn: the label or the wrapper is the control, and its height is read in
-      // the field's place, each box once.
       const labelled = (element: Element) =>
         element.matches("input, select, textarea") &&
         element.parentElement?.matches("label.ds-control, .bar-control") === true;
@@ -188,9 +156,6 @@ export async function designFindings(
       }
 
       if (audit === "presses") {
-        // A control a scroll box cuts off, whole or in part, takes no press where it is cut: it is
-        // read once it is scrolled into view, and a square around it here would read whatever the
-        // box hides it over.
         const inView = (element: Element) => {
           const box = element.getBoundingClientRect();
           const within = (clip: { bottom: number; left: number; right: number; top: number }) =>
@@ -207,10 +172,40 @@ export async function designFindings(
         };
         const pressed = [...elements].filter(
           (element) =>
-            element.matches(controls) && drawn(element) && !inline(element) && inView(element)
+            element.matches(controls) &&
+            drawn(element) &&
+            !inline(element) &&
+            (element.matches('[role="option"]') || inView(element))
         );
         if (pressed.length === 0) return [`${nothing} no drawn control under ${roots}`];
         for (const element of pressed) {
+          const scroller = element.closest('[role="listbox"]')?.parentElement;
+          const savedTop = scroller?.scrollTop ?? 0;
+          if (scroller && inView(element)) {
+            const face = element.getBoundingClientRect();
+            const x = face.left + face.width / 2;
+            const y = face.top + face.height / 2;
+            const footer = scroller.querySelector(":scope > :last-child:not([role=listbox])");
+            const floor = footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+            const ceiling = scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
+              scroller.getBoundingClientRect().top;
+            for (const dy of [1 - pressSquare / 2, 0, pressSquare / 2 - 1]) {
+              if (y + dy < ceiling || y + dy >= floor) continue;
+              if (!element.contains(document.elementFromPoint(x, y + dy))) {
+                report(`${nameOf(element)} misses a press before the list is scrolled`);
+              }
+            }
+          }
+          if (scroller && scroller.scrollHeight > scroller.clientHeight) {
+            const row = element.getBoundingClientRect();
+            const panel = scroller.getBoundingClientRect();
+            scroller.scrollTop += row.top + row.height / 2 - (panel.top + panel.height / 2);
+          }
+          if (!inView(element)) {
+            report(`${nameOf(element)} cannot be brought into view for a press`);
+            if (scroller) scroller.scrollTop = savedTop;
+            continue;
+          }
           const box = element.getBoundingClientRect();
           const across = Math.max(box.width, pressSquare);
           const down = Math.max(box.height, pressSquare);
@@ -226,28 +221,19 @@ export async function designFindings(
             [left + across / 2, top + down - 1],
             [left + across - 1, top + down - 1],
           ];
-          // A press on the control, or inside it (its `::after` square is its own), lands on it;
-          // one on a field's label is the field's, as the browser hands it on; one on another
-          // control is that control's. Anything else misses.
           const missed = points.filter(([x = 0, y = 0]) => {
             if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
             const hit = document.elementFromPoint(x, y);
             if (hit === null) return true;
             if (element.contains(hit)) return false;
             const target = hit.closest("label")?.control ?? hit;
-            return target !== element && target.closest(controls) === null;
+            return target !== element && !element.contains(target);
           });
           if (missed.length > 0) {
             report(
               `${nameOf(element)}: ${missed.length} of 8 presses on its ${pressSquare} px square miss it`
             );
           }
-          // Its own drawn box, on every whole pixel row - where the browser's hit test lands, so a
-          // press half a pixel above the box's foot is never read at the neighbour's edge - and in
-          // three columns, each in from its side by its corner radius: a press there lands on the
-          // control, unless a box drawn over it holds the point (the sticky foot a list scrolls
-          // under), never on another control's press square, its `::after`, which reaches past
-          // that control's own box over this one.
           const radius = Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
           const inset = Math.min(Math.max(radius, 2), box.width / 2);
           const holds = (at: Element, x: number, y: number) => {
@@ -277,6 +263,7 @@ export async function designFindings(
               `${nameOf(element)}: ${count} presses on its own box land on ${nameOf(owner)}'s press square`
             );
           }
+          if (scroller) scroller.scrollTop = savedTop;
         }
       }
 
@@ -297,14 +284,10 @@ export async function designFindings(
         for (const element of boxes) {
           const style = getComputedStyle(element);
           for (const [property, side] of properties) {
-            // A margin Tailwind sets to `auto` pushes the element to the line's end: its used
-            // width is the room left, not a step of the scale.
             const auto =
               side !== "" &&
               (element.classList.contains(`m${side}-auto`) ||
                 element.classList.contains(`m${side === "l" || side === "r" ? "x" : "y"}-auto`));
-            // An inline box's padding and margin above and below take no room in its line: a
-            // link in running text pads itself clear of the line above (`.prose a`, `styles.css`).
             const offLine = style.display === "inline" && /(Top|Bottom)$/u.test(property);
             const value = style[property];
             if (auto || offLine || value === "normal" || value === "auto") continue;
@@ -315,8 +298,6 @@ export async function designFindings(
       }
 
       if (audit === "type") {
-        // Under a finger below 80 rem a field keeps the 16 px floor that keeps a phone's browser
-        // from zooming into it as it takes the focus.
         const zoomFloor = matchMedia("(width < 80rem) and (any-pointer: coarse)").matches;
         let read = 0;
         for (const element of elements) {
@@ -366,8 +347,6 @@ export async function designFindings(
           const over = element.scrollWidth - element.clientWidth;
           if (element.clientWidth === 0 || over <= 2) continue;
           const { overflowX } = getComputedStyle(element);
-          // A box that cuts its words (an ellipsis, `hidden` or `clip`) holds its content. One
-          // that scrolls holds it only by scrolling sideways, which no surface may do.
           if (overflowX === "visible") {
             report(
               `${nameOf(element)}: draws ${over} px past its box ${element.clientWidth} px wide`
@@ -386,8 +365,6 @@ export async function designFindings(
         }
       }
 
-      // The words of `root` in reading order, each run with its rects, for the two checks of
-      // where words meet.
       const range = document.createRange();
       const runsOf = (root: Element) => {
         const runs: { node: Text; rects: DOMRect[]; text: string }[] = [];
@@ -410,7 +387,6 @@ export async function designFindings(
         Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2;
 
       if (audit === "glued") {
-        // A space, or a punctuation mark: "·", "…", a comma, a bracket, a dash.
         const spaced = /[\s\p{P}]/u;
         let read = 0;
         for (const top of tops) {
@@ -420,8 +396,6 @@ export async function designFindings(
             const before = runs[at - 1];
             const run = runs[at];
             if (before === undefined || run === undefined) continue;
-            // Two text nodes side by side in one element draw one run of words (React writes
-            // `P{priority}` as "P" and "1"): two runs meet only at an element's edge.
             if (run.node.previousSibling === before.node) continue;
             const last = before.rects.at(-1);
             const first = run.rects[0];
@@ -442,8 +416,6 @@ export async function designFindings(
       }
 
       if (audit === "dots") {
-        // Each drawn character of the parts, with its box, in reading order: a middle dot with no
-        // character before it on its line starts the line, and one with none after it ends it.
         let read = 0;
         for (const top of tops) {
           const glyphs: { character: string; rect: DOMRect; element: Element }[] = [];
@@ -494,17 +466,10 @@ export async function designFindings(
   );
 }
 
-/** The audits a surface has nothing to read for - a part that draws no icon, say. A row names
- *  them (`{ nothingToRead: ["icons"] }`), so the omission shows in the row, and each audit it
- *  names must answer that it read nothing: the name cannot hide a finding. */
 export interface AuditOptions {
   readonly nothingToRead?: readonly DesignAudit[];
 }
 
-/** Every audit of `DESIGN_AUDITS` on `roots`, each a soft expectation named by `surface` and
- *  the window's width, so one row reports every audit that fails rather than the first. The
- *  `presses` audit reads only in a window with a coarse pointer, where the press square stands.
- *  An audit that reads nothing fails, unless the row names it in `nothingToRead`. */
 export async function expectDesignAudits(
   page: Page,
   roots: string,
@@ -512,12 +477,9 @@ export async function expectDesignAudits(
   options: AuditOptions = {}
 ): Promise<void> {
   const width = page.viewportSize()?.width ?? 0;
-  // The pointer is the Playwright project's own and never changes while the page is open.
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   for (const audit of DESIGN_AUDITS) {
     if (audit === "presses" && !coarse) continue;
-    // Each row calls this once its surface has drawn and its own waits have passed, and an audit
-    // is a reading of that one drawing, so one read is the answer.
     const found = await designFindings(page, roots, audit);
     const named = `${surface} at ${width} px: the ${audit} audit`;
     if (options.nothingToRead?.includes(audit)) {

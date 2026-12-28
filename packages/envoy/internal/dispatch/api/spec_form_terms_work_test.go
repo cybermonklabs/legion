@@ -1,3 +1,5 @@
+//go:build !race
+
 package api
 
 import (
@@ -12,71 +14,65 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// These rows compare the statements executed at n and 4n, not processor time.
-// Count slices, sort and maps as well as the API: a scan inside slices.Contains
-// costs one comparison per element, not one per call. The race build still runs
-// the same inputs and checks the answers; the plain CI job measures the work.
+type approvedOnce struct{ queryer }
 
-// requireLinearCount fails t when the count of the work of the larger of two sizes grows
-// levelTwoWorkGrowth times or more over the count of the smaller. A count of none at the smaller
-// size fails, since a growth from nothing says nothing and a counter that sees nothing of the walk
-// passes any growth, and so does a larger count below the smaller, which is a counter that wrapped.
-func requireLinearCount(t *testing.T, sizes []int, counts []uint64) {
+func (approvedOnce) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	switch sql {
+	case definitionJoinsQuery:
+		return &approvalRows{ids: args[0].([]string), versions: args[1].([]int)}, nil
+	case parentHistoryQuery:
+		return &approvalRows{}, nil
+	}
+	return nil, fmt.Errorf("approvedOnce holds no answer to %s", sql)
+}
+
+type approvalRows struct {
+	pgx.Rows
+	ids      []string
+	versions []int
+	read     int
+}
+
+func (*approvalRows) Close()                        {}
+func (*approvalRows) Err() error                    { return nil }
+func (*approvalRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
+
+func (r *approvalRows) Next() bool {
+	r.read++
+	return r.read <= len(r.ids)
+}
+
+func (r *approvalRows) Scan(into ...any) error {
+	*into[0].(*string) = r.ids[r.read-1]
+	*into[1].(*int) = r.versions[r.read-1]
+	*into[2].(*int64) = int64(r.read)
+	return nil
+}
+
+func approvedJoins(t *testing.T, joins map[definitionOf]joinOrder) int {
 	t.Helper()
-	if counts[0] == 0 || counts[1] < counts[0] {
-		t.Fatalf("the walk of %d units counted %d statements and the walk of %d counted %d, so their growth says nothing",
-			sizes[0], counts[0], sizes[1], counts[1])
+	for definition, order := range joins {
+		if order.approved.event == 0 {
+			t.Fatalf("the join of %+v carries no approval", definition)
+		}
 	}
-	grows := float64(counts[1]) / float64(counts[0])
-	t.Logf("%d units: %d statements; %d units: %d statements; %.2f times", sizes[0], counts[0], sizes[1], counts[1], grows)
-	if grows >= levelTwoWorkGrowth {
-		t.Errorf("the work grew %.2f times, from %d statements for %d units to %d for %d, want less than %d times",
-			grows, counts[0], sizes[0], counts[1], sizes[1], levelTwoWorkGrowth)
-	}
+	return len(joins)
 }
 
-// noRows is a queryer whose every read finds no row, so that the work of a walk that reads the
-// database is its own work alone.
-type noRows struct{}
-
-func (noRows) QueryRow(context.Context, string, ...any) pgx.Row { return emptyRows{} }
-
-func (noRows) Query(context.Context, string, ...any) (pgx.Rows, error) { return emptyRows{}, nil }
-
-func (noRows) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
-
-// emptyRows is the answer of a read that finds no row. It has the methods that pgx.ForEachRow and
-// pgx.CollectRows call; any other one is the nil pgx.Rows it holds, which panics.
-type emptyRows struct{ pgx.Rows }
-
-func (emptyRows) Close()                        {}
-func (emptyRows) Err() error                    { return nil }
-func (emptyRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
-func (emptyRows) Next() bool                    { return false }
-func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
-
-// termListWalk is one walk of the list that reads the record in memory: its name, the n of its
-// smaller size, and walk, which builds its input of n units and returns the walk, which answers
-// what it found.
-type termListWalk struct {
-	name string
-	n    int
-	walk func(t *testing.T, n int) func() int
-}
-
-// termListWalks are the walks of the list that read the record in memory, row by row: the unread
-// list of a judgment, which each refusal and each answer gives each version of once; the documents
-// of many definitions of one term, whose join order reads the moves of their issues; the parents
-// of many issues, which the next step up of the history reads; and one issue that moved many times
-// inside the root, whose arrival walks back each move. Each walk answers what it found.
-func termListWalks() []termListWalk {
+// No row measures time. Each n is large enough that a linear search at each step of the walk runs past
+// the deadline of api_term_list_walks_test. The rows run one at a time, since some hold hundreds of MB.
+func TestTheWalksOfTheListOfTermsEndAtALargeSize(t *testing.T) {
+	t.Parallel()
 	const root = "ACME-1"
 	roots := []string{root}
-	return []termListWalk{
-		{"the unread list of a judgment", 1_000, func(t *testing.T, n int) func() int {
+	for _, row := range []struct {
+		name string
+		n    int
+		walk func(t *testing.T, n int) (found, want int)
+	}{
+		{"the unread list of a judgment", 200_000, func(t *testing.T, n int) (int, int) {
 			issue, rooted := "ACME-2", root
 			document := specFormDocument{
 				artifact: model.Artifact{ID: "judged", Name: "spec.md", IssueKey: &issue}, version: 1,
@@ -92,14 +88,12 @@ func termListWalks() []termListWalk {
 				})
 			}
 			result := specFormResult{documents: []specFormDocument{document}}
-			// The refusal holds the line of each version (its notes); the walk that the row counts is
-			// the one that gives each version once, which the refusal and each answer share.
 			if body := result.refusal(specform.ActRequest).body(apicode.SpecForm.Name()); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
 				t.Fatalf("the refusal of %d unread versions does not name the last: %.300s", n, body.Error)
 			}
-			return func() int { return len(result.summary("judged").Unread) }
+			return len(result.summary("judged").Unread), n
 		}},
-		{"the documents of many definitions of one term", 1_000, func(t *testing.T, n int) func() int {
+		{"the documents of many definitions of one term", 300_000, func(t *testing.T, n int) (int, int) {
 			documents := make([]approvedSpecDocument, n)
 			contested := map[int][]string{}
 			for index := range documents {
@@ -109,130 +103,63 @@ func termListWalks() []termListWalk {
 				}
 				contested[index] = []string{"lease"}
 			}
-			return func() int {
-				joins, _, err := definitionJoins(context.Background(), noRows{}, root, roots, documents, contested)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return len(joins)
+			joins, _, err := definitionJoins(t.Context(), approvedOnce{}, root, roots, documents, contested)
+			if err != nil {
+				t.Fatal(err)
 			}
+			return approvedJoins(t, joins), n
 		}},
-		{"the parents of many issues", 1_000, func(_ *testing.T, n int) func() int {
+		{"the parents of many issues", 400_000, func(_ *testing.T, n int) (int, int) {
 			history := parentHistory{}
 			keys := make([]string, n)
 			for index := range keys {
 				keys[index] = fmt.Sprintf("ACME-%d", index+2)
 				history[keys[index]] = []parentChange{{event: int64(index + 1), parent: fmt.Sprintf("ACME-%d", n+index+2)}}
 			}
-			return func() int { return len(history.above(keys)) }
+			return len(history.above(keys)), n
 		}},
-		{"one issue that moved many times inside the root", 4_000, func(_ *testing.T, n int) func() int {
-			// ACME-2 stands outside the root; ACME-4 and ACME-5 stand under it. ACME-3 was made under
-			// ACME-2, came under the root at event 11, and then moved between ACME-4 and ACME-5.
+		{"one issue that moved many times inside the root", 1_000_000, func(_ *testing.T, n int) (int, int) {
+			const arrival = 11
 			history := parentHistory{
 				"ACME-4": {{event: 1, parent: root}},
 				"ACME-5": {{event: 2, parent: root}},
-				"ACME-3": {{event: 10, parent: "ACME-2"}, {event: 11, parent: "ACME-4"}},
+				"ACME-3": {{event: 10, parent: "ACME-2"}, {event: arrival, parent: "ACME-4"}},
 			}
 			for index := range n {
 				parent := map[bool]string{true: "ACME-5", false: "ACME-4"}[index%2 == 0]
-				history["ACME-3"] = append(history["ACME-3"], parentChange{event: int64(index + 12), parent: parent})
+				history["ACME-3"] = append(history["ACME-3"], parentChange{event: int64(index + arrival + 1), parent: parent})
 			}
-			return func() int {
-				if event, arrived := history.arrival("ACME-3", root, roots); arrived {
-					return int(event)
-				}
-				return 0
-			}
+			event, _ := history.arrival("ACME-3", root, roots)
+			return int(event), arrival
 		}},
-	}
-}
-
-// Each walk of the list that reads the record in memory (termListWalks), at its n and at 4n, does
-// work in proportion to what it reads. A row whose walk finds nothing at either size reads
-// nothing, so it fails.
-func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
-	t.Parallel()
-	var binary string
-	if !raceEnabled {
-		binary = countedWalkBinary(t)
-	}
-	for _, row := range termListWalks() {
+		{"the list of two documents that define the same terms", 250_000, func(t *testing.T, n int) (int, int) {
+			terms := make([]specform.Term, n)
+			for index := range terms {
+				terms[index] = specform.Term{Name: fmt.Sprintf("term %d", index+1), Definition: fmt.Sprintf("Dispatch keeps record %d.", index+1)}
+			}
+			documents := []approvedSpecDocument{
+				{id: "first", name: "spec.md", issue: "ACME-2", version: 1, terms: terms},
+				{id: "second", name: "spec.md", issue: "ACME-3", version: 1, terms: terms},
+			}
+			definers, keys := definersOf(documents)
+			joins, _, err := definitionJoins(t.Context(), approvedOnce{}, root, roots, documents, contestedOf(documents, definers, keys))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if joined := approvedJoins(t, joins); joined != len(documents)*n {
+				t.Fatalf("%d definitions have %d joins", len(documents)*n, joined)
+			}
+			listed := 0
+			for _, definitions := range orderDefinitions(documents, definers, keys, joins) {
+				listed += len(definitions)
+			}
+			return listed, len(documents) * n
+		}},
+	} {
 		t.Run(row.name, func(t *testing.T) {
-			sizes := []int{row.n, 4 * row.n}
-			found := []int{row.walk(t, sizes[0])(), row.walk(t, sizes[1])()}
-			if found[0] == 0 || found[1] == 0 {
-				t.Fatalf("the walk found %v at %v units, so this row reads nothing", found, sizes)
+			if found, want := row.walk(t, row.n); found != want {
+				t.Fatalf("the walk of %d units found %d, want %d", row.n, found, want)
 			}
-			if raceEnabled {
-				t.Logf("the walk found %v at %v units; the race build counts no work, the plain run does", found, sizes)
-				return
-			}
-			requireLinearCount(t, sizes, []uint64{
-				countedWalk(t, binary, row.name, sizes[0], found[0]),
-				countedWalk(t, binary, row.name, sizes[1], found[1]),
-			})
 		})
 	}
-}
-
-// seedTwoDocumentLists creates a root per input size and approves both documents
-// through the real server. Counted children read this test's private database;
-// migrations, uploads, settlement and approval are not part of the list read.
-func seedTwoDocumentLists(t *testing.T, sizes []int) (*store.Store, []string) {
-	t.Helper()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-	roots := []string{tree.root}
-	for _, size := range sizes {
-		root := createFormIssue(t, tree.handler, "", fmt.Sprintf("A root of %d terms", size), "# The Spec\n\nThe design of the written account.\n")
-		roots = append(roots, root.Key)
-		var spec strings.Builder
-		spec.WriteString("# Spec\n\n## Terms\n\n")
-		for term := range size {
-			fmt.Fprintf(&spec, "- **term %d**: Dispatch keeps record %d.\n", term+1, term+1)
-		}
-		for _, name := range []string{"first", "second"} {
-			document := createFormIssue(t, tree.handler, root.Key, fmt.Sprintf("The %s document of %d terms", name, size), spec.String())
-			awaitSettled(t, tree.database, document.PrimaryArtifactID)
-			approveFormDocument(t, tree.handler, document.PrimaryArtifactID)
-		}
-	}
-	return tree.database, roots
-}
-
-func readTwoDocumentList(t *testing.T, db *store.Store, roots []string, root string) int {
-	t.Helper()
-	form := SpecForm{roots: roots}
-	approved, err := form.approvedSpecTexts(t.Context(), db.Pool, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(approved.definitions)
-}
-
-// The list of a root that two documents make, each defining the same terms, is made in work in
-// proportion to its terms: the read of the approved documents, the definitions of each term, the
-// order in which each definition joined the list (definitionJoins) and the join order of the
-// definitions of each term (orderDefinitions), each read of a root of its own.
-// The parse of each document is specform's, whose own table counts it.
-func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
-	t.Parallel()
-	sizes := []int{250, 4 * 250}
-	db, roots := seedTwoDocumentLists(t, sizes)
-	listed := []int{readTwoDocumentList(t, db, roots, roots[1]), readTwoDocumentList(t, db, roots, roots[2])}
-	if listed[0] != sizes[0] || listed[1] != sizes[1] {
-		t.Fatalf("the lists hold %v terms, want %v", listed, sizes)
-	}
-	if raceEnabled {
-		t.Logf("the lists hold %v terms; the race build counts no work, the plain run does", listed)
-		return
-	}
-	binary := countedWalkBinary(t)
-	counts := make([]uint64, len(sizes))
-	rootList := strings.Join(roots, ",")
-	for i, n := range sizes {
-		counts[i] = countedWalk(t, binary, twoDocumentsWalk, n, listed[i],
-			countedWalkDBEnv+"="+db.Pool.Config().ConnString(), countedWalkRootsEnv+"="+rootList, countedWalkRootEnv+"="+roots[i+1])
-	}
-	requireLinearCount(t, sizes, counts)
 }

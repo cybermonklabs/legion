@@ -21,6 +21,7 @@ go_test(
         "main_test.go",
         "saved_result_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/going/agentwire/agentwire_test.tsv",
     embed = [":agentwire"],
     deps = [
         "//packages/envoy/internal/testtmp",

@@ -19,14 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A page deletes the root of a legacy tree nested far past the read's depth bound. The chain is
-// stored before the room loads, not inserted by the page, whose insertion would be refused.
-// The pinned fork walks deletion iteratively rather than using one stack frame per child.
-//
-// The cap below is far under Go's one-gigabyte default, so the chain stays cheap to build: a frame
-// of the recursive delete is 208 bytes, so at this depth it needs about 40 MiB, two and a half
-// times the cap.
-//
 //nolint:paralleltest // under the race detector this test grows the binary by about 1.3 GB (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB.
 func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 	stacktest.Under(t, 16<<20, func(t *testing.T) {

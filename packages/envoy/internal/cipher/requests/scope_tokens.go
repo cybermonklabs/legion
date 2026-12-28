@@ -4,8 +4,7 @@
 // release of the scope while the token lives. Every release still runs its grant's own checks
 // (checkRelease), reads the stored value and writes its own grant.used row; only the mint is
 // served from here, so many grants of one scope, and many releases of one grant, cost GitHub one
-// token request rather than one each, and the proxy's calls of those grants carry one token, whose
-// conditional reads GitHub answers 304 whichever grant made them.
+// token request rather than one each, and the proxy's calls of those grants carry one token.
 package requests
 
 import (

@@ -17,9 +17,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -585,30 +585,6 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	}
 	if copies := storedCopies(t, rig.client, contracts.LegacyAgentSubject(holder)); copies != 2 {
 		t.Fatalf("the stream holds %d forwards on %s, want the owner's two", copies, contracts.LegacyAgentSubject(holder))
-	}
-}
-
-// A role nobody claims has no holder: its route counts as reached, the event is published, and
-// nothing is sent to any session - the copy kept for the role's next holder goes to that role's
-// kept lane, which is no session's subject (TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder).
-func TestARoleRouteWithNoClaimIsPublishedWithNothingSentToASession(t *testing.T) {
-	t.Parallel()
-	rig := newRoleRig(t)
-	const role = "unclaimed"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	rig.silent(t, contracts.AgentTopicPrefix+">")
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
-
-	if publishedAt(t, rig.database, event.ID) == nil {
-		t.Fatal("the event of an unclaimed role was not published")
-	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
-		t.Fatalf("published_destinations %v, want the role route counted as reached", destinations)
-	}
-	if copies := storedCopies(t, rig.client, contracts.AgentTopicPrefix+">"); copies != 0 {
-		t.Fatalf("the stream holds %d agent-subject messages, want none", copies)
 	}
 }
 

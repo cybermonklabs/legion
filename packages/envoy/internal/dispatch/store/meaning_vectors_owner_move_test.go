@@ -10,7 +10,7 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "queued repair", true: "disabled owner trigger control"}[control], func(t *testing.T) {
 			t.Parallel()
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := context.Background()
 			execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
 			execFixture(t, ctx, db, "seed source", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
@@ -51,8 +51,6 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 	}
 }
 
-// ownerInPartition is the check a reader makes before it counts a row of meaning_vectors: the
-// row's owner, as it is now, belongs to the project whose partition holds the row.
 const ownerInPartition = `exists (select 1 from public.meaning_vectors_owner(meaning_vectors.kind, meaning_vectors.id) o
 	where o.project_key = meaning_vectors.project_key)`
 

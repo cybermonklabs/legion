@@ -9,20 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestHorizonLagMeasurementShowsAHeldWritersLag checks what an observation logs as the horizon's
-// lag behind the head (LagMeasurement). The Horizon runs on a fake clock set an hour past the wall
-// clock, so the event at the horizon is an hour old by it: a measurement that reported that event's
-// age, rather than how long the horizon has been held, would read about 3,600,000 ms where the true
-// lag is zero. With no writer held, lag_ids and lag_ms are zero. A writer holding a lower event id
-// open while a higher one commits makes lag_ids positive; the first observation that sees it is
-// itself the oldest unproven one, so its lag_ms is zero, and an observation one fake second later,
-// the writer still open, reads lag_ms 1000 exactly. Once the writer ends both return to zero. Each
-// observation runs on the test's goroutine (observe runs the flight it starts), so its line is in
-// the log when Safe returns.
 func TestHorizonLagMeasurementShowsAHeldWritersLag(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -75,9 +65,6 @@ func TestHorizonLagMeasurementShowsAHeldWritersLag(t *testing.T) {
 	}
 }
 
-// TestHorizonLagMeasurementIsLoggedAtMostOnceASecond checks horizonLagEvery: observations at one
-// fake moment, and one 999 ms later, log one line between them; the observation a full second after
-// the first logs the second. Without the limit each of the four would log.
 func TestHorizonLagMeasurementIsLoggedAtMostOnceASecond(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -106,8 +93,6 @@ var (
 	lagMsField  = regexp.MustCompile(`\blag_ms=(-?\d+)`)
 )
 
-// newestLag returns the lag_ids and lag_ms of the newest LagMeasurement line in logged, and fails
-// the test when there is none.
 func newestLag(t *testing.T, logged *storetest.LockedLog) (ids, ms int64) {
 	t.Helper()
 	var last string

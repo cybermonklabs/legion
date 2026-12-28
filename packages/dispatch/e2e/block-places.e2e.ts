@@ -1,24 +1,5 @@
 /** @stack real two readers share one document's live room: one edits while the other's page
  *  reports where each block and mark of it stands to its margin, and the row reads that report */
-// Where the blocks and marks of a document stand, as a reader's page reports them to its margin
-// on each change, here another reader's. The page reads every block's place only where a change
-// could have moved one, and keeps the places it read otherwise (`web/src/features/doc/
-// block-places.ts`). The row opens the 1804-block document of `selection-in-view-boxes.e2e.ts`
-// (`big-document.ts`) in two readers' pages, and the page under test reports each placement to an
-// init script through `window.__dispatchPlacementReport`, which a page without one never builds a
-// report for.
-//
-// With a comment, a suggestion and an ask anchored below the edit, the other reader types a
-// character, then text that wraps its paragraph onto more lines, then a new block above the marks.
-// The init script reads every block and mark afresh inside each report, in the page and the layout
-// the report was read in (`fullRead`, which is `blockOffsets` and the editor's `markOffsets`, with
-// no place kept), and each report must equal it: every block and mark id in order, each with its
-// position and top. After each change the margin's last report must equal a full read made then,
-// and hold the change: the character moves each mark by one position, and the wrapped text and the
-// new block move each mark down. The character's report must have kept the places, and each of the
-// other two must have read every block.
-//
-// The row reads no clock, so it runs in the full lane's parallel projects as any other row does.
 import type { PlacementReport } from "../web/src/features/doc/block-places";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { BLOCKS, bigDocument, FIRST, LAST } from "./big-document";
@@ -26,27 +7,18 @@ import { documentEditor, expectMark, openSpec, placeCaret } from "./editor";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** The paragraph the other reader edits in the comparison row, above every mark. */
 const EDITED = "Paragraph 10 with some words in it.";
-/** Text typed at once into that paragraph, which wraps it onto more lines at any width. */
 const GROWTH = ` It goes on${" and on".repeat(80)}.`;
 const INSERTED = "A block inserted above the marks.";
-/** The quotes the three anchored writes stand over: a paragraph, a list item and a nested list
- *  item, all below the edit. */
 const COMMENTED = "Paragraph 300 with";
 const SUGGESTED = "Item 301a";
 const ASKED = "Child 302";
 
-/** How many reports the page has made, which each row's init script counts. */
 type CountWindow = { placementReportCount: number };
 
-/** How many frames pass with no report before the reports are taken as done. */
 const QUIET_FRAMES = 10;
+const MARK_GLOW_MS = 2_000;
 
-/** Waits until the page has reported and then drawn `QUIET_FRAMES` frames, each with the task
- *  after it, with no report: what the editor's build and the layout around it moved has been
- *  reported, so a report after this is the next change's. It counts frames, not time, so a
- *  loaded machine stretches the wait rather than cutting it short. */
 async function reportsSettled(page: Page): Promise<void> {
   await expect
     .poll(
@@ -66,12 +38,8 @@ async function reportsSettled(page: Page): Promise<void> {
     .toBe(true);
 }
 
-/** Each place of a report, by id: its position in the document and its top below the editor. */
 type Places = Record<string, { pos: number; top: number }>;
 
-/** One report as the comparison row keeps it: whether it read every block, how many blocks it
- *  placed, where it placed each mark, and how it differs from the full read made inside it, or
- *  null where it does not. */
 type CheckedReport = {
   blocks: number;
   marks: Places;
@@ -79,23 +47,16 @@ type CheckedReport = {
   readBlocks: boolean;
 };
 
-/** The margin's last report against a full read made now. */
 type LastReport = { blocks: number; marks: Places; mismatch: string | null };
 
-/** The page's record in the comparison row, which `checkReports` keeps. */
 type CheckWindow = CountWindow & {
   placementChecks: {
     checked: CheckedReport[];
-    /** Every block id of the last report, in its order. */
     ids(): string[];
-    /** The last report, read against a full read made at the call, or null before any. */
     last(): LastReport | null;
   };
 };
 
-/** The comparison row's init script: it reads every block and mark afresh inside each report and
- *  keeps how the report differs from that read. Playwright runs it before the page's own
- *  scripts. */
 function checkReports(): void {
   const differs = (
     kind: string,
@@ -153,9 +114,6 @@ function checkedReports(page: Page): Promise<CheckedReport[]> {
   return page.evaluate(() => (window as unknown as CheckWindow).placementChecks.checked);
 }
 
-/** Waits until the margin's last report equals a full read of the page as it is and `holds`, and
- *  answers it. A report that never comes, or one that stays behind the page, fails the wait with
- *  what the last report then said. */
 async function freshReport(
   page: Page,
   what: string,
@@ -179,10 +137,8 @@ async function freshReport(
   return seen.last;
 }
 
-// SLOW(>=2s): two readers open a 1804-block document with three anchored writes, and each report
-// of the three changes reads every block and mark a second time to compare.
+// SLOW(>=2s): two readers open a 1804-block document and compare each edit's report with a full read.
 test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
-  // Each page builds 1804 blocks, and each report the comparison makes reads them all again.
   test.setTimeout(240_000);
   await page.addInitScript(checkReports);
   await createProject({ key: "CORE", name: "CORE" });
@@ -191,8 +147,6 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
     spec: bigDocument(),
     title: "Placements",
   });
-  // Anchored writes are seeded one at a time: each holds its transaction across the document
-  // work that stamps its mark.
   const comment = await createComment(issue.key, {
     anchor: { artifact: "spec", quote: COMMENTED },
     body: "Is this where it stands?",
@@ -218,11 +172,13 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
   const editor = documentEditor(page);
   const bob = await asUser(browser, "bob");
   try {
+    await page.clock.setFixedTime(Date.now() + MARK_GLOW_MS);
     const other = await bob.newPage();
     await Promise.all([openSpec(page, issue.key, LAST), openSpec(other, issue.key, LAST)]);
     await Promise.all(marks.map(({ id, quote }) => expectMark(page, id, quote)));
     await placeCaret(page, "after", FIRST);
     await placeCaret(other, "after", EDITED);
+    await expect(editor.locator(".proof-mark-new"), "seed marks are stable").toHaveCount(0);
     await reportsSettled(page);
     const loaded = await freshReport(page, "the report of the opened document", (report) =>
       ids.every((id) => id in report.marks)

@@ -8,18 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A read of a role's keep-time lanes (Client.KeptRoleForLaneSubjects) made under a context its
-// caller marks as made under the role's guard (WithLockHeld), while its connection is down, sends
-// nothing and answers ErrRequestLostWithConnection at once, unsent and with no cause of nats.go's
-// own (connForRequest), so the listener's discovery lets the guard go before it waits for the
-// connection (cmd/listener's keptRoleLanes). The order is what the row decides, not a time: the
-// read answers while its own context (ownWait) is still running and the connection is still down,
-// the hold refusing every reconnect until the row has the answer. Once the connection is back
-// Reconnected reports it, and the read made again under the mark answers.
-//
-// The control is KeptRoleForLaneSubjects with its own wait for the connection before its request
-// (ensureConnWithContext), which the mark does not shorten: the read waits until its own context
-// fires, and answers `bus: NATS is reconnecting` with that context's error.
 func TestAKeepTimeLanesReadUnderTheGuardWhileTheConnectionIsDownAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	client, hold := heldClient(t)

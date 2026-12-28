@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // run sets the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
-	// Not parallel: run sets the process-wide GitHub REST transport.
 	allowSecondary := make(chan struct{})
 	var startupReads atomic.Int32
 	github := rateStandInWithAnswer(t, quotaFixtureInstallations(), func(w http.ResponseWriter, r *http.Request, installation rateInstallation, reset time.Time) bool {
@@ -179,8 +179,8 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // run sets the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsDoesNotListenUnlessConfigured(t *testing.T) {
-	// Not parallel: run sets the process-wide GitHub REST transport.
 	github := rateStandInFor(t, quotaFixtureInstallations())
 	cfg, o, _ := quotaWorkflowFixture(t, github)
 	var logs testlog.Buffer
@@ -193,8 +193,8 @@ func TestGitHubQuotaMetricsDoesNotListenUnlessConfigured(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // a run past the bind error could set the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsRefusesStartupOnOccupiedPort(t *testing.T) {
-	// Not parallel: a run past the bind error could set the process-wide GitHub REST transport.
 	holding, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -209,18 +209,17 @@ func TestGitHubQuotaMetricsRefusesStartupOnOccupiedPort(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // run sets the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails(t *testing.T) {
-	// Not parallel: run sets the process-wide GitHub REST transport.
-	holding, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := holding.Addr().String()
-	if err := holding.Close(); err != nil {
-		t.Fatal(err)
-	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(holdPortOn(t, "127.0.0.1")))
 	github := rateStandInFor(t, quotaFixtureInstallations())
 	cfg, o, _ := quotaWorkflowFixture(t, github, gitHubQuotaListenAddrVariable+"="+address)
+	var quota net.Listener
+	o.quotaListen = func(network, address string) (net.Listener, error) {
+		held, err := heldListen(network, address)
+		quota = held
+		return held, err
+	}
 	var apiBindAttempted bool
 	o.listen = func(network, _ string) (net.Listener, error) {
 		apiBindAttempted = true
@@ -229,15 +228,16 @@ func TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails(t *testing.T) {
 	if err := quotaBootUntilServing(t, cfg, o); !apiBindAttempted || !errors.Is(err, syscall.EADDRINUSE) {
 		t.Fatalf("API bind attempted=%t, err=%v; want the already-bound quota port to refuse it", apiBindAttempted, err)
 	}
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatalf("quota port not released after the API bind failed: %v", err)
+	if quota == nil || quota.Addr().String() != address {
+		t.Fatalf("the daemon did not take the held quota port %s", address)
 	}
-	listener.Close()
+	if err := quota.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("quota port not released after the API bind failed: closing its listener again = %v, want %v", err, net.ErrClosed)
+	}
 }
 
 func TestGitHubQuotaMetricsRefusesWithoutOwnedCountingTransport(t *testing.T) {
-	// Not parallel: a run past the configuration error could set the process-wide GitHub REST transport.
+	t.Parallel()
 	t.Run("no workflow", func(t *testing.T) {
 		cfg := testConfig(t)
 		o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -259,7 +259,6 @@ func requireNoQuotaProducer(t *testing.T, cfg config.Config, o overrides) {
 	}
 }
 
-// A boot that ignores the quota refusal exits cleanly at the API latch instead of hanging the test.
 func quotaBootUntilServing(t *testing.T, cfg config.Config, o overrides) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -300,7 +299,6 @@ func seedQuotaBootRepository(t *testing.T, cfg config.Config) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	// Only the boot's repository backfill can supply the startup peak. The same read later is lower.
 	if tag, err := st.Pool().Exec(ctx, `update issues set github_repo = '' where key = $1`, issue.Key); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed the unnamed repository for boot: %v (%d rows)", err, tag.RowsAffected())
 	}

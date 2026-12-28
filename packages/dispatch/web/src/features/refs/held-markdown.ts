@@ -8,7 +8,6 @@ const NO_PICTURES: readonly PictureAnchor[] = [];
 
 export const HELD_IMAGE_SOURCE = "data-held-image-src";
 
-/** Restore just the source so an image never requires a replacement paint on scroll. */
 export function releaseHeldImages(root: HTMLElement): void {
   for (const image of root.querySelectorAll(`img[${HELD_IMAGE_SOURCE}]`)) {
     const source = image.getAttribute(HELD_IMAGE_SOURCE);
@@ -17,21 +16,10 @@ export function releaseHeldImages(root: HTMLElement): void {
   }
 }
 
-/** Search marks drawn by a portal must survive a hold; formatted words already stay in the host. */
 function portalUnderHold(reference: ReferenceAnchor): boolean {
   return !reference.wordsKept && reference.marked.length > 0;
 }
 
-/**
- * A far-off body mounts neither reference nor picture portals until its read hold ends. Each
- * portal container otherwise gets about 150 delegated event listeners, and each reference mounts
- * its own observers: a thousand bodies would keep those trees before the reader scrolled to them.
- *
- * The link pass emptied unformatted references for their portals. While held, text nodes restore
- * those words and pictures' captions without parsing HTML. Formatted words and search marks keep
- * their existing drawing. Cleanup and portal mounting share a layout commit, so no frame shows
- * duplicate words and a replacement paint loses no portal lifetime.
- */
 export function useHeldMarkdown(
   referenceAnchors: readonly ReferenceAnchor[],
   pictureAnchors: readonly PictureAnchor[]

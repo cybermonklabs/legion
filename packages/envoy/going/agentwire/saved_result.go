@@ -20,7 +20,6 @@ var (
 	serverCutNote   = fmt.Sprintf("\n[The server cut this answer at %d bytes: what it holds past them is not here.]", CallBodyLimit)
 )
 
-// SavedResult describes the call answer stored in a tool step.
 type SavedResult struct {
 	Tool                    string
 	Arguments               json.RawMessage
@@ -36,7 +35,6 @@ type savedToolCall struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-// ReadSavedCall reads a stored step's call descriptor without its result text.
 func ReadSavedCall(raw json.RawMessage) (string, json.RawMessage, error) {
 	var call savedToolCall
 	if err := json.Unmarshal(raw, &call); err != nil {
@@ -109,7 +107,6 @@ func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 	return r, nil
 }
 
-// ReadWholeResult substitutes a saved complete body for the prefix shown to the model.
 func ReadWholeResult(body, whole json.RawMessage) (SavedResult, error) {
 	r, err := ReadSavedResult(body)
 	if err == nil && r.Shortened && !r.Cut && len(whole) != 0 {
@@ -118,7 +115,6 @@ func ReadWholeResult(body, whole json.RawMessage) (SavedResult, error) {
 	return r, err
 }
 
-// NarrowerRead explains how to ask for fewer rows using only fields the tool accepts.
 func NarrowerRead(tool string, fields []string) string {
 	var names []string
 	for _, field := range fields {

@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// TestEditRefusalsKeepTheirWords pins the refusals that read a write's changed blocks: each case
-// trips one, and the whole message is the one this package gives. A write whose changed blocks
-// were found over the wrong tree, or over the wrong range of it, waves one of these through or
-// names another block.
 // If this test fails because it is brittle, delete it.
 func TestEditRefusalsKeepTheirWords(t *testing.T) {
 	t.Parallel()
@@ -60,9 +56,6 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 	}
 }
 
-// The positive control for those refusals: a replacement that leaves the block readable, in its
-// own shape, and its code writable in a cell is applied, so none of them refuses a write by
-// reading blocks the write never changed.
 // If this test fails because it is brittle, delete it.
 func TestEditRefusalsKeepAWriteTheyDoNotJudge(t *testing.T) {
 	t.Parallel()

@@ -220,7 +220,6 @@ func TestAMentionedNonparticipantGetsAnUnreadRow(t *testing.T) {
 		}
 	}
 
-	// An ordinary later reply reaches Bob too. A dismissal from the old page must not bury it.
 	const laterBody = "The rollout is now complete."
 	later := decodeBody[model.Comment](t, f.comment(t, mentionCarol, map[string]any{
 		"body": laterBody, "reply_to": root.ID,
@@ -386,6 +385,7 @@ func TestAReferenceImageOnlySuppressesMentionsWhenDrawnAsAnImage(t *testing.T) {
 			wantRef := text.Located{
 				Ref:           text.Ref{Kind: "person", ID: mentionBob},
 				Offset:        strings.Index(row.body, "dispatch://person/"+mentionBob),
+				Address:       true,
 				PersonMention: row.deliver,
 			}
 			if len(refs) != 1 || refs[0] != wantRef {
@@ -413,7 +413,6 @@ func TestAMentionInCodeReachesNobody(t *testing.T) {
 func TestAMentionDoesNotReachAPersonWhoCannotReadTheProject(t *testing.T) {
 	t.Parallel()
 	f := newMentionFixture(t)
-	// One signed-in member is listed on the private project; the other is not.
 	seedExec(t, f.database, "make TEST private", `update projects set visibility = 'private', owner = $1 where key = 'TEST'`, mentionAlice)
 	seedExec(t, f.database, "list Carol on TEST", `
 		insert into project_access (project_key, principal_kind, principal, added_by)
@@ -435,7 +434,6 @@ func TestAMentionDoesNotReachAPersonWhoCannotReadTheProject(t *testing.T) {
 	response := f.comment(t, mentionAlice, map[string]any{"body": "For " + bobLink + " and " + carolLink + "."})
 	written := decodeBody[model.Comment](t, response)
 	requireMentionPeople(t, response, mentionCarol)
-	// A filtered read cannot expose an enrollment that should never have been stored.
 	f.threadRowCount(t, mentionBob, written.ID, 0)
 	f.threadRowCount(t, mentionCarol, written.ID, 1)
 	if page := f.inbox(t, mentionBob, inbox.StateUnread); len(page.Threads) != 0 || page.Counts.ThreadsUnread != 0 {
@@ -447,7 +445,6 @@ func TestAnExplicitUnknownPersonIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("enrollment failure rolls back the comment", func(t *testing.T) {
 		f := newMentionFixture(t)
-		// Let the writer's own row through and refuse only the mentioned person's enrollment.
 		seedExec(t, f.database, "refuse Bob's thread inserts", `
 			alter table user_threads add constraint mention_test_refusal check (login <> 'bob@example.com')
 		`)
@@ -471,7 +468,6 @@ func TestAnExplicitUnknownPersonIsRefused(t *testing.T) {
 	}
 	f.requireIssueWrites(t, 0, 0)
 
-	// The same explicit target form, for a known person and with no body mention, must work.
 	accepted := f.comment(t, mentionAlice, map[string]any{
 		"body": "The logs are ready.", "mentions": []map[string]string{{"target": "person:" + mentionBob}},
 	})
@@ -585,8 +581,6 @@ func TestTheQuestionCountsOnlyBeforeItWasRead(t *testing.T) {
 		t.Fatal("answer response has no answer")
 	}
 
-	// The asker is unread on the reply and answer, and the replier on the answer alone.
-	// Neither reader has an unread question: the asker wrote it; the replier wrote after it.
 	for _, tc := range []struct {
 		login string
 		count int

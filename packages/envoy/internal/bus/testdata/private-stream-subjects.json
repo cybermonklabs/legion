@@ -275,5 +275,10 @@
     "sessionID": "ses_a",
     "topic": "notifications.envoy.takeover.reviewer.ses_b.attempt1",
     "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "envoy.private.direct_send.origin.ses_a.6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a.1",
+    "want": true
   }
 ]

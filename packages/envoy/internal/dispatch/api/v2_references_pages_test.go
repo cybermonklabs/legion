@@ -5,35 +5,19 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-// GET /api/v2/issues/{key}/references pages each of the read's lists in the envelope, as
-// the architect ruled (dispatch://INFRA-4071/comment/7ce01db2-7ea2-4cc4-8dd7-d4b6e9e9fa05).
-//
-// The issue's comment links to another issue and to three documents of that issue, so links holds
-// four rows and members, the rows of links whose node is a document, three: a members read that
-// answered every row of links answers a total of four and the issue's row. Two comments of the
-// other issue and a document of it that the comment does not link to cite the issue, so
-// linked_from holds three rows, one of them a document's: a linked_from read that filled a
-// document's row as links does answers that row's artifact.
-//
-// Each list is paged by two: the first page answers two rows and the list's whole total, the next
-// page the rest, and no node is on two pages. A row of members, and a document's row of links,
-// carries the document's own row; the other issue's row of links, and every row of linked_from,
-// carries null. Each page answers an ETag of its own, which another page or another list never
-// shares, and the page's own ETag answers 304. A new version of a document on members' first page
-// moves that page's ETag and leaves the second page's: an ETag that hashed the page's place in its
-// list and not its rows would keep both. With no relation the read is of members.
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockIndexHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.New(time.Now()), referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	other := createReferenceAPIIssue(t, handler, "OPS")
 	otherOwner := "/api/v1/issues/" + other.Key
-	// want is each list's nodes, each with whether its row carries its document's row; names is
-	// the name of each document the issue links to, by its id.
 	want := map[string]map[[2]string]bool{
 		"members":     {},
 		"links":       {{"issue", other.Key}: false},

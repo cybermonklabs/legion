@@ -13,21 +13,12 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// AnchorBlockBackfill reports how many legacy anchor rows gained their stable block identity.
 type AnchorBlockBackfill struct {
 	Asks     int
 	Comments int
 	Skipped  int
 }
 
-// BackfillAnchorBlocks resolves legacy quote anchors that still have one matching passage.
-// Rows with a missing or ambiguous quote stay unchanged, so the command is idempotent and never
-// guesses a block for an old row.
-//
-// It writes comment and ask rows while the server serves them, so it takes each row's owner
-// lock before it writes that row, as every other serving writer of an item row does
-// (refs.LockItemOwner, api's item-writer census): one transaction per row, the lock first and
-// the update last (backfillAnchorBlock).
 func (s *Service) BackfillAnchorBlocks(ctx context.Context) (AnchorBlockBackfill, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	var result AnchorBlockBackfill

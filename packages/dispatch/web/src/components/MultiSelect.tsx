@@ -1,3 +1,4 @@
+import { Listbox } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -13,7 +14,6 @@ import { pageHairBorder, pagePaperBg } from "../theme/classes";
 import {
   borderDefault,
   card,
-  focusVisibleRing,
   pageLineBorder,
   pageMutedText,
   surfaceMutedBg,
@@ -22,19 +22,8 @@ import {
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import {
-  FieldChoice,
-  FieldClear,
-  FieldEmpty,
-  FieldFailure,
-  FieldMark,
-  FieldRowFace,
-  FieldSearch,
-  FieldValue,
-  fieldRowClass,
-} from "./field-list";
-import { focusLost } from "./focus-place";
-import { heldPress } from "./held-press";
+import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
+import { armPickFrom, focusLost } from "./focus-place";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
@@ -42,11 +31,6 @@ function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
 }
 
-/** What an open keeps shown whole (`MultiSelect`'s `opening`): a single pick's option it starts
- *  on, under the search it starts with, from the open until the reader moves on in the list or it
- *  closes; the rows it last looked for that option among, each by its value and the text it draws
- *  (`among`), null before the commit that draws that search; and what watches the list's box for a
- *  change of its size (`resized`), null until the open's effects have run. */
 interface Opening {
   among: readonly string[] | null;
   readonly query: string;
@@ -54,236 +38,80 @@ interface Opening {
   readonly value: string;
 }
 
-/** Ends what an open keeps shown whole (`Opening`), and stops watching the list's box for it. */
 function letGo(opening: { current: Opening | null }): void {
   opening.current?.resized?.disconnect();
   opening.current = null;
 }
 
-/** What four changes of the reader's wait for before the list marks active an option it shows
- *  whole (`MultiSelect`'s `awaiting`): the commit that draws the search they typed in its text
- *  box, or the empty search a multi-select's Create row starts (`query`); for the value a
- *  multi-select's Enter or press ticked or unticked (`value`), the commit in which the host's pick
- *  holds that value otherwise than it did at the press (`picked`), with whether a pointer pressed
- *  its row (`pointer`), which scrolls nothing; or, for a multi-select's Clear, the commit in which
- *  the host's pick holds no value (`cleared`). No other change waits. */
 type Awaiting =
   | { readonly query: string }
   | { readonly picked: boolean; readonly pointer: boolean; readonly value: string }
   | { readonly cleared: true };
 
-/** What closed the list, which `onOpenChange` hands its host with the close: a single pick's
- *  pick, its trigger pressed again, or what dismisses the panel it stands in - Escape, Tab or
- *  Shift+Tab, a press outside it, its trigger gone, a dialog opening over it (`PanelDismissal`). */
 export type ListClosing = PanelDismissal | "pick" | "trigger";
 
-/** `data-*` attributes a host writes on the list's own elements, for its own code to find
- *  them by: the trigger, and the text box, which the list portals out of the host's tree. */
 export interface ListMarks {
   readonly search?: Readonly<Record<`data-${string}`, string>>;
   readonly trigger?: Readonly<Record<`data-${string}`, string>>;
 }
 
-/** The attribute a single pick's trigger carries the words of its name in: the list's name, the
- *  same words as the hidden element its `aria-labelledby` names first (`triggerName`). Code that
- *  finds a control by the name its host gave it - the issue page's Add menu (`IssueAddMenu.tsx`'s
- *  `controlNamed`) - so finds a trigger named by `aria-labelledby` as it finds one named by
- *  `aria-label`, which a multi-select's trigger carries instead. It is no part of the accessible
- *  name. */
 export const CONTROL_NAME_ATTRIBUTE = "data-control-name";
 
-/**
- * Each colour the picker draws inside `NoTooltips`, the new issue page's, by the role `main`'s
- * colour has: the trigger is the page's header control (its rule and muted words on the paper),
- * and the popover is the page's menu (the prototype's `#menu`: the hairline rule on the paper).
- * The open list's own colours are the field list's (`field-list.tsx`).
- */
 const ON_PAGE = {
   panel: `${pageHairBorder} ${pagePaperBg}`,
   trigger: `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
 } as const;
 
 interface SharedProps {
-  /** Trigger content. A multi-select's defaults to the label with the selection count
-   *  (`Labels · 2`), a single pick's to the picked value's row text, else to the label. */
+  readonly afterOptions?: ReactNode;
   readonly children?: ReactNode;
-  /** Whether the trigger ends in a chevron, as it does by default: the sign a sighted reader
-   *  reads that the trigger opens a list (`aria-haspopup` tells a screen reader alone), with
-   *  the trigger's text in front of it ending in an ellipsis where the trigger is too narrow for
-   *  it. A trigger whose children are a look of their own passes `false` and draws them as they
-   *  are: the tinted badge an ask card's hand-on and the issue header's Assignee show
-   *  (`badge-select.ts`), each of which replaced a badge over an invisible select, and a table
-   *  header's funnel, whose text-filter twin is a `PanelTrigger` that draws none either. */
   readonly chevron?: boolean;
-  /** The text of the row `onCreate` adds for a search that matches no option, drawn from the
-   *  typed value. Defaults to `Create "<value>"`. */
   readonly createLabel?: (value: string) => string;
   readonly disabled?: boolean;
-  /** A row drawn first in the list that names a value no pick can take, as a `<select>` lists
-   *  an `<option disabled>` in its open list and lets no pick take it: the ask card's hand-on
-   *  lists Nobody so (`AskHandOn`), as the native select it replaced did. The row is held
-   *  (`aria-disabled`, in the words of the empty message), and a press of it picks nothing,
-   *  keeps the focus where it is and leaves the list open; it is never the active option, so the
-   *  arrows pass it by and Enter never takes it. The search narrows it by its words as it
-   *  narrows an option, and it is marked selected while the pick holds its value, as a select
-   *  whose value is that option's shows it picked. */
   readonly disabledOption?: { readonly label: string; readonly value: string };
-  /** Which control of the vocabulary this is, written into the trigger's `data-control`: a
-   *  column filter is a multi-select under its own name, while a multi-select a page draws for
-   *  itself is a part of the vocabulary rather than one of its controls, and carries nothing. */
   readonly control?: ControlName;
-  /** The trigger is busy with what the last close committed: it stays focusable, and says so
-   *  rather than looking actionable and doing nothing. */
   readonly ariaDisabled?: boolean;
-  /** Shown under the list, e.g. a host's validation message for a rejected `onCreate`, or a pick
-   *  the host refused. Its words are announced as they appear (`role="alert"`, as `QueryError`
-   *  and the selection bar say a refusal), and the text box names them as its description while
-   *  they stand. */
   readonly error?: string | null;
-  /** Shown in place of the list when nothing is left to choose or nothing matches the search. A
-   *  single pick shows it over its `onCreate` row too: that row takes the typed value as it is,
-   *  and the message says no option holds it. */
   readonly emptyMessage: string;
-  /** Whether opening moves the focus into the text box, as it does by default. A host that
-   *  opens the list before its options have come passes `false`, and hands the focus in itself
-   *  once they have. Read as the list opens. */
   readonly focusOnOpen?: boolean;
-  /** The concept the control picks from: the default trigger text, `Clear <label>`, the
-   *  listbox's accessible name, and the start of a single pick's trigger's accessible name. */
   readonly label: string;
-  /** Marks the host's own code finds the trigger and the text box by. */
   readonly marks?: ListMarks;
-  /** The trigger pressed, a pick or a dismissal: `true` to open, `false` with what closed it. */
   readonly onOpenChange: (open: boolean, closedBy?: ListClosing) => void;
-  /** Every keystroke in the search input, so a host can drop a message it showed for the
-   *  previous query (a rejected create). */
   readonly onQueryChange?: (query: string) => void;
-  /** The focus arriving on the trigger from outside the list, with the element it came from
-   *  (the focus event's `relatedTarget`, null where it came from nowhere): a host that keeps
-   *  where the reader came from, for a way back there, records it here. The list handing the
-   *  focus back to its trigger is no arrival and calls nothing: a pick, Escape, Tab, or a press
-   *  of the trigger while the list is open. So the record outlives the reader's use of the list. */
+  readonly onScrollEnd?: (() => void) | undefined;
   readonly onTriggerFocus?: (from: Element | null) => void;
   readonly open: boolean;
-  /** The values the host stores (URL keys, label strings) in list order. */
   readonly options: readonly string[];
-  /** Row text for a value, or `undefined` for a value the host has no text for, which then
-   *  reads as itself; the search matches this text, and a single pick's trigger shows it for the
-   *  picked value. Defaults to the value itself. */
   readonly optionLabel?: (value: string) => string | undefined;
-  /** Muted text at the end of a value's row, such as how many items carry it, or `undefined`
-   *  for a row with no detail at all. The row's accessible name reads it after the label and a
-   *  comma ("api, 3"), never run together. */
   readonly optionDetail?: (value: string) => string | undefined;
-  /** What the row's accessible name says in place of `optionDetail`'s text, such as "3 PRs" for
-   *  a bare count, or `undefined` for that text itself, which is what it says by default. A row
-   *  both answer `undefined` for draws no detail and is named by its label alone. */
   readonly optionDetailLabel?: (value: string) => string | undefined;
-  /** How the trigger is drawn: its own look by default, or a row of a field list (`field`,
-   *  `field-list.tsx`): the label, what the pick holds (`children`, else `FieldValue`) and the
-   *  chevron. A field row's Down and Up walk its list's rows (`walkFieldList`), so it opens on
-   *  Enter, Space, Right or a typed character. */
-  readonly look?: "field" | "trigger";
-  /** A press that reads again what the list failed to read, a quiet row under `error`. */
-  readonly onRetry?: () => void;
-  /** Where the open list stands: `popover`, the default, a panel portalled under the trigger
-   *  (`AnchoredPanel`); or `inline`, in the flow under the trigger inside the host's panel, which
-   *  grows downward (the panels design, 4.4), where Escape or Left closes the list alone and at
-   *  most seven choices show before it scrolls. */
-  readonly placement?: "inline" | "popover";
-  /** The text box's current value was refused, rather than the list or one of its picks. */
   readonly searchInvalid?: boolean;
   readonly searchLabel: string;
-  /** Whether the list holds a text box that narrows it, as by default. `false` for a short fixed
-   *  vocabulary: the listbox takes the focus, the arrows walk it, and Space or Enter picks. */
-  readonly searchable?: boolean;
-  /** Visible hint when the search label does not describe the format of a typed value. */
   readonly searchPlaceholder?: string;
-  /** How much room the trigger takes (`controlPadding`): the page's size, which the page passes.
-   *  The default trigger outside `NoTooltips` takes the comfortable size where none is passed. A
-   *  `triggerClassName` draws a host's own look, and the size passed with it is added to it, so a
-   *  host's trigger is sized as the page's other controls are; one passed without a size keeps
-   *  the room it writes itself. */
   readonly size?: ControlSize;
-  /** A multi-select trigger's accessible name in place of its text; a single pick's trigger's
-   *  name starts with it in place of `label`, before what the trigger shows. */
   readonly triggerAriaLabel?: string;
   readonly triggerClassName?: string;
-  /** The id of an element whose words describe the trigger (`aria-describedby`), heard after its
-   *  name: words the trigger does not show, as the priority's "P0, from ACME-1" for a level it
-   *  inherits, whose badge shows P0 alone (`list/priority.tsx`). */
   readonly triggerDescribedBy?: string;
-  /** Classes for the element that holds the trigger's text, beside the chevron: where a trigger
-   *  stands in a `<select>`'s place and has to take its box, the text's line is the place to
-   *  say so (`features/settings/classes.ts`, `settingsListText`). A single pick with no chevron
-   *  holds its host's children in that element alone, a block by default: a host whose children
-   *  are a row of their own passes its layout here (`design-controls.tsx`'s
-   *  `dsGhostTriggerFace`). */
   readonly triggerTextClassName?: string;
-  /** The `title` of the element that holds the trigger's text, beside the chevron, in place of
-   *  a single pick's picked row text: for a host whose children mean more than that row says, as
-   *  the issue header's Repository badge names the repository an issue inherits where its picked
-   *  row reads Inherit. An empty string shows no tooltip. */
   readonly triggerTitle?: string;
 }
 
-/** Any number of values: a row ticks or unticks its value, and a `Clear` foot empties them. */
 interface MultipleProps extends SharedProps {
   readonly mode?: "multiple";
   readonly onChange: (selected: string[]) => void;
-  /** Enables the `createLabel` row for a search that matches no option, which adds the typed
-   *  value. */
   readonly onCreate?: (value: string) => void;
   readonly selected: readonly string[];
 }
 
-/** One value: a pick hands it to `onPick`, closes the list and puts the focus on the trigger. */
 interface SingleProps extends SharedProps {
   readonly mode: "single";
-  /** Enables the `createLabel` row for a search that matches no option, which hands the typed
-   *  value, trimmed, to the host: `true` takes it, and the list closes as a pick does; `false`
-   *  refuses it, and the list stays open with the text in its box. */
   readonly onCreate?: (value: string) => boolean;
   readonly onPick: (value: string) => void;
-  /** The value picked now, which the list marks selected and the trigger shows; absent while
-   *  the host holds none. */
   readonly value?: string;
 }
 
 export type MultiSelectProps = MultipleProps | SingleProps;
 
-/**
- * The one searchable list a reader picks from: a trigger button and a portalled popover holding
- * a `combobox` search input that narrows the listbox under it. Arrow keys move the active option
- * and Enter takes it; Escape and Tab close with nothing taken, an outside pointer press closes
- * too, and closing returns the focus to the trigger from the list it closed (a focus the reader
- * or the host has put somewhere else stays there). The host owns `open`, so it can stage a draft
- * on open and commit on close, and every close tells it what closed the list (`ListClosing`).
- *
- * By default it picks many: the listbox is `aria-multiselectable`, a row (or Enter) ticks or
- * unticks its value in the checkbox drawn beside it, `onCreate` adds a row for a search that
- * matches no option, and a `Clear` foot empties the selection. `mode="single"` picks one: the
- * rows are plain options, the picked one `aria-selected` and marked, and a pick hands its one
- * value to `onPick`, closes the list and returns the focus to the trigger. Its `onCreate` row
- * hands a typed value no option holds to the host, which takes it, and the list closes as a pick
- * does, or refuses it, and the list stays open with the text in its box. It opens with its
- * picked value active, as a `<select>` and the WAI-ARIA select-only combobox do, so Enter there
- * keeps the value and the arrows move on from it; Escape picks nothing, changes no value and
- * returns the focus to the trigger. Its trigger is named for the list (`label`) and then for what
- * it shows, so the words a reader sees on it are in its name and a screen reader hears the list
- * and the value staged in it, as a `<select>` reads. While the list is open the trigger
- * names the panel holding it (`aria-controls`), the text box and the listbox both. The trigger
- * ends in a chevron, as a `<select>` ends in its arrow, unless its host draws a look of its own
- * (`chevron`). A host can list first a row no pick takes (`disabledOption`), as a `<select>`
- * lists an `<option disabled>`.
- *
- * A multi-select's `Clear` foot comes with the first value picked and keeps its room until the
- * list closes: with nothing picked, its Clear is held and says that nothing is picked.
- *
- * The closed trigger opens the list on the keys the WAI-ARIA select-only combobox opens it on:
- * Enter and Space, which press it, ArrowDown and ArrowUp, with Alt or without, and a typed
- * character, which goes into the text box and narrows the list by it.
- */
 export function MultiSelect(props: MultiSelectProps): ReactNode {
   const {
     ariaDisabled = false,
@@ -306,10 +134,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     optionDetail,
     optionDetailLabel,
     optionLabel = (value: string) => value,
-    look = "trigger",
-    onRetry,
-    placement = "popover",
-    searchable = true,
     searchInvalid,
     searchLabel,
     searchPlaceholder = searchLabel,
@@ -321,9 +145,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     triggerTitle,
   } = props;
   const single = props.mode === "single";
-  const inline = placement === "inline";
-  const field = look === "field";
-  // What is picked now, a single pick's value as a list of one, so both modes read it alike.
   const selected =
     props.mode !== "single" ? props.selected : props.value === undefined ? [] : [props.value];
   const id = useId();
@@ -343,35 +164,18 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const shownId = `${id}-shown`;
   const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
   const [query, setQuery] = useState("");
-  // The option marked active: undefined while none is marked, which leaves the first row active,
-  // and null where a pointer's press left no option whole in sight to mark (`awaiting`), which
-  // leaves no row active until an arrow or a word typed marks one.
   const [activeValue, setActiveValue] = useState<string | null | undefined>(undefined);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  // The listbox, which takes the focus and the keys where the list holds no text box
-  // (`searchable`), and the inline list's own box (`placement`).
-  const listboxRef = useRef<HTMLDivElement>(null);
-  const inlineRef = useRef<HTMLDivElement>(null);
-  // What takes the keys while the list is open: its text box, or the listbox where it has none.
-  const focusKeys = () => (searchable ? inputRef.current : listboxRef.current)?.focus();
   const wasOpen = useRef(false);
-  // What an open reads of this render: the value it starts on.
   const opensOn = useRef<string | undefined>(undefined);
-  // What the next open puts in the text box: the character typed on the closed trigger, if any.
   const opensWith = useRef("");
-  // What an open keeps shown whole (`Opening`), null while it keeps nothing.
   const opening = useRef<Opening | null>(null);
-  // What a change of the reader's that `Awaiting` names waits for before the list shows its
-  // active option whole, null while none waits.
   const awaiting = useRef<Awaiting | null>(null);
 
   const searchText = query.trim();
   const needle = fold(searchText);
-  // A host's label function can answer nothing for a value it does not know — a `?status=` of
-  // another deploy, say — and a value with no label is still an option, read as itself.
   const labelOf = (option: string) => optionLabel(option) ?? option;
-  // The rows exist only in the open panel, so a closed list narrows nothing.
   const visibleOptions = open
     ? options.filter((option) => fold(labelOf(option)).includes(needle))
     : [];
@@ -379,7 +183,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     open && disabledOption !== undefined && fold(disabledOption.label).includes(needle)
       ? disabledOption
       : undefined;
-  // A search that names an option, by its value or by the text its row shows, creates nothing.
   const createValue =
     open &&
     props.onCreate !== undefined &&
@@ -394,33 +197,21 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       : activeValue !== undefined && rows.includes(activeValue)
         ? activeValue
         : rows[0];
-  // The empty message stays out while any option is drawn, even one no pick takes. A
-  // multi-select's create row stands in its place, since it adds an option; a single pick's row
-  // takes the typed value as it is, so the message stays over it.
   const showsEmpty =
     visibleOptions.length === 0 &&
     visibleDisabledOption === undefined &&
     (single || createValue === undefined);
 
-  // What the reader picked, compared as the server compares a label: a URL that lower-cased
-  // `Epic` still ticks the option the project spells `Epic`, and ticking it again removes it
-  // rather than adding a second spelling.
   const isPicked = (value: string) => selected.some((current) => fold(current) === fold(value));
-  // A single pick opens on the option its value picks - in the option's own spelling, which is
-  // the one the arrows find in the list - or on the value itself while no option has come yet.
-  // Only the render that opens the list reads it.
   opensOn.current =
     open && props.mode === "single" ? (options.find(isPicked) ?? props.value) : undefined;
-  // A single pick puts the focus on the trigger before it hands the value over, so a pick that
-  // takes the trigger away - the search bar's Project list, gone once its narrowing is on - takes
-  // it from the trigger's own place, from which the panel around it hands the focus on
-  // (`useFocusPlace`), rather than from a list portalled outside that panel. A multi-select's pick
-  // waits for the host's answer (`awaiting`), with whether a pointer pressed the row (`pointer`).
   const choose = (value: string, pointer: boolean) => {
     setActiveValue(value);
     if (props.mode === "single") {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      const trigger = triggerRef.current;
+      trigger?.focus();
+      if (trigger !== null) armPickFrom(trigger);
       props.onPick(value);
       return;
     }
@@ -430,10 +221,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       picked ? selected.filter((current) => fold(current) !== fold(value)) : [...selected, value]
     );
   };
-  // A multi-select's row adds the typed value and starts a fresh search, which shows the option
-  // it then marks active whole once it is drawn (`awaiting`). A single pick's row hands it to the
-  // host, which answers whether it took it: taken, the list closes as a pick does; refused, the
-  // list stays open with the text in its box for the reader to correct.
   const create = (value: string) => {
     setActiveValue(value);
     if (props.mode !== "single") {
@@ -442,17 +229,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       awaiting.current = { query: "" };
     } else if (props.onCreate?.(value) === true) {
       onOpenChange(false, "pick");
-      triggerRef.current?.focus();
+      const trigger = triggerRef.current;
+      trigger?.focus();
+      if (trigger !== null) armPickFrom(trigger);
     }
   };
 
-  // Opening starts a fresh search on the value a single pick holds, with the character typed on
-  // the closed trigger in the text box, if one opened it, before the open paints: the search the
-  // list last closed on would otherwise narrow the rows its first frame draws. The option it
-  // starts on is then kept shown whole (`opening`) until the close ends that, and the panel hands
-  // the focus to the search unless the host hands it in itself (`focusOnOpen`). The close ends
-  // what a change of the reader's waits for too (`awaiting`), so the next open scrolls nothing
-  // for it.
   useLayoutEffect(() => {
     if (!open) {
       letGo(opening);
@@ -466,51 +248,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       value === undefined ? null : { among: null, query: opensWith.current, resized: null, value };
     opensWith.current = "";
   }, [open]);
-  // Closing returns the focus to the trigger when the close left it nowhere - the list that held
-  // it is gone - and leaves a focus that is somewhere. A focus still on the text box the close
-  // took away is nowhere (`focusLost`): an engine that moves the focus off a removed element only
-  // at its next rendering update still names the box focused when this effect runs, before that
-  // update, and a Tab out of the box would otherwise leave the focus there, to fall onto the page,
-  // rather than on the trigger. A press outside moves the focus after this runs, so the focus ends
-  // where that press put it.
   useEffect(() => {
     if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus();
     wasOpen.current = open;
   }, [open]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: an inline list has no anchored panel to hand the focus in as it opens, so it takes the focus itself (`focusKeys`) unless the host hands it in (`focusOnOpen`), as it opens alone; `focusKeys` is a new function each render, and `inline` and `focusOnOpen` are read as they stand at the opening, so a render or a change of either while the list is open never moves the focus again.
-  useLayoutEffect(() => {
-    if (open && inline && focusOnOpen) focusKeys();
-  }, [open]);
-  // Escape in an inline list closes the list alone, the focus back on its trigger, heard on the
-  // window's capture before the host panel's own Escape and stopped there (the panels design, 7).
-  useEffect(() => {
-    if (!open || !inline) return;
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || inputMethodKey(event)) return;
-      const target = event.target;
-      if (!(target instanceof Node) || inlineRef.current?.contains(target) !== true) return;
-      event.preventDefault();
-      event.stopPropagation();
-      triggerRef.current?.focus();
-      onOpenChange(false, "escape");
-    };
-    window.addEventListener("keydown", closeOnEscape, true);
-    return () => window.removeEventListener("keydown", closeOnEscape, true);
-  }, [inline, onOpenChange, open]);
 
-  // ArrowDown and ArrowUp, with Alt or without, open the closed list as a click does. A typed
-  // character opens it with that character in the text box, and the caret after it. The key's
-  // own typing is cancelled, so the character is not typed a second time into the text box the
-  // focus moves to. Space is left to the button, which opens the list with an empty search. A
-  // disabled or busy trigger opens on none of these keys, and a key held with Ctrl or Meta is
-  // the browser's.
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (open || disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
-    // A field row's Down and Up walk the rows of its list (`walkFieldList`); Right opens it.
-    const arrow = field
-      ? event.key === "ArrowRight"
-      : event.key === "ArrowDown" || event.key === "ArrowUp";
-    const typed = searchable && !event.altKey && event.key.length === 1 && event.key !== " ";
+    const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
+    const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
     if (!arrow && !typed) return;
     event.preventDefault();
     if (typed) {
@@ -520,23 +266,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     onOpenChange(true);
   };
 
-  // Every row, the Create row and Clear are buttons a screen reader's cursor can focus, and a
-  // press of one can take that focus to the body, where Escape no longer reaches the list. A press
-  // of Clear or of the Create row that holds the focus hands it to the keys' holder (`focusKeys`)
-  // at the press itself, before the host applies it. A row's press need not take the row away: a
-  // row the press only moves keeps its focus (react-dom's `flushMutationEffects` refocuses it), but
-  // one it takes off the page loses it, as a label only the open draft lists does when unpicked
-  // (`IssueLabels`). So a press of a focused row only notes it, with whether the host's pick held
-  // its value, and waits for the commit in which the host's pick holds that value otherwise, which
-  // can come later, since a host applies a pick in its own time (the Inbox's Filter panel through
-  // the address). That commit hands the focus on only where it is lost then (`focusLost`). A
-  // pointer press focuses nothing (`onMouseDown` below), and a closing popover hands the focus
-  // back to the trigger instead (above).
   const focusSearchFirst = (event: { readonly currentTarget: EventTarget }) => {
-    if (event.currentTarget === document.activeElement) focusKeys();
+    if (event.currentTarget === document.activeElement) inputRef.current?.focus();
   };
-  // The press of a row that held the focus, by the row's value, with whether the host's pick held
-  // that value at the press, until the commit that answers it; null while no such press waits.
   const focusedPress = useRef<{ readonly picked: boolean; readonly value: string } | null>(null);
   const noteFocusedRow = (event: { readonly currentTarget: EventTarget }, value: string) => {
     focusedPress.current =
@@ -551,69 +283,34 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (isPicked(pressed.value) === pressed.picked) return;
     focusedPress.current = null;
-    if (focusLost()) focusKeys();
+    if (focusLost()) inputRef.current?.focus();
   });
 
-  // Whether this open draws the Clear foot: a multi-select draws it once its pick holds a value,
-  // and keeps it, with its room, until the list closes. A foot drawn only while a value is picked
-  // goes with the last value unticked, the box grows shorter and the browser clamps its scroll: a
-  // pointer untick at the end of the project List's Labels filter scrolled it from 716 to 655 px,
-  // and the row under the pointer became the one above the row pressed. With nothing picked its
-  // Clear is held, `aria-disabled` and never `disabled`, so a focus on it stays, and says that
-  // nothing is picked. An open with nothing picked draws no foot. Set during render (React's
-  // pattern for state derived from props), so no commit draws the list without the foot it keeps.
   const [footKept, setFootKept] = useState(false);
   const drawsFoot = open && !single && (selected.length > 0 || footKept);
   if (drawsFoot !== footKept) setFootKept(drawsFoot);
-  // The text box stuck to the list's top, and the Clear foot stuck to its bottom while it is
-  // drawn: the rows scroll under both.
   const headRef = useRef<HTMLLabelElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
-  // The part of the list's box, in the window, that shows a row whole: from the text box's bottom
-  // (or the box's top where the list holds none) to the Clear foot's top (or the box's bottom,
-  // measured only then); null while no list is drawn.
-  const listBox = () => headRef.current?.parentElement ?? listboxRef.current?.parentElement ?? null;
   const rowsShown = () => {
-    // Inline, the listbox is the box that scrolls, under the search line that stands over it.
-    if (inline) {
-      const box = listboxRef.current;
-      if (box === null) return null;
-      const { bottom, top } = shownSpan(box);
-      return { bottom, box, top };
-    }
-    const box = listBox();
-    if (box === null) return null;
-    const top = headRef.current?.getBoundingClientRect().bottom ?? shownSpan(box).top;
+    const head = headRef.current;
+    const box = head?.parentElement ?? null;
+    if (head === null || box === null) return null;
+    const top = head.getBoundingClientRect().bottom;
     const bottom = footRef.current?.getBoundingClientRect().top ?? shownSpan(box).bottom;
     return { bottom, box, top };
   };
-  // Scrolls the list the least that shows option `value` whole in that part (`rowsShown`), so an
-  // option already whole scrolls nothing. Only the list's own box scrolls (`scrollToShow`).
   const showOption = (value: string) => {
     const option = document.getElementById(optionId(value));
     if (option === null) return;
     const shown = rowsShown();
     if (shown !== null) scrollToShow(shown.box, option.getBoundingClientRect(), shown);
   };
-  // ArrowDown and ArrowUp show the option they mark active whole. The reader has moved on from the
-  // option the list opened on, which is no longer kept shown (`letGo`), and from what a change of
-  // theirs waited for (`awaiting`), which then scrolls nothing.
   const markActive = (value: string) => {
     letGo(opening);
     awaiting.current = null;
     setActiveValue(value);
     showOption(value);
   };
-  // Four changes of the reader's show the option then marked active whole, as the arrows do, in
-  // the commit that draws what answers them (`awaiting`): a word typed or cleared marks the first
-  // option it leaves; a Create row's empty search marks the value it made; a multi-select's Enter
-  // or a key's press of a focused row ticks it; Clear keeps the active option. The host's pick
-  // that answers a tick comes in its own time and may move the option or draw the Clear foot, so
-  // the list waits for the commit in which the pick holds the value otherwise. A pointer's press
-  // ticks a row and marks it active but scrolls nothing (a scroll moves the rows under the
-  // pointer); once answered, the list keeps it active where it stands whole (`rowsShown`), else
-  // the first option that does, else none. Single picks set no wait; arrows, the close, another
-  // pick, Clear or a word typed cancel or replace it.
   useLayoutEffect(() => {
     const awaited = awaiting.current;
     if (awaited === null) return;
@@ -638,18 +335,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     };
     if (!whole(activeRow)) setActiveValue(rows.find(whole) ?? null);
   });
-  // The list opens with the option it starts on shown whole (`opening`), a single pick's picked
-  // value, as a `<select>` opens on it, in the commit that draws the rows of the open's own
-  // search, before anything paints. Every later commit that changes the rows, or the text one of
-  // them draws, shows it whole again until the reader moves on: a list that reads its options
-  // once opened (the issue's Assignee) moves the picked one to its place when they come, and a
-  // longer label read later wraps its row taller. An arrow (`markActive`), a word typed, a scroll
-  // of the reader's own (below) and the close each end that.
   useLayoutEffect(() => {
     const opened = opening.current;
     if (opened === null || opened.query !== query) return;
-    // Each row by its value and the text it draws, the Create row's label or an option's label and
-    // detail, written as JSON so that two different rows never read the same.
     const drawn = rows.map((row) =>
       JSON.stringify(
         row === createValue ? [row, createLabel(row)] : [row, labelOf(row), optionDetail?.(row)]
@@ -660,26 +348,18 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     opened.among = drawn;
     if (rows.includes(opened.value)) showOption(opened.value);
   });
-  // While the open keeps the option shown (`opening`), a change of the list box's own size shows
-  // it whole again: the panel cuts its box to the window's room (`AnchoredPanel`) in a later
-  // commit, which can leave the option cut. The reader's own scroll of the list ends that, so a
-  // later change leaves the list where they put it: a wheel or a touch drag over it; a press on it
-  // outside its search line (its scrollbar, an autoscroll, a drag past its edge); PageUp or
-  // PageDown, or any key while the focus is in the list but not in its search box; and the focus
-  // reaching a row, which the panel scrolls into view. Heard on the list's box in the capture
-  // phase, before anything inside can stop them, and passively, so no scroll waits on them.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the list opens and closes alone; `listBox` and `showOption` are new functions each render that read the current boxes through refs, and a run on each render would replace the observer and the listeners this keeps for the one opening.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads refs and the list's own id alone, so the open's copy shows the option as any later render's would; with it the effect would watch and listen anew at every render.
   useEffect(() => {
     const head = headRef.current;
-    const box = listBox();
+    const box = head?.parentElement ?? null;
     const kept = opening.current;
-    if (!open || kept === null || box === null) return;
+    if (!open || kept === null || head === null || box === null) return;
     const resized = new ResizeObserver(() => showOption(kept.value));
     resized.observe(box);
     kept.resized = resized;
     const moved = () => letGo(opening);
     const outsideHead = (event: Event) => {
-      if (!(event.target instanceof Node && head?.contains(event.target) === true)) moved();
+      if (!(event.target instanceof Node && head.contains(event.target))) moved();
     };
     const keyed = (event: globalThis.KeyboardEvent) => {
       const paging = event.key === "PageUp" || event.key === "PageDown";
@@ -701,33 +381,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     };
   }, [open]);
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    // A key that ends or moves an IME composition is the input method's: Enter commits the
-    // composed text into the box and picks nothing, and Tab leaves the list open.
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (inputMethodKey(event)) return;
-    // A screen reader can focus an option button itself. Its Enter and Space press that
-    // button, not the different option the listbox or the text box marks active.
-    if (
-      (event.key === "Enter" || event.key === " ") &&
-      event.target instanceof HTMLElement &&
-      event.target !== event.currentTarget &&
-      event.target.getAttribute("role") === "option"
-    )
-      return;
-    // In a list with no text box the listbox holds the keys, and Space ticks or unticks the
-    // active option as Enter does, as a listbox's Space does (the panels design, 7).
-    if (!searchable && event.key === " " && activeRow !== undefined && activeRow !== createValue) {
-      event.preventDefault();
-      choose(activeRow, false);
-      return;
-    }
-    // Left in an inline list with no text box closes it, with the focus back on its field's row.
-    if (inline && !searchable && event.key === "ArrowLeft") {
-      event.preventDefault();
-      triggerRef.current?.focus();
-      onOpenChange(false, "escape");
-      return;
-    }
     if (event.key === "ArrowDown" && rows.length > 0) {
       event.preventDefault();
       const index = activeRow === undefined ? -1 : rows.indexOf(activeRow);
@@ -749,185 +404,22 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       }
       return;
     }
-    // Tab and Shift+Tab close the list and leave the reader on its trigger, as Escape does. The
-    // close puts the focus back on the trigger before the browser's own Tab would run, which
-    // would carry it on past the trigger: out of a filter panel altogether from its first
-    // control, where a list inside the panel is to be left for its trigger (`useNestedPanels`).
     if (event.key === "Tab") {
       event.preventDefault();
       onOpenChange(false, "tab");
     }
   };
 
-  // The picked value's row text, which a single pick's trigger shows unless its host passes
-  // words of its own.
   const pickedLabel = single && selected[0] !== undefined ? labelOf(selected[0]) : undefined;
   const triggerText = single
     ? (children ?? pickedLabel ?? label)
     : (children ?? (selected.length === 0 ? label : `${label} · ${selected.length}`));
-  // A single pick's trigger is named for its list and then for what it shows - "Assignee of
-  // CORE-1 alice", "Merge into another epic Choose an epic…" - so the words on it, the ones a
-  // sighted reader reads and a speech-input reader says to press it, are in its name (WCAG 2.5.3,
-  // Label in Name), and a screen reader hears the list and the value staged in it. The list's
-  // name is a hidden element beside the trigger, outside it so the trigger's text stays the words
-  // it shows, and what it shows is the element that holds that text, so words a host hides from
-  // assistive technology there - a badge beside the `sr-only` words that read it - stay out of the
-  // name. A trigger that shows the list's own name is named by that name once.
   const triggerName = triggerAriaLabel ?? label;
   const namedBy = !single
     ? undefined
     : triggerText === triggerName
       ? nameId
       : `${nameId} ${shownId}`;
-
-  // The open list's parts on the field list's grid (`field-list.tsx`), drawn in the popover or
-  // inline (`placement`): the search line, the listbox, a failure with its Retry, and Clear.
-  const mark = (picked: boolean) => <FieldMark checked={picked} multiple={!single} />;
-  const list = (
-    <>
-      {searchable ? (
-        <FieldSearch
-          headRef={headRef}
-          input={{
-            "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
-            "aria-autocomplete": "list",
-            "aria-controls": listboxId,
-            "aria-describedby": error === null ? undefined : errorId,
-            "aria-expanded": true,
-            "aria-invalid": searchInvalid || undefined,
-            "aria-label": searchLabel,
-            ...marks?.search,
-            disabled,
-            onChange: (event) => {
-              // A word typed moves the reader on from the option the list opened on, which is no
-              // longer kept shown (`letGo`), even once the search is back where it began, and the
-              // option it marks active is shown whole once its search is drawn (`awaiting`).
-              letGo(opening);
-              awaiting.current = { query: event.target.value };
-              setQuery(event.target.value);
-              setActiveValue(undefined);
-              onQueryChange?.(event.target.value);
-            },
-            onKeyDown: handleKeyDown,
-            placeholder: searchPlaceholder,
-            role: "combobox",
-            type: "search",
-            value: query,
-          }}
-          inputRef={inputRef}
-          sticky={!inline}
-        />
-      ) : null}
-      <div
-        aria-activedescendant={
-          searchable || activeRow === undefined ? undefined : optionId(activeRow)
-        }
-        aria-label={`${label} options`}
-        aria-multiselectable={single ? undefined : "true"}
-        className={
-          inline
-            ? `flex flex-col rounded-md outline-none focus-visible:ring-2 ${focusVisibleRing} ${
-                searchable ? "max-h-[196px] overflow-y-auto pointer-coarse:max-h-[252px]" : ""
-              }`
-            : undefined
-        }
-        id={listboxId}
-        onKeyDown={searchable ? undefined : handleKeyDown}
-        ref={listboxRef}
-        role="listbox"
-        tabIndex={searchable ? undefined : 0}
-      >
-        {visibleDisabledOption === undefined ? null : (
-          // The row no pick takes (`disabledOption`) presses nothing, and it stands outside the
-          // rows the arrows and Enter walk (`rows`), so it is never active. A pointer's press of it
-          // keeps the focus where it is, as a row's does.
-          <FieldChoice
-            active={false}
-            aria-disabled="true"
-            aria-selected={isPicked(visibleDisabledOption.value)}
-            held
-            mark={mark(isPicked(visibleDisabledOption.value))}
-            onMouseDown={(event) => event.preventDefault()}
-            role="option"
-            words={visibleDisabledOption.label}
-          />
-        )}
-        {visibleOptions.map((option) => {
-          const words = labelOf(option);
-          const detail = optionDetail?.(option);
-          const spokenDetail = optionDetailLabel?.(option) ?? detail;
-          return (
-            <FieldChoice
-              active={activeRow === option}
-              aria-label={spokenDetail === undefined ? undefined : `${words}, ${spokenDetail}`}
-              aria-selected={isPicked(option)}
-              detail={detail}
-              disabled={disabled}
-              id={optionId(option)}
-              key={option}
-              mark={mark(isPicked(option))}
-              // A pointer's click counts its clicks (`detail` 1 or more); the click a key makes on
-              // a row that holds the focus counts none.
-              onClick={(event) => choose(option, event.detail > 0)}
-              onClickCapture={(event) => noteFocusedRow(event, option)}
-              onMouseDown={(event) => event.preventDefault()}
-              role="option"
-              tabIndex={inline ? -1 : undefined}
-              words={words}
-            />
-          );
-        })}
-        {showsEmpty ? <FieldEmpty>{emptyMessage}</FieldEmpty> : null}
-        {createValue === undefined ? null : (
-          <FieldChoice
-            active={activeRow === createValue}
-            aria-selected="false"
-            disabled={disabled}
-            id={optionId(createValue)}
-            mark={
-              <span aria-hidden="true" className="text-center">
-                +
-              </span>
-            }
-            onClick={() => create(createValue)}
-            onClickCapture={focusSearchFirst}
-            onMouseDown={(event) => event.preventDefault()}
-            role="option"
-            words={createLabel(createValue)}
-          />
-        )}
-      </div>
-      {error === null ? null : (
-        <FieldFailure
-          id={errorId}
-          message={error}
-          onRetry={onRetry}
-          onRetryCapture={focusSearchFirst}
-        />
-      )}
-      {props.mode === "single" || !drawsFoot ? null : (
-        <FieldClear
-          disabled={disabled}
-          footRef={footRef}
-          {...heldPress(selected.length === 0, () => {
-            // Clear keeps active the option it finds active, which it shows whole once the host's
-            // pick holds nothing (`awaiting`).
-            if (activeRow !== undefined) setActiveValue(activeRow);
-            awaiting.current = { cleared: true };
-            props.onChange([]);
-          })}
-          onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-          onMouseDown={(event) => event.preventDefault()}
-          sticky={!inline}
-          words={
-            selected.length === 0
-              ? `No ${label.toLocaleLowerCase()} picked`
-              : `Clear ${label.toLocaleLowerCase()}`
-          }
-        />
-      )}
-    </>
-  );
 
   return (
     <>
@@ -944,10 +436,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         aria-haspopup="listbox"
         aria-label={single ? undefined : triggerAriaLabel}
         aria-labelledby={namedBy}
-        className={field ? fieldRowClass(open) : trigger}
+        className={trigger}
         data-control={control}
         {...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {})}
-        data-field-row={field ? "" : undefined}
         {...marks?.trigger}
         disabled={disabled}
         onClick={() => {
@@ -955,31 +446,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           else onOpenChange(true);
         }}
         onFocus={(event) => {
-          // The focus comes back from the list while the list is open and until its close has
-          // run the effect above, which is while `wasOpen` holds.
           if (!wasOpen.current) onTriggerFocus?.(event.relatedTarget);
         }}
         onKeyDown={handleTriggerKeyDown}
         ref={triggerRef}
         type="button"
       >
-        {field ? (
-          // A field row: the label, what the pick holds, and the chevron (`field-list.tsx`).
-          <FieldRowFace
-            label={label}
-            mark={<ChevronIcon expanded={open} />}
-            value={children ?? <FieldValue values={selected.map(labelOf)} />}
-          />
-        ) : chevron ? (
-          // The text and the chevron in a flex box of their own, whatever display the trigger
-          // gets: a block from its host's classes, or an inline-flex box from `styles.css` below
-          // 1280 px where a pointer of the device is coarse. A flex box's own text ends in no
-          // ellipsis (`TruncatedText`). The text takes the room the chevron leaves and ends in
-          // an ellipsis where that is too little (a single pick's whole value is its `title`,
-          // unless its host passes its own). The chevron stays whole at the trigger's end,
-          // at the right edge of a trigger as wide as its box. Inside `NoTooltips` (the new
-          // issue page) no `title` can give back what an
-          // ellipsis cut, so the text wraps there instead and is read whole.
+        {chevron ? (
           <span className="flex min-w-0 grow items-center gap-1" id={single ? shownId : undefined}>
             {tooltips ? (
               <TruncatedText
@@ -1006,26 +479,109 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           triggerText
         )}
       </button>
-      {!open ? null : inline ? (
-        // The list in place, under its trigger and inside the host's panel, which grows downward
-        // with it (`placement`).
-        <div className="flex flex-col pb-1" data-field-choices="" id={panelId} ref={inlineRef}>
-          {list}
-        </div>
-      ) : (
+      {open ? (
         <AnchoredPanel
           anchorRef={triggerRef}
           className={`max-h-72 w-[294px] max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border p-1 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
           focusOnOpen={focusOnOpen}
           id={panelId}
           onDismiss={(how) => onOpenChange(false, how)}
-          // A pointer tick in a multi-select scrolls nothing. Firefox otherwise follows the moved
-          // option through native scroll anchoring. Arrow and Enter reveal use scrollTop directly.
+          onScrollEnd={props.onScrollEnd}
           overflowAnchor={single ? undefined : "none"}
         >
-          {list}
+          <FieldSearch
+            headRef={headRef}
+            input={{
+              "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
+              "aria-controls": listboxId,
+              "aria-describedby": error === null ? undefined : errorId,
+              "aria-invalid": searchInvalid || undefined,
+              "aria-label": searchLabel,
+              ...marks?.search,
+              disabled,
+              onChange: (event) => {
+                letGo(opening);
+                awaiting.current = { query: event.target.value };
+                setQuery(event.target.value);
+                setActiveValue(undefined);
+                onQueryChange?.(event.target.value);
+              },
+              onKeyDown: handleKeyDown,
+              placeholder: searchPlaceholder,
+              ref: inputRef,
+              value: query,
+            }}
+          />
+          <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
+            {visibleDisabledOption === undefined ? null : (
+              <FieldChoice
+                active={false}
+                aria-disabled="true"
+                held
+                mark={single ? "check" : "box"}
+                onMouseDown={(event) => event.preventDefault()}
+                selected={isPicked(visibleDisabledOption.value)}
+                words={visibleDisabledOption.label}
+              />
+            )}
+            {visibleOptions.map((option) => {
+              const words = labelOf(option);
+              const detail = optionDetail?.(option);
+              const spokenDetail = optionDetailLabel?.(option) ?? detail;
+              return (
+                <FieldChoice
+                  active={activeRow === option}
+                  aria-label={spokenDetail === undefined ? undefined : `${words}, ${spokenDetail}`}
+                  detail={detail}
+                  disabled={disabled}
+                  id={optionId(option)}
+                  key={option}
+                  mark={single ? "check" : "box"}
+                  onClick={(event) => choose(option, event.detail > 0)}
+                  onClickCapture={(event) => noteFocusedRow(event, option)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  selected={isPicked(option)}
+                  words={words}
+                />
+              );
+            })}
+            {showsEmpty ? <FieldEmpty>{emptyMessage}</FieldEmpty> : null}
+            {createValue === undefined ? null : (
+              <FieldChoice
+                active={activeRow === createValue}
+                disabled={disabled}
+                id={optionId(createValue)}
+                mark="plus"
+                onClick={() => create(createValue)}
+                onClickCapture={focusSearchFirst}
+                onMouseDown={(event) => event.preventDefault()}
+                selected={false}
+                words={createLabel(createValue)}
+              />
+            )}
+          </Listbox>
+          {props.afterOptions}
+          {error === null ? null : <FieldFailure id={errorId} message={error} />}
+          {props.mode === "single" || !drawsFoot ? null : (
+            <FieldClear
+              disabled={disabled}
+              footRef={footRef}
+              held={selected.length === 0}
+              onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+              onPress={() => {
+                if (activeRow !== undefined) setActiveValue(activeRow);
+                awaiting.current = { cleared: true };
+                props.onChange([]);
+              }}
+              words={
+                selected.length === 0
+                  ? `No ${label.toLocaleLowerCase()} picked`
+                  : `Clear ${label.toLocaleLowerCase()}`
+              }
+            />
+          )}
         </AnchoredPanel>
-      )}
+      ) : null}
     </>
   );
 }

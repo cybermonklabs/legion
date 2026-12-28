@@ -1,0 +1,32 @@
+{
+  "links": [
+    {
+      "node": { "kind": "comment", "id": "both", "ref": "dispatch://CORE-2/comments/both" },
+      "name": "Both directions",
+      "kinds": ["mentions"],
+      "via": { "kind": "comment", "id": "source" }
+    },
+    {
+      "node": { "kind": "comment", "id": "out" },
+      "name": "Outgoing only",
+      "kinds": ["mentions"],
+      "via": { "kind": "comment", "id": "source" }
+    }
+  ],
+  "linked_from": [
+    {
+      "node": { "kind": "comment", "id": "both", "ref": "dispatch://CORE-2/comments/both" },
+      "name": "Both directions",
+      "kinds": ["mentions"],
+      "via": { "kind": "issue", "id": "CORE-1" }
+    },
+    {
+      "node": { "kind": "comment", "id": "in" },
+      "name": "Incoming only",
+      "kinds": ["mentions"],
+      "via": { "kind": "issue", "id": "CORE-1" }
+    }
+  ],
+  "references_count": 2,
+  "referenced_by_count": 1
+}

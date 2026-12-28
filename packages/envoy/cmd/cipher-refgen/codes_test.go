@@ -54,10 +54,6 @@ func dispatch() int {
 	}
 }
 
-// TestAStorePackageCallsNoExit: checkExitCodes parses every non-test package under
-// internal/cipher/secretstore and refuses an os.Exit there, naming its file, since a store's code
-// runs inside agent-secrets and cipherd alike and an exit code from it is none the error page
-// lists. A store package that calls none passes (the control).
 func TestAStorePackageCallsNoExit(t *testing.T) {
 	const cli = "package main\nfunc run() int { return 0 }\n"
 	for _, tc := range []struct{ name, store, want string }{
@@ -90,11 +86,6 @@ func TestAStorePackageCallsNoExit(t *testing.T) {
 	}
 }
 
-// TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI: checkExitCodes reads the files a build of the CLI
-// for a release platform compiles, so a file only a build with a tag of its own compiles (the exec
-// tests' hooked build of agent-secrets, cmd/cipher/backoff_test_hook.go) may exit with a code the
-// error page does not list. The same exit in a file one release platform's plain build compiles is
-// refused (the control).
 func TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI(t *testing.T) {
 	const cli = "package main\nfunc run() int { return 0 }\n"
 	for _, tc := range []struct{ name, constraint, want string }{

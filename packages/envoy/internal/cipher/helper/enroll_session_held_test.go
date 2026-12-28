@@ -1,19 +1,5 @@
 //go:build linux
 
-// What enrollLoop does with 403 SESSION_HELD, the broker keeping this session's name for
-// another principal (dispatch://INFRA-1167).
-//
-// The refusal is of the principal THIS attempt enrolled under, and not of the name for ever:
-// the helper chooses that principal again at every attempt (Broker.signingAuthority), so the
-// person who holds the name signing in on this box makes the next attempt theirs, and that one
-// enrols and adopts what their session left on the box it came from — the carry this whole
-// change exists for. Nothing else starts an enrollment of a session that is already live, so a
-// loop that gave up here would leave the session signing nothing until its process restarted.
-//
-// So the loop keeps asking, on a ladder of its own up to heldRetryCap rather than the minute
-// every other enroll failure retries on; it keeps the refusal on the session as its last error,
-// which `sessions`, a register reply and every sign answer report; and it enrols the moment the
-// principal changes.
 package helper
 
 import (
@@ -29,19 +15,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// holderSignIns is the box's sign-ins, and with them the fake broker's rule about the name.
-// Current answers no sign-in until signIn, and that machine's own credential is what the
-// helper enrols under; from signIn on it answers the holder's own credential and frees the
-// name in the fake at the same moment, because the fake refuses a held name to whatever
-// authority asks (heldSessions is keyed on the name alone) while the real broker refuses it to
-// every principal but the one holding it. So the first attempt made under the holder's
-// credential is the one the broker accepts, and every attempt before it is refused.
 type holderSignIns struct {
 	mu        sync.Mutex
 	authority *cipherclient.Authority
@@ -60,7 +39,14 @@ func (h *holderSignIns) Current(context.Context) (*cipherclient.Authority, error
 
 func (h *holderSignIns) Refused(context.Context, string) error { return nil }
 
-func (h *holderSignIns) SignedIn() (string, string, error) { return "", "", nil }
+func (h *holderSignIns) SignedIn() (string, string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.authority == nil {
+		return "", "", nil
+	}
+	return h.authority.Operator, h.authority.CredentialID, nil
+}
 
 func (h *holderSignIns) signIn(authority *cipherclient.Authority) {
 	h.mu.Lock()
@@ -68,9 +54,6 @@ func (h *holderSignIns) signIn(authority *cipherclient.Authority) {
 	h.authority = authority
 }
 
-// waitUpTo waits for cond through the shared wait (testwait.Until), failing with why when it never
-// holds, since what never came is what such a failure has to say. waitFor is waitUpTo with a why
-// that names no fact.
 func waitUpTo(t *testing.T, cond func() bool, why string) {
 	t.Helper()
 	testwait.Until(t, why, func() (bool, bool) {
@@ -79,7 +62,7 @@ func waitUpTo(t *testing.T, cond func() bool, why string) {
 	})
 }
 
-func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *testing.T) {
+func TestAnEnrollRefusedSessionHeldTwiceWaitsForAChangeAndEnrolsWhenThePrincipalChanges(t *testing.T) {
 	t.Parallel()
 	const heldName = "99999999-8888-4777-8666-555555555555"
 	f := newFakeBroker(t)
@@ -214,30 +197,25 @@ func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *t
 	checkFirstCount()
 	fake.AwaitArmedAt(t, "the enroll retry's first wait, a second from now", first)
 	checkFirstCount()
-	second := first.Add(2 * time.Second)
-	awaitHelper(t, "the helper to send its second enroll for the held name and arm the second retry",
-		func() { fake.Set(first) }, func() bool {
-			if posts() < 2 {
-				return false
-			}
-			armed := fake.Armed()
-			return len(armed) > 0 && !armed[0].After(second)
-		})
+	poll := first.Add(heldChangePoll)
+	hour := first.Add(heldRetryCap - 2*time.Second)
+	fake.Set(first)
+	fake.AwaitArmedWhere(t, "the helper to send its second enroll for the held name and wait an hour at most for a change", func(armed []time.Time) bool {
+		return posts() >= 2 && slices.ContainsFunc(armed, poll.Equal) && slices.ContainsFunc(armed, hour.Equal)
+	})
 	if loopReturned() {
 		t.Fatal("enrollLoop returned while the session was refused SESSION_HELD; nothing would start it again for a live session")
 	}
-
-	armed := fake.Armed()
-	n := posts()
-	if n != 2 {
-		t.Fatalf("%d enroll POSTs after the first fire, want two (armed: %v)", n, armed)
+	if armed := fake.Armed(); len(armed) != 2 || !armed[0].Equal(poll) {
+		t.Fatalf("after the second refusal under one principal the armed deadlines are %v, want the change poll at %s and the hour at %s alone: a refusal that cannot change asks no sooner", armed, poll, hour)
 	}
-	if len(armed) == 0 {
-		t.Fatalf("the held retry after the first fire is not armed, want 2s (POSTs: %d, armed: %v)", n, armed)
-	}
-	if delay := armed[0].Sub(first); delay != 2*time.Second {
-		t.Fatalf("the held retry after the first fire is armed %s on, want 2s: a wake that no install made restarted the ladder (POSTs: %d, armed: %v)",
-			delay, n, armed)
+	for i := 1; i <= 3; i++ {
+		at := first.Add(time.Duration(i) * heldChangePoll)
+		fake.Set(at)
+		fake.AwaitArmedAt(t, "the next change poll, nothing having changed", at.Add(heldChangePoll))
+		if n := posts(); n != 2 {
+			t.Fatalf("%d enroll POSTs %s after the second refusal, with no login, sign-in or rename, want two", n, at.Sub(first))
+		}
 	}
 
 	snap := sess.snapshot()
@@ -256,8 +234,11 @@ func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *t
 		t.Fatalf("%d enroll POSTs before grace signed in, want two", n)
 	}
 	signIns.signIn(&cipherclient.Authority{Key: graceKey, CredentialID: "credential-of-graces-sign-in", Operator: "grace@example.com"})
+	seen := first.Add(4 * heldChangePoll)
+	fake.Set(seen)
+	fake.AwaitArmedAt(t, "the retry's own wait once the poll saw the sign-in", seen.Add(2*time.Second))
 	awaitHelper(t, "the session to enroll after the person holding its name signed in on this box",
-		func() { fake.Advance(2 * time.Second) }, func() bool { return sess.snapshot().EnrollmentID != "" })
+		func() { fake.Set(seen.Add(2 * time.Second)) }, func() bool { return sess.snapshot().EnrollmentID != "" })
 
 	sent, _, _ := f.snapshot()
 	if got := sent[0]["operator"]; got != "ada@example.com" {

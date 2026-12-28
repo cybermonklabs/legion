@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A level resume sends its own text, even when an entry start would carry owed design news.
 func TestALevelResumeDoesNotCarryDesignNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -18,7 +17,7 @@ func TestALevelResumeDoesNotCarryDesignNews(t *testing.T) {
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.owesOpening(reconcileChild, record.AudienceHolder)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
-	token := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	token := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	request := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer,
 		Phase: phase.Implementing, Generation: 1, Entry: 2, Task: "Resume the work."}
 	run := seedEntryRun(t, r.pool, reconcileChild, claim.RoleImplementer, record.RunEntry{Entry: 2, Task: request.Task}, r.runner.now())

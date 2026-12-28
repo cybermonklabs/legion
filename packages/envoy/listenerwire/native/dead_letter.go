@@ -6,14 +6,25 @@ import (
 	"unicode/utf8"
 )
 
-// deadLetterKeys are the fields of every dead-letter record, and holderKeys the holder pair that a
-// role-form record carries beside them and no other form does.
 var (
 	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
 	holderKeys     = []string{"holder", "holder_generation", "holder_epoch"}
 )
 
-// DecodeDeadLetter refuses incomplete routing or copy identities before a position may advance.
+func nonempty(s string) bool { return s != "" && utf8.ValidString(s) }
+
+func (r *recordReader) deadLetterReason() DeadLetterReason {
+	r.keys([]string{"kind"}, "case")
+	reason := DeadLetterReason{Kind: r.matching("kind", nonempty, "a refusal reason")}
+	if r.has("case") {
+		reason.Case = r.word("case", agentInputRefusalCases)
+	}
+	if (reason.Kind == AgentInputRefused) != (reason.Case != "") {
+		r.fail("agent_input_refused requires its case, and other reasons carry none")
+	}
+	return reason
+}
+
 func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	r := readRecord("dead letter", body, 0)
 	r.keys(deadLetterKeys, holderKeys...)
@@ -43,8 +54,6 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		if _, err := RoleDeadLetterSubject(d.Recipient.Project, d.Recipient.Role); err != nil {
 			r.fail("recipient names no role's dead-letter subject")
 		}
-		// RoleDeadLetterSubject holds the recipient to the role mailbox's grammar, and its prefix is as
-		// long as RoleMailboxPrefix, so the recipient's mailbox subject needs no rule of its own here.
 		if d.Identity.MailboxSubject != RoleMailboxPrefix+d.Recipient.Project+"."+d.Recipient.Role {
 			r.fail("role identity does not name its recipient's mailbox")
 		}
@@ -69,16 +78,7 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		}
 	}
 	d.MailboxStreamID = r.streamIdentity("mailbox_stream_id")
-	reason := r.object("reason", r.fields["reason"])
-	reason.keys([]string{"kind"}, "case")
-	nonempty := func(s string) bool { return s != "" && utf8.ValidString(s) }
-	d.Reason.Kind = reason.matching("kind", nonempty, "a refusal reason")
-	if reason.has("case") {
-		d.Reason.Case = reason.word("case", agentInputRefusalCases)
-	}
-	if (d.Reason.Kind == AgentInputRefused) != (d.Reason.Case != "") {
-		r.fail("agent_input_refused requires its case, and other reasons carry none")
-	}
+	d.Reason = r.object("reason", r.fields["reason"]).deadLetterReason()
 	routing := r.object("sender_routing", r.fields["sender_routing"])
 	routing.keys([]string{"session_id", "subject"})
 	d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
@@ -89,7 +89,6 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	return d, nil
 }
 
-// EncodeDeadLetter has no payload field; only the identity and sender routing survive a refusal.
 func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
 	texts := []string{d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.SessionID, d.SenderRouting.Subject}
 	if d.DeadLetterHolder != nil {
@@ -105,19 +104,12 @@ func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
 	return raw, nil
 }
 
-// roleCopyIdentity is a role-form record's copy identity.
 type roleCopyIdentity struct {
 	MailboxStreamID string `json:"mailbox_stream_id"`
 	MailboxSubject  string `json:"mailbox_subject"`
 	MailboxSeq      uint64 `json:"mailbox_seq"`
 }
 
-// DeadLetterIdentity names the copy a record refused, so a repeated report names the same record. A
-// session or inherited form's is the refusing context with the copy's mailbox subject and sequence,
-// so copies from two predecessors' mailboxes at one sequence are two. A role form's is the mailbox
-// stream identity with the mailbox subject and sequence, and no part of the holder pair: a record a
-// replica stores after a holder change names the first writer's copy, and a reused subject and
-// sequence under another stream identity is another copy.
 func DeadLetterIdentity(d DeadLetter) (string, error) {
 	if _, err := EncodeDeadLetter(d); err != nil {
 		return "", err

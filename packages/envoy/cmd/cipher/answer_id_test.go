@@ -1,6 +1,3 @@
-// answer_id_test.go drives the answer id from a broker's refusal to this client's error: the id
-// the broker's own record of the refusal names (internal/cipher/answer), which a refused person
-// or agent quotes to whoever runs the broker.
 package main
 
 import (
@@ -15,13 +12,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// TestARefusalNamesTheBrokersAnswerID: a broker behind the answer recorder its binary installs
-// refuses in its JSON envelope, which carries answer_id, and in the text of a path it does not
-// serve, which carries the id in its header alone; either way the error this client reads ends
-// with the id that answer carried, on the line of the broker's message, the text's own line
-// ending cut. An answer_id the body names is the one it ends with, over the header's id, so the
-// body is what it reads. A broker from before the id sends neither, and the error reads as it
-// always did.
 func TestARefusalNamesTheBrokersAnswerID(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -48,9 +38,7 @@ func TestARefusalNamesTheBrokersAnswerID(t *testing.T) {
 	driven := 0
 	for _, row := range []struct {
 		name, base, path, want string
-		// bodyID is the answer id the body names, which the error ends with over the header's;
-		// "" for a body that names none.
-		bodyID string
+		bodyID                 string
 	}{
 		{"a refusal in the broker's envelope", recorded.URL, "/v1/requests/req-1", "this request belongs to another session (NOT_YOURS)", ""},
 		{"a refusal whose body names its own answer id", recorded.URL, "/v1/taken", "this name is taken (TAKEN)", "from-body"},

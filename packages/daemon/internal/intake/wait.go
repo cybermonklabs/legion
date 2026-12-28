@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// WaitDeclared carries the run the authenticated claim was read working, not a pre-run identity.
-// The workflow reads that same stored run again before it records the declaration.
 type WaitDeclared struct {
 	Run           record.StepRef
 	Claim         claim.Token
@@ -23,8 +21,6 @@ type WaitDeclared struct {
 
 func (f WaitDeclared) namedIssue() (string, bool) { return f.Run.Issue(), true }
 
-// WaitNews names the declaration of its claim that received news, by the whole wait id, which may
-// contain a slash. A replacement declaration is unaffected.
 type WaitNews struct {
 	Issue   string
 	Claim   claim.Token
@@ -34,7 +30,6 @@ type WaitNews struct {
 
 func (f WaitNews) namedIssue() (string, bool) { return f.Issue, true }
 
-// WaitDue is the durable timer of one declaration, including a timer recovered after a restart.
 type WaitDue struct {
 	Issue string
 	ID    string

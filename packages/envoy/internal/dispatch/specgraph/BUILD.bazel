@@ -88,7 +88,7 @@ go_test(
         "waits_test.go",
         "yamlinput_test.go",
     ],
-    # Its tests read spec-check's testdata.
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specgraph/specgraph_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
@@ -106,7 +106,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_all",

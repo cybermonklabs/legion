@@ -11,9 +11,6 @@ import (
 	"testing"
 )
 
-// TestHoldExitLeavesTheExitedChildUnreaped: HoldExit returns once the child has exited and leaves
-// it a zombie, which its parent's wait then reaps with the child's own exit status. Control: once
-// that wait has reaped it, HoldExit has nothing to hold and answers false.
 func TestHoldExitLeavesTheExitedChildUnreaped(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command("sh", "-c", "exit 7")
@@ -30,7 +27,6 @@ func TestHoldExitLeavesTheExitedChildUnreaped(t *testing.T) {
 		_ = cmd.Wait()
 		t.Fatalf("the held child %d has no /proc entry, so it was reaped: %v", pid, err)
 	}
-	// The state follows the command name's closing parenthesis and a space.
 	text := string(stat)
 	if i := strings.LastIndexByte(text, ')'); i < 0 || i+2 >= len(text) || text[i+2] != 'Z' {
 		_ = cmd.Wait()

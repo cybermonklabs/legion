@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The nodes the reads under test are taken on. probe is one node among thousands, whose own
@@ -191,7 +192,7 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	// The planner reads row counts and column statistics off the catalog, and a table just
 	// filled has neither until it is analysed; without this every plan below is built for a
 	// table Postgres still believes is empty.
-	if _, err := pool.Exec(ctx, `analyze graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_tuples`); err != nil {
 		t.Fatalf("analyze the tuple log: %v", err)
 	}
 	rows := requirePlanSeedSize(t, ctx, pool)
@@ -1537,9 +1538,12 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // nodes at proposed under one issue (api/node_state.go, issueProposedQuery), which holds the few
 // rows at that state alone, graph_nodes_interaction_live the sweep's read of the runs past the
 // hour whose row is gone (api/going.go, goingRowlessRuns), which holds the interaction nodes of
-// the source going_requests not gone, about an hour of runs, and graph_nodes_hidden the read of
+// the source going_requests not gone, about an hour of runs, graph_nodes_hidden the read of
 // the nodes of a kind that refs.VisibleKind can refuse, which each set of hidden nodes of a search
-// at a past time reads (20261207023303, api's searchAsOfHiddenNode).
+// at a past time reads (20261207023303, api's searchAsOfHiddenNode), and graph_nodes_unlike_absent
+// the read of the rows of a list of nodes that answer otherwise than a node the store holds no row
+// of, which refs' loaders of issues, documents, asks, comments and messages read for their list
+// (20261227194016, refs' visibleStoredRows).
 var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",
@@ -1557,6 +1561,10 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_hidden", table: "graph_nodes",
 		keys: "kind, id", predicate: "visibility <> 'project'",
+	},
+	{
+		name: "graph_nodes_unlike_absent", table: "graph_nodes",
+		keys: "kind, id", predicate: "(state <> 'live' or visibility <> 'project') and kind <> 'block'",
 	},
 }
 

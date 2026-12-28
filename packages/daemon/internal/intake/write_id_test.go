@@ -9,14 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// capturedWriteID is the UUID of the marked status write of testdata/dispatch-resolved/write-id.json,
-// and capturedWriter the person who made each of its events (the header of resolved_decode_test.go
-// says how the log was captured).
 const capturedWriteID = "d9e0bd5c-a681-40bf-9f41-f18232c0e366"
 
 var capturedWriter = dispatch.Actor{Kind: "user", ID: "alice"}
 
-// withEventType is raw, one event of a log, with its type written as typ.
 func withEventType(t *testing.T, raw json.RawMessage, typ string) json.RawMessage {
 	t.Helper()
 	var event map[string]json.RawMessage
@@ -31,11 +27,6 @@ func withEventType(t *testing.T, raw json.RawMessage, typ string) json.RawMessag
 	return written
 }
 
-// A marked status write's issue event carries the UUID its caller sent (`write_id` on its issue),
-// and no other event does: the decoder the consumer and the boot catch-up share
-// (DecodeDispatchEvent) and the outbox's reader of the log (StatusChangeOf) both read it on the
-// captured marked write, and read none on the PATCH after it, nor on the comment after that. Dispatch
-// writes it on the issue.closed of a marked close too, where both read it as well.
 func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
 	t.Parallel()
 	events := resolvedEventLog(t, "write-id.json")
@@ -84,15 +75,6 @@ func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
 	}
 }
 
-// The newest status change of a page of an issue's event log, at or below a sequence, is its last
-// event there that changed the status, whoever made it, past the events after it that changed
-// none: on the captured log up to its last event, the PATCH after the marked write, with no write
-// id, though a comment follows it; up to the marked write's sequence, that write, with its UUID,
-// and the PATCH above that sequence is not taken; on the page that ends at the marked write, that
-// write. A page with no status change has none. An event it cannot read at or below the sequence
-// is an error wherever it stands, since the change it hides may be the newest, naming its place in
-// the page and its sequence, 0 where its sequence does not decode; one above the sequence is past
-// what the walk reads.
 func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 	t.Parallel()
 	events := resolvedEventLog(t, "write-id.json")
@@ -121,8 +103,6 @@ func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 	}
 
 	unreadable := json.RawMessage(`{not json`)
-	// undecodable is an issue.updated at 5 whose payload is no object, so StatusChangeOf cannot
-	// read it while its sequence decodes.
 	undecodable := json.RawMessage(`{"id":5,"issue_key":"ACME-1","seq":5,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"notify":true,"payload":"todo"}`)
 	for _, tc := range []struct {
 		name  string

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 )
 
-// gcpE2EName is the resource name of the secret a session asks for as name, under the e2e rig's
-// prefix: Secret Manager holds each secret by its full name, where the other stores hold a slug.
 func gcpE2EName(t *testing.T, name string) string {
 	t.Helper()
 	slug, err := policy.NameToSlug(name)
@@ -27,8 +25,6 @@ func gcpE2EName(t *testing.T, name string) string {
 	return testGCPPrefix + slug
 }
 
-// gcpE2EStored is s, a secret under policytest.Prefix, as the fake Secret Manager holds it: its
-// tags the secret's annotations, its value the one enabled version, both on the deployment's key.
 func gcpE2EStored(s memory.Secret) gcptest.Stored {
 	return gcptest.Stored{
 		Annotations: maps.Clone(s.Tags), ReplicationKey: testKMSKeyName, VersionKey: testKMSKeyName,
@@ -36,13 +32,6 @@ func gcpE2EStored(s memory.Secret) gcptest.Stored {
 	}
 }
 
-// gcpE2ERig is an e2e rig whose broker reads the GCP store over a fake Secret Manager, which holds
-// the rig's two fixtures under testGCPPrefix, with the CLI's GCP writer dialled to the same fake
-// and signed in as rigOperator. Secret Manager restores a secret it holds for its recovery window,
-// so every form runs as it does on AWS and the memory file.
-//
-// The broker has a client of the fake of its own, and the CLI another: the two are two processes
-// against one Secret Manager, and each dials the fake the test serves.
 func gcpE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.Rig, e2eStore, *testStores) {
 	t.Helper()
 	fake := gcptest.NewFakeSecretManager()

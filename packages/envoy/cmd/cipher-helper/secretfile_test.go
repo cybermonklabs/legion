@@ -62,9 +62,6 @@ func captureStderr(t *testing.T, run func()) string {
 	return string(data)
 }
 
-// TestClaimMachineFileNamesTheSettingNeverThePath: the machine file's claim is a lock beside it,
-// whose path is the machine file's own, so neither a claim another helper holds nor a directory
-// the claim cannot make prints either path: each names AGENT_SECRETS_MACHINE_FILE and says why.
 func TestClaimMachineFileNamesTheSettingNeverThePath(t *testing.T) {
 	const secret = "hunter2pw-claim-T6y2"
 	path := filepath.Join(t.TempDir(), secret, "machine.json")
@@ -92,10 +89,6 @@ func TestClaimMachineFileNamesTheSettingNeverThePath(t *testing.T) {
 	again.Close()
 }
 
-// TestAMachineFileLockThatCannotBeOpenedNamesTheSetting: the lock beside the machine file is opened
-// at the machine file's own path with ".lock" after it, so when it cannot be opened the refusal
-// names AGENT_SECRETS_MACHINE_FILE and the system's reason, never the path. With the way clear the
-// same path is claimed: the control.
 func TestAMachineFileLockThatCannotBeOpenedNamesTheSetting(t *testing.T) {
 	const secret = "hunter2pw-lock-R4m8"
 	path := filepath.Join(t.TempDir(), secret, "machine.json")
@@ -118,9 +111,6 @@ func TestAMachineFileLockThatCannotBeOpenedNamesTheSetting(t *testing.T) {
 	claim.Close()
 }
 
-// TestTheIdentityKeyLogLineNamesNoPath: the line the helper logs about the identity key it
-// trades with, and the refusal of one others can read, name the key by where it lives under
-// HOME, never by its path; the line still carries the key's public thumbprint.
 func TestTheIdentityKeyLogLineNamesNoPath(t *testing.T) {
 	const secret = "hunter2pw-home-J8d5"
 	home := filepath.Join(t.TempDir(), secret)
@@ -142,10 +132,6 @@ func TestTheIdentityKeyLogLineNamesNoPath(t *testing.T) {
 	wantNamedNotPrinted(t, "the refusal", err.Error(), []string{"identity key", "chmod 600"}, secret)
 }
 
-// TestMigrateRecordsLogsNoPath: the records hold named sessions' signing keys, and their paths
-// follow the machine file's and the socket's settings, so a migration that fails logs both files
-// by their settings and the failure by its operation and reason, never by a path; one that works
-// moves the records and logs nothing.
 func TestMigrateRecordsLogsNoPath(t *testing.T) {
 	const legacySecret, stateSecret = "hunter2pw-legacy-N2b7", "hunter2pw-state-F9k3"
 	legacy := filepath.Join(t.TempDir(), legacySecret, "sessions.json")
@@ -172,9 +158,6 @@ func TestMigrateRecordsLogsNoPath(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesAValueWithoutPrintingIt: a unit line install cannot write is refused naming
-// the variable and the rule it broke, never its value, which may be a secret pasted in place of
-// a path or an account; a value it can write is written whole.
 func TestInstallRefusesAValueWithoutPrintingIt(t *testing.T) {
 	for _, c := range []struct{ name, value, secret, rule string }{
 		{cipherclient.PoolAccountVar, "hunter2pw tok-acct-5Lm1", "tok-acct-5Lm1", "escaped"},
@@ -202,11 +185,6 @@ func TestInstallRefusesAValueWithoutPrintingIt(t *testing.T) {
 	}
 }
 
-// TestInstallFlagErrorsPrintNoArgument: Go's flag package writes a failure to stderr and returns
-// it with the argument it could not read in its text (bad flag syntax: <arg>, flag provided but
-// not defined: -<name>, invalid value "<v>"), and a --url's credential, or a secret pasted where a
-// flag goes, is such an argument. install prints nothing of it, on stderr or in its error, and
-// names the flag of its own the argument was for, where there was one.
 func TestInstallFlagErrorsPrintNoArgument(t *testing.T) {
 	for _, c := range []struct {
 		args  []string
@@ -238,9 +216,6 @@ func TestInstallFlagErrorsPrintNoArgument(t *testing.T) {
 	}
 }
 
-// TestInstallNamesTheURLsSetting: --url wins over AGENT_SECRETS_URL; the refusal of a broker URL
-// a unit line cannot hold names where the URL came from, --url or AGENT_SECRETS_URL, beside the
-// URL as redact.URL prints it; a clean URL is written into the unit whole.
 func TestInstallNamesTheURLsSetting(t *testing.T) {
 	const clean, other = "https://secrets.example", "https://other.example"
 	credentialed := "https://" + fixtureUserinfo("%40x") + "@broker.invalid"
