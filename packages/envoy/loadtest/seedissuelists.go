@@ -152,6 +152,22 @@ var issueListProfiles = map[string]issuelistseed.Profile{
 	issuelistseed.Tenfold.String():    issuelistseed.Tenfold,
 }
 
+func issueListProfile(name string, issues int) (issuelistseed.Profile, error) {
+	profile, ok := issueListProfiles[name]
+	if !ok {
+		return issuelistseed.Profile{}, fmt.Errorf("-profile %q is neither %s nor %s", name, issuelistseed.Production, issuelistseed.Tenfold)
+	}
+	switch {
+	case issues < 0:
+		return issuelistseed.Profile{}, fmt.Errorf("-issues %d is no count of issues", issues)
+	case issues == 0:
+		return profile, nil
+	case profile != issuelistseed.Production:
+		return issuelistseed.Profile{}, fmt.Errorf("-issues %d seeds ProductionAt(%d), Production's shape at that many issues, and takes no -profile %s", issues, issues, name)
+	}
+	return issuelistseed.ProductionAt(issues), nil
+}
+
 func seedIssueLists(ctx context.Context, db issueListDB, profile issuelistseed.Profile, corpusOut string) (issuelistseed.Corpus, issueListCounts, error) {
 	corpus, err := issuelistseed.Seed(ctx, db, profile)
 	if err != nil {
@@ -313,15 +329,16 @@ func runSeedIssueLists(args []string) error {
 	ef.register(fs)
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")
 	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes) or "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues)")
+	issues := fs.Int("issues", 0, "the corpus's issues: issuelistseed.ProductionAt of this many, production's 25 projects scaled to it (default 0: issuelistseed.Production, 17,502 issues)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	profile, ok := issueListProfiles[*profileName]
-	if !ok {
-		return fmt.Errorf("-profile %q is neither %s nor %s", *profileName, issuelistseed.Production, issuelistseed.Tenfold)
+	profile, err := issueListProfile(*profileName, *issues)
+	if err != nil {
+		return err
 	}
 	if *corpusOut == "" {
 		*corpusOut = filepath.Join(loadtestRoot(), issueListCorpusFileName)
