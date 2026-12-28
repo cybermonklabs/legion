@@ -39,7 +39,7 @@ export type SessionNotice =
   | { readonly kind: "no-rights" };
 
 export interface RoleHost {
-  give(given: RoleGiven): void;
+  give(given: RoleGiven): void | Promise<void>;
   tell(role: RoleName, notice: RoleNotice): void;
   tellSession(notice: SessionNotice): void;
 }

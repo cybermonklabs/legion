@@ -29,7 +29,7 @@ class Rig {
   readonly given: RoleGiven[] = [];
   readonly beats: { readonly end: boolean; readonly answer: (answer: HeartbeatAnswer) => void }[] =
     [];
-  onGive: (given: RoleGiven) => void = () => {};
+  onGive: RoleHost["give"] = () => {};
   onTell: () => void = () => {};
   onSend: () => void = () => {};
   readonly mail: RoleMail;
@@ -40,7 +40,7 @@ class Rig {
         const name = given.item.kind === "gap" ? "gap" : given.item.mail.copy;
         this.seen.push(`give ${name}`);
         this.given.push(given);
-        this.onGive(given);
+        return this.onGive(given);
       },
       tell: (role, notice) => {
         this.seen.push(`${role.role} ${notice.kind}`);
@@ -197,6 +197,32 @@ describe("a host", () => {
     ]);
     await rig.wait(5 * SECOND);
     expect(rig.since()).toEqual(["give m1", "give m2"]);
+  });
+
+  test("whose promise fails before its answer has not got the item, and gets it again", async () => {
+    const rig = new Rig();
+    rig.onGive = () => Promise.reject(new Error("the disk is full"));
+    rig.holds(1);
+    rig.onGive = () => {};
+    await rig.wait(5 * SECOND);
+    expect(rig.logged).toEqual([
+      "error: role reviewer of ACME: give failed: Error: the disk is full",
+    ]);
+    expect(rig.since()).toEqual(["give m1"]);
+  });
+
+  test("whose promise fails after its answer keeps that answer", async () => {
+    const rig = new Rig();
+    rig.onGive = async ({ answer }) => {
+      answer("handled");
+      throw new Error("the page is closed");
+    };
+    rig.holds(1);
+    rig.answer("receipt", DONE);
+    await rig.wait(5 * SECOND);
+    expect(rig.since()).toEqual([]);
+    expect(rig.sent.filter(({ request }) => request.verb === "receipt")).toHaveLength(1);
+    expect(rig.logged).toHaveLength(1);
   });
 
   test("that throws at a word of the session does not stop the heartbeat", async () => {

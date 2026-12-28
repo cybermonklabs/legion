@@ -347,7 +347,7 @@ The host answers each one through `answer`, once:
 | `{ never: reason }` | No session can ever take the message, and its record says so | Refuses it, so that its sender hears of it |
 | `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
 
-A `give` that throws counts as `not-now`.
+A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role.
 
 Two rules are the host's:
 

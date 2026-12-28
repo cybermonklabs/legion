@@ -108,8 +108,14 @@ export class RoleActor {
       case "give": {
         const { call, item } = act;
         const answer: RoleGiven["answer"] = (word) => this.on({ kind: "word", call, word });
-        if (!this.#attempt("give", () => host.give({ role: name, item, answer }))) {
+        const failed = (error: unknown) => {
+          this.#options.failed("give", error);
           answer("not-now");
+        };
+        try {
+          host.give({ role: name, item, answer })?.catch(failed);
+        } catch (error) {
+          failed(error);
         }
         break;
       }
@@ -125,13 +131,11 @@ export class RoleActor {
     }
   }
 
-  #attempt(what: string, run: () => void): boolean {
+  #attempt(what: string, run: () => void): void {
     try {
       run();
-      return true;
     } catch (error) {
       this.#options.failed(what, error);
-      return false;
     }
   }
 }
