@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { armAcceptedPress, focusDrawnAgain } from "../../components/focus-place";
+import { armAcceptedPress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
@@ -264,7 +264,7 @@ export function InPlaceField({
   };
   const focusClosed = (node: HTMLElement | null) => {
     if (node === null || !returningFocus.current) return;
-    focusDrawnAgain(node);
+    node.focus();
     returningFocus.current = false;
   };
   const took = (text: string) => {

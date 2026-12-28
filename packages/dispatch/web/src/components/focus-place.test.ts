@@ -36,6 +36,7 @@ import {
   resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
+  takeFocusOfReplaced,
   useFocusLossOwner,
   useFocusPlace,
 } from "./focus-place";
@@ -1013,6 +1014,33 @@ test("an armed press whose landing's redraw has settled leaves the focus on the 
   });
   expect(landed).toEqual({ after: "the page", handedTo: "Three" });
 });
+
+test.each([
+  ["the app puts there", "Retry", false],
+  ["the reader takes there with Tab", "the page", true],
+] as const)(
+  "after the pressed control is gone, focus that %s from the page is on %s once an error replaces that place",
+  async (_how, expected, byTab) => {
+    const landed = await inMain(["Save", "Edit"], async (main) => {
+      const [save, edit] = main.querySelectorAll("button");
+      if (save === undefined || edit === undefined) throw new Error("the page draws two buttons");
+      save.focus();
+      armHandOff(save);
+      const answered = pressWriteOut(pressOfWrite());
+      lose(save, () => save.remove());
+      expect(landing()).toBe("the page");
+      if (byTab) fireEvent.keyDown(document.body, { key: "Tab" });
+      edit.focus();
+      if (byTab) fireEvent.keyUp(edit, { key: "Tab" });
+      for (const _ of [0, 1, 2]) await frameAndTasks();
+      lose(edit, () => edit.remove());
+      takeFocusOfReplaced(buttonIn(main, "Retry"));
+      answered();
+      return landing();
+    });
+    expect(landed).toBe(expected);
+  }
+);
 
 const HELD_READ = ["issues"] as const;
 

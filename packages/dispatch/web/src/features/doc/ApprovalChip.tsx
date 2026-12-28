@@ -12,12 +12,7 @@ import {
 import { useReadState } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
-import {
-  focusDrawnAgain,
-  pressOfWrite,
-  useFocusLossOwner,
-  type WritePress,
-} from "../../components/focus-place";
+import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { approvalPillClassName } from "../../components/Pill";
@@ -532,7 +527,7 @@ export function ApprovalChip({
     const target = chipButton.current;
     if (target === null) return false;
     if (pending) {
-      focusDrawnAgain(target);
+      target.focus();
       return document.activeElement === target;
     }
     settledAction.current = null;

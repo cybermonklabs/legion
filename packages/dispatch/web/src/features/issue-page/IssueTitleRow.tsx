@@ -1,7 +1,7 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { armAcceptedPress, focusDrawnAgain } from "../../components/focus-place";
+import { armAcceptedPress } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
@@ -54,9 +54,9 @@ export function IssueTitleRow({
     value: shown,
     write: writeTitle,
   });
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (editing || !returning.current) return;
-    focusDrawnAgain(editButton.current, { preventScroll: true });
+    editButton.current?.focus({ preventScroll: true });
     returning.current = false;
   }, [editing]);
   useLayoutEffect(() => {

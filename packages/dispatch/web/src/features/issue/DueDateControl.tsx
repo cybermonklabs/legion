@@ -1,6 +1,6 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { armAcceptedPress, focusDrawnAgain } from "../../components/focus-place";
+import { armAcceptedPress } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
@@ -122,7 +122,7 @@ export function DueDateControl({
   const place = useRef<HTMLSpanElement>(null);
   const focusHeld = useRef(false);
   const wasText = useRef(showsText);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const drewText = wasText.current;
     wasText.current = showsText;
     if (drewText && showsText) {
@@ -130,7 +130,7 @@ export function DueDateControl({
       return;
     }
     if (!focusHeld.current || !focusOnDocument()) return;
-    focusDrawnAgain((showsText ? textControl : box).current);
+    (showsText ? textControl : box).current?.focus();
   }, [showsText]);
   const leavesPlace = (next: EventTarget | null) =>
     page === null ||

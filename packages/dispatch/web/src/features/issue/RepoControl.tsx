@@ -3,10 +3,10 @@ import {
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
-import { armAcceptedPress, focusDrawnAgain } from "../../components/focus-place";
+import { armAcceptedPress } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -356,7 +356,7 @@ function RepositoryBox({
   const place = useRef<HTMLSpanElement>(null);
   const focusHeld = useRef(false);
   const wasText = useRef(showsText);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const drewText = wasText.current;
     wasText.current = showsText;
     if (drewText && showsText) {
@@ -364,7 +364,7 @@ function RepositoryBox({
       return;
     }
     if (!focusHeld.current || !focusOnDocument()) return;
-    focusDrawnAgain((showsNone ? noneControl : showsText ? textControl : box).current);
+    (showsNone ? noneControl : showsText ? textControl : box).current?.focus();
   }, [showsNone, showsText]);
   const opensBox = {
     onBlur: () => {

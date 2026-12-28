@@ -147,6 +147,8 @@ test.each([404, 403])(
 const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
 const ANSWERED_FROM_THE_REPLY: ReadonlySet<string> = new Set([
   "Issue title",
+  "Messages go to",
+  "Parent",
   "Issues CORE-1 waits on",
 ]);
 const DATED = "2027-03-04";
@@ -156,6 +158,8 @@ const CLEAR_REPOSITORY = "Clear the repository of CORE-1";
 test.each([
   ["Issue title", "Edit title", "Hang more lanterns", 404, {}],
   ["Issues CORE-1 waits on", blockedByControlName("CORE-1", 0), "CORE-9", 403, {}],
+  ["Messages go to", "Messages default to no route", "role:reviewer", 404, {}],
+  ["Parent", "Set parent issue", "CORE-9", 403, {}],
   ["Due date of CORE-1", "None, Due date of CORE-1", DATED, 403, {}],
   ["Repository of CORE-1", "None, Repository of CORE-1", "acme/gadgets", 404, {}],
   ["Due date of CORE-1", `${DATED}, Due date of CORE-1`, CLEAR_DATE, 404, { due_date: DATED }],

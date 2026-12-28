@@ -3517,6 +3517,7 @@ test("Priority keeps the focus, and the page, when the read after it gets no ans
 test.each([
   ["Issue title", "Edit title", "Review the plan"],
   ["Message route", "Messages default to no route", "role:reviewer"],
+  ["Parent", "None, set parent issue", "CORE-9"],
   ["Due date of CORE-1", undefined, "2027-03-04"],
 ] as const)(
   "%s hands the focus to the error's Back to inbox when Dispatch refuses the read after it",

@@ -8,7 +8,6 @@ import {
   useState,
 } from "react";
 
-import { focusDrawnAgain } from "../components/focus-place";
 import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
 
 export function useFocusHandOff(
@@ -101,7 +100,7 @@ function useHandOn(
     const element = left.current;
     if (element === null) return;
     left.current = null;
-    focusDrawnAgain(to(element) ?? null, { preventScroll: true });
+    to(element)?.focus({ preventScroll: true });
   });
   return useCallback((element: HTMLElement) => {
     left.current = element;

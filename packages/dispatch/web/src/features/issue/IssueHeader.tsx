@@ -26,7 +26,6 @@ import { CappedGroup } from "../../components/CappedGroup";
 import {
   ARM_ON_PRESS,
   armAcceptedPress,
-  focusDrawnAgain,
   focusOnMount,
   useFocusPlace,
 } from "../../components/focus-place";
@@ -567,7 +566,7 @@ export function IssueHeader({
                     onClick={() => setEditingTitle(true)}
                     ref={(node) => {
                       if (node === null || !returningTitleFocus.current) return;
-                      focusDrawnAgain(node);
+                      node.focus();
                       returningTitleFocus.current = false;
                     }}
                     type="button"

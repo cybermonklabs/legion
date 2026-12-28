@@ -1372,9 +1372,20 @@ function armPress(
   const onFocus = (event: globalThis.FocusEvent) => {
     const { relatedTarget, target } = event;
     if (!(target instanceof Element)) return;
+    const tabbed = tabbing;
     settleTab(target);
     if (armed !== press) return;
     if (redraw.focusMoved(target)) changed();
+    const lost = press.note?.element;
+    if (
+      relatedTarget === null &&
+      pointed === null &&
+      !tabbed &&
+      lost?.isConnected === false &&
+      causedByReader(lost)
+    ) {
+      press.follow(target);
+    }
     noteFocused(target);
     held.read();
     const pressed = pointed;
@@ -1568,17 +1579,6 @@ function pressOfLostFocus(): ArmedPress | null {
 export function takeFocusOfReplaced(control: HTMLElement | null): void {
   const press = pressOfLostFocus();
   if (control !== null && press !== null && landWhole(control)) press.follow(control);
-}
-
-/**
- * Focuses `control`, which a field draws in the place of the control that had the focus. The
- * reader's press on that control goes on here. Call it in the commit that draws `control`: later,
- * the press has given the focus to a neighbour.
- */
-export function focusDrawnAgain(control: HTMLElement | null, options?: FocusOptions): void {
-  const press = pressOfLostFocus();
-  control?.focus(options);
-  if (control !== null) press?.follow(control);
 }
 
 export function pressMadeIn(place: Element): boolean {
