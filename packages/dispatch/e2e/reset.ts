@@ -152,7 +152,6 @@ const tables = [
   "github_repository_generations",
   "github_repository_visibility",
   "repository_default_branches",
-  "repository_default_branch_read_retries",
   "github_reader_proofs",
   "github_snippet_files",
   "github_snippet_refs",
