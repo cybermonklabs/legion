@@ -501,7 +501,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()

@@ -977,3 +977,36 @@ func TestASessionsHandOverIsReadByItsExactlyNamedMembers(t *testing.T) {
 		t.Fatalf("the stream holds source %q and summary %q, want the ones under the exact names", stored.Source, stored.PayloadSummary)
 	}
 }
+
+func TestTheStoredCopyOfAHandOverNamesItsRolesTopicAsItsOrigin(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		caller native.VerifiedDelegatedCaller
+		item   contracts.Envelope
+	}{
+		{"a session's message", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "origin-"+id.New(), "from a session")},
+		{"Dispatch's post", passDispatch(), passPost(passRole)},
+		{"Dispatch's event", passDispatch(), passEvent(passRole)},
+	} {
+		for _, held := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, held %t", row.name, held), func(t *testing.T) {
+				t.Parallel()
+				rig := newPassRig(t)
+				subject, status := bus.KeptRoleSubject(passRole), http.StatusAccepted
+				if held {
+					subject, status = contracts.LegacyAgentSubject(passHolder), http.StatusOK
+					rig.claimed(t, passHolder, passRole, "INFRA")
+				}
+				rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", status)
+				stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
+				if err != nil || len(stored) != 1 {
+					t.Fatalf("%s holds %d copies (%v), want 1", subject, len(stored), err)
+				}
+				if origin := stored[0].Keep.Origin; origin != row.item.Topic {
+					t.Fatalf("the copy on %s names the origin %q, want %q", subject, origin, row.item.Topic)
+				}
+			})
+		}
+	}
+}
