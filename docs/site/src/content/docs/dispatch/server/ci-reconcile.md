@@ -34,11 +34,13 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A completion that arrives after the ask and moves that time asks no second read of the same attempt, but a re-run is a new attempt and asks its own read, and a listener that starts again has forgotten its asks and can ask one more.
   A job that GitHub counts and lists no run of leaves the record short after each read, and the listener's doubling wait would otherwise ask a read every 6 hours for as long as the record lives.
   A record whose only holds are short suites, one of them at a later attempt, is a re-run and asks as the next item says.
+  A short first attempt asks the same one read, which writes the missing job, so the head settles; it lists no jobs, since every run of a first attempt counts toward it.
 
 - **A re-run of only the failed jobs.**
   GitHub gives each job that such a re-run keeps a new id in the new attempt and sends no webhook of it.
   So the record stays short of the runs that GitHub counts in the suite, and the head stays held until Dispatch reads it.
   A check run does not say which attempt it belongs to, so that read also lists the jobs of the workflow run's latest attempt.
+  It lists them also where another suite holds the head, as one missing its completion, so that one read repairs both.
 
   Where that list keeps failing, Dispatch logs a WARN `ci reconcile did not read the jobs of a head's re-run`, and the head stays held until a later read finds the jobs.
   The listener asks for no such read later than 6 hours after the record's last event (`rerunAskFor`), so that its restart does not ask for every old re-run.
@@ -47,11 +49,17 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - **A read that serves a due.**
   A read serves a due only if Dispatch started it at or after the due, so a read request carries the listener's time of the pass that asked it (`asked_at`).
   A request still pending stands for a later ask only if it was asked at or after the latest due of the plan at that ask; the listener writes an older one again, and Dispatch's answer of the old revision leaves the new one for its next listing.
+  A request that stands serves only the dues at or before its own `asked_at`, so a due that the listener learns later, at a time after that `asked_at`, is asked for again even where that time is before the listener's last ask.
+  A write that fails serves no due, and the listener asks again a minute later.
   A doubling ask between dues is no deadline, so a pending request stands for it.
+  Dispatch gives up a read request only at the revision that failed, so it reads a newer request of the same head.
+  A check run whose end GitHub never sent is due 2 minutes after its attempt ended: the `workflow_run` completion of the attempt shows that end, or else the `check_suite` completion of the same attempt.
 
 - **A listener that starts again past a due.**
-  The listener keeps no memory of its asks, and the delete marker that Dispatch's answer leaves does not show when the read it answered started, so a new process asks at once for each covered record whose first due has passed, unless a request still pending was asked at or after the record's latest due.
-  This costs at most one read of each such record for each start.
+  The listener keeps no memory of its asks, and the delete marker that Dispatch's answer leaves does not show when the read it answered started.
+  So a new process writes one catch-up request at once for each covered record whose first due has passed, unless a request still pending was asked at or after the record's latest due.
+  After that request, the record's asks go on as usual: a retry a minute after a failed write, the doubling wait, and each later due.
+  Each start can thus cost one more whole read of each such record, also where a read before the start already served the due.
 
 - **A workflow run waiting for approval.**
   GitHub can require a maintainer to [approve a fork's workflow run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks) before it runs.

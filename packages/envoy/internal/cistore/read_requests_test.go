@@ -464,10 +464,10 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	h := head{"example-org", "example-repo", "54", "5e1d000000000000000000000000000000000054"}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	ctx := context.Background()
-	if written, err := s.requestRead(ctx, ciHead, 0, 0); err != nil || !written {
+	if written, _, err := s.requestRead(ctx, ciHead, 0, 0); err != nil || !written {
 		t.Fatalf("write the read request: %t, %v", written, err)
 	}
-	if written, err := s.requestRead(ctx, ciHead, 0, 0); err != nil || written {
+	if written, _, err := s.requestRead(ctx, ciHead, 0, 0); err != nil || written {
 		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
 	}
 	requests := newVerifyWatch(t)

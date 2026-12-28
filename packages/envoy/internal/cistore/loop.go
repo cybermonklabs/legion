@@ -292,6 +292,15 @@ func (q *deadlineQueue) set(key string, at int64) {
 	heap.Push(q, queueEntry{at: at, key: key})
 }
 
+// lower moves key's deadline to at where at is earlier than the one queued, and queues key at at
+// where none is.
+func (q *deadlineQueue) lower(key string, at int64) {
+	if i, ok := q.index[key]; ok && q.entries[i].at <= at {
+		return
+	}
+	q.set(key, at)
+}
+
 func (q *deadlineQueue) remove(key string) {
 	if i, ok := q.index[key]; ok {
 		heap.Remove(q, i)

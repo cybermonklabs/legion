@@ -115,7 +115,8 @@ var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 // when it reads the head again, whether it gave the episode up, whether the mark of the issues
 // that hold the head's pull request, which a give-up makes before the request is deleted, is still
 // to make (unmarked), and when it last failed. A read request has no episode, and is remembered as
-// episode zero in a map of its own (readFailed).
+// episode zero in a map of its own (readFailed); its give-up holds for the request revision that
+// failed alone (read).
 //
 // suiteRuns is the run ids of each GitHub Actions check suite that had not completed at the last
 // whole read of the head, by suite id (suiteJudgement.runs), which the next read compares its own
@@ -1141,8 +1142,14 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	now := r.clock()
 	failed, held := r.readFailed[key]
 	if held && failed.gaveUp {
-		r.doneReading(ctx, writer, request)
-		return true
+		if failed.revision == request.Revision {
+			r.doneReading(ctx, writer, request)
+			return true
+		}
+		// A request written after the give-up, as the listener's ask at a later due of its plan,
+		// is read: the give-up holds for the revision that failed alone.
+		delete(r.readFailed, key)
+		failed, held = verifyFailure{}, false
 	}
 	if held && now.Before(failed.retryAt) {
 		return true
