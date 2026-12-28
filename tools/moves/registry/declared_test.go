@@ -111,22 +111,19 @@ func checkDeclared(t *testing.T) {
 	ctx := t.Context()
 	var r *gitx.Repo
 	if data.ObjectFormat != "" {
+		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
+	}
+	if target == registryFormatTarget {
+		checkFormatReport(t, r, data.Entries)
+		return
+	}
+	if r != nil {
 		modules := ""
 		if target != registryTestTarget {
 			modules = runfile(t, "LEGION_REGISTRY_MODULES")
 		}
 		setupMoveTools(t, modules)
-		if target == registryFormatTarget {
-			sealedBazel(t)
-		}
-		var stopBridge func() error
-		ctx, stopBridge = tsbridge.With(tsbridge.WithTypeScript(ctx, runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
-		t.Cleanup(func() {
-			if err := stopBridge(); err != nil {
-				t.Error(err)
-			}
-		})
-		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
+		ctx = withDeclaredTypeScript(t)
 	}
 	report, err := compareDeclared(ctx, r, data.Entries, target)
 	if err != nil {
@@ -138,54 +135,73 @@ func checkDeclared(t *testing.T) {
 	t.Logf("%s checked registry maps [%s] in %d %s comparisons", target, strings.Join(report.Moves, " "), len(data.Entries), data.Mode)
 }
 
+func withDeclaredTypeScript(t *testing.T) context.Context {
+	t.Helper()
+	ctx, stopBridge := tsbridge.With(tsbridge.WithTypeScript(t.Context(), runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
+	t.Cleanup(func() {
+		if err := stopBridge(); err != nil {
+			t.Error(err)
+		}
+	})
+	return ctx
+}
+
+func addedMoves(ctx context.Context, r *gitx.Repo, entry comparison) ([]manifest.Loaded, error) {
+	added := manifest.AddedIDs(splitPaths(entry.BaseIDs), splitPaths(entry.HeadIDs))
+	if len(added) == 0 {
+		return nil, nil
+	}
+	if r == nil || entry.BaseTree == "" || entry.HeadTree == "" || entry.Base == "" || entry.Head == "" {
+		return nil, fmt.Errorf("new registry directories need complete base and head trees and their commit IDs")
+	}
+	moves, err := manifest.ReadOrdered(ctx, r, entry.HeadTree, entry.Head, entry.Base, added, func(tip, stop string) ([]byte, error) {
+		log, ok := entry.Logs[tip+" "+stop]
+		if !ok {
+			return nil, fmt.Errorf("no declared registry ordering history for %s..%s", stop, tip)
+		}
+		return log, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, move := range moves {
+		if len(move.Patches) > 0 && !slices.Contains(entry.PatchesBases, move.PatchesBase) {
+			file := refuse.Path(move.Dir + "/manifest.json")
+			return nil, &refuse.Refusal{
+				Kind:    "bad-move-map",
+				Subject: file,
+				Reason:  fmt.Sprintf("patches_base %s is not a commit of main: a squash merge leaves a commit of the move's own branch out of main", move.PatchesBase),
+				Next:    "fix " + file + " and run the command again",
+			}
+		}
+	}
+	return moves, nil
+}
+
 func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, target string) (check.Report, error) {
 	var report check.Report
 	for _, entry := range entries {
-		kept := splitPaths(entry.HeadIDs)
-		added := manifest.AddedIDs(splitPaths(entry.BaseIDs), kept)
-		if len(added) > 0 {
-			if r == nil || entry.BaseTree == "" || entry.HeadTree == "" || entry.Base == "" || entry.Head == "" {
-				return report, fmt.Errorf("new registry directories need complete base and head trees and their commit IDs")
+		moves, err := addedMoves(ctx, r, entry)
+		if err != nil {
+			return report, err
+		}
+		for _, move := range moves {
+			if tested := registryTargetOf(move.Manifest); !slices.Contains(registryTargets, tested) {
+				report.Problems = append(report.Problems, fmt.Errorf("map %s is tested by none of %s", move.ID, strings.Join(registryTargets, ", ")))
+				continue
 			}
-			moves, err := manifest.ReadOrdered(ctx, r, entry.HeadTree, entry.Head, entry.Base, added, func(tip, stop string) ([]byte, error) {
-				log, ok := entry.Logs[tip+" "+stop]
-				if !ok {
-					return nil, fmt.Errorf("no declared registry ordering history for %s..%s", stop, tip)
-				}
-				return log, nil
-			})
-			if err != nil {
-				return report, err
+			if target != "" && registryTargetOf(move.Manifest) != target {
+				continue
 			}
-			for _, move := range moves {
-				if len(move.Patches) > 0 && !slices.Contains(entry.PatchesBases, move.PatchesBase) {
-					file := refuse.Path(move.Dir + "/manifest.json")
-					return report, &refuse.Refusal{
-						Kind:    "bad-move-map",
-						Subject: file,
-						Reason:  fmt.Sprintf("patches_base %s is not a commit of main: a squash merge leaves a commit of the move's own branch out of main", move.PatchesBase),
-						Next:    "fix " + file + " and run the command again",
-					}
-				}
-			}
-			for _, move := range moves {
-				if tested := registryTargetOf(move.Manifest); !slices.Contains(registryTargets, tested) {
-					report.Problems = append(report.Problems, fmt.Errorf("map %s is tested by none of %s", move.ID, strings.Join(registryTargets, ", ")))
-					continue
-				}
-				if target != "" && registryTargetOf(move.Manifest) != target {
-					continue
-				}
-				report.Moves = append(report.Moves, move.ID)
-				if err := check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move); err != nil {
-					report.Problems = append(report.Problems, fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, err))
-				}
+			report.Moves = append(report.Moves, move.ID)
+			if err := check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move); err != nil {
+				report.Problems = append(report.Problems, fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, err))
 			}
 		}
 		if target != "" && target != registryTestTarget {
 			continue
 		}
-		if err := check.CheckUneditedPaths(entry.Head, entry.Main, splitPaths(entry.MainIDs), kept, splitPaths(entry.Changed)); err != nil {
+		if err := check.CheckUneditedPaths(entry.Head, entry.Main, splitPaths(entry.MainIDs), splitPaths(entry.HeadIDs), splitPaths(entry.Changed)); err != nil {
 			report.Problems = append(report.Problems, err)
 		}
 	}
@@ -295,27 +311,19 @@ func loadTrees(t *testing.T, path, format string) *gitx.Repo {
 	if format != "sha1" && format != "sha256" {
 		t.Fatalf("unknown comparison object format %q", format)
 	}
-	pack, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := pack.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
 	dir := t.TempDir()
 	r := &gitx.Repo{Dir: dir, GitDir: dir}
 	if _, err := r.Run(t.Context(), nil, "init", "--bare", "--template=", "--object-format="+format); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), "git", "--git-dir="+dir, "index-pack", "--stdin")
-	cmd.Dir = dir
-	cmd.Stdin = pack
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "GIT_") }),
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("read registry tree pack: %v\n%s", err, out)
+	for _, extension := range []string{".pack", ".idx"} {
+		file := strings.TrimSuffix(path, ".pack") + extension
+		if _, err := os.Stat(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(file, filepath.Join(dir, "objects", "pack", "pack-trees"+extension)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return r
 }

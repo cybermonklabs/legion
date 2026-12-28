@@ -14,7 +14,7 @@ load("//tools/moves/internal/sealedbazel:repository_cache.bzl", "ci_tools_row", 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
 
 _BUILD = """\
-exports_files(["comparison.json", "trees.pack", "unused"])
+exports_files(["comparison.json", "trees.idx", "trees.pack", "unused"])
 """
 
 def _registry_inputs_impl(rctx):
@@ -28,6 +28,7 @@ def _registry_inputs_impl(rctx):
         if kind != None and kind != "none":
             fail("registry_inputs: CI_COMPARISON_KIND must be none, got %r" % kind)
         rctx.file("comparison.json", '{"state": "%s"}\n' % ("none" if kind == "none" else "unset"), executable = False)
+        rctx.file("trees.idx", "", executable = False)
         rctx.file("trees.pack", "", executable = False)
     else:
         if "CI_COMPARISON_KIND" in environment:
@@ -107,8 +108,6 @@ _TREE_ROOTS = [
     "MODULE.bazel",
     "MODULE.bazel.lock",
     "REPO.bazel",
-    "go.work",
-    "go.work.sum",
 ]
 
 _EXTENSION_ARCHIVES = [
@@ -129,13 +128,6 @@ def _zig_archive(rctx):
     key, platform = _ZIG_PLATFORM[rctx.os.arch]
     sha256 = pins.split('"%s": "' % key, 1)[1].split('"', 1)[0]
     return ("https://ziglang.org/download/{version}/zig-{platform}-{version}.tar.xz".format(version = version, platform = platform), sha256)
-
-def _read_head(rctx, workspace, head, name):
-    path = workspace.get_child(name)
-    if not path.exists:
-        fail("%s: the head has no %s" % (_HEAD_BAZEL, name))
-    rctx.watch(path)
-    head[name] = rctx.read(path)
 
 def _label(name, label):
     """The repository path of the file label names in the file name, or None for another repository's."""
@@ -196,79 +188,95 @@ def patch_build_files(text):
                 paths.append(label + "/BUILD.bazel" if label else "BUILD.bazel")
     return paths
 
-def _registry_head_tree(rctx, workspace, head):
-    """Reads into head, and returns, the paths of the fixture's tree.
+def registry_head_files(read):
+    """The files of the fixture's tree, each path with its text.
 
-    They are _TREE_ROOTS, the go.mod and go.sum of each module go.work uses, each file that
-    MODULE.bazel or a file it includes names by a label, such as an include, a patch or the .bzl
-    of a use_repo_rule, the BUILD.bazel of each package that a patch among them names, each file
-    that a load of a BUILD.bazel or .bzl file among them names, and each file that an option or an
-    import of .bazelrc names by its path, such as a downloader config, so a label or a path the
-    head adds reaches the tree with no edit here.
+    They are _TREE_ROOTS; go.work and go.work.sum with the go.mod and go.sum of each module go.work
+    uses, or the root go.mod and go.sum of a head that has no go.work; each file that MODULE.bazel or
+    a file it includes names by a label, such as an include, a patch or the .bzl of a use_repo_rule;
+    the BUILD.bazel of each package that a patch among them names; each file that a load of a
+    BUILD.bazel or .bzl file among them names; and each file that an option or an import of .bazelrc
+    names by its path, such as a downloader config. So a label or a path the head adds reaches the
+    tree with no edit here.
+
+    Args:
+      read: a function of a path that returns the text of the head's file, or None where it has none.
     """
-    tree, queue = [], list(_TREE_ROOTS)
+    go = ["go.work", "go.work.sum"] if read("go.work") != None else ["go.mod"]
+    files, queue = {}, _TREE_ROOTS + go
+    for name in queue:
+        if read(name) == None:
+            fail("%s: the head has no %s" % (_HEAD_BAZEL, name))
     for _ in range(10000):
         if not queue:
             break
         name = queue.pop(0)
-        if name in tree:
+        text = None if name in files else read(name)
+        if text == None:
             continue
-        _read_head(rctx, workspace, head, name)
-        tree.append(name)
-        text = head[name]
-        found = []
+        files[name] = text
         if name == "go.work":
-            found = _go_work_modules(text)
+            queue += _go_work_modules(text)
+        elif name == "go.mod":
+            queue.append("go.sum")
         elif name == "MODULE.bazel" or name.endswith(".MODULE.bazel"):
-            found = [_label(name, s) for s in text.split('"')[1::2] if s.startswith("//")]
+            queue += [_label(name, s) for s in text.split('"')[1::2] if s.startswith("//")]
         elif name.endswith(".bzl") or name.endswith("BUILD.bazel"):
             for part in text.split("load(")[1:]:
                 part = part.lstrip()
                 if part.startswith('"'):
-                    found.append(_label(name, part[1:].split('"', 1)[0]))
+                    path = _label(name, part[1:].split('"', 1)[0])
+                    if path:
+                        queue.append(path)
         elif name.endswith(".patch"):
-            found = patch_build_files(text)
+            queue += patch_build_files(text)
         elif name.endswith("bazelrc"):
-            found = _bazelrc_files(text)
-        for path in found:
-            if path and path not in tree and path not in queue and workspace.get_child(path).exists and not workspace.get_child(path).is_dir:
-                queue.append(path)
+            queue += _bazelrc_files(text)
     if queue:
         fail("%s: the tree's files do not end" % _HEAD_BAZEL)
-    return tree
+    return files
 
 def _registry_head_bazel_impl(rctx):
     workspace = rctx.path(rctx.attr._workspace).dirname
-    head = {}
-    _read_head(rctx, workspace, head, ".github/ci-tools.yaml")
-    tree = _registry_head_tree(rctx, workspace, head)
-    for name in tree:
-        rctx.file("_tree/" + name, head[name], executable = False)
+    rctx.watch(workspace.get_child("go.work"))
+
+    def read(name):
+        path = workspace.get_child(name)
+        if not path.exists or path.is_dir:
+            return None
+        rctx.watch(path)
+        return rctx.read(path)
+
+    ci_tools = read(".github/ci-tools.yaml")
+    if ci_tools == None:
+        fail("%s: the head has no .github/ci-tools.yaml" % _HEAD_BAZEL)
+    head = registry_head_files(read)
+    for name, text in head.items():
+        rctx.file("_tree/" + name, text, executable = False)
     rctx.file("_tree/.bazelrc", head[".bazelrc"] + "\ncommon --incompatible_disallow_empty_glob=false\n", executable = False)
 
-    markers = [package + "/BUILD.bazel" for package, _ in PACKAGES if package and package + "/BUILD.bazel" not in tree]
+    markers = [package + "/BUILD.bazel" for package, _ in PACKAGES if package and package + "/BUILD.bazel" not in head]
     for name in markers:
         rctx.file("_tree/" + name, "", executable = False)
-    result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree", "--"] + sorted(tree + markers))
+    result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree", "--"] + sorted(head.keys() + markers))
     if result.return_code != 0:
         fail("%s: tar: %s" % (_HEAD_BAZEL, result.stderr))
     rctx.delete("_tree")
 
     bazelversion = head[".bazelversion"].strip()
-    ci_tools = head[".github/ci-tools.yaml"]
     cache = repository_cache(
         rctx,
         _HEAD_BAZEL,
         lock = json.decode(head["MODULE.bazel.lock"]),
-        go_work = head["go.work"],
+        go_work = head["go.work"] if "go.work" in head else head["go.mod"],
         bazelversion = bazelversion,
         ci_tools = ci_tools,
         archives = _EXTENSION_ARCHIVES + [_zig_archive(rctx)],
     )
     list_repository_cache(rctx, _HEAD_BAZEL)
-    for name in tree:
+    for name, text in head.items():
         if name.endswith("go.sum") or name.endswith("go.work.sum"):
-            rctx.file("sums/head/" + name, head[name], executable = False)
+            rctx.file("sums/head/" + name, text, executable = False)
     rctx.file("sums/gazelle/go.sum", cache.gazelle_sum, executable = False)
 
     row = ci_tools_row(_HEAD_BAZEL, ci_tools, _BAZEL_ROW[rctx.os.arch])
@@ -345,6 +353,44 @@ registry_gazelle_cache = rule(
     },
     doc = "The disk cache of one build of //:gazelle by the sealed nested Bazel of @registry_head_bazel, on the tree of the head's files, and a vendor directory of the repositories whose fetch compiles a program, zig_config and bazel_gazelle_go_repository_tools (tools/moves/internal/gazellefill), " +
           "so that registry_format_test's nested Bazel compiles neither the Gazelle binary, Gazelle's own tools nor the Zig launcher. Output groups disk_cache and vendor hold one each. Its inputs are that Bazel, the tree, the repository cache and the module tree alone.",
+)
+
+def _format_report_resources(_os, _inputs):
+    return {"cpu": 4, "memory": 4096}
+
+def _registry_format_report_impl(ctx):
+    report = ctx.actions.declare_file(ctx.label.name + ".json")
+    env = {"LEGION_REGISTRY_FORMAT_REPORT_OUT": report.path}
+    inputs = [depset(ctx.files.srcs), ctx.attr.git[DefaultInfo].default_runfiles.files]
+    for target, variable in ctx.attr.programs.items() + ctx.attr.data.items():
+        files = target[DefaultInfo].files.to_list()
+        if len(files) != 1:
+            fail("registry_format_report %s: %s gives %d files, not one" % (ctx.label, target.label, len(files)))
+        env[variable] = files[0].path
+        inputs += [target[DefaultInfo].files, target[DefaultInfo].default_runfiles.files]
+    ctx.actions.run_shell(
+        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin LEGION_REGISTRY_FORMAT_REPORT_OUT=$root/$LEGION_REGISTRY_FORMAT_REPORT_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestRegistryFormatComparison$"',
+        arguments = [ctx.executable.git.dirname, ctx.executable.test.path],
+        inputs = depset(transitive = inputs),
+        tools = [ctx.attr.git[DefaultInfo].files_to_run, ctx.attr.test[DefaultInfo].files_to_run],
+        outputs = [report],
+        env = env,
+        mnemonic = "RegistryFormatComparison",
+        progress_message = "Comparing each registry map that sets bazel_format with its head for %{label}",
+        resource_set = _format_report_resources,
+    )
+    return [DefaultInfo(files = depset([report]))]
+
+registry_format_report = rule(
+    implementation = _registry_format_report_impl,
+    attrs = {
+        "data": attr.label_keyed_string_dict(mandatory = True, allow_files = True, doc = "The comparison's other inputs, each one file or directory, with the environment variable that names it."),
+        "git": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "programs": attr.label_keyed_string_dict(mandatory = True, allow_files = True, cfg = "exec", doc = "The programs the comparison runs, each with the environment variable that names it."),
+        "srcs": attr.label_list(allow_files = True, doc = "The files the comparison reads beside those of data."),
+        "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestRegistryFormatComparison."),
+    },
+    doc = "RegistryFormatComparison: TestRegistryFormatComparison run as one build action. It applies each added map that sets bazel_format to its base and writes a report: for each comparison of @registry_inputs its base, its head, the maps it compared and the problems it found. A map that does not regenerate is a problem in the report, which registry_format_test reads and fails on.",
 )
 
 def _registry_test_files_impl(ctx):
