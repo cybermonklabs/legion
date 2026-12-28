@@ -1160,6 +1160,67 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 	return matched && known
 }
 
+// ReviewInputPull finds the current pull named by the review's attested producer results.
+// An explicit pull number can also match a producer dependency's launch-bound result.
+func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Placement) *TaskPull {
+	hint := placement.PullRequest
+	if placement.Repository == "" || placement.Revision == "" && hint == 0 {
+		return nil
+	}
+	var target *TaskPull
+	for _, edge := range review.Inputs {
+		if !edge.Attests && hint == 0 {
+			continue
+		}
+		source := w.Attempt(edge.Attempt)
+		if source == nil {
+			return nil
+		}
+		if !PlanTask(source.Definition).ProducesWork() {
+			continue
+		}
+		receipt := source.Report
+		if receipt == nil {
+			return nil
+		}
+		named := receipt.PullRequest
+		if hint > 0 {
+			named = ResultPullRequest(source)
+		}
+		if named == nil || !strings.EqualFold(named.Repository, placement.Repository) ||
+			hint > 0 && hint != named.Number || placement.Revision != "" && receipt.Commit != placement.Revision {
+			continue
+		}
+		if w.TaskResultAttempt(w.Slot(source.TaskKey)) != source || !source.PassStands && !source.Delivered {
+			return nil
+		}
+		launch := source.LatestLaunch()
+		if launch == nil || launch.Session == "" ||
+			!receipt.ForLaunch(w.Issue, source.ID, uint64(launch.Number), launch.Session) {
+			return nil
+		}
+		pull := w.Pull(placement.Repository, named.Number)
+		if pull == nil || pull.Head != receipt.Commit || !commitid.Valid(pull.Head) || commitid.Zero(pull.Head) ||
+			!strings.EqualFold(pull.HeadRepository, placement.Repository) || pull.State != "open" && pull.State != "merged" {
+			return nil
+		}
+		current := w.pullFacts(pull)
+		delivery := w.DeliveryPull(source)
+		if !current.latest || delivery == nil {
+			return nil
+		}
+		identity := w.pullFacts(delivery)
+		if current.repositoryID != identity.repositoryID || current.pullRequestID != identity.pullRequestID {
+			return nil
+		}
+		if target != nil && target.Number != pull.Number {
+			return nil
+		}
+		target = pull
+	}
+	return target
+}
+
 // TestingDecision judges a tester's launch from the checks published at its tested head.
 // A historical report with checks still pending waits rather than fails.
 func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, commit string, historical bool) (report.TaskDecision, int64) {

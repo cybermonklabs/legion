@@ -101,6 +101,7 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 			t.Parallel()
 			rig := newTaskWorkflowRig(t)
 			const repo = "acme/widgets"
+			rig.serveRepositoryRead(repo)
 			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
 			seedExec(t, rig.database, "record a different repository base tip", `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)

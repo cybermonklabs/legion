@@ -26,7 +26,9 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			t.Parallel()
 			f := newTaskWorkflowRig(t)
 			h := mergewindowtest.NewHarness(t, f.database)
-			const repo, number, repositoryID = mergewindowtest.Repo, 73, 47
+			const repo, number = mergewindowtest.Repo, 73
+			repositoryID, _ := testPullIDs(repo, number)
+			f.serveRepositoryRead(repo)
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			work := h.Origin.Clone(t)
 			mergeBase := h.Origin.SHA("main")
@@ -272,5 +274,119 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 				t.Fatalf("previously bound launch changed after upgrade: %+v, provider reads=%d", retained, githubReads.Load())
 			}
 		})
+	}
+}
+
+func TestReviewerLaunchNamesThePullFromItsExactProducerReport(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"exact_producer", "released_producer_result", "missing_producer_launch",
+		"superseded_producer_launch", "wrong_pull", "moved_head", "replaced_pull_identity"} {
+		t.Run(scenario, func(t *testing.T) {
+			checkReviewerLaunchPullFromProducer(t, scenario)
+		})
+	}
+}
+
+func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
+	t.Helper()
+	f := newTaskSettlementFixture(t)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	seedExec(t, f.database, "confirm the issue owns the reported pull", `
+		update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key)
+	f.setPlan(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": true, "pull_request": settlementPull},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+	)
+
+	producer := f.worker(t, "session-review-launch-producer")
+	work := f.take(t, "work", f.team)
+	sourceBinding := f.confirmAt(t, work, producer, taskWorkflowHead)
+	source := f.reportFor(t, work, sourceBinding, producer, report.Facts{
+		Summary: "Publish the work this task reviews", Body: "{}", Commit: taskWorkflowHead,
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+	if !source.ForLaunch(f.issue.Key, work, 1, producer.Token) {
+		t.Fatalf("the producer report is not bound to its launch: %+v", source)
+	}
+
+	reviewer := f.worker(t, "session-review-launch-reviewer")
+	attempt := f.take(t, "review", f.team)
+	binding := map[string]any{
+		"team_run": f.team, "session": reviewer.Token, "binding_id": uuid.NewString(),
+		"repository": settlementRepo, "revision": taskWorkflowHead,
+		"readiness_revision": f.launchRevision(t, attempt),
+	}
+	path := "/runs/" + attempt + "/launches/1" + durableReportBind
+	switch scenario {
+	case "released_producer_result":
+		closed := decodeBody[report.TaskRelease](t, wantStatus(t, "close the producer after its report",
+			f.call(t, http.MethodPost, "/tasks/work/release/close", f.daemon,
+				report.TaskCloseInput{TeamRun: f.team, Attempt: work}), http.StatusOK))
+		wantStatus(t, "release the producer after proving its exact launch ended",
+			f.call(t, http.MethodPost, "/tasks/work/release/open", f.daemon, report.TaskOpenInput{
+				TeamRun: f.team, ReleaseID: closed.ReleaseID,
+				Ended: []report.LaunchEnd{{Attempt: work, Number: 1, BindingID: sourceBinding}},
+			}), http.StatusOK)
+		retained := taskAttemptIn(t, f.workflow(t), work)
+		if launch := retained.LatestLaunch(); retained.Current || !retained.PassStands ||
+			retained.Report == nil || retained.Report.ID != source.ID || launch == nil || launch.Number != 1 || !launch.Retired {
+			t.Fatalf("the released producer did not keep the accepted report from launch 1: %+v", retained)
+		}
+		binding["readiness_revision"] = f.launchRevision(t, attempt)
+	case "missing_producer_launch":
+		seedExec(t, f.database, "lose the producer launch and its dependent report", `
+			delete from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1`, f.issue.Key, work)
+	case "superseded_producer_launch":
+		seedExec(t, f.database, "retire the reported producer launch", `
+			update workflow_run_launches set retired = true where issue_key = $1 and run_id = $2 and launch = 1`, f.issue.Key, work)
+		seedExec(t, f.database, "start a replacement that has no report", `
+			insert into workflow_run_launches
+				(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+			select issue_key, run_id, 2, task, kind, place, start_no, 'session-review-launch-successor', $3, placement
+			from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1`,
+			f.issue.Key, work, uuid.NewString())
+	case "wrong_pull":
+		binding["pull_request"] = settlementPull + 1
+	case "moved_head":
+		writeHead(t, f.database, settlementRepo, settlementPull, lifecycleNextHead, "open", f.issue.Key)
+		verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	case "replaced_pull_identity":
+		const spelling = "Acme/Widgets"
+		writeHead(t, f.database, spelling, settlementPull, taskWorkflowHead, "open", f.issue.Key)
+		verifyFixturePullRepository(t, f.database, spelling, settlementPull)
+		seedExec(t, f.database, "record a recreated pull under the same name",
+			`update pull_request_heads set pull_repository_id = pull_repository_id + 1, pull_request_id = pull_request_id + 1
+				where repo = $1 and number = $2`, spelling, settlementPull)
+	}
+	reply := f.call(t, http.MethodPut, path, f.daemon, binding)
+	switch scenario {
+	case "wrong_pull":
+		wantStatus(t, "refuse a different pull from the producer's", reply, http.StatusConflict)
+		return
+	case "missing_producer_launch":
+		wantStatus(t, "refuse confirmation after the attested input's report is gone", reply, http.StatusConflict)
+		return
+	}
+	confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the reviewer without a pull hint", reply, http.StatusOK))
+	if scenario == "superseded_producer_launch" || scenario == "moved_head" || scenario == "replaced_pull_identity" {
+		if confirmation.Placement == nil || confirmation.Placement.PullRequest != 0 {
+			t.Fatalf("%s selected a pull without current producer evidence: %+v", scenario, confirmation)
+		}
+		return
+	}
+	if p := confirmation.Placement; p == nil || p.Repository != settlementRepo ||
+		p.PullRequest != settlementPull || p.Revision != taskWorkflowHead {
+		t.Fatalf("reviewer launch = %+v, want producer's pull %s#%d at %s",
+			p, settlementRepo, settlementPull, taskWorkflowHead)
+	}
+	var owner string
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select task_key from workflow_task_pull_requests where issue_key = $1 and repo = $2 and number = $3`,
+		f.issue.Key, settlementRepo, settlementPull).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if want := taskSlotIn(t, f.workflow(t), "work").Key; owner != want {
+		t.Fatalf("pull binding moved to %q, want the implementation task %q", owner, want)
 	}
 }

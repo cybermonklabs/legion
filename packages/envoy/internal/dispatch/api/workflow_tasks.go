@@ -922,6 +922,15 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			return nil, errReportStale
 		}
 		place.Repository, place.PullRequest, place.Revision = strings.ToLower(assigned.Repository), assigned.Number, currentHead
+	} else if report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
+		slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests }) {
+		pull := workflow.ReviewInputPull(a, place)
+		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
+			return nil, errReportStale
+		}
+		if pull != nil {
+			place.PullRequest, place.Revision = pull.Number, pull.Head
+		}
 	} else if pull := workflow.Pull(place.Repository, place.PullRequest); pull != nil {
 		if place.Revision != "" && place.Revision != pull.Head {
 			return nil, errReportStale
