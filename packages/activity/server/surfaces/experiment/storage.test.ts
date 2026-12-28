@@ -137,8 +137,9 @@ function changesFixtureSql(sql: string, params: BoundParameters) {
 
 /**
  * The changes read's store: ClickHouse's answers over `changesRelations`, recorded in
- * `testdata/experiment-changes-sql.json`. `ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test
- * server/surfaces/experiment/storage.test.ts` with a signed-in `tq` records them again.
+ * `testdata/experiment-changes-sql.json`. `ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test --timeout 60000
+ * server/surfaces/experiment/storage.test.ts` with a signed-in `tq` records them again; each
+ * recorded read may take up to 25 s, past the test's default timeout.
  */
 async function changesFixture() {
   const file = new URL("./testdata/experiment-changes-sql.json", import.meta.url);
@@ -461,7 +462,7 @@ describe("an Experiment refresh after a kept read", () => {
     expect([...costSessions].sort()).toEqual(["A", "B"]);
     // The answers hold no hour of A or B, so none of A's hours is kept, nor B's on the 27th.
     expect(rows(db)).toEqual({ tools: [], costs: [] });
-  }, 60_000);
+  });
 
   test("a day the batches wrote outside the window is not read", async () => {
     const db = model();
