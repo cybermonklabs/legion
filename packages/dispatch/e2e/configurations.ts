@@ -213,6 +213,7 @@ function commandLineTokens(argv: readonly string[], from: number): CommandLineTo
 }
 
 export interface FileSelection {
+  readonly filters: readonly string[];
   readonly userInterface: boolean;
   readonly keeps: (path: string) => boolean;
 }
@@ -220,9 +221,11 @@ export interface FileSelection {
 export function filesOnCommandLine(argv: readonly string[]): FileSelection | undefined {
   if (argv[2] !== "test") return undefined;
   const tokens = commandLineTokens(argv, 3);
-  const filters = keptFilters(argv, tokens).map(fileFilter);
+  const filters = keptFilters(argv, tokens);
+  const matchers = filters.map(fileFilter);
   return {
-    keeps: (path) => filters.length === 0 || filters.some((filter) => filter(path)),
+    filters,
+    keeps: (path) => matchers.length === 0 || matchers.some((filter) => filter(path)),
     userInterface: tokens.userInterface,
   };
 }

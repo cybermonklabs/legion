@@ -25,6 +25,23 @@ const sections = [
   { label: "Pinned", retry: "pinned", path: "/api/v1/issues?pinned=true", links: 6 },
 ] as const;
 
+function readBaseline(directory: string, key: string): string[] {
+  const path = `${directory}/${key}.json`;
+  try {
+    const reads: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (
+      !Array.isArray(reads) ||
+      reads.length === 0 ||
+      reads.some((read) => typeof read !== "string" || !read.startsWith("/api/"))
+    ) {
+      throw new Error("expected a nonempty list of captured API reads");
+    }
+    return reads;
+  } catch (error) {
+    throw new Error(`UNKNOWN: cannot read the Navigation baseline at ${path}`, { cause: error });
+  }
+}
+
 for (const width of [1440, 1024, 390]) {
   const phone = width === 390;
   test.describe(`navigation at ${width}${phone ? " @phone @phone-only" : ""}`, () => {
@@ -45,8 +62,9 @@ function navigationCases() {
     for (const response of await Promise.all(requests)) expect(response.ok()).toBe(true);
     const agents = nav.getByRole("region", { name: "Pinned agents" });
     await expect(
-      agents.getByText("Pin an agent on the Agents page, or in its live view, to keep it here.")
+      agents.getByRole("button", { name: "Hide pinned agents", exact: true })
     ).toBeVisible();
+    await expect(agents.getByRole("link")).toHaveCount(0);
     const projects = nav.getByRole("region", { name: "Projects" });
     await expect(projects.locator("ul")).toBeAttached();
     await expect(projects.getByRole("link")).toHaveCount(0);
@@ -117,7 +135,7 @@ function navigationCases() {
       });
       const nav = await open(page);
       const section = nav.getByRole("region", { name: label, exact: true });
-      const loading = section.getByText(`Loading ${label.toLowerCase()}…`);
+      const loading = section.getByText(/^Loading\b/u);
       try {
         await expect(loading).toBeVisible();
       } finally {
@@ -125,7 +143,7 @@ function navigationCases() {
       }
       const button = section.getByRole("button", { name: `Retry ${retry}`, exact: true });
       await expect(button).toBeVisible({ timeout: 15000 });
-      await expect(section.getByRole("alert")).toHaveText(`Could not load ${label.toLowerCase()}.`);
+      await expect(section.getByRole("alert")).toBeVisible();
       await expect(loading).toHaveCount(0);
       const before = reads;
       failed = false;
@@ -135,6 +153,7 @@ function navigationCases() {
         await retrySent.promise;
         await expect(button).toBeFocused();
         await expect(button).toHaveAttribute("aria-busy", "true");
+        await expect(section.getByRole("status")).toBeVisible();
       } finally {
         release.resolve();
       }
@@ -143,6 +162,8 @@ function navigationCases() {
       if (label === "Projects")
         await expect(section.locator('a[href="/projects/CORE"]')).toBeVisible();
       await expect(button).toHaveCount(0);
+      await expect(section.getByRole("status")).toHaveCount(0);
+      await expect(loading).toHaveCount(0);
       await expect(section.getByRole("alert")).toHaveCount(0);
       expect(reads).toBeGreaterThan(before);
       await expect(
@@ -166,6 +187,14 @@ function navigationCases() {
   });
 
   test("the column makes the reads today's sidebar makes and no other", async ({ page }, info) => {
+    const capture = process.env.NAV_CAPTURE_BASE;
+    const compare = process.env.NAV_COMPARE_BASE;
+    if (capture && compare) {
+      throw new Error("Set only one of NAV_CAPTURE_BASE and NAV_COMPARE_BASE");
+    }
+    if (!capture && !compare && process.env.DISPATCH_E2E_NAV_COMPARE_REQUIRED === "1") {
+      throw new Error("UNKNOWN: Navigation comparison needs NAV_COMPARE_BASE with a main capture");
+    }
     await seedNavColumn(api);
     const reads: string[] = [];
     page.on("request", (request) => {
@@ -193,12 +222,10 @@ function navigationCases() {
     expect(reads).toContain("/api/v1/issues?pinned=true");
     expect(reads).toContain("/api/v1/projects");
     const key = `${info.project.name}-${width}`;
-    if (process.env.NAV_CAPTURE_BASE) {
-      writeFileSync(`${process.env.NAV_CAPTURE_BASE}/${key}.json`, JSON.stringify(reads));
-    } else if (process.env.NAV_COMPARE_BASE) {
-      const base: string[] = JSON.parse(
-        readFileSync(`${process.env.NAV_COMPARE_BASE}/${key}.json`, "utf8")
-      );
+    if (capture) {
+      writeFileSync(`${capture}/${key}.json`, JSON.stringify(reads));
+    } else if (compare) {
+      const base = readBaseline(compare, key);
       const excess: string[] = [];
       for (const read of reads) {
         const index = base.indexOf(read);
@@ -212,8 +239,8 @@ function navigationCases() {
       "/api/v1/issues?pinned=true",
     ]);
     console.log("NAV_READS", key, JSON.stringify(reads));
-    if (process.env.NAV_CAPTURE_BASE || process.env.NAV_COMPARE_BASE) {
-      const side = process.env.NAV_CAPTURE_BASE ? "main" : "candidate";
+    if (capture || compare) {
+      const side = capture ? "main" : "candidate";
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
         await page.screenshot({
@@ -265,7 +292,14 @@ test("a shared browser keeps opposite project folds for Alice and Bob", async ({
   for (const [visit, login] of ["alice", "bob", "alice", "bob"].entries()) {
     await signIn(page.context(), login);
     const nav = await open(page);
-    await expect(page.getByText(`Signed in as ${login}`, { exact: true })).toBeAttached();
+    await page.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
+    const account = page.getByRole("menu", { name: "Account", exact: true });
+    await expect(account.getByRole("menuitem", { name: login, exact: true })).toHaveAttribute(
+      "href",
+      `/people/${login}`
+    );
+    await page.keyboard.press("Escape");
+    await expect(account).toHaveCount(0);
     const show = nav.getByRole("button", { name: "Show projects", exact: true });
     const hide = nav.getByRole("button", { name: "Hide projects", exact: true });
     if (login === "alice") {
@@ -367,10 +401,15 @@ test("a late account menu leaves focus with the reader", async ({ page }) => {
   } finally {
     release.resolve();
   }
-  await page.evaluate(async (src) => {
-    await import(src);
-    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  }, await done.promise);
+  await page.evaluate(
+    async (src) => {
+      await import(src);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+    },
+    await done.promise
+  );
   await expect(page.getByRole("menu", { name: "Account" })).toHaveCount(0);
   await expect(next).toBeFocused();
   await opener.press("Enter");

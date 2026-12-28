@@ -3,6 +3,7 @@ import { expect } from "@playwright/test";
 import * as api from "./api";
 import { seedNavColumn, visitNavigation } from "./nav-seed";
 import { stubbed } from "./stub/stub-test";
+import { navigationShortcuts } from "./tooltip-expected/nav";
 
 const test = stubbed(() => seedNavColumn(api));
 
@@ -82,9 +83,9 @@ for (const width of [1440, 1024, 390]) {
       }
     }
     for (const [name, key] of [
-      ["Inbox", "g i"],
-      ["Agents", "g a"],
-      ["Settings", "g s"],
+      ["Inbox", navigationShortcuts.inbox],
+      ["Agents", navigationShortcuts.agents],
+      ["Settings", navigationShortcuts.settings],
     ] as const) {
       const link = nav.getByRole("link", { name: new RegExp(`^${name}`) });
       for (const action of phone ? ["focus"] : ["hover", "focus"]) {
@@ -97,11 +98,14 @@ for (const width of [1440, 1024, 390]) {
           }
           await expect(link).toBeFocused();
         }
-        const tip = page.getByRole("tooltip").filter({ hasText: key });
+        const tip = page.getByRole("tooltip");
+        await expect(tip).toHaveCount(1);
         await expect(tip).toBeVisible();
-        expect(await link.getAttribute("aria-describedby")).toContain(
-          (await tip.getAttribute("id")) ?? "missing"
-        );
+        await expect(tip.locator("kbd"), `${name}: shortcut on ${action}`).toBeVisible();
+        await expect(tip.locator("kbd"), `${name}: shortcut on ${action}`).toHaveText(key);
+        const id = await tip.getAttribute("id");
+        expect(id, name).toBeTruthy();
+        expect((await link.getAttribute("aria-describedby"))?.split(/\s+/u)).toContain(id);
         await page.keyboard.press("Escape");
         await expect(tip).toHaveCount(0);
         await page.mouse.move(0, 0);

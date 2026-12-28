@@ -7,13 +7,7 @@ import { holdFirstRequest } from "./editor";
 import { typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { reviewedRoutes } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
-import {
-  failBuildScript,
-  missEntryChunk,
-  openSignOut,
-  recordTabReloads,
-  tabReloads,
-} from "./shell";
+import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
 import { expect, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
 import { reviewSessions } from "./workspace";
@@ -105,7 +99,7 @@ test("signing out revokes the session on the server and returns to the sign-in p
     });
   expect((await whoami()).status).toBe(200);
 
-  await (await openSignOut(page)).click();
+  await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
 
   expect((await whoami()).status).toBe(401);
@@ -420,8 +414,9 @@ test("the document editor renders headings and ordered lists with real typograph
 test("shared Inter, monospace and notices on each registered route", async ({ browser }) => {
   test.setTimeout(240_000);
   const seed = await seedReviewRoutes({ boundMs: 60000 });
-  const session = reviewSessions[0]?.session_id;
-  if (!session) throw new Error("missing seeded review session");
+  const agent = reviewSessions[0];
+  if (!agent) throw new Error("missing seeded review session");
+  const session = agent.session_id;
   const slug = await uploadAgentPicture(session, "shot.png");
   const covered = new Set<string>();
   await withAlice(browser, async (page) => {
@@ -570,6 +565,37 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
       expect(actual.html, route.id).toBe("Dispatch Inter");
       expect(actual.body, route.id).toBe("Dispatch Inter");
       expect(actual.count, route.id).toBeGreaterThan(0);
+      if (route.id === "agents") {
+        const row = page.locator(`[data-agent-row="${session}"]`);
+        await expect(row).toBeVisible();
+        await page.evaluate(() => {
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { writeText: () => Promise.reject(new Error("refused")) },
+          });
+          document.execCommand = () => false;
+        });
+        for (const { label, value, what } of [
+          { label: "ID", value: session, what: "session ID" },
+          { label: "title", value: agent.title, what: "session title" },
+        ]) {
+          const copy = row.getByRole("button", { name: `Copy ${what} ${value}`, exact: true });
+          await expect(
+            copy.getByText(label, { exact: true }),
+            `Agents ${label} label uses Inter`
+          ).toHaveCSS("font-family", /^"?Dispatch Inter"?(?:,|$)/u);
+          await copy.click();
+          const code = row
+            .locator('[data-copy-status="failed"] code')
+            .and(row.getByText(value, { exact: true }));
+          await expect(code).toBeVisible();
+          await expect(code, `Agents ${label} copy value uses monospace`).toHaveCSS(
+            "font-family",
+            /^[^,]*mono/i
+          );
+        }
+        console.log("W9_AGENTS_FONTS", "Inter labels", "monospace values");
+      }
       expect(actual.wrong, route.id).toEqual([]);
       await expect.poll(() => typefaceStatuses(page), { message: route.id }).toContain("loaded");
       console.log("W9_TYPEFACE", route.id, JSON.stringify(actual));

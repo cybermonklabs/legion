@@ -12,8 +12,8 @@ import { Link } from "react-router-dom";
 import { useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { buildPersonPath } from "../refs/page-routes";
-import { importAccountActions } from "./account-actions-loader";
 import type AccountActions from "./AccountActions";
+import { importAccountActions } from "./account-actions-loader";
 
 type AccountActionsComponent = typeof AccountActions;
 

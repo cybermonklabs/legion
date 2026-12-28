@@ -1,28 +1,80 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+import { navigationShortcuts as keys } from "../tooltip-expected/nav";
 
-export function navigationTooltips(page: Page) {
-  const shell = page.locator('aside[aria-label="Navigation"]');
-  const nav = shell.getByRole("navigation", { name: "Navigation" });
+export const navigationShell = (page: Page) => page.locator('aside[aria-label="Navigation"]');
+
+export type NavigationTooltip = { name: string; trigger: Locator; key: string | RegExp };
+
+export function navigationTooltips(
+  page: Page,
+  { compact = false, workspace = false } = {}
+): NavigationTooltip[] {
+  const shell = navigationShell(page);
+  const nav = shell.getByRole("navigation", { name: "Navigation", exact: true });
   return [
-    { name: "search", trigger: shell.getByRole("button", { name: /^Search/ }), key: /K/i },
-    { name: "new issue", trigger: shell.getByRole("button", { name: /^New issue/ }), key: /c/i },
     {
-      name: "hide sidebar",
-      trigger: shell.getByRole("button", { name: "Hide sidebar" }),
-      key: /Shift\+S/,
+      name: "search",
+      trigger: shell.getByRole("button", { name: "Search", exact: true }),
+      key: keys.search,
     },
-    { name: "inbox", trigger: nav.getByRole("link", { name: /^Inbox/ }), key: /g i/ },
-    { name: "peek", trigger: nav.getByRole("button", { name: /^Peek/ }), key: /i/ },
-    { name: "agents", trigger: nav.locator('a[href="/agents"]'), key: /g a/ },
-    { name: "priorities", trigger: nav.locator('a[href="/priorities"]'), key: /Enter/ },
-    { name: "settings", trigger: nav.locator('a[href="/settings"]'), key: /g s/ },
-    { name: "project", trigger: nav.locator('a[href="/projects/CORE"]'), key: /Enter/ },
-    { name: "pinned issue", trigger: nav.locator('a[href="/issues/CORE-1"]'), key: /Enter/ },
-    { name: "pinned agent", trigger: nav.getByRole("link", { name: "Planner" }), key: /Enter/ },
+    {
+      name: "new issue",
+      trigger: shell.getByRole("button", { name: "New issue", exact: true }),
+      key: keys.newIssue,
+    },
+    ...(!compact
+      ? [
+          {
+            name: "hide sidebar",
+            trigger: shell.getByRole("button", { name: "Hide sidebar", exact: true }),
+            key: keys.hideSidebar,
+          },
+        ]
+      : []),
+    { name: "inbox", trigger: nav.getByRole("link", { name: /^Inbox\b/u }), key: keys.inbox },
+    ...(!compact
+      ? [
+          {
+            name: "peek",
+            trigger: nav.getByRole("button", {
+              name: "Peek at the inbox without leaving this page",
+              exact: true,
+            }),
+            key: keys.peek,
+          },
+        ]
+      : []),
+    { name: "agents", trigger: nav.getByRole("link", { name: /^Agents\b/u }), key: keys.agents },
+    {
+      name: "pinned agent",
+      trigger: nav.getByRole("link", { name: "Planner", exact: true }),
+      key: "Enter",
+    },
     {
       name: "unpin agent",
-      trigger: nav.getByRole("button", { name: "Unpin Planner from the sidebar" }),
-      key: /Enter/,
+      trigger: nav.getByRole("button", { name: "Unpin Planner from the sidebar", exact: true }),
+      key: "Enter",
+    },
+    ...(workspace
+      ? [
+          {
+            name: "agent workspace",
+            trigger: nav.getByRole("link", { name: "Agent workspace", exact: true }),
+            key: "Enter",
+          },
+        ]
+      : []),
+    { name: "priorities", trigger: nav.getByRole("link", { name: /^Priorities\b/u }), key: "Enter" },
+    { name: "pinned issue", trigger: nav.locator('a[href="/issues/CORE-1"]'), key: "Enter" },
+    {
+      name: "project",
+      trigger: nav.getByRole("link", { name: /^Project CORE\b/u }),
+      key: "Enter",
+    },
+    {
+      name: "settings",
+      trigger: nav.getByRole("link", { name: "Settings", exact: true }),
+      key: keys.settings,
     },
   ];
 }

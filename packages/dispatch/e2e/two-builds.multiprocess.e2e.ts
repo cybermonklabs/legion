@@ -1349,37 +1349,47 @@ async function roll(
     test.info().annotations.push({ description: walked, type: `${direction} walk` });
     console.log(walked);
     if (stale) {
-      const outcomes = await Promise.allSettled(tips.map(async (tab, index) => {
-        const input = index === 0 ? "keyboard" : "pointer";
-        const reloads = await recordTabReloads(tab, [3, 2, 1]);
-        await tab.route((url) => tooltipPopupChunk.test(url.pathname), (route) =>
-          route.fulfill({ status: 404, contentType: "text/plain", body: "not found" })
-        );
-        const failed = tab.waitForResponse((res) => tooltipPopupChunk.test(new URL(res.url()).pathname));
-        const search = tab.getByRole("button", { name: "Search", exact: true });
-        if (input === "keyboard") {
-          await tab.getByRole("button", { name: "Dispatch", exact: true }).press("Tab");
-        } else {
-          await search.hover();
-        }
-        const response = await failed;
-        expect(response.status()).toBe(404);
-        await tab.evaluate(async (url) => {
-          await import(url).catch(() => undefined);
-          await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
-        }, response.url());
-        console.log("OLD_TAB_TOOLTIP_404", input, from.dist.entry, to.dist.entry);
-        await expect.soft(search, `${input} keeps Search available`).toBeVisible();
-        if (!(await search.isVisible())) return;
-        if (input === "keyboard") await expect.soft(search).toBeFocused();
-        await expect(tab.getByRole("tooltip")).toHaveCount(0);
-        expect(await search.getAttribute("aria-describedby")).toBeNull();
-        await tab.keyboard.press("Escape");
-        await expect(heading(tab, "Inbox")).toBeVisible();
-        expect(await tabReloads(tab)).toEqual(reloads);
-        await tab.getByRole("navigation", { name: "Navigation" }).getByRole("link", { name: /^Agents/ }).click();
-        await expect(tab).toHaveURL(/\/agents$/);
-      }));
+      const outcomes = await Promise.allSettled(
+        tips.map(async (tab, index) => {
+          const input = index === 0 ? "keyboard" : "pointer";
+          const reloads = await recordTabReloads(tab, [3, 2, 1]);
+          await tab.route(
+            (url) => tooltipPopupChunk.test(url.pathname),
+            (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "not found" })
+          );
+          const failed = tab.waitForResponse((res) =>
+            tooltipPopupChunk.test(new URL(res.url()).pathname)
+          );
+          const search = tab.getByRole("button", { name: "Search", exact: true });
+          if (input === "keyboard") {
+            await tab.getByRole("button", { name: "Dispatch", exact: true }).press("Tab");
+          } else {
+            await search.hover();
+          }
+          const response = await failed;
+          expect(response.status()).toBe(404);
+          await tab.evaluate(async (url) => {
+            await import(url).catch(() => undefined);
+            await new Promise<void>((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => done()))
+            );
+          }, response.url());
+          console.log("OLD_TAB_TOOLTIP_404", input, from.dist.entry, to.dist.entry);
+          await expect.soft(search, `${input} keeps Search available`).toBeVisible();
+          if (!(await search.isVisible())) return;
+          if (input === "keyboard") await expect.soft(search).toBeFocused();
+          await expect(tab.getByRole("tooltip")).toHaveCount(0);
+          expect(await search.getAttribute("aria-describedby")).toBeNull();
+          await tab.keyboard.press("Escape");
+          await expect(heading(tab, "Inbox")).toBeVisible();
+          expect(await tabReloads(tab)).toEqual(reloads);
+          await tab
+            .getByRole("navigation", { name: "Navigation" })
+            .getByRole("link", { name: /^Agents/ })
+            .click();
+          await expect(tab).toHaveURL(/\/agents$/);
+        })
+      );
       expect.soft(outcomes.filter((result) => result.status === "rejected")).toEqual([]);
       const spent = await recordTabReloads(stale, [3, 2, 1]);
       let requests = 0;

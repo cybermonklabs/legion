@@ -5,7 +5,7 @@ import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
-import { busRunOf, stubProjectNames } from "./configurations";
+import { busRunOf, filesOnCommandLine, stubProjectNames } from "./configurations";
 import {
   previousPgDigestVariable,
   previousPgKeyVariable,
@@ -214,6 +214,11 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  const files = filesOnCommandLine(process.argv);
+  const navigationSelected = files?.filters.some((filter) =>
+    /(?:^|\/)nav-column(?:\.e2e\.ts)?(?::\d+(?::\d+)?)?$/u.test(filter)
+  );
+  process.env.DISPATCH_E2E_NAV_COMPARE_REQUIRED = navigationSelected ? "1" : "0";
   console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
   buildChromiumNetlinkLibrary();
   console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);
