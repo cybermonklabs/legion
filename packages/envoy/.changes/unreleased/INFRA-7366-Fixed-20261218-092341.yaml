@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A mention in a document's ask block counts once, under the document. The ask indexes the words of its answer. If the block leaves the document, the ask indexes its question again. Older document versions do not index the answer from the block's opening line. The server repairs existing edges in the background."
-time: 2026-12-18T09:23:41.229856048Z
-custom:
-    Issue: INFRA-7366

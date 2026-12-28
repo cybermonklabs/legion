@@ -365,8 +365,9 @@ public API routes.
 Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests and on the bot's
 pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
-`.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`, and only its
-`main-cache` job saves the Bazel repository cache.
+`.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
+selects the affected targets, and one `main-cache` job builds and tests each part of them.
+`.github/workflows/repository-cache.yaml` saves the Bazel repository cache.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
@@ -471,8 +472,9 @@ matter. If sources disagree on the target, neither clears it. Build failures, ti
 flaky results stay in the verdict. After leaving out a target, known-empty leg defects and
 no defects in the remaining failed targets are required for complete evidence.
 
-The current `ci` and `main-cache` jobs each publish `bazel-bep` for their own run. Neither
-that artifact nor a cache hit supplies a failed input key or authorizes a merge.
+The `ci` job publishes `bazel-bep` for its run, and each `main-cache` job publishes
+`bazel-bep-<part>` for its part. Neither artifact nor a cache hit supplies a failed input key or
+authorizes a merge.
 
 The live bot does not start or continue keyed retries. A staging with a stored retry ends
 `retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
@@ -864,7 +866,8 @@ Dispatch cannot read take the time Dispatch recorded them. A change of rank, iss
 design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
 its acceptance steps is a change of result. Each pass that judges the repository fills the rows
 recorded before its snapshot with its verdict (`held`, `free` or `unread`), the holders it names
-and the time it decided, and every Dispatch process deletes the rows older than 30 days.
+and the time it decided, and every Dispatch process whose roles include `worker` deletes the rows
+older than 30 days (`jobMergeWindowJournalPrune`, in `cmd/dispatch/roles.go`).
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
