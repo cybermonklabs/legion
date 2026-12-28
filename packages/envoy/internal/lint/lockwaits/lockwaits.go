@@ -244,6 +244,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
+	"internal/dispatch/store/policy_switch.go":  {"LockRestriction"},
 	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
 	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
 	"internal/dispatch/store/session_use.go":    {"firstUseLock", "lockFirstUse"},
@@ -482,6 +483,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/session_places.go": {
+		"placeFoundSessions": {{"with held as materialized ( select session.id, named.project from public.agent_sessions session", lockInsideALargerStatement}},
+		"placeSessionsIn":    {{"with held as materialized ( select session.id, named.project from public.agent_sessions session", lockInsideALargerStatement}}},
 	"internal/dispatch/store/session_tuples.go": {
 		"StepSessionTuples": {{"from public.session_tuple_marks where session_id = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/session_titles_fill.go": {

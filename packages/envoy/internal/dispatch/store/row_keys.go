@@ -412,12 +412,15 @@ func (l RowSecurityList) targetKeysOfRow(name string, copying, everyProject bool
 	return []string{target + " as key_" + table.TargetColumn(), required + " as key_target_owner_required", parties + " as key_target_parties"}, nil
 }
 
+func (t RowSecurityTable) writerActor() string {
+	if t.WriterActor == "" {
+		return "to_jsonb(t) -> 'author'"
+	}
+	return t.WriterActor
+}
+
 func (l RowSecurityList) writerKeys(name string) string {
 	table := l[name]
-	actor := table.WriterActor
-	if actor == "" {
-		actor = "to_jsonb(t) -> 'author'"
-	}
 	recipient := "null::text"
 	if table.Recipient != "" {
 		recipient = table.Recipient
@@ -430,7 +433,7 @@ func (l RowSecurityList) writerKeys(name string) string {
 	if name == "session_titles" {
 		function = "dispatch_title_writer_keys"
 	}
-	keys := "public." + function + "((" + actor + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text"
+	keys := "public." + function + "((" + table.writerActor() + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text"
 	if table.Recipient != "" {
 		keys += ", t.recipient_decided is not null, t.recipient_project, t.recipient_person"
 	}
