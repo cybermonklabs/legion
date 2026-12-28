@@ -153,9 +153,9 @@ func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1))
 	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
+	held := connectSessionInBackground(t, url, holder)
 	testwait.Receive(t, "holder entered the decision slot", entered)
-	waited := connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t))
+	waited := connectSessionInBackground(t, url, waiter)
 	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
 		return n, n == 1
@@ -243,11 +243,11 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1), replicaWaitingBound(2))
 	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
+	held := connectSessionInBackground(t, url, holder)
 	testwait.Receive(t, "holder entered the decision slot", entered)
 	var waited []<-chan error
 	for _, waiter := range waiters {
-		waited = append(waited, connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t)))
+		waited = append(waited, connectSessionInBackground(t, url, waiter))
 	}
 	testwait.Until(t, "both waiters waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
@@ -406,14 +406,10 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 
 func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
 	t.Helper()
-	return connectSessionInBackgroundWithin(t, url, s, 10*time.Second)
-}
-
-func connectSessionInBackgroundWithin(t *testing.T, url string, s *session, timeout time.Duration) <-chan error {
-	t.Helper()
 	result := make(chan error, 1)
+	giveUp := testwait.UntilGiveUp(t)
 	go func() {
-		nc, err := connectSessionWithin(t, url, s, nil, timeout)
+		nc, err := connectSessionWithin(t, url, s, nil, giveUp)
 		if err == nil {
 			nc.Close()
 		}
@@ -929,7 +925,8 @@ func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 	t.Cleanup(hold.release)
 	hold.arm()
 
-	connect := func() { _, _ = nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)) }
+	giveUp := testwait.UntilGiveUp(t)
+	connect := func() { _, _ = nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)) }
 	go connect()
 	testwait.Receive(t, "the first delivery occupying the pending limit", hold.entered)
 	go connect()
