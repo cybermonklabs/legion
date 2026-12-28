@@ -308,8 +308,7 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 		body := "Dispatch changed the zymurgy ledger totals below.\n\n- " + child.Key + " moved from `triage` to `done` (`include_children`)"
 		goes := storeLegacyStatusComment(t, &privateProjectRig{brokerTokenRig: &brokerTokenRig{
 			handler: handler, deps: deps, database: database, served: served}}, parent.Key, body)
-		other := createInteractionIssue(t, handler, "HOME", "Garden notes", "Notes on the garden.")
-		stays := searchComment(t, handler, other.Key, "alice", body)
+		stays := searchComment(t, handler, createProjectIssue(t, handler, "HOME", "Garden notes", "Notes on the garden."), "alice", body)
 		drainSearchItems(t, t.Context(), database)
 
 		send := func(what string) *httptest.ResponseRecorder {

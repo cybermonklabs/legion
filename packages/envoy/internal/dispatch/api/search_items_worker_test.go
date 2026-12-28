@@ -667,7 +667,8 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 // The worker logs store.SearchWriteTakenLine once for each item its batch applied to search_items,
 // once the batch's commit has returned, stamped no earlier than the commit of any write of that
 // item the batch took: a comment written once and an issue retitled in two transactions, whose two
-// queue rows the batch takes together, log one line each.
+// queue rows the batch takes together, log one line each. The seven comments before them are what
+// lets it: a new Store's batches start at one row and double.
 //
 // Control: a batch that waits on the search items lock until its context ends commits nothing and
 // logs no line; the next batch takes the same queue rows and logs them.
@@ -677,6 +678,9 @@ func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	ctx := context.Background()
+	for range 7 {
+		searchItemsCommit(t, database, "write a comment before the batch", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the wombat.")})
+	}
 	if _, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
 		t.Fatalf("drain the seed's queue rows: %v", err)
 	}
