@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "doc.go",
         "errors.go",
+        "list.go",
         "presence.go",
         "read.go",
         "stop.go",
@@ -15,19 +16,25 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
 go_test(
     name = "presence_test",
     srcs = [
+        "list_test.go",
         "read_test.go",
         "refused_test.go",
         "rig_test.go",
         "session_account_test.go",
+        "sessions_test.go",
+        "state_test.go",
         "stop_test.go",
         "write_test.go",
     ],
@@ -37,8 +44,10 @@ go_test(
     ],
     deps = [
         ":presence",
+        "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -54,5 +63,6 @@ go_tagged_test(
     size = "small",
     of = "presence_test",
     deadline = 60,
+    shards = 2,
     tag = "natslive",
 )

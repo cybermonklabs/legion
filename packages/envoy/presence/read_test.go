@@ -45,7 +45,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		revision, err := presence.Write(ctx, r.conn, "ses_a", record)
 		require.NoError(t, err)
 		writes = append(writes, write{before: before, after: time.Now(), entry: presence.PresenceEntry{
-			ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision,
+			ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision, Record: &record,
 		}})
 	}
 	require.Len(t, writes, 3, "ses_a's vectors hold two instances and a client with no instance id")
@@ -53,6 +53,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	t.Run("a session with no entry reads absent", func(t *testing.T) {
 		session, err := readGranted(t, reader, errs, "ses_absent")
 		require.NoError(t, err)
+		require.Equal(t, "ses_absent", session.SessionID)
 		require.False(t, session.Present)
 		require.Empty(t, session.Entries)
 	})
@@ -60,6 +61,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	t.Run("a present session reads each instance's entry", func(t *testing.T) {
 		session, err := readGranted(t, reader, errs, "ses_a")
 		require.NoError(t, err)
+		require.Equal(t, "ses_a", session.SessionID)
 		require.True(t, session.Present)
 		require.Len(t, session.Entries, len(writes))
 		for i, entry := range session.Entries {
@@ -157,31 +159,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		stopped, err := readGranted(t, reader, errs, sid)
 		require.NoError(t, err)
 		require.False(t, stopped.Present, "the stop's delete reads as an entry: %+v", stopped.Entries)
-	})
-
-	t.Run("a live key past a first page of delete markers is read", func(t *testing.T) {
-		const sid = "ses_paged"
-		first, _, _ := instanceVectors(t)
-		record := first.record(t)
-		record.SessionID = sid
-		record.ClientInstanceID = "zzzz"
-		live, err := record.Key()
-		require.NoError(t, err)
-		markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
-		require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
-		started := time.Now()
-		r.deleteMarkers(t, subjectsPerPage, markerKey)
-		revision, err := presence.Write(ctx, r.conn, sid, record)
-		require.NoError(t, err)
-		t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
-		read := time.Now()
-		session, err := readGranted(t, reader, errs, sid)
-		require.NoError(t, err)
-		t.Logf("read in %s", time.Since(read))
-		require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
-		require.Len(t, session.Entries, 1)
-		require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
-		require.Equal(t, revision, session.Entries[0].Revision)
 	})
 
 	t.Run("a later page whose request fails is an outage", func(t *testing.T) {
@@ -353,4 +330,31 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage)
 	})
+}
+
+func TestReadSessionReadsALiveKeyPastAFirstPageOfMarkers(t *testing.T) {
+	r := startDispatchWithBucket(t)
+	ctx := testnats.Context(t)
+	const sid = "ses_paged"
+	first, _, _ := instanceVectors(t)
+	record := first.record(t)
+	record.SessionID = sid
+	record.ClientInstanceID = "zzzz"
+	live, err := record.Key()
+	require.NoError(t, err)
+	markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
+	require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
+	started := time.Now()
+	r.deleteMarkers(t, subjectsPerPage, markerKey)
+	revision, err := presence.Write(ctx, r.conn, sid, record)
+	require.NoError(t, err)
+	t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
+	read := time.Now()
+	session, err := readGranted(t, r.dispatch, r.errs, sid)
+	require.NoError(t, err)
+	t.Logf("read in %s", time.Since(read))
+	require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
+	require.Len(t, session.Entries, 1)
+	require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
+	require.Equal(t, revision, session.Entries[0].Revision)
 }
