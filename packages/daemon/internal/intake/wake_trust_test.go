@@ -698,6 +698,7 @@ func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, privat
 	config := wakeTestConfig()
 	stream := testnats.CreateStream(t, js, config)
 	pool := migratedPool(t)
+	registerCaptureController(t, pool)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.AckWait = 30 * time.Second
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 3, time.Nanosecond
@@ -717,10 +718,18 @@ func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, privat
 		failure = unverifiedWakeFailure(t, pool, wake.Sequence)
 		return failure.givenUp
 	})
-	if failure.reason != string(record.GiveUpBound) || failure.deliveries != spec.GiveUpDeliveries ||
-		!strings.Contains(failure.lastError, "stream identity") || failure.eventID != "" {
-		t.Errorf("give-up of the unverified wake = %+v, want reason %q at delivery %d, the stream identity refusal and no event read from the payload",
+	if failure.reason != string(record.GiveUpBound) || failure.deliveries != spec.GiveUpDeliveries || !strings.Contains(failure.lastError, "stream identity") {
+		t.Errorf("give-up of the unverified wake = %+v, want reason %q at delivery %d and the stream identity refusal",
 			failure, record.GiveUpBound, spec.GiveUpDeliveries)
+	}
+	if failure.eventSource != "" {
+		t.Errorf("the unverified wake's record names event source %q, want none: its payload is not decoded", failure.eventSource)
+	}
+	if failure.eventID != "" {
+		t.Errorf("the unverified wake's record names event ID %q, want none: its payload is not decoded", failure.eventID)
+	}
+	if failure.noticeID == 0 {
+		t.Errorf("the unverified wake was given up with no notice: %+v", failure)
 	}
 	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
 	select {
@@ -731,9 +740,10 @@ func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, privat
 }
 
 type unverifiedFailure struct {
-	lastError, reason, eventID string
-	deliveries                 int
-	givenUp                    bool
+	lastError, reason, eventSource, eventID string
+	deliveries                              int
+	noticeID                                int64
+	givenUp                                 bool
 }
 
 func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, seq uint64) unverifiedFailure {
@@ -741,9 +751,10 @@ func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, seq uint64) unverif
 	ctx := testwait.Context(t)
 	var failure unverifiedFailure
 	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
-		err := pool.QueryRow(ctx, `select last_error, coalesce(give_up_reason, ''), coalesce(event_id, ''), deliveries, given_up_at is not null
+		err := pool.QueryRow(ctx, `select last_error, coalesce(give_up_reason, ''), coalesce(event_source, ''), coalesce(event_id, ''),
+			deliveries, coalesce(notice_id, 0), given_up_at is not null
 			from intake_failures where consumer = $1 and stream_seq = $2`, wakeTestProject, int64(seq)).Scan(
-			&failure.lastError, &failure.reason, &failure.eventID, &failure.deliveries, &failure.givenUp)
+			&failure.lastError, &failure.reason, &failure.eventSource, &failure.eventID, &failure.deliveries, &failure.noticeID, &failure.givenUp)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatal(err)
 		}
