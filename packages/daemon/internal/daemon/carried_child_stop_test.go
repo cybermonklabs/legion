@@ -225,8 +225,11 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {
 		t.Fatalf("the architect's launches = %+v; want one, in tree %s", spawns, childKey)
 	}
-	if resumes, spawns := launchesOf("Resume", implementer), launchesOf("Spawn", implementer); len(resumes) != 0 || len(spawns) != 0 {
-		t.Fatalf("the carry's rows launched the implementer: resumes %+v, spawns %+v; want none, its task workflow launches it in tree %s", resumes, spawns, childKey)
+	// The one spawn is the rig's own launch of the implementer in the old tree, before the carry (launchedClaim).
+	if resumes, spawns := launchesOf("Resume", implementer), launchesOf("Spawn", implementer); len(resumes) != 0 ||
+		len(spawns) != 1 || spawns[0].Spec.Tree != rootKey || spawns[0].Spec.Generation != 1 {
+		t.Fatalf("the implementer's launches = resumes %+v, spawns %+v; want only the rig's first spawn, in tree %s at generation 1: its task workflow launches it in tree %s",
+			resumes, spawns, rootKey, childKey)
 	}
 	if got := machine.Claim(); got.State != supervise.StateQueued || got.Tree != rootKey ||
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
