@@ -1237,7 +1237,9 @@ describe("DispatchClient's writes", () => {
       "the airlock proxy refused the connection for it (407 Proxy Authentication Required)"
     );
     expect(said).toContain("(its only attempt)");
-    expect(said).toContain("may or may not have taken effect: check whether it did before retrying it.");
+    expect(said).toContain(
+      "may or may not have taken effect: check whether it did before retrying it."
+    );
     expect(said).not.toContain("nothing was sent");
     const unchecked = await follow(
       scripted([refusal(503, "BROKER_UNAVAILABLE", "the secrets broker cannot be reached")])

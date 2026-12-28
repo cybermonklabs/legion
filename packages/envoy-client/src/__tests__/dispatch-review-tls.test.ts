@@ -177,7 +177,9 @@ test("a review that skipped Cipher's proxy names the no_proxy entry that sent it
     const message = (ended as Error).message;
     expect(message).not.toContain(", through Cipher's proxy at");
     expect(message).not.toContain("broker");
-    expect(message).toContain(`Bun sends nothing to localhost through Cipher's proxy at ${proxy.url}`);
+    expect(message).toContain(
+      `Bun sends nothing to localhost through Cipher's proxy at ${proxy.url}`
+    );
     expect(message).toContain('since no_proxy holds ".LOCALHOST"');
     expect(message).toContain("Nothing reached Dispatch");
     expect(message).toContain(
@@ -279,7 +281,9 @@ function answersThenDrops(
         if (!/^[A-Z]+ \//.test(head)) return;
         read.push(head.split("\r\n")[0] ?? "");
         if (read.length === 1) {
-          socket.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+          socket.write(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+          );
           return;
         }
         if (drop === "reset") socket.terminate();
