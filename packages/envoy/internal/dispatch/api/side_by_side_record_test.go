@@ -143,6 +143,11 @@ func TestSideBySideRecord(t *testing.T) {
 				if !t.Run(name+": "+mount.name(), func(t *testing.T) {
 					rec.drive(t, mount.name(), "", mount.writes())
 					rec.callers(t, world, mount, requests[mount.name()])
+					if pair, held := callerVisibilityPairs[mount.name()]; held {
+						if err := rec.pair(t, world, mount, pair); err != nil {
+							t.Error(err)
+						}
+					}
 				}) {
 					record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount.name(),
 						Reason: "its drive failed: the recorder's log names the failure"})
@@ -201,6 +206,8 @@ type sideBySideRecording struct {
 	caller   string
 	setups   int
 	own      bool
+	// answered is the recorder's own answer to the last request it served that was no socket.
+	answered *sidebyside.Answer
 }
 
 // recordSideBySide writes the built world for the run, waits until the run has copied its database,
@@ -354,6 +361,7 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 			tee := &sideBySideTee{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(tee, r)
 			request.Answer = &sidebyside.Answer{Status: tee.status, Header: w.Header().Clone(), Body: tee.body.Bytes()}
+			rec.answered = request.Answer
 		}
 		if err := rec.lines.Encode(request); err != nil {
 			t.Errorf("write a request: %v", err)
@@ -420,6 +428,31 @@ func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount call
 		reply := selected.send(t, bound, sending)
 		untouched = !mount.writes() || reply.leavesItsTarget()
 	}
+}
+
+// pair sends the mount's visibility pair (callerVisibilityPairs) after its other callers: the
+// pair's seed is a Setup of the pair's kind, and its request is sent as the caller who may see the
+// row and then as the one who may not. The recorder keeps the pair only where the base answers the
+// two otherwise: a pair answered alike shows no rule, so it is an error.
+func (rec *sideBySideRecording) pair(t *testing.T, w *callerWorld, mount callerMount, pair callerVisibilityPair) error {
+	t.Helper()
+	rec.setup(pair.kind)
+	sees, hidden, send := pair.seed(t, w)
+	var answers [2]*sidebyside.Answer
+	for at, caller := range []callerPairCaller{sees, hidden} {
+		rec.sends(caller.name)
+		rec.answered = nil
+		w.send(t, mount, caller.present(t, w, send))
+		answers[at] = rec.answered
+	}
+	if answers[0] == nil || answers[1] == nil {
+		return fmt.Errorf("the visibility pair of %s was not answered as both its callers", mount.name())
+	}
+	if answers[0].Status == answers[1].Status && bytes.Equal(answers[0].Body, answers[1].Body) {
+		return fmt.Errorf("the visibility pair of %s answered %s and %s alike, %d %s, so it shows no rule on who may see the row",
+			mount.name(), sees.name, hidden.name, answers[0].Status, cutBody(string(answers[0].Body)))
+	}
+	return nil
 }
 
 // sendStep sends a v2 tour step's request after its Setup, as the caller its request names.
@@ -506,5 +539,74 @@ func TestTheRecorderReplaysAStepsCleanupWriteAfterItsRequest(t *testing.T) {
 	if replay.Mount != "POST /marks" || replay.Step != "a step" || len(replay.Replay) != 1 ||
 		replay.Replay[0].Table != "side_by_side_marks" || !strings.Contains(string(replay.Replay[0].New), `"given back"`) {
 		t.Fatalf("the recorder's line after the request is %+v, want the step's replay of the cleanup's one row", replay)
+	}
+}
+
+// A route's visibility pair is sent after its other callers, as the caller who may see the row and
+// then as the one who may not: the recorder keeps both requests, each with its answer, and the pair
+// passes where the base answered the two otherwise; a pair answered alike shows no rule and fails.
+func TestTheRecorderKeepsAVisibilityPairWhoseTwoAnswersDiffer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := sidebyside.InstallChangeLog(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	const seen = `{"snippet":{"lines":["seen"]}}`
+	for _, test := range []struct {
+		name, hidden string
+		alike        bool
+	}{
+		{"answered otherwise", `{"snippet":null}`, false},
+		{"answered alike", seen, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var written bytes.Buffer
+			rec := &sideBySideRecording{world: sidebyside.World{Name: "reads"}, lines: json.NewEncoder(&written), database: database.Pool,
+				settle: func(*testing.T) {}}
+			if _, err := rec.logged.Next(ctx, rec.database); err != nil {
+				t.Fatal(err)
+			}
+			world := &callerWorld{handler: rec.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := seen
+				if r.Header.Get("X-Pair-Caller") == "hidden" {
+					body = test.hidden
+				}
+				_, _ = io.WriteString(w, body)
+			}), "")}
+			present := func(who string) func(*testing.T, *callerWorld, callerSend) *http.Request {
+				return func(t *testing.T, _ *callerWorld, send callerSend) *http.Request {
+					request := send.request(t, "", "")
+					request.Header.Set("X-Pair-Caller", who)
+					return request
+				}
+			}
+			pair := callerVisibilityPair{kind: "cookie", seed: func(*testing.T, *callerWorld) (callerPairCaller, callerPairCaller, callerSend) {
+				return callerPairCaller{name: "the caller who sees the row", present: present("sees")},
+					callerPairCaller{name: "the caller who does not", present: present("hidden")},
+					callerSend{method: http.MethodGet, target: "/rows/7"}
+			}}
+			mount := callerMount{method: http.MethodGet, pattern: "/rows/{id}"}
+			rec.drive(t, mount.name(), "", false)
+			err := rec.pair(t, world, mount, pair)
+			rec.end(t)
+			if (err != nil) != test.alike {
+				t.Fatalf("the pair answered %v, want an error %v", err, test.alike)
+			}
+			var callers []string
+			for decoder := json.NewDecoder(&written); decoder.More(); {
+				var line sidebyside.Request
+				if err := decoder.Decode(&line); err != nil {
+					t.Fatalf("decode a recorded line: %v", err)
+				}
+				if line.Mount != mount.name() || line.Setup != 0 || line.Answer == nil {
+					t.Fatalf("the recorder wrote %+v, want the pair's own request with its answer", line)
+				}
+				callers = append(callers, line.Caller)
+			}
+			if !slices.Equal(callers, []string{"the caller who sees the row", "the caller who does not"}) {
+				t.Fatalf("the recorder wrote the callers %q, want the pair's two", callers)
+			}
+		})
 	}
 }

@@ -120,6 +120,9 @@ func (i *callerIdentity) Principal(r *http.Request, email string) (auth.Principa
 	if email == "alice" {
 		return callerPrincipal, true, nil
 	}
+	if reader, held := callerGitHubReaders[email]; held {
+		return reader.principal, true, nil
+	}
 	return i.header.Principal(r, email)
 }
 
