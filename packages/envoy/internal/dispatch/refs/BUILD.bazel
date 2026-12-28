@@ -132,6 +132,8 @@ go_test(
         "changed_by_run_edges_test.go",
         "closure_hidden_nodes_test.go",
         "closure_in_cost_test.go",
+        "closure_in_readers_test.go",
+        "closure_in_rows_test.go",
         "closure_link_kinds_test.go",
         "closure_loader_probe_test.go",
         "closure_moved_lens_test.go",
