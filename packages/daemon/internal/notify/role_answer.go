@@ -31,7 +31,8 @@ func sendOutcome(topic string, a native.RoleSendAnswer) (Published, error) {
 	case native.RoleSendOutcomeRefused:
 		return Published{}, refusedPublish{failed(refusal(roleOf(topic), a))}
 	}
-	return Published{}, &UndecidedError{After: time.Duration(a.RetryAfterMS) * time.Millisecond, Err: failed(errors.New("no session is known to have the message"))}
+	return Published{}, &UndecidedError{Role: roleOf(topic), Answer: string(a.Outcome), After: time.Duration(a.RetryAfterMS) * time.Millisecond,
+		Err: failed(errors.New("no session is known to have the message"))}
 }
 
 func refusal(role string, a native.RoleSendAnswer) error {
@@ -71,14 +72,16 @@ func sendError(topic string, code int, text string) error {
 	case http.StatusForbidden, http.StatusConflict:
 		return refusedPublish{err}
 	}
-	return &UndecidedError{Err: err}
+	return &UndecidedError{Role: roleOf(topic), Answer: errorAnswer(code), Err: err}
 }
+
+func errorAnswer(code int) string { return fmt.Sprintf("error_%d", code) }
 
 func notSent(topic string, status int, err error) error {
 	return refusedPublish{fmt.Errorf("publish notice to %s: the daemon cannot send it to %s: %w", topic, RoleService,
 		ErrMessageRefused{Status: status, Message: err.Error()})}
 }
 
-func unsettled(topic string, err error) error {
-	return &UndecidedError{Err: fmt.Errorf("publish notice to %s: %s: %w", topic, RoleService, err)}
+func unsettled(topic, answer string, err error) error {
+	return &UndecidedError{Role: roleOf(topic), Answer: answer, Err: fmt.Errorf("publish notice to %s: %s: %w", topic, RoleService, err)}
 }

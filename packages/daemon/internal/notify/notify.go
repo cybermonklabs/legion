@@ -80,9 +80,18 @@ type SetupError struct {
 
 func (e *SetupError) Error() string { return e.Fault + ": " + e.Fix }
 
+const (
+	AnswerNone       = "no_answer"
+	AnswerUnreadable = "unreadable"
+)
+
 // UndecidedError is an outcome that says nothing about a send or about who holds a role: no answer, one that cannot
 // be read, or the role service's `unavailable`.
 type UndecidedError struct {
+	// Role is the role of the send or of the question.
+	Role string
+	// Answer is one word for what came: AnswerNone, AnswerUnreadable, the service's own word, or its error.
+	Answer string
 	// After is the time that the answer asks its caller to wait, or 0 where it asks none.
 	After time.Duration
 	Err   error

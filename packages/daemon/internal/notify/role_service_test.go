@@ -150,6 +150,17 @@ func TestWhoHoldsARoleAtTheRoleService(t *testing.T) {
 		!strings.Contains(err.Error(), "ENVOY_ROLE_TRUSTED_SCOPES") || undecided(err) {
 		t.Fatalf("not_allowed = %v, want a setup fault that names the setting", err)
 	}
+	for _, broken := range []rolestandin.Reply{{Unheard: true}, {Code: 500}} {
+		service.BreaksEachQuestion(broken)
+		if _, err = client.RoleHolder(t.Context(), testerRole); !undecided(err) || errors.Is(err, notify.ErrNoAnswer) {
+			t.Fatalf("the answer %+v = %v, want an outcome that decides nothing", broken, err)
+		}
+	}
+	service.BreaksEachQuestion(rolestandin.Reply{Code: 400})
+	_, err = client.RoleHolder(t.Context(), testerRole)
+	if setup := (*notify.SetupError)(nil); !errors.As(err, &setup) || undecided(err) {
+		t.Fatalf("the error 400 = %v, want a setup fault", err)
+	}
 	service.Mute(true)
 	if _, err = client.RoleHolder(t.Context(), testerRole); !undecided(err) || !errors.Is(err, notify.ErrNoAnswer) || !strings.Contains(err.Error(), "envoy.roles.v1.read.daemon.demo") {
 		t.Fatalf("no answer = %v, want one that names the subject", err)

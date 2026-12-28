@@ -346,7 +346,9 @@ A fact passes through one pipeline:
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
-  A refusal for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour (`internal/daemon/send_fault.go`).
+  Once a message has waited 15 minutes for an answer that decides something, one alert opens.
+  A refusal for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
+  An answer that decides nothing never takes the place of a setup fault that the message already waits for (`internal/daemon/send_fault.go`).
 
 - An answer about an earlier holder of a role changes nothing.
   The daemon keeps the highest epoch that it has seen for each role in `role_epochs`, and compares and raises it in the transaction of each effect that says who holds a role: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).

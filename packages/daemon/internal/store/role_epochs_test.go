@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -110,6 +111,8 @@ func TestAnEpochIsRaisedPastAClearOnlyOnceTheClearIsCommitted(t *testing.T) {
 		t.Fatalf("seed the claim: %v", err)
 	}
 	locked, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	defer free()
 	blocker, blocked := begun(t, st, "the transaction that holds the claim's row", func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select 1 from claims where token = $1 for update`, string(held.Token)); err != nil {
 			return err
@@ -131,7 +134,7 @@ func TestAnEpochIsRaisedPastAClearOnlyOnceTheClearIsCommitted(t *testing.T) {
 		return RaiseRoleEpoch(ctx, tx, string(held.Token), 7)
 	})
 	blockedBy(t, st, "the raise to epoch 7 to wait for the clear that was compared with a lower one", newer, clear)
-	close(release)
+	free()
 	for what, ended := range map[string]chan error{"the row's holder": blocked, "the clear": cleared, "the raise": raised} {
 		if err := testwait.Receive(t, what+" to end", ended); err != nil {
 			t.Fatalf("%s = %v", what, err)

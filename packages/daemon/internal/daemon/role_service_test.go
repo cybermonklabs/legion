@@ -731,7 +731,16 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 		for name, unread := range map[string]func(*rolestandin.Service, string){
 			"the service answers the question who holds the role with unavailable": func(s *rolestandin.Service, _ string) { s.AnswersEachQuestion(leaseUnavailable) },
 			"the service answers the question who holds the role with not_allowed": func(s *rolestandin.Service, _ string) { s.AnswersEachQuestion(leaseNotAllowed) },
-			"no answer comes to the question who holds the role":                   func(s *rolestandin.Service, _ string) { s.Mute(true) },
+			"the answer to the question who holds the role cannot be read": func(s *rolestandin.Service, _ string) {
+				s.BreaksEachQuestion(rolestandin.Reply{Unheard: true})
+			},
+			"the service answers the question who holds the role with the error 500": func(s *rolestandin.Service, _ string) {
+				s.BreaksEachQuestion(rolestandin.Reply{Code: 500})
+			},
+			"the service answers the question who holds the role with the error 400": func(s *rolestandin.Service, _ string) {
+				s.BreaksEachQuestion(rolestandin.Reply{Code: 400})
+			},
+			"no answer comes to the question who holds the role": func(s *rolestandin.Service, _ string) { s.Mute(true) },
 			"another session that the service has given up holds the role": func(s *rolestandin.Service, role string) {
 				s.Holds(role, "ses_deleted", string(native.HolderGone), 0)
 			},
@@ -786,7 +795,7 @@ func (a *alertRig) at(after time.Duration) {
 
 func (a *alertRig) opened() []map[string]any {
 	a.t.Helper()
-	return loggedLines(a.t, a.logs.String(), fleetalert.Prefix)
+	return slices.DeleteFunc(loggedLines(a.t, a.logs.String(), fleetalert.Prefix), func(line map[string]any) bool { return line["probe"] != nil })
 }
 
 func (a *alertRig) wantOpened(when string, want int) {
@@ -798,10 +807,11 @@ func (a *alertRig) wantOpened(when string, want int) {
 
 func (a *alertRig) wantClosed(when, fault string) {
 	a.t.Helper()
-	if !a.alerts.Open(fleetalert.SendFault(fault), "") {
+	alert, _ := sendFaultAlert(fault)
+	if !a.alerts.Open(alert, "", "probe", true) {
 		a.t.Fatalf("%s the alert for %s is still open", when, fault)
 	}
-	a.alerts.Close(fleetalert.SendFault(fault), "")
+	a.alerts.Close(alert, "")
 }
 
 func rowNamed(t *testing.T, name string) refusalRow {

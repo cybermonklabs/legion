@@ -119,6 +119,7 @@ type Service struct {
 	leases   map[string]native.RoleLeaseRead
 	unread   *native.RoleLeaseRead
 	mute     bool
+	broken   *Reply
 	answered func(Reply)
 }
 
@@ -278,7 +279,7 @@ func (s *Service) takeSend(msg *nats.Msg) {
 	case unheard:
 		s.respond(msg, nil, []byte("{"))
 	case reply.Code != 0:
-		s.respond(msg, nats.Header{micro.ErrorCodeHeader: {strconv.Itoa(reply.Code)}, micro.ErrorHeader: {"refused by the stand-in"}}, nil)
+		s.fail(msg, reply.Code)
 	default:
 		reply.Answer.PublicationID = request.PublicationID
 		s.respond(msg, nil, encodeAnswer(s.t, reply.Answer))
@@ -322,10 +323,17 @@ func (s *Service) takeQuestion(msg *nats.Msg) {
 	if !s.knows(msg, authority) {
 		lease = native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
 	}
-	mute := s.mute
+	mute, broken := s.mute, s.broken
 	s.mu.Unlock()
-	if mute {
+	switch {
+	case mute:
 		s.silence(msg)
+		return
+	case broken != nil && broken.Unheard:
+		s.respond(msg, nil, []byte("{"))
+		return
+	case broken != nil:
+		s.fail(msg, broken.Code)
 		return
 	}
 	body, err := native.EncodeRoleLeaseRead(lease)
@@ -334,6 +342,10 @@ func (s *Service) takeQuestion(msg *nats.Msg) {
 		return
 	}
 	s.respond(msg, nil, body)
+}
+
+func (s *Service) fail(msg *nats.Msg, code int) {
+	s.respond(msg, nats.Header{micro.ErrorCodeHeader: {strconv.Itoa(code)}, micro.ErrorHeader: {"refused by the stand-in"}}, nil)
 }
 
 func (s *Service) silence(msg *nats.Msg) {
@@ -373,6 +385,14 @@ func (s *Service) AnswersEachQuestion(lease *native.RoleLeaseRead) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.unread = lease
+}
+
+// BreaksEachQuestion gives each question who holds a role the error of reply, or an answer that cannot be read
+// where reply is Unheard.
+func (s *Service) BreaksEachQuestion(reply Reply) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.broken = &reply
 }
 
 // Mute answers no question while on is set.

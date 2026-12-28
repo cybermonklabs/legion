@@ -11,6 +11,8 @@ body: |-
   A message refused for a fault of the setup waits too. After an hour the alert
   `role_send_forbidden_caller`, `role_send_topic_not_in_project` or `role_send_unreadable_request`
   names the fault, how many roles wait and the oldest of them. It closes once nothing waits for it.
+  Where the role service has decided nothing about a message for 15 minutes, because it does not
+  answer, its answer cannot be read or it says `unavailable`, the alert `role_send_undecided` opens.
   The daemon keeps the highest epoch that the role service has named for each role in the new table
   `role_epochs`. An answer about an earlier holder clears no session and is not recorded as the
   session that a message reached. The log then says `superseded` with the role and both epochs, and
@@ -20,9 +22,9 @@ body: |-
   The worker image carries the label `org.cybermonklabs.envoy.role-rules` with the value 2, which says
   that its daemon does all of this and reads its stored notices. `legion version --role-rules` prints
   the value, and the image's build fails where the two differ.
-  Two migrations, `20261227210444_role_epochs` and `20261227211801_outbox_send_fault`, carry no way
-  back. `docs/rollbacks/20261227210444_role_epochs.md` gives the order in which the keys leave
-  `legion.yaml` before a rollback.
+  Of the two migrations, `20261227211801_outbox_send_fault` carries a way back and
+  `20261227210444_role_epochs` needs none. `docs/rollbacks/20261227210444_role_epochs.md` gives the
+  order in which the keys leave `legion.yaml` before a rollback.
 time: 2026-12-27T22:15:00Z
 custom:
   Issue: INFRA-8526

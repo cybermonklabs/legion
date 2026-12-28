@@ -78,7 +78,7 @@ func (c *RoleServiceClient) Publish(ctx context.Context, topic, message string, 
 		return Published{}, notSent(topic, http.StatusRequestEntityTooLarge, err)
 	}
 	if err != nil {
-		return Published{}, unsettled(topic, err)
+		return Published{}, unsettled(topic, AnswerNone, err)
 	}
 	if code, text := serviceError(answer); code != 0 {
 		return Published{}, sendError(topic, code, text)
@@ -88,7 +88,7 @@ func (c *RoleServiceClient) Publish(ctx context.Context, topic, message string, 
 		err = fmt.Errorf("it is about the publication %q", decided.PublicationID)
 	}
 	if err != nil {
-		return Published{}, unsettled(topic, fmt.Errorf("its answer cannot be read: %w", err))
+		return Published{}, unsettled(topic, AnswerUnreadable, fmt.Errorf("its answer cannot be read: %w", err))
 	}
 	return sendOutcome(topic, decided)
 }
@@ -124,29 +124,32 @@ func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKe
 // lost, have no holder. Each answer that names neither a holder nor nobody is an error.
 func (c *RoleServiceClient) RoleHolder(ctx context.Context, role string) (Holder, error) {
 	failed := func(err error) error { return fmt.Errorf("ask %s who holds role %s: %w", RoleService, role, err) }
+	undecided := func(answer string, after time.Duration, err error) error {
+		return failed(&UndecidedError{Role: role, Answer: answer, After: after, Err: err})
+	}
 	request, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: role, Project: c.project})
 	if err != nil {
 		return Holder{}, failed(err)
 	}
 	answer, err := c.ask(ctx, c.read, nats.Header{native.RoleAuthorityHeader: {c.stated}}, request)
 	if err != nil {
-		return Holder{}, failed(&UndecidedError{Err: err})
+		return Holder{}, undecided(AnswerNone, 0, err)
 	}
 	if code, text := serviceError(answer); code == http.StatusBadRequest {
 		return Holder{}, failed(fmt.Errorf("the error %d: %s: %w", code, text, unreadableRequest(role)))
 	} else if code != 0 {
-		return Holder{}, failed(&UndecidedError{Err: fmt.Errorf("the error %d: %s", code, text)})
+		return Holder{}, undecided(errorAnswer(code), 0, fmt.Errorf("the error %d: %s", code, text))
 	}
 	lease, err := native.DecodeRoleLeaseRead(answer.Data)
 	if err != nil {
-		return Holder{}, failed(&UndecidedError{Err: fmt.Errorf("its answer cannot be read: %w", err)})
+		return Holder{}, undecided(AnswerUnreadable, 0, fmt.Errorf("its answer cannot be read: %w", err))
 	}
 	holder := Holder{Epoch: lease.HolderEpoch, Side: RoleService}
 	switch lease.Result {
 	case native.LeaseResultNotAllowed:
 		return Holder{}, failed(&SetupError{Fault: FaultCaller, Role: role, Fix: callerFix})
 	case native.LeaseResultUnavailable:
-		return Holder{}, failed(&UndecidedError{After: time.Duration(lease.RetryAfterMs) * time.Millisecond, Err: errors.New("it answered unavailable")})
+		return Holder{}, undecided(string(lease.Result), time.Duration(lease.RetryAfterMs)*time.Millisecond, errors.New("it answered unavailable"))
 	case native.LeaseResultLease:
 		if held := lease.Holder; held != nil {
 			holder.Session, holder.State = held.Session, string(held.HolderState)
