@@ -10,5 +10,5 @@ The shared selector filters placement and the runner uses the same names to disp
 
 The table includes Pi message kinds, side questions, shell commands, role/access transitions, journal stalls, receipt measurements and rollback, alongside reusable shared schedules.
 Lost-record reconstruction is not selected because Pi records live in the conversation journal.
-Claude keeper-specific schedules and operator replay are not selected either.
+Claude keeper-specific schedules are not selected either.
 The two main proof guides list exact applicable schedules and their required inputs; table membership alone is not a pass result.

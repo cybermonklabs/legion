@@ -10,7 +10,8 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Inbound delivery: the envelope renderer, the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), durable host records and the topic policy the hosts share.
   A host adapter stores records and finds or confirms exact conversation rows; shared policy decides whether a delivery is handled.
-  The older delivery ledger remains readable for takeover.
+  A host with records reads the older delivery ledger's saved file or entries only to take them over.
+  A Claude Code session whose Envoy id is not the id of its transcript has no records, and still saves the ledger and answers repeats from it.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
@@ -30,10 +31,18 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A side question or command names the confirmed Dispatch answer instead.
   Admission releases the next harness handoff without settling the earlier frame.
   A storage outage keeps the frame pending with progress and never enters delivery failure give-up.
+  While the records do not answer, one hold (`createStoreHold`) stops the whole session: no other message shows, no command or side question starts, and nothing is answered `done`, since what the session handles then could not be recorded and would come again.
+  One caller asks the store for all of them, so the store is not asked once per message.
+  A row that changed or is gone is an answer of the store, so it holds only its own message.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
+  One function, `repeats` (`src/host/identity.ts`), decides everywhere whether a copy is a message that the host already holds: against the records, a delivery in work, a line whose record a crash lost, a line of an earlier release, and Claude Code's inbox.
+  It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.
   Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and exact words.
-  An exact person attempt includes its target, mode and text version, while a different attempt uses the existing 72-hour shown-effect window.
+  An exact person attempt includes its target, mode and text version, while a different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
+  A copy that shows to nobody by rule hides only copies that show to nobody too, since the same event can also come by a route that shows it.
+  A card carries one mark for each name, a short hash under the store's secret, so a line alone answers as its record would, and a pasted or forged card answers nothing.
+  A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
   A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
   A started or answered command never launches again.
 
@@ -41,10 +50,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Adapters commit the bytes before publishing the prepared projection.
   Optional unknown records remain byte-for-byte intact, and unsupported required records or unreadable initialized storage stop handling rather than become an empty history.
   Startup imports completed legacy effects and replaces follows at each detected older-writer takeover.
+  Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
 
 - A topic that a role left keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
   `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.
   Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and requires new-stream time evidence.
+  Whether mail is for the main conversation is asked only through `isForMainConversation` (`src/host/follows.ts`): a host that asked only for today's follows would answer `done` to what an ended topic is still owed, and never show it.
 
 - A refusal's class (`refused:<class>`) goes just before the `nak` it explains, and a refusal episode's summary goes on a frame's reply subject while the relay still awaits that frame: at the frame's placement, or before the first `nak` of the close, since the listener forgets a reply subject once its frame is answered.
   Neither is an answer: the client's answers, their order and its give-up after a frame's third failure are the same without them.

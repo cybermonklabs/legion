@@ -30,7 +30,7 @@ import {
   readCodexPhaseNews,
   readCodexWait,
   readManagedCodexHandoff,
-  readManagedCodexHandoffOfEvent,
+  readManagedCodexHandoffByMessage,
   refuseCodexWait,
   retainManagedCodexAcceptance,
   returnCodexHookTake,
@@ -416,7 +416,7 @@ test("a card finds the kept handoff of its message once the phase database is fr
   )
   await using lock = await lockFromAnotherProgram(home)
   using statements = spyOn(Database.prototype, "exec")
-  const found = readManagedCodexHandoffOfEvent(source, messageId, "evt-kept").catch(
+  const found = readManagedCodexHandoffByMessage(source, messageId).catch(
     (error: Error) => error.message,
   )
   await until("the read to meet the lock", () =>

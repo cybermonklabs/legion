@@ -4,13 +4,18 @@ State-transition schedules called by `Scenarios` for the [relay proof](../host-r
 Inputs are the shared scenario context and a real started host; these functions do not select placement or own the service stack.
 
 `stopRetry` checks early withdrawal, a held message whose withdrawal cannot be saved, late side questions and Stops of a busy terminal against real records, rows and scratch Dispatch answers.
-It also stops the turn of a message that the bridge has just taken, and only records the outcome in `stop-bridge-natural.jsonl`, because nothing controls when that Stop comes.
+Its bridge half stops a turn while a person's message is in each of three places.
+A message that the plugin has handed to the bridge, and that Claude Code has not got, is withdrawn: Dispatch shows the withdrawal, and no later model request holds the words, also after a restart.
+A message that still waits in Envoy, whose session consumer the schedule pauses, is not the Stop's: it is not named, and it shows once afterwards.
+A message that Claude Code already runs is not named either, and keeps its one row.
+A Retry of the first then runs once, which shows that the reads for its words can find them.
 Its terminal half stops the turn at three points of a person's message: between the note's save and its write, between its row and the save of the row's UUID, and while the records cannot be saved.
 The first is withdrawn and never written, also once the held write is released; the second is handled by its one row; the third is `stop-not-known`.
 After a restart none of them changes the conversation again, and a Retry of the first and of the third runs once.
 The note that tells the agent of a withdrawal quotes the message, so it does not count as a row of that message.
 A terminal under gVisor refuses a Stop, so this half needs an ordinary Linux kernel.
 `legacyTakeover` starts from the packed base plugin's files, adds interrupted-state fixtures while the host is stopped, and checks that the candidate neither reruns commands nor keeps writing the old state files.
+The one change that it allows there is the mark of the command that ran after the upgrade.
 Claude Code lists every command to the model with its description, so the probe command's marker stands only in its body.
 `quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
 

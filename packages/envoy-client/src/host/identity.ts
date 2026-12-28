@@ -4,6 +4,7 @@ import type {
   CommandPayload,
   ConfirmedOutcome,
   DeliveryWork,
+  DurableEffect,
   ImportedOutcome,
   ProjectedCompletion,
   RecordView,
@@ -33,109 +34,150 @@ export const HandledIdentitySchema = z
     publicationDigest: z.string().min(1).optional(),
     sender: z.string().optional(),
     words: z.string().optional(),
+    silent: z.literal(true).optional(),
     person: PersonIdentitySchema.optional(),
   })
   .passthrough();
 export type HandledIdentity = z.infer<typeof HandledIdentitySchema>;
 
-function scope(identity: HandledIdentity): readonly string[] | undefined {
-  if (identity.sessionMail !== true && identity.source !== "agent" && identity.source !== "envoy") {
-    return [identity.sessionId, identity.source];
-  }
-  if (identity.sender === undefined || identity.words === undefined) return undefined;
-  return [identity.sessionId, identity.source, identity.sender, identity.words];
+/**
+ * A name by which a second copy of a message shows itself. `later-attempt` hides a copy for 72 hours
+ * from when the agent saw the first one, and every other rule for as long as the host remembers it.
+ */
+export interface Name {
+  readonly rule: "publication" | "event" | "attempt" | "message" | "later-attempt";
+  readonly text: string;
+  /** When the person last changed the words of this attempt. Newer words are a message of their own. */
+  readonly editedAt?: string | undefined;
+}
+
+/** What a host holds of a message that has already come. */
+export interface Held {
+  holds(name: Name): boolean;
+  /** When the agent saw the message, or nothing where it never did. */
+  readonly seenAt: number | undefined;
+  /** Whether the message shows to nobody by rule, so that it says nothing about a copy that shows. */
+  readonly silent?: true | undefined;
+}
+
+/** The `seenAt` of a message in work and of a started command: neither ages. */
+export const STILL_HELD = Infinity;
+
+/**
+ * Every name that a message has, which is the only thing that two copies are compared by. The names of
+ * a session's message leave its source out, since its card does not print one.
+ */
+export function namesOf(identity: HandledIdentity): readonly Name[] {
+  const { sessionId, source, person, sender, words } = identity;
+  const isSessionMail = identity.sessionMail === true || source === "agent" || source === "envoy";
+  if (isSessionMail && (sender === undefined || words === undefined)) return [];
+  const spoken = isSessionMail ? [sender, words] : [];
+  const origin = isSessionMail ? "session" : source;
+  const name = (rule: Name["rule"], ...parts: readonly unknown[]): Name => ({
+    rule,
+    text: JSON.stringify([rule, sessionId, ...spoken, ...parts]),
+  });
+  const key = dedupeKeyNamesItsEvent({
+    source,
+    source_event_id: identity.sourceEventId,
+    dedupe_key: identity.dedupeKey,
+  })
+    ? identity.dedupeKey
+    : undefined;
+  const names: Name[] = [];
+  if (identity.publicationDigest !== undefined)
+    names.push(name("publication", identity.publicationDigest));
+  if (identity.eventId !== undefined) names.push(name("event", origin, identity.eventId));
+  if (person !== undefined) {
+    const { resource, id, target, mode, attempt } = person;
+    names.push({
+      ...name("attempt", origin, resource, id, target, mode, attempt),
+      editedAt: person.edited_at,
+    });
+  } else if (key !== undefined) names.push(name("message", origin, key));
+  if (key !== undefined && (person !== undefined || source === "dispatch"))
+    names.push(name("later-attempt", origin, "key", key));
+  else if (person !== undefined)
+    names.push(name("later-attempt", origin, person.resource, person.id));
+  return names;
+}
+
+const editTime = ({ editedAt }: Name): number =>
+  editedAt === undefined ? -Infinity : Date.parse(editedAt);
+
+/** What a host holds of a message whose whole identity it kept. */
+export function heldAs(identity: HandledIdentity, seenAt: number | undefined): Held {
+  const names = namesOf(identity).filter(
+    ({ rule }) => seenAt !== undefined || identity.person === undefined || rule === "attempt"
+  );
+  const isUnseen = seenAt === undefined || seenAt === STILL_HELD;
+  return {
+    seenAt,
+    silent: isUnseen ? identity.silent : undefined,
+    holds: (name) => names.some((own) => own.text === name.text && editTime(name) <= editTime(own)),
+  };
+}
+
+/** Whether `next` is a message that the host already holds. Every place that compares two copies asks this. */
+export function repeats(held: Held, next: HandledIdentity, now: number): boolean {
+  if (held.silent === true && next.silent !== true) return false;
+  const { seenAt } = held;
+  return namesOf(next).some((name) => {
+    if (seenAt === undefined && next.person !== undefined && name.rule !== "attempt") return false;
+    if (
+      name.rule === "later-attempt" &&
+      (seenAt === undefined || !(now - seenAt < DELIVERY_DUPLICATE_WINDOW_MS))
+    )
+      return false;
+    return held.holds(name);
+  });
+}
+
+/** The first candidate that hides `next` for good, or else the first one that hides it for now. */
+export function findRepeat<Candidate>(
+  candidates: readonly Candidate[],
+  heldBy: (candidate: Candidate) => Held,
+  next: HandledIdentity,
+  now: number
+): Candidate | undefined {
+  const found = candidates.filter((candidate) => repeats(heldBy(candidate), next, now));
+  return found.find((candidate) => repeats(heldBy(candidate), next, Infinity)) ?? found[0];
 }
 
 export function attemptKey(identity: HandledIdentity): string | undefined {
-  const family = scope(identity);
-  const person = identity.person;
-  return family === undefined || person === undefined
-    ? undefined
-    : JSON.stringify([
-        ...family,
-        "person",
-        person.resource,
-        person.id,
-        person.target,
-        person.mode,
-        person.attempt,
-      ]);
-}
-
-export function eventIdentityKeys(identity: HandledIdentity): readonly string[] {
-  const family = scope(identity);
-  if (family === undefined) return [];
-  const keys: string[] = [];
-  if (identity.publicationDigest !== undefined)
-    keys.push(JSON.stringify([...family, "publication", identity.publicationDigest]));
-  if (identity.eventId !== undefined)
-    keys.push(JSON.stringify([...family, "event", identity.eventId]));
-  return keys;
+  return namesOf(identity).find(({ rule }) => rule === "attempt")?.text;
 }
 
 export function commandKey(identity: HandledIdentity): string | undefined {
-  const family = scope(identity);
-  if (family === undefined) return undefined;
-  if (
-    dedupeKeyNamesItsEvent({
-      source: identity.source,
-      source_event_id: identity.sourceEventId,
-      dedupe_key: identity.dedupeKey,
-    })
-  ) {
-    return JSON.stringify([...family, "key", identity.dedupeKey]);
-  }
-  if (identity.person !== undefined)
-    return JSON.stringify([
-      ...family,
-      "person-message",
-      identity.person.resource,
-      identity.person.id,
-    ]);
-  return eventIdentityKeys(identity)[0];
+  const names = namesOf(identity);
+  return (names.find(({ rule }) => rule === "later-attempt") ?? names[0])?.text;
 }
 
-export function identityKeys(identity: HandledIdentity): readonly string[] {
-  const keys = [...eventIdentityKeys(identity)];
-  const attempt = attemptKey(identity);
-  if (attempt !== undefined) keys.push(attempt);
-  const key = commandKey(identity);
-  if (key !== undefined && !keys.includes(key)) keys.push(key);
-  return keys;
+/** Whether one outcome answers both copies, so that `next` needs no decision of its own. */
+export function joins(live: HandledIdentity, next: HandledIdentity): boolean {
+  return (
+    attemptKey(live) === attemptKey(next) &&
+    live.person?.edited_at === next.person?.edited_at &&
+    repeats(heldAs(live, STILL_HELD), next, 0)
+  );
 }
 
-export function textVersion(identity: HandledIdentity): number {
-  return identity.person?.edited_at === undefined
-    ? -Infinity
-    : Date.parse(identity.person.edited_at);
-}
-
-export function identitiesMatch(recorded: HandledIdentity, incoming: HandledIdentity): boolean {
-  const events = eventIdentityKeys(recorded);
-  if (eventIdentityKeys(incoming).some((key) => events.includes(key))) return true;
-  const attempt = attemptKey(recorded);
-  if (attempt !== undefined || incoming.person !== undefined) {
-    return (
-      attempt !== undefined &&
-      attempt === attemptKey(incoming) &&
-      textVersion(incoming) <= textVersion(recorded)
-    );
-  }
-  const key = commandKey(recorded);
-  return key !== undefined && key === commandKey(incoming);
+/** When the agent saw a line: the line's own time, or the time of its confirmation where it has none. */
+export function effectTime(effect: DurableEffect): number {
+  return effect.seenAt ?? effect.confirmedAt;
 }
 
 export function completionEffectTime(completion: ProjectedCompletion): number | undefined {
   const outcome = completion.outcome;
   switch (outcome.kind) {
     case "conversation":
-      return "effect" in outcome ? outcome.effect.confirmedAt : outcome.writtenAt;
+      return "effect" in outcome ? effectTime(outcome.effect) : outcome.writtenAt;
     case "answered-side-question":
       return outcome.answer.confirmedAt;
     case "legacy-unknown":
       switch (outcome.evidence.kind) {
         case "conversation":
-          return outcome.evidence.effect.confirmedAt;
+          return effectTime(outcome.evidence.effect);
         case "take":
           return outcome.evidence.takenAt;
         default:
@@ -151,56 +193,54 @@ export type LiveDelivery<Outcome = RecordedOutcome> = {
   readonly identity: HandledIdentity;
   readonly work: DeliveryWork<Outcome>;
 };
-export type LiveDeliveries<Outcome = RecordedOutcome> = ReadonlyMap<string, LiveDelivery<Outcome>>;
 export type DeliveryDecision<Outcome = RecordedOutcome> =
   | { readonly kind: "unseen" }
-  | { readonly kind: "pending"; readonly completion: DeliveryWork<Outcome> }
+  | { readonly kind: "pending"; readonly delivery: LiveDelivery<Outcome> }
   | {
       readonly kind: "handled";
       readonly completion?: ProjectedCompletion;
+      /** Set where only the 72 hours hide this copy, so that the record needs an entry of its own. */
+      readonly forNow?: true;
       readonly command?: CommandPayload;
     };
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,
   identity: HandledIdentity,
-  live: LiveDeliveries<Outcome> | undefined,
+  live: readonly LiveDelivery<Outcome>[] | undefined,
   now: number
 ): DeliveryDecision<Outcome> {
-  const attempt = attemptKey(identity);
-  if (attempt !== undefined) {
-    const completion = view.handledByIdentity.get(attempt);
-    if (completion !== undefined && textVersion(identity) <= textVersion(completion.identity))
-      return { kind: "handled", completion };
-  } else {
-    for (const key of identityKeys(identity)) {
-      const completion = view.handledByIdentity.get(key);
-      if (completion !== undefined && completion.identity.person === undefined)
-        return { kind: "handled", completion };
-    }
-  }
-  for (const key of eventIdentityKeys(identity)) {
-    const completion = view.shownByIdentity.get(key);
-    if (completion !== undefined) return { kind: "handled", completion };
-  }
-  const key = commandKey(identity);
-  const command = key === undefined ? undefined : view.commands.get(key);
-  if (command !== undefined && command.state !== "queued") return { kind: "handled", command };
-  const recent = key === undefined ? undefined : view.recentByCommandKey.get(key);
-  if (recent !== undefined) {
-    const at = completionEffectTime(recent);
-    if (at !== undefined && now - at < DELIVERY_DUPLICATE_WINDOW_MS)
-      return { kind: "handled", completion: recent };
-  }
-  for (const candidate of identityKeys(identity)) {
-    const pending = live?.get(candidate);
-    if (pending === undefined) continue;
+  const names = namesOf(identity);
+  const recorded = names.flatMap(({ text }) => view.completionsByName.get(text) ?? []);
+  const repeated = (at: number): ProjectedCompletion | undefined => {
+    const same = recorded.filter((completion) =>
+      repeats(heldAs(completion.identity, completionEffectTime(completion)), identity, at)
+    );
+    return (
+      same.find((completion) => completionEffectTime(completion) !== undefined) ??
+      same.find(({ outcome }) => outcome.kind !== "withdrawn") ??
+      same[0]
+    );
+  };
+  const lasting = repeated(Infinity);
+  if (lasting !== undefined) return { kind: "handled", completion: lasting };
+  for (const { text } of names) {
+    const held = view.commandsByName.get(text);
+    const command = held === undefined ? undefined : view.commands.get(held.key);
     if (
-      identitiesMatch(pending.identity, identity) ||
-      (key !== undefined && key === commandKey(pending.identity))
-    ) {
-      return { kind: "pending", completion: pending.work };
-    }
+      held !== undefined &&
+      command !== undefined &&
+      command.state !== "queued" &&
+      repeats(heldAs(held.identity, STILL_HELD), identity, now)
+    )
+      return { kind: "handled", command };
   }
-  return { kind: "unseen" };
+  const recent = repeated(now);
+  if (recent !== undefined) return { kind: "handled", completion: recent, forNow: true };
+  const newest = (isSame: (open: HandledIdentity) => boolean): LiveDelivery<Outcome> | undefined =>
+    live?.filter((open) => isSame(open.identity)).at(-1);
+  const delivery =
+    newest((open) => joins(open, identity)) ??
+    newest((open) => repeats(heldAs(open, STILL_HELD), identity, now));
+  return delivery === undefined ? { kind: "unseen" } : { kind: "pending", delivery };
 }

@@ -1,9 +1,9 @@
 import { createHash, type Hash, randomUUID } from "node:crypto"
 import { constants, type Stats } from "node:fs"
-import { type FileHandle, open, realpath, stat } from "node:fs/promises"
+import { type FileHandle, open, realpath, rename, stat } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { readCardMark } from "@legion/envoy-client/host/card-correlation"
+import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
 import {
@@ -16,6 +16,7 @@ import {
 import { MOD_PLUGIN_NAME, type QuotedMessage, quotedMessages } from "../hooks/mod-protocol"
 import { claudeMidTurnMessage, claudeRowText } from "./claude-rows"
 import { type HostFileSteps, withHostFileLock } from "./host-file-records"
+import { type ByteLocation, holdsRows } from "./row-bytes"
 
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -27,7 +28,7 @@ export interface ParsedClaudeRecordRow {
   readonly inputUuid: string
   readonly text: string
   readonly card?: { readonly identity: HandledIdentity }
-  readonly mark?: string
+  readonly marks?: readonly string[]
   readonly at?: number
   readonly noteAt?: number
   readonly quotes?: readonly QuotedMessage[]
@@ -75,9 +76,17 @@ export function parseClaudeRecordRow(
   } else return undefined
   const prefix = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
   const content = text.startsWith(prefix) ? text.slice(prefix.length) : text
-  const identity = identityFromCard({ sessionId, journalId: sessionId }, content)
-  const mark = readCardMark(content)
   const { origin, timestamp } = value
+  const isOfPerson = [value, value["attachment"]].some(
+    (holder) =>
+      object(holder) &&
+      object(holder["origin"]) &&
+      (holder["origin"]["kind"] === "human" || holder["origin"]["asUser"] === true),
+  )
+  const identity = isOfPerson
+    ? undefined
+    : identityFromCard({ sessionId, journalId: sessionId }, content)
+  const marks = isOfPerson ? undefined : readCardMarks(content)
   const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
   const isOwn =
     value["type"] === "user" &&
@@ -91,7 +100,7 @@ export function parseClaudeRecordRow(
     inputUuid,
     text,
     ...(identity === undefined ? {} : { card: { identity } }),
-    ...(mark === undefined ? {} : { mark }),
+    ...(marks === undefined ? {} : { marks }),
     ...(Number.isFinite(at) ? { at } : {}),
     ...(isOwnNote ? { noteAt: at } : {}),
     ...(quotes.length === 0 ? {} : { quotes }),
@@ -108,7 +117,7 @@ export interface ClaudeRecordSnapshot {
 }
 export interface ClaudeRecordRows {
   read(): Promise<HostRead<ClaudeRecordSnapshot>>
-  confirm(row: RowReference): Promise<HostRead<ClaudeRecordSnapshot>>
+  confirm(rows: readonly RowReference[]): Promise<HostRead<ClaudeRecordSnapshot>>
   journal(): Promise<HostRead<JournalIdentity>>
 }
 interface Anchor {
@@ -186,7 +195,9 @@ export function createClaudeRecordRows(options: {
     reason: messageFor(error),
   })
 
-  async function refresh(sync?: RowReference): Promise<HostRead<ClaudeRecordSnapshot>> {
+  async function refresh(
+    sync: readonly RowReference[] = [],
+  ): Promise<HostRead<ClaudeRecordSnapshot>> {
     const addressed = await options.path()
     const metadataPath =
       options.metadataFile ??
@@ -201,26 +212,29 @@ export function createClaudeRecordRows(options: {
           try {
             const bytes = await metadata.readFile()
             const complete = bytes.lastIndexOf(10)
-            if (complete < 0) throw new Error("Claude journal metadata has no complete checkpoint")
-            metadataComplete = complete + 1
-            const start = bytes.lastIndexOf(10, complete - 1) + 1
-            const value: unknown = JSON.parse(bytes.subarray(start, complete).toString("utf8"))
-            if (
-              !object(value) ||
-              typeof value["incarnation"] !== "string" ||
-              typeof value["size"] !== "number" ||
-              !Number.isSafeInteger(value["size"]) ||
-              value["size"] < 0 ||
-              typeof value["digest"] !== "string" ||
-              !/^[0-9a-f]{64}$/.test(value["digest"]) ||
-              (value["fileId"] !== undefined &&
-                (typeof value["fileId"] !== "string" ||
-                  typeof value["device"] !== "number" ||
-                  typeof value["inode"] !== "number"))
-            ) {
-              throw new Error("Claude journal metadata is corrupt")
+            if (complete < 0 && lastJournal !== undefined)
+              throw new Error("Claude journal metadata has no complete checkpoint")
+            if (complete >= 0) {
+              metadataComplete = complete + 1
+              const start = bytes.lastIndexOf(10, complete - 1) + 1
+              const value: unknown = JSON.parse(bytes.subarray(start, complete).toString("utf8"))
+              if (
+                !object(value) ||
+                typeof value["incarnation"] !== "string" ||
+                typeof value["size"] !== "number" ||
+                !Number.isSafeInteger(value["size"]) ||
+                value["size"] < 0 ||
+                typeof value["digest"] !== "string" ||
+                !/^[0-9a-f]{64}$/.test(value["digest"]) ||
+                (value["fileId"] !== undefined &&
+                  (typeof value["fileId"] !== "string" ||
+                    typeof value["device"] !== "number" ||
+                    typeof value["inode"] !== "number"))
+              ) {
+                throw new Error("Claude journal metadata is corrupt")
+              }
+              checkpoint = value as unknown as Checkpoint
             }
-            checkpoint = value as unknown as Checkpoint
           } finally {
             await metadata.close()
           }
@@ -230,8 +244,9 @@ export function createClaudeRecordRows(options: {
       }
       const persist = async (value: Checkpoint): Promise<void> => {
         if (metadataPath === undefined) throw new Error("Claude journal metadata path is missing")
+        const first = checkpoint === undefined ? `${metadataPath}.first` : undefined
         const metadata = await open(
-          metadataPath,
+          first ?? metadataPath,
           constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
           0o600,
         )
@@ -242,6 +257,7 @@ export function createClaudeRecordRows(options: {
         } finally {
           await metadata.close()
         }
+        if (first !== undefined) await rename(first, metadataPath)
         const directory = await open(dirname(metadataPath), FLAGS)
         try {
           await directory.sync()
@@ -385,33 +401,27 @@ export function createClaudeRecordRows(options: {
           }
           tail = Buffer.from(bytes.subarray(from))
         }
-        if (sync !== undefined) {
-          const location = sync.location
-          if (
-            !sameBinding(binding, sync.binding) ||
-            sync.journal.journalId !== journal.journalId ||
-            sync.journal.incarnation !== journal.incarnation ||
-            location.kind !== "bytes" ||
-            location.startByte < 0 ||
-            location.endByteExclusive <= location.startByte ||
-            location.fileId !== fileId ||
-            location.endByteExclusive > stamp.size
-          )
-            return unavailable(new Error("Claude row belongs to a changed transcript"))
-          const bytes = await bytesAt(
-            file,
-            location.startByte,
-            location.endByteExclusive - location.startByte,
-          )
-          if (
-            bytes[bytes.length - 1] !== 10 ||
-            createHash("sha256").update(bytes).digest("hex") !== location.digest ||
-            (location.startByte !== 0 && (await bytesAt(file, location.startByte - 1, 1))[0] !== 10)
-          )
-            return unavailable(new Error("Claude row bytes changed"))
+        if (sync.length !== 0) {
+          const locations: ByteLocation[] = []
+          const read = (start: number, length: number) => bytesAt(file, start, length)
+          for (const row of sync) {
+            const location = row.location
+            if (
+              !sameBinding(binding, row.binding) ||
+              row.journal.journalId !== journal.journalId ||
+              row.journal.incarnation !== journal.incarnation ||
+              location.kind !== "bytes" ||
+              location.startByte < 0 ||
+              location.endByteExclusive <= location.startByte ||
+              location.fileId !== fileId ||
+              location.endByteExclusive > stamp.size
+            )
+              return { kind: "absent" }
+            locations.push(location)
+          }
+          if (!(await holdsRows(read, locations))) return { kind: "absent" }
           await file.sync()
-          if (!(await bytesAt(file, location.startByte, bytes.length)).equals(bytes))
-            return unavailable(new Error("Claude row changed during sync"))
+          if (!(await holdsRows(read, locations))) return { kind: "absent" }
         }
         const after = await stat(fileId)
         if (
@@ -442,18 +452,18 @@ export function createClaudeRecordRows(options: {
       }
     }
     return options.journal === undefined && metadataPath !== undefined
-      ? withHostFileLock(metadataPath, update, options.steps)
+      ? withHostFileLock(metadataPath, update, options.steps, lastJournal === undefined)
       : update()
   }
 
-  const serialized = (row?: RowReference): Promise<HostRead<ClaudeRecordSnapshot>> => {
-    const result = lane.then(() => refresh(row)).catch(unavailable)
+  const serialized = (sync?: readonly RowReference[]): Promise<HostRead<ClaudeRecordSnapshot>> => {
+    const result = lane.then(() => refresh(sync)).catch(unavailable)
     lane = result
     return result
   }
   return {
     read: () => serialized(),
-    confirm: (row) => serialized(row),
+    confirm: (rows) => serialized(rows),
     async journal() {
       const snapshot = await serialized()
       if (snapshot.kind === "unavailable") return snapshot

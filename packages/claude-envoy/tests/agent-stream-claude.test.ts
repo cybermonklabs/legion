@@ -10,7 +10,7 @@ import {
   capAgentStreamText,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { addCardMark } from "@legion/envoy-client/host/card-correlation"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
@@ -462,7 +462,11 @@ test("a Claude Dispatch event keeps its entire rendered card, without its mark, 
       "prompt",
       [
         {
-          text: `The claude-envoy plugin sent a message:\n${addCardMark(card, "a".repeat(64))}`,
+          text: `The claude-envoy plugin sent a message:\n${addCardMarks(
+            card,
+            { sessionId: "session-1", source: "dispatch", eventId: "event-1", dedupeKey: "key-1" },
+            "secret",
+          )}`,
           type: "text",
         },
       ],

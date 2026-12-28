@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import type { LedgerState } from "@legion/envoy-client/delivery-ledger"
 import type { HostRecord } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -96,4 +97,45 @@ test("the end of a role topic is still known after a restart, also when the foll
   }
   await claudeRecordStateWriter(restarted, { ledger: [] }).consumer(drained)
   expect(claudeRecordReplay(await restarted.read()).consumer).toEqual(drained)
+})
+
+test("a follow that another process of the session saved survives the next save, and has only the time that a position gave it", async () => {
+  const configDir = temporary()
+  const transcriptPath = join(configDir, `${sessionId}.jsonl`)
+  await writeFile(transcriptPath, "")
+  const processAt = (now: number) => {
+    const active = createClaudeRecordRuntime({
+      binding,
+      records: createClaudeHostRecords({ binding, configDir, transcriptPath }),
+      now: () => now,
+    })
+    const writer = claudeRecordStateWriter(active, { ledger: [] })
+    return { active, writer, follow: (state: LedgerState) => writer.ledger({ ledger: [], state }) }
+  }
+  const server = processAt(10)
+  const hook = processAt(20)
+  const saved = async () => claudeRecordReplay(await hook.active.read())
+  const X = "notifications.team.x"
+  const Y = "notifications.team.y"
+  try {
+    await server.follow({ topics: [X] })
+    await hook.follow({ topics: [Y] })
+    expect((await saved()).state).toEqual({ topics: [X, Y] })
+    expect((await saved()).consumer?.follows).toEqual({})
+    await server.writer.consumer({ follows: { [X]: 15 } })
+    await hook.writer.consumer({ follows: { [Y]: 25 } })
+    expect((await saved()).consumer?.follows).toEqual({ [X]: 15, [Y]: 25 })
+
+    await server.follow({ topics: [], unfollowed: [X], unreleasedShortKeys: ["short"] })
+    expect((await saved()).state).toEqual({
+      topics: [Y],
+      unfollowed: [X],
+      unreleasedShortKeys: ["short"],
+    })
+    await hook.follow({ topics: [X, Y] })
+    await server.follow({ topics: [] })
+    expect((await saved()).state).toEqual({ topics: [Y, X] })
+  } finally {
+    await Promise.all([server.active.close(), hook.active.close()])
+  }
 })

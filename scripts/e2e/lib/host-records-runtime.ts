@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   createReadStream,
@@ -98,6 +99,58 @@ export function rowText(row: Json): string {
 }
 export function matching(raw: string, session: string, marker: string): Json[] {
   return jsonl(raw).filter((row) => eligible(row, session) && rowText(row).includes(marker));
+}
+/** Zeroes the marks that name a card's message, at the same length, so that only the record can hide a copy. */
+export function withoutMarks(line: string): string {
+  const hidden = line.replaceAll(
+    /(?<=mark: )[0-9a-f]{24}(?: [0-9a-f]{24})*(?![0-9a-f ])/g,
+    (marks) => marks.replaceAll(/[0-9a-f]/g, "0")
+  );
+  assert(
+    !/mark: (?!0{24}(?: 0{24})*(?![0-9a-f ]))/.test(hidden),
+    "A card's mark has a form that this driver does not hide"
+  );
+  return hidden;
+}
+/** The same line as if it had been written `ms` earlier, at the same length. */
+export function aged(line: string, ms: number): string {
+  return line
+    .replaceAll(
+      /(?<="(?:confirmedAt|seenAt|writtenAt|recordedAt|acceptedAt|queueAt)":)\d+/g,
+      (at) => `${Number(at) - ms}`
+    )
+    .replaceAll(/(?<="timestamp":")[^"]+/g, (at) => new Date(Date.parse(at) - ms).toISOString());
+}
+const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
+/** A conversation as if each line that holds `words` were `ms` older, with the old and the new digest of those lines. */
+export function agedRows(
+  conversation: string,
+  words: string,
+  ms: number
+): { conversation: string; digests: ReadonlyMap<string, string> } {
+  const digests = new Map<string, string>();
+  const lines = conversation.split("\n").map((line) => {
+    if (!line.includes(words)) return line;
+    const older = aged(line, ms);
+    digests.set(sha256(`${line}\n`), sha256(`${older}\n`));
+    return older;
+  });
+  return { conversation: lines.join("\n"), digests };
+}
+/** Records as if each one that names the message `id`, or one of its rows, were `ms` older. */
+export function agedRecords(
+  records: string,
+  id: string,
+  digests: ReadonlyMap<string, string>,
+  ms: number
+): string {
+  return records
+    .split("\n")
+    .map((line) => {
+      const named = [...digests].reduce((all, [old, now]) => all.replaceAll(old, now), line);
+      return named !== line || line.includes(id) ? aged(named, ms) : line;
+    })
+    .join("\n");
 }
 const COMMAND_MS = 900_000;
 function tail(value: string, limit: number): string {

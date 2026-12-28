@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { marksOf } from "../../../packages/envoy-client/src/host/card-correlation";
 import { follow, handled, interests } from "./host-records-claude-handled";
 import { NatsGate } from "./host-records-codex-nats";
 import { Host, type Rig } from "./host-records-host";
@@ -44,6 +45,141 @@ function threadHasText(thread: Json, needle: RegExp): boolean {
     }
   }
   return texts.some((value) => needle.test(value));
+}
+
+function modelRead(scenarios: Scenarios, words: string): boolean {
+  return scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(words));
+}
+
+async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
+  const { model, relay } = scenarios;
+  const reads = (words: string): Promise<true> =>
+    until(`the model request with ${words}`, () =>
+      modelRead(scenarios, words) ? true : undefined
+    );
+  const busyTurn = async (name: string): Promise<{ busy: string; turnId: string }> => {
+    const busy = tag(`stop-bridge-busy-${name}`);
+    model.hold(busy);
+    await host.prompt(busy);
+    await reads(busy);
+    const { frame } = await relay.heldTurn(host);
+    return { busy, turnId: frame.turnId };
+  };
+  const stop = async (turnId: string, held: string): Promise<string[]> => {
+    const stopped = await relay.interrupt(host.id, turnId);
+    model.release(held);
+    assert.equal(stopped.outcome, "stopped", JSON.stringify(stopped));
+    return stopped.withdrawn ?? [];
+  };
+  const rows = async (words: string): Promise<number> =>
+    matching(await host.stored("transcript"), host.id, words).length;
+  const outcomes = async (id: string): Promise<string[]> =>
+    jsonl(await host.stored("records")).flatMap((row) =>
+      row.kind === "completion" && row.payload.identity.person?.id === id
+        ? [row.payload.outcome.kind]
+        : []
+    );
+  const personSees = async (id: string, withdrawn: boolean): Promise<void> => {
+    const thread = await relay.messageThread(id);
+    assert.equal(
+      thread.message.deliveries.at(-1).withdrawn_at != null,
+      withdrawn,
+      "Dispatch shows the person another outcome than the message had"
+    );
+    assert(
+      !threadHasText(thread, /not known/i),
+      "The person was told that a known outcome is not known"
+    );
+  };
+
+  const queued = tag("stop-bridge-queued");
+  const queuedTurn = await busyTurn("queued");
+  const from = jsonl(await host.file("events")).length;
+  const queuedSent = await relay.person(host.id, queued, "steer");
+  const queuedDelivery = await relay.delivery(host.id, queued);
+  await scenarios.boundary(host, "hand-over", from, JSON.parse(queuedDelivery.data).event_id);
+  relay.assertHeld(queuedDelivery);
+  assert.deepEqual(
+    await stop(queuedTurn.turnId, queuedTurn.busy),
+    [queuedSent.id],
+    "The Stop did not withdraw exactly the message that the plugin had handed to the bridge"
+  );
+  await relay.done(queuedDelivery);
+  assert.deepEqual(
+    await outcomes(queuedSent.id),
+    ["withdrawn"],
+    "The Stop named a withdrawal that the records do not hold"
+  );
+  await personSees(queuedSent.id, true);
+
+  const waiting = tag("stop-bridge-in-envoy");
+  const waitingTurn = await busyTurn("in-envoy");
+  const releaseMail = await relay.holdMail(host.id);
+  let waitingSent: Json;
+  try {
+    waitingSent = await relay.person(host.id, waiting, "steer");
+    await relay.storedMail(host.id, waiting);
+    assert.deepEqual(
+      await stop(waitingTurn.turnId, waitingTurn.busy),
+      [],
+      "The Stop named a message that had not reached the host"
+    );
+    assert(
+      !relay.deliveries.some((row) => row.session === host.id && row.data.includes(waiting)),
+      "The message left Envoy before the Stop, so this run proves nothing about waiting mail"
+    );
+  } finally {
+    await releaseMail();
+  }
+  const waitingDelivery = await relay.delivery(host.id, waiting);
+  await scenarios.shown(host, waiting);
+  await relay.done(waitingDelivery);
+  assert.deepEqual(await outcomes(waitingSent.id), ["conversation"]);
+  await personSees(waitingSent.id, false);
+
+  const taken = tag("stop-bridge-taken");
+  model.hold(taken);
+  const takenSent = await relay.person(host.id, taken, "steer");
+  const takenDelivery = await relay.delivery(host.id, taken);
+  await reads(taken);
+  const { frame } = await relay.heldTurn(host);
+  assert.deepEqual(
+    await stop(frame.turnId, taken),
+    [],
+    "The Stop named a message that Claude Code already ran"
+  );
+  await relay.done(takenDelivery);
+  assert.deepEqual(
+    await outcomes(takenSent.id),
+    ["conversation"],
+    "The records call a message that Claude Code ran something else"
+  );
+  await personSees(takenSent.id, false);
+
+  await host.capture("stop-bridge-before-restart");
+  await host.kill();
+  await host.start(true);
+  for (const delivery of [queuedDelivery, waitingDelivery, takenDelivery])
+    await relay.done(await relay.deliverDirectly(host.id, delivery.data));
+  const after = tag("stop-bridge-after-restart");
+  await host.prompt(after);
+  await reads(after);
+  assert.deepEqual(
+    [await rows(queued), await rows(waiting), await rows(taken)],
+    [0, 1, 1],
+    "A stopped message changed the conversation after the restart"
+  );
+  assert(!modelRead(scenarios, queued), "Claude Code read a message after a Stop had withdrawn it");
+
+  const { delivery: retry } = await relay.retryDirectly(host.id, queuedSent.id, queuedDelivery);
+  await scenarios.shown(host, queued);
+  await relay.done(retry);
+  await reads(queued);
+  record(join(host.dir, "stop-bridge-verdict.jsonl"), {
+    queued: queuedSent.id,
+    waiting: waitingSent.id,
+    taken: takenSent.id,
+  });
 }
 
 export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void> {
@@ -183,37 +319,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     await scenarios.shown(host, envoyOnlyWords);
     await scenarios.relay.done(envoyOnlyRetry);
 
-    const bridgeWords = tag("stop-bridge-natural");
-    const turnFloor3 = scenarios.relay.turns.length;
-    const bridgeFloor = scenarios.relay.deliveries.length;
-    const bridgeSent = await scenarios.relay.person(host.id, bridgeWords, "steer");
-    await scenarios.relay.delivery(host.id, bridgeWords, bridgeFloor);
-    const turn3 = await until(
-      "the bridge turn for sent/no-echo attempt",
-      () =>
-        scenarios.relay.turns
-          .slice(turnFloor3)
-          .find(
-            (row) =>
-              row.session === host.id && row.frame.kind === "turn" && row.frame.running === true
-          ),
-      30_000
-    ).catch(() => undefined);
-    const bridgeStop = turn3
-      ? await scenarios.relay
-          .interrupt(host.id, turn3.frame.turnId)
-          .catch((error) => ({ error: String(error) }))
-      : { note: "turn finished before stop" };
-    await Bun.sleep(1000);
-    const bridgeCompletion = jsonl(await host.stored("records")).find(
-      (row) => row.kind === "completion" && row.payload?.identity?.person?.id === bridgeSent.id
-    );
-    record(join(host.dir, "stop-bridge-natural.jsonl"), {
-      messageId: bridgeSent.id,
-      stop: bridgeStop,
-      outcome: bridgeCompletion?.payload?.outcome?.kind ?? "none",
-      transcriptRows: matching(await host.stored("transcript"), host.id, bridgeWords).length,
-    });
+    await bridgeStops(scenarios, host);
   } finally {
     stopWatch();
   }
@@ -537,7 +643,7 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
       .slice(modelFloor)
       .some((row) => JSON.stringify(row).includes(probeMarker));
   assert.equal(probeRan(), false, "A pre-upgrade command executed after upgrade");
-  await scenarios.relay.person(host.id, "/hr-probe after-upgrade", "steer");
+  const ranSent = await scenarios.relay.person(host.id, "/hr-probe after-upgrade", "steer");
   await until("a command sent after the upgrade to run", () => (probeRan() ? true : undefined));
   record(join(host.dir, "negative-controls.jsonl"), {
     name: "a-command-sent-after-the-upgrade-runs",
@@ -556,10 +662,12 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
   const freshDelivery = await scenarios.send(host, freshWords);
   await scenarios.shown(host, freshWords, 1);
   await scenarios.relay.done(freshDelivery);
-  assert.equal(
-    readFileSync(turnsPath, "utf8"),
-    turnsSnapshot,
-    "An active legacy turns writer modified turns.json after upgrade"
+  const older = JSON.parse(turnsSnapshot);
+  const ownMark = `${ranSent.id}#1`;
+  assert.deepEqual(
+    JSON.parse(readFileSync(turnsPath, "utf8")),
+    { ...older, commands: [...older.commands, [ownMark, "started"]], host_records: [ownMark] },
+    "After the upgrade turns.json changed by more than the mark of the command that ran"
   );
   assert.equal(
     readFileSync(replayPath, "utf8"),
@@ -600,7 +708,7 @@ export async function quotedNative(scenarios: Scenarios, host: Host): Promise<vo
     tag("person-quoting-native"),
     "Quoting an earlier card and a native-looking line:",
     "envoy:",
-    `  mark: ${"a".repeat(64)}`,
+    `  mark: ${marksOf({ sessionId: host.id, source: "dispatch", eventId: quotedEventId }, "another store's secret").join(" ")}`,
     `  id: ${quotedEventId}`,
     "  from: host-records-driver",
     `  message: ${quotedWords}`,

@@ -36,6 +36,8 @@ claude-envoy is the same design for Claude Code.
   A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself; the frame of a card that the host took does not, since its delivery outlasts the relay and saves its own.
 
 - On a host that exposes `sendMessageConfirmed` and `appendEntryConfirmed`, every card and host record waits for confirmed storage before answering `done`, and storage outages keep frames pending with `progress` rather than failing or giving up while the host holds acting model requests and tells the person which store does not answer.
+  The save of an entry that Oh My Pi repeats by itself stays Oh My Pi's, and the plugin's one hold covers the saves and reads that the plugin asks for.
+  The plugin tells the agent nothing of a store that does not answer, since Oh My Pi says it.
   The records' first entry of a journal is saved before its first card, since the first confirmation of a journal can wait for other sessions' writes, and a card holds the model's requests while it waits.
   Oh My Pi waits for the plugin's event handlers, so a handler waits for a written message to settle only on a host that confirms nothing, which lists the message at once, and never on a confirming host, whose store can be out.
   Older hosts without those calls use the same projection and repeat matcher in unconfirmed mode and do not advertise durable gap confirmation.
@@ -55,9 +57,11 @@ claude-envoy is the same design for Claude Code.
   Only the row of a turn that Oh My Pi was given and no longer queues can show what became of it at a Stop, so the person is told that its outcome is not known only where the journal holds no such row.
   It names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
 
-- A person's command is saved as started before it runs, since a session whose relay closes before that save, and its records with it, answers that the command did not run.
-  A command whose result cannot be known is saved as that before its person is told, so a frame that comes again is told the same and starts nothing.
-  A command that was sent before an upgraded session began its records never runs, since it may have run already, and its person is told that its result is not known.
+- A person's command goes through the shared records like every other message: it is saved as started before it runs, and one whose session leaves before that save is answered as not run.
+  A started command that comes back never runs again: Dispatch is asked first whether its person has an answer, and is told that the result is not known only where there is none.
+  A command that was sent before an upgraded session began its records never runs either, since it may have run already.
+  Between that save and the start, the plugin also writes `envoy-dispatch-command-receipt`, the one entry by which a release without these records sees that the command was started, so a return to it neither runs the command nor shows it as a card.
+  This build decides nothing by its own mark.
 
 - An answer that Dispatch did not take and did not refuse for good stays owed: a Stop's notice is sent again at a later heartbeat, and the frame of a refusal or of a side question goes back to the stream and comes again.
 
@@ -88,7 +92,7 @@ claude-envoy is the same design for Claude Code.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.
   The parent can revive a parked child to deliver a reply.
-  The parent also routes ordinary topics to the main-thread conversations that follow them.
+  The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.

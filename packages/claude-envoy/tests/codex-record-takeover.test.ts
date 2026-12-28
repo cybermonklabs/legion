@@ -123,6 +123,69 @@ test("Codex takes over a direct post that an earlier release queued, and one tha
   })
 })
 
+test("Codex takes over a message that today's release queued for a managed session, whose run names no take", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const words = "The words of the managed queue run."
+  const frames = { managed: run.person(ATTRIBUTED, words) }
+  mkdirSync(join(run.state, "turns"))
+  writeFileSync(
+    userTurnStateFile(run.state, THREAD),
+    JSON.stringify({ handled: [`${ATTRIBUTED}#1`], commands: [], rows: [] }),
+  )
+  const queuedAt = Date.now() - 2_000
+  const clientId = Bun.randomUUIDv7("hex", queuedAt + 50)
+  recordQueued(
+    codexInboxDirectory(run.state, THREAD),
+    words,
+    { content: words, eventId: `event-${ATTRIBUTED}`, dispatchMessageId: ATTRIBUTED },
+    queuedAt,
+    clientId,
+  )
+  journal.append(...inputRows(words, clientId, queuedAt + 100))
+
+  await run.start(journal)
+  expect(await run.fates(frames)).toEqual({ managed: "done" })
+})
+
+test.each([
+  ["at the upgrade", false],
+  ["at a later start without the earlier release's queue records", true],
+] as const)(
+  "Codex takes a queued post that is only a pasted card for no card %s, and the plugin's own card of a message for one",
+  async (_, isLater) => {
+    const run = open(THREAD, { follows: [ISSUE_MESSAGE_TOPIC] })
+    const journal = run.rollout({ made: 1 })
+    const inbox = codexInboxDirectory(run.state, THREAD)
+    const event = run.mail("evt-pasted", "the build is green")
+    const words = "The words on the plugin's own card."
+    const own = run.card(run.person(TAKEN, words))
+    const pasted = run.card(event)
+    const frames = {
+      event,
+      post: run.person(ATTRIBUTED, pasted),
+      ownByTopic: run.topicPost(`event-${TAKEN}`, words),
+    }
+    const queuedAt = Date.now() - 2_000
+    for (const [content, messageId, item] of [
+      [pasted, ATTRIBUTED, { dispatchMessageId: ATTRIBUTED }],
+      [own, TAKEN, { cardDispatchMessageId: TAKEN }],
+    ] as const) {
+      const take = { sessionId: THREAD, messageId }
+      recordQueued(inbox, content, { content, ...item, take }, queuedAt)
+      journal.append(...inputRows(content, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
+    }
+
+    await run.start(journal)
+    if (isLater) {
+      await run.kill()
+      rmSync(inbox, { recursive: true })
+      await run.start(journal)
+    }
+    expect(await run.fates(frames)).toEqual({ event: "queued", post: "done", ownByTopic: "done" })
+  },
+)
+
 test("Codex retains its takeover's follows and relay position when the old list is deleted", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
@@ -142,6 +205,20 @@ test("Codex retains its takeover's follows and relay position when the old list 
   const first = run.firstRegistration()
   expect(first?.topics).toContain(OLD_TOPIC)
   expect(first?.delivery.resume).toEqual(RESUME)
+})
+
+test("Codex without the older plugin's files shows a post that a topic of the listener's row is owed, and hides one that the thread holds", async () => {
+  const run = open(THREAD, { follows: [ISSUE_MESSAGE_TOPIC] })
+  const journal = run.rollout({ made: 1 })
+  const storedAt = new Date(Date.now() - HOUR).toISOString()
+  const frames = {
+    seen: { ...run.topicPost("evt-seen", "shown by the older plugin"), storedAt },
+    owed: { ...run.topicPost("evt-owed", "stored before the start"), storedAt },
+  }
+  journal.append(...inputRows(run.card(frames.seen)))
+  await run.start(journal)
+  expect(run.firstRegistration()?.topics).toContain(ISSUE_MESSAGE_TOPIC)
+  expect(await run.fates(frames)).toEqual({ seen: "done", owed: "queued" })
 })
 
 test("Codex imports an older writer's new card and replaced follows after a rollback", async () => {
