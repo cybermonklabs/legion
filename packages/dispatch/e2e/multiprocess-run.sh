@@ -50,20 +50,43 @@ case "${1:-}" in
       --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
     ;;
   two-builds)
-    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
+    [[ $# == 3 && ($2 == --grep || $2 == --grep-invert) && -n $3 ]] || exit 2
+    printf 'startup phase %s web release launcher entered\n' "$EPOCHREALTIME" >&2
     : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
     previous="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
     [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
       { echo "multiprocess-run: $previous holds no web directory beside a COMMIT file" >&2; exit 2; }
     bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
+    printf 'startup phase %s declared asset retention verified\n' "$EPOCHREALTIME" >&2
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
+    source e2e/tools/dispatch-release-chromium.sh
     export DISPATCH_E2E_MODELS=fake
-    exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
+    export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_SUPERVISED_STACK=web
+    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
+    exec bun e2e/cross-build-driver.ts --config e2e/playwright.config.ts \
+      --project=chromium --output "$output" "$2" "$3" e2e/two-builds.multiprocess.e2e.ts
+    ;;
+  verified-github-ui|verified-github-events)
+    [[ $# -gt 2 && $2 =~ $shard_pattern ]] || exit 2
+    export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
+    if [[ $1 == verified-github-events ]]; then
+      export DISPATCH_E2E_GITHUB_EVENTS=1 DISPATCH_TEST_DELIVERY_SHORT_HOLDS=1
+    fi
+    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
+    shard=${2#--shard=}
+    export DISPATCH_E2E_LEG_NAME=$1-shard-${shard%/*}
+    export DISPATCH_E2E_LEG_ROWS_DIR=$TEST_UNDECLARED_OUTPUTS_DIR/rows
+    mkdir -p "$DISPATCH_E2E_LEG_ROWS_DIR"
+    bunx playwright test --config e2e/playwright.config.ts \
+      --project=chromium --output "$output" "${@:2}"
+    if [[ ! -s "$DISPATCH_E2E_LEG_ROWS_DIR/$DISPATCH_E2E_LEG_NAME.ran.jsonl" ]]; then
+      echo "::error::$DISPATCH_E2E_LEG_NAME passed no case" >&2
+      exit 1
+    fi
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|disk-stall|define-recovery|define-repeated-recovery|sign-in|two-builds --shard=N/M>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|disk-stall|define-recovery|define-repeated-recovery|sign-in|two-builds (--grep|--grep-invert) PATTERN|verified-github-ui|verified-github-events --shard=N/M <spec>...>' >&2
     exit 2
     ;;
 esac

@@ -1231,3 +1231,37 @@ func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
 		t.Errorf("VersionOf of authors that are no list = %#v, %v, want no version and the decode's error after %q", version, err, "decode version authors: ")
 	}
 }
+
+func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const plan = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	artifactID := createDocument(t, database, plan)
+	service := newTestServiceOn(t, database)
+	tree, err := pmdoc.Parse(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		ledger := ledgerFrom(ctx)
+		for range 2 {
+			if _, err := ledger.QueueVersion(ctx, artifactID, plan, []model.Actor{alice}, nil, pmdoc.DocumentSince(tree)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write versions 2 and 3 in one write: %v", err)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select jsonb_object_agg(v.number, f.task_run_starts is null)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number > 1`, artifactID).Scan(&stored); err != nil {
+		t.Fatalf("read the stored task run starts: %v", err)
+	}
+	if want := `{"2": true, "3": true}`; stored != want {
+		t.Errorf("task run starts by version = %s, want %s: a version after one with no stored starts stores none, also when the same write queued that version", stored, want)
+	}
+}

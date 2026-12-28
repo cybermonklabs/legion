@@ -47,7 +47,8 @@ but the session consumers' and the merge-state purge is the base `HostPermission
 `DispatchPermissions` are built from.
 It publishes to:
 
-- every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
+- every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream
+  that begin with `notifications.`,
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
   publish straight onto NATS (one the stream does not capture), but the three lanes and the two
   stream barriers its publish deny names (below);
@@ -743,9 +744,12 @@ of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix; and the
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there. A `gcp:NatsHub` user with
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
+under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
+the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
+allow entry reaches. A `gcp:NatsHub` user with
 `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
@@ -756,6 +760,10 @@ Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's l
 `notifications.github.>`, the CI lane, `notifications.ci.>`, and both stream barriers from the base
 entries' deny; the protected families deny the barriers where the grant leaves Envoy.
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
+The set also allows `private.*.notifications.dispatch.record.>`, the private form of a project's
+Legion records, and no other private family. No Dispatch path publishes there yet.
+NATS cannot require a private wrapper's project token to equal the record subject's project token,
+so the publisher must enforce that equality.
 It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
 resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A

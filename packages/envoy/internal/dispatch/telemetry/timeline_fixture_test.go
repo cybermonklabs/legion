@@ -394,12 +394,21 @@ func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string
 // writes it.
 func changedView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
+	switch view {
+	case "stage_visits", "issue_intervals", "issue_events", "issue_timeline", "stage_visit_versions", "issue_segment_figures",
+		"issue_stage_figures", "stage_stats", "issue_type_summaries", "stored_visit_segments":
+		view += "_of"
+	}
 	return changedViewOf(t, store, newestMigrationHolding(t, "CREATE OR REPLACE VIEW events."+view+"\n"), view, replacements...)
 }
 
 // changedViewOf is changedView for a view of the migration file names (under schema/).
 func changedViewOf(t *testing.T, store *telemetrytest.Store, file, view string, replacements ...string) (restore func()) {
 	t.Helper()
+	if view == "stage_visit_versions" {
+		view += "_of"
+		file = newestMigrationHolding(t, "CREATE OR REPLACE VIEW events."+view+"\n")
+	}
 	original := migrationStatement(t, file, "CREATE OR REPLACE VIEW events."+view+"\n")
 	changed := original
 	for i := 0; i+1 < len(replacements); i += 2 {
