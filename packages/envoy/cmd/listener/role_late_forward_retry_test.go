@@ -560,7 +560,7 @@ func TestALateForwardPastAWithdrawnFrameIsWithdrawnInItsTurn(t *testing.T) {
 
 	arrived, open := rig.holdTwoForwards(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the forward to "+a+" waiting", arrived)
 	rig.claim(rig.away, b, role)
 	rig.idle(rig.cfg(), role)

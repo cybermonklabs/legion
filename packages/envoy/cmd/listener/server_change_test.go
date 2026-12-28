@@ -40,6 +40,7 @@ const (
 	serverChangeGateWindow            = 1500 * time.Millisecond
 	serverChangeReconnectWait         = 2 * time.Second
 	serverChangeQuiet                 = 3 * time.Second
+	serverChangeConsumerRead          = time.Second
 	serverChangeSettle                = 8 * time.Second
 	serverChangeTail                  = 5 * time.Second
 	serverChangeReapInterval          = 10 * time.Second
@@ -107,16 +108,16 @@ type serverChangeSoak struct {
 
 	registration []byte
 
-	mu                sync.Mutex
-	messages          []*soakMessage
-	frames            []soakFrame
-	strays            []string
-	outages           []soakOutage
-	disruptions       []soakDisruption
-	quiet             [][2]time.Time
-	heartbeatFailures []string
-	registeredAgain   bool
-	replyFailures     []string
+	mu               sync.Mutex
+	messages         []*soakMessage
+	frames           []soakFrame
+	strays           []string
+	outages          []soakOutage
+	disruptions      []soakDisruption
+	quiet            [][2]time.Time
+	registerFailures []string
+	registeredAgain  time.Time
+	replyFailures    []string
 }
 
 type serverChangeRun struct {
@@ -472,7 +473,7 @@ func (s *serverChangeSoak) awaitUnacknowledged(t *testing.T, dropped time.Time) 
 		if !s.storedSince(dropped) {
 			return "none stored since the drop", false
 		}
-		info, err := s.js.ConsumerInfo(bus.Stream, consumer, natsgo.MaxWait(serverChangeSendInterval))
+		info, err := s.js.ConsumerInfo(bus.Stream, consumer, natsgo.MaxWait(serverChangeConsumerRead))
 		if err != nil {
 			return err.Error(), false
 		}
@@ -498,9 +499,10 @@ func (s *serverChangeSoak) registerAgain() {
 		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(s.registration), serverChangeAttemptTimeout)
 		accepted := err == nil && status == http.StatusOK
 		s.mu.Lock()
-		s.registeredAgain = accepted
-		if !accepted {
-			s.heartbeatFailures = append(s.heartbeatFailures, fmt.Sprintf("status %d: %s %v", status, body, err))
+		if accepted {
+			s.registeredAgain = time.Now()
+		} else {
+			s.registerFailures = append(s.registerFailures, fmt.Sprintf("status %d: %s %v", status, body, err))
 		}
 		s.mu.Unlock()
 		if accepted {
@@ -743,10 +745,12 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	strays := slices.Clone(s.strays)
 	disruptions := slices.Clone(s.disruptions)
 	quiet := slices.Clone(s.quiet)
-	t.Logf("heartbeats H refused %d %v, frame answers that did not go out %d %v",
-		len(s.heartbeatFailures), s.heartbeatFailures, len(s.replyFailures), s.replyFailures)
-	if !s.registeredAgain {
+	t.Logf("registrations H refused %d %v, frame answers that did not go out %d %v",
+		len(s.registerFailures), s.registerFailures, len(s.replyFailures), s.replyFailures)
+	if s.registeredAgain.IsZero() {
 		t.Error("assertion 3 (the run did what it claims): the listener never accepted the registration that the session sent again while it was disconnected")
+	} else {
+		t.Logf("the registration that the session sent again was accepted at %s", s.registeredAgain.Format(time.StampMilli))
 	}
 	s.mu.Unlock()
 	for _, stray := range strays {

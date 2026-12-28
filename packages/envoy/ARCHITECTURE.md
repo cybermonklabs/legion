@@ -313,8 +313,8 @@ The three share one module, which pins their dependency versions, and one image;
   It also sends an unanswered create of either durable again, because with `action=create` the server changes no durable that exists.
   A send that drew no answer in time stays open, and the first answer of any send counts, so a hub that answers slowly serves a start no worse than one send that waits.
   A send that the client refuses while it reconnects ends the wait only when no earlier send is still open.
-  When the last open send then ends without an answer, the listener sends again at once.
-  ClickHouse's create, and the read of a durable that another start made first, share 10 s, and each is sent at least twice in the time that it has left, however slow the read before them was.
+  When the last open send then ends without an answer, the listener sends again at once, or once it is connected again where that send was lost with its connection.
+  ClickHouse's create, and the read of a durable that another start made first, share 10 s, and each is sent again at the latest when half of the time that it has left has passed, however slow the read before them was.
   A server can answer that second create before the durable has a leader, so after the create of the retention durable the listener waits for the leader.
   It asks about the retention durables at a start, after a reconnect and at each keeper pass, and about the ClickHouse durable at a start alone.
   A keeper pass waits 10 s before it sends a durable's request again, because nothing waits for the pass and a slow hub needs no more requests.
