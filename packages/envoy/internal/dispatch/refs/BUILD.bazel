@@ -1,6 +1,8 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 # keep
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
@@ -55,6 +57,7 @@ go_library(
         "resolver.go",
         "result_nodes.go",
         "retired_document.go",
+        "role_document.go",
         "scope.go",
         "scope_column.go",
         "scope_evidence.go",
@@ -212,7 +215,7 @@ go_test(
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     # The kept count's restore cases dump and restore the database with the postgresql tool's
     # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep
