@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -494,7 +496,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
-	migrateAbove(t, st, 0, readerGrantVersion)
+	applyTheFilesThrough(t, st, readerGrantVersion)
 	columns := []string{"version", "applied_at", "name", "checksum", "applied_checksum"}
 	tx := readerTx(t, st)
 	role := readerProbeRole(t, tx)
@@ -528,6 +530,39 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	if wide := readText(t, st, readerWideGrants); wide != "" {
 		t.Errorf("after the runner's grant, dispatch_reader holds %s", wide)
 	}
+}
+
+func applyTheFilesThrough(t *testing.T, st *Store, version int) {
+	t.Helper()
+	ctx := t.Context()
+	migrations := shippedMigrations(t)
+	var baseline *pgmigrate.Migration
+	for i, migration := range migrations {
+		if migration.Version > version {
+			break
+		}
+		if migration.Baseline != nil {
+			baseline = &migrations[i]
+		}
+	}
+	if baseline == nil {
+		t.Fatalf("no baseline file is numbered at or below %d", version)
+	}
+	run := st.locking.ForRun()
+	if _, err := st.prepareVersionTableWith(ctx, run, migrations); err != nil {
+		t.Fatalf("prepare the version table: %v", err)
+	}
+	rewritten, recorded, err := st.executeBaselineWith(ctx, run, migrations, *baseline)
+	if err != nil {
+		t.Fatalf("apply %s: %v", baseline.Name, err)
+	}
+	if len(recorded) == 0 {
+		t.Fatalf("%s recorded no version", baseline.Name)
+	}
+	if err := st.vacuumRewritten(ctx, run, *baseline, rewritten); err != nil {
+		t.Fatalf("vacuum the tables %s rewrote: %v", baseline.Name, err)
+	}
+	migrateAbove(t, st, baseline.Version, version)
 }
 
 func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {
