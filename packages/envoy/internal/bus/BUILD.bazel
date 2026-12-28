@@ -319,6 +319,7 @@ go_test(
         "session_resume_closed_test.go",
         "session_resume_resend_test.go",
         "session_resume_restart_test.go",
+        "session_two_skips_test.go",
         "settings_test.go",
         "sever_hooks_test.go",
         "sever_lock_test.go",
