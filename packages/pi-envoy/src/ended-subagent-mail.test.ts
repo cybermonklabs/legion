@@ -68,7 +68,7 @@ describe("the notice of an ended subagent's mail", () => {
     expect(text.length).toBeLessThan(1_500);
     expect(decode(notice(mail(["one more"]), true).text)).toEqual({
       envoy: {
-        notice: "more mail for an ended subagent",
+        notice: "more mail that a subagent did not take",
         subagent: "Scout",
         messages: [{ from: "ses_peer", text: "one more" }],
       },

@@ -86,13 +86,13 @@ export function endedSubagentNotice(mail: {
   );
   const text = encode({
     envoy: {
-      notice: told ? "more mail for an ended subagent" : "mail for an ended subagent",
+      notice: told ? "more mail that a subagent did not take" : "mail that a subagent did not take",
       subagent,
       ...(told
         ? {}
         : {
             detail:
-              "No subagent takes mail at this address any more, so the messages it did not get come to you, and the address is given up. Their senders were not told: answer with envoy_send those that still matter.",
+              "The subagent did not take these messages, so they are yours now. Their senders were not told: answer with envoy_send those that still matter.",
           }),
       ...(cutMessages.length === 0
         ? {}
