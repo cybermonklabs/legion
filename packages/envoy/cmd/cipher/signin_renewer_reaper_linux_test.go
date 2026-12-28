@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -86,6 +88,42 @@ func runRenewalReaper() int {
 	}
 }
 
+func startStandIn(t *testing.T, home string, args ...string) (standIn *exec.Cmd, exited <-chan struct{}) {
+	t.Helper()
+	ready, readyWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	standIn = &exec.Cmd{Path: os.Args[0], Args: args, Env: []string{"HOME=" + home, standInVar + "=1"}, Stdout: readyWrite}
+	hold, err := standIn.StdinPipe()
+	if err != nil {
+		readyWrite.Close()
+		t.Fatal(err)
+	}
+	err = standIn.Start()
+	readyWrite.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan struct{})
+	go func() { defer close(waited); _ = standIn.Wait() }()
+	t.Cleanup(func() {
+		_ = standIn.Process.Kill()
+		_ = hold.Close()
+		testwait.ReceiveInCleanup(t, "the stand-in to exit", waited)
+	})
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		if err := ready.SetReadDeadline(end); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if line, err := bufio.NewReader(ready).ReadString('\n'); err != nil || line != "ignoring SIGTERM\n" {
+		t.Fatalf("the stand-in wrote %q (%v); want it to say that it ignores SIGTERM", line, err)
+	}
+	return standIn, waited
+}
+
 type reapedChild struct {
 	stops  int
 	exited bool
@@ -95,7 +133,7 @@ type reapedChild struct {
 type reapedChildren struct {
 	mu       sync.Mutex
 	children map[int]reapedChild
-	failure  string
+	failures []string
 }
 
 func (c *reapedChildren) record(line string) (started int) {
@@ -117,7 +155,7 @@ func (c *reapedChildren) record(line string) (started int) {
 		child.exited, child.code = true, code
 		c.children[pid] = child
 	} else {
-		c.failure = line
+		c.failures = append(c.failures, line)
 	}
 	return 0
 }
@@ -137,7 +175,7 @@ func (c *reapedChildren) of(pid int) reapedChild {
 func (c *reapedChildren) failed() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.failure
+	return strings.Join(c.failures, "; ")
 }
 
 func (c *reapedChildren) live() []int {
@@ -167,6 +205,7 @@ func (r *renewalRig) reapedOf(pid int) reapedChild {
 
 type renewalReaper struct {
 	cmd          *exec.Cmd
+	killed       atomic.Bool
 	control      io.Closer
 	exited       chan struct{}
 	reportsEnded chan struct{}
@@ -193,6 +232,7 @@ func (r *renewalRig) closeReapers() {
 		return
 	}
 	for _, reaper := range r.reapers {
+		reaper.killed.Store(true)
 		_ = reaper.cmd.Process.Kill()
 		for _, read := range reaper.reads {
 			_ = read.Close()
@@ -244,7 +284,12 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 		cmd: cmd, control: control, reads: reads,
 		exited: make(chan struct{}), reportsEnded: make(chan struct{}), outputEnded: make(chan struct{}),
 	}
-	go func() { defer close(reaper.exited); _ = cmd.Wait() }()
+	go func() {
+		defer close(reaper.exited)
+		if err := cmd.Wait(); err != nil && !reaper.killed.Load() {
+			r.reaped.record(fmt.Sprintf("ended with %v", err))
+		}
+	}()
 	r.reapers = append(r.reapers, reaper)
 	owned = true
 	started := make(chan int, 1)
@@ -257,7 +302,7 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 				started <- pid
 			}
 		}
-		if err := lines.Err(); err != nil {
+		if err := lines.Err(); err != nil && !reaper.killed.Load() {
 			r.reaped.record(fmt.Sprintf("failed to read reaper reports: %v", err))
 		}
 	}()

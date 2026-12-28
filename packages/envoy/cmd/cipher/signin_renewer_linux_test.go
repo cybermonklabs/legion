@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -103,7 +102,8 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 				t.Fatalf("request %s made no live grant once its person approved it", asked.RequestID)
 			}
 			if kill {
-				killed, setup := rig.killRenewer()
+				killed := rig.oneRenewer()
+				setup := rig.killRenewer(killed)
 				if code, stdout, stderr := rig.machine.run("self"); code != 0 {
 					t.Fatalf("self after the renewer was killed: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 				}
@@ -575,9 +575,6 @@ func TestTheRigsTeardownKillsAReapedCommandThatOutlivesItsReaper(t *testing.T) {
 	home := t.TempDir()
 	rig := &renewalRig{t: t, executable: os.Args[0], machine: &chainRig{home: home}}
 	standIn, exited := startStandIn(t, home, rig.executable, "self")
-	reportsEnded := make(chan struct{})
-	close(reportsEnded)
-	rig.reapers = []*renewalReaper{{reportsEnded: reportsEnded}}
 	rig.reaped.record(fmt.Sprintf("started %d", standIn.Process.Pid))
 	if killed, ended := rig.endRenewers(testwait.Poll, testwait.CleanupShare()); !killed || !ended {
 		t.Fatalf("the rig's end of a reaped command that ignores SIGTERM after its reaper's reports ended: killed %v, ended %v; want it killed and ended", killed, ended)
@@ -588,38 +585,19 @@ func TestTheRigsTeardownKillsAReapedCommandThatOutlivesItsReaper(t *testing.T) {
 	}
 }
 
-func startStandIn(t *testing.T, home string, args ...string) (standIn *exec.Cmd, exited <-chan struct{}) {
-	t.Helper()
-	ready, readyWrite, err := os.Pipe()
-	if err != nil {
+func TestTheRigsTeardownFailsWhenAReaperIsKilledAfterItsCommandSucceeds(t *testing.T) {
+	t.Parallel()
+	rig := &renewalRig{t: t, machine: &chainRig{binary: "true"}}
+	t.Cleanup(rig.closeReapers)
+	if code, stdout, stderr := rig.runReaped(); code != 0 {
+		t.Fatalf("the reaped command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
+	}
+	reaper := rig.reapers[0]
+	if err := reaper.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	defer ready.Close()
-	standIn = &exec.Cmd{Path: os.Args[0], Args: args, Env: []string{"HOME=" + home, standInVar + "=1"}, Stdout: readyWrite}
-	hold, err := standIn.StdinPipe()
-	if err != nil {
-		readyWrite.Close()
-		t.Fatal(err)
+	testwait.Receive(t, "the killed reaper to exit", reaper.exited)
+	if failure, want := rig.reaped.failed(), "ended with signal: killed"; failure != want {
+		t.Fatalf("teardown's reaper check reads the failure %q once the reaper was killed after its command succeeded; want %q", failure, want)
 	}
-	err = standIn.Start()
-	readyWrite.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	waited := make(chan struct{})
-	go func() { defer close(waited); _ = standIn.Wait() }()
-	t.Cleanup(func() {
-		_ = standIn.Process.Kill()
-		_ = hold.Close()
-		testwait.ReceiveInCleanup(t, "the stand-in to exit", waited)
-	})
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		if err := ready.SetReadDeadline(end); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if line, err := bufio.NewReader(ready).ReadString('\n'); err != nil || line != "ignoring SIGTERM\n" {
-		t.Fatalf("the stand-in wrote %q (%v); want it to say that it ignores SIGTERM", line, err)
-	}
-	return standIn, waited
 }

@@ -15,7 +15,8 @@ body: |-
   pidfd. Teardown sends `SIGTERM` and `SIGCONT` for three quarters of the cleanup share, then, for
   what is left of the share, `SIGKILL` to each renewer and reaped command still alive, a reaped
   command counting until it is gone even when its reaper ended first; it fails the test when it had
-  to kill one, and when a reaper reported a failure. The rig opens a reaper's standard input pipe
+  to kill one, when a reaper reported a failure, and when a reaper ended with a nonzero exit status
+  or a signal that teardown did not send. The rig opens a reaper's standard input pipe
   last, just before it starts the reaper, so a failure to open any of the reaper's pipes leaves none
   of them open. The row that kills the renewer while a use command waits kills the renewer that
   held the lock before the command started, once the command's first long poll for its request has
