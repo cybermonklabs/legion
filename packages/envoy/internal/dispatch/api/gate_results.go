@@ -235,6 +235,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
 		}
+		results.DependsOnCI = results.DependsOnCI || restsOnCI(check)
 		if !known {
 			results.Failing = append(results.Failing, check.BlockID)
 			continue
@@ -271,6 +272,12 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		}
 	}
 	return results, unread
+}
+
+func restsOnCI(check displaymodel.CheckBlock) bool {
+	return validCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return !result.CIAbsent && !strings.HasPrefix(result.ID, ciResultIDPrefix)
+	}))
 }
 
 const gateReadAtHead = "at head"

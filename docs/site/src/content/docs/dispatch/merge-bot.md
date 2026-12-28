@@ -663,9 +663,10 @@ each unit not merged yet it:
    second, so a head, state or base that changes while the change lists are read stops the unit. A
    change list that cannot be read makes the landing wait for the next step before a new merge; a
    merge GitHub already applied is still counted.
-2. Before the step's first merge, rereads readiness for every unmerged member.
-   Before each later merge, it rereads the readiness of that unit's members, including their pull request CI verdict, issue acceptance and `before_merge` results.
-   It also compares the unit's staging checks with the checks recorded before the group's first merge.
+2. Before the step's first merge, rereads readiness for every unmerged member so that no merge lands part of a group whose rest cannot follow.
+   Before each later merge, it rereads readiness for that unit's members, including their pull request checks, linked issue acceptance, `before_merge` results and the design gate.
+   Required continuous integration (CI) can become unreadable while the window evaluation stays the same. A failed CI read stops the unit.
+   For a Build Service staging, it compares the unit's staging checks with the checks recorded before the group's first merge.
    Step 1 stops a unit if it reads a different head, state or base.
    The squash request pins the tested head so GitHub refuses a head that moves after that read.
    If only conflict-worker answers are missing, or only another pull request's facts are missing
