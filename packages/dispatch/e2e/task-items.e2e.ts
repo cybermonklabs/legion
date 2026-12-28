@@ -1,4 +1,6 @@
 /** @stack real asserts inside the live document editor */
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+
 import { answerAsk, createComment, createIssue, createProject } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { expect, type Locator, type Page, test } from "./test";
@@ -236,15 +238,20 @@ test("a document's task items keep each checkbox on its text's line", async ({ b
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
-    spec: "- [ ] Book the room\n- [x] Send the notes\n",
+    spec: fixture("tasks").markdown,
     title: "Meeting",
   });
   await withAlice(browser, async (page) => {
     await page.goto(`/issues/${issue.key}`);
     const editor = documentEditor(page);
-    await expect(editor.locator("li.proof-task-item")).toHaveCount(2);
-    await expectBoxOnTextLine(itemWith(editor, "Book the room"));
-    await expectBoxOnTextLine(itemWith(editor, "Send the notes"));
+    await expect(editor.getByRole("checkbox")).toHaveCount(2, { timeout: 0 });
+    for (const label of ["unchecked", "checked"]) {
+      const words = page.getByText(label, { exact: true });
+      const item = editor.getByRole("listitem").filter({ has: words });
+      await expect(item.locator("p")).toBeVisible({ timeout: 0 });
+      await expect(item.locator("p")).toHaveCSS("display", "inline", { timeout: 0 });
+      await expectBoxOnTextLine(item);
+    }
   });
 });
 

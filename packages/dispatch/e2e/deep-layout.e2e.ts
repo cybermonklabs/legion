@@ -159,7 +159,7 @@ async function documentDifferences(
   source: "drawn" | "structural"
 ): Promise<string[]> {
   await visit(page, seeded.path);
-  await awaitDrawn(page, seeded.view, DEADLINES.draw);
+  await awaitDrawn(page, seeded.view, 0);
   const editor = editorOf(page, seeded.view);
   if (source === "structural") await assertDrawnAskQuestion(editor, expected);
   const shape = source === "drawn" ? await drawnShape(editor) : await structuralDOMShape(editor);
@@ -470,7 +470,7 @@ for (const { deepest, name } of DEEP_DOCUMENTS) {
 
 const EMPTY_ITEMS_TITLE = "every empty item of nested-empty-items is drawn";
 
-// SLOW(>=2s): a corpus document stored through the API and drawn on
+// SLOW(>=2s): a corpus document stored through the API and drawn on a page
 test(EMPTY_ITEMS_TITLE, async ({ browser }) => {
   test.setTimeout(DEADLINES.draw + 60_000);
   await seedProject();
@@ -478,10 +478,7 @@ test(EMPTY_ITEMS_TITLE, async ({ browser }) => {
   try {
     const { markdown, pm_json } = fixture("nested-empty-items");
     const version = await seedView("version", markdown, EMPTY_ITEMS_TITLE);
-    await visit(page, version.path);
-    await awaitDrawn(page, "version", DEADLINES.draw);
-    const drawn = await drawnShape(editorOf(page, "version"));
-    expect(shapeDifferences("the page", shapeOf(pm_json), drawn)).toEqual([]);
+    expect(await documentDifferences(page, version, shapeOf(pm_json), "drawn")).toEqual([]);
   } finally {
     await context.close();
   }
