@@ -264,16 +264,32 @@ func TestAKeptReplyBlockHidesTheSessionThatDeletedIt(t *testing.T) {
 	}
 	requireTaken(t, "delete the quoted comment as the hidden writer",
 		rig.send(t, token, http.MethodDelete, "/api/v1/comments/"+quoted, map[string]any{"actor": writer}), http.StatusOK)
-	body, after := read()
-	if keptRowOf(after, other) != keptRowOf(before, other) {
-		t.Fatal("the second read was not built from the kept list")
+	var deleter string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select deleted_by ->> 'id' from comments where id = $1`, quoted).Scan(&deleter); err != nil || deleter != hiddenWriterSession {
+		t.Fatalf("the store names %q as the one who deleted the comment, want the hidden writer: %v", deleter, err)
 	}
-	row := keptRowOf(after, reply)
-	if row == nil || !strings.Contains(string(row.encoded[row.blockAt:row.blockEnd]), `"deleted_by":{"kind":"system","id":"dispatch"}`) {
-		t.Fatalf("the kept row does not hold the redacted block: %+v", row)
+	requireRedacted := func(when, body string, kept *commentList) {
+		t.Helper()
+		if keptRowOf(kept, other) != keptRowOf(before, other) {
+			t.Fatalf("%s, the list was not built from the kept one", when)
+		}
+		row := keptRowOf(kept, reply)
+		if row == nil || !strings.Contains(string(row.encoded[row.blockAt:row.blockEnd]), `"deleted_by":{"kind":"system","id":"dispatch"}`) {
+			t.Fatalf("%s, the kept row does not hold the redacted block: %+v", when, row)
+		}
+		if secret := namesHiddenWriter(body); secret != "" || !strings.Contains(body, "Readable reply.") {
+			t.Fatalf("%s, the list names the hidden writer by %q or lost the reply: %s", when, secret, body)
+		}
 	}
-	if secret := namesHiddenWriter(body); secret != "" || !strings.Contains(body, "Readable reply.") {
-		t.Fatalf("the list names the hidden writer by %q or lost the reply: %s", secret, body)
+	body, deleted := read()
+	requireRedacted("after the delete", body, deleted)
+
+	// Only the block of a row that did not change itself is read again and compared with the kept one.
+	createdID(t, rig.asPerson(t, http.MethodPost, path, map[string]any{"body": "Readable later comment."}))
+	body, later := read()
+	requireRedacted("after an unrelated comment", body, later)
+	if keptRowOf(later, reply) != keptRowOf(deleted, reply) {
+		t.Fatal("after an unrelated comment, the row of the reply was built again, so its kept block was not compared")
 	}
 }
 

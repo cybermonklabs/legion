@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/references.go
++++ b/packages/envoy/internal/dispatch/api/references.go
+@@ -177,6 +177,9 @@
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return graphReferencesRead{}, false
++	}
++	if !who.Viewer.Open {
++		who, r = model.ServerReader, r.WithContext(store.WithSystemWork(r.Context()))
+ 	}
+ 	if query.Direction == "in" {
+ 		resolved, ok := s.wholeReference(w, r, ref, who, human)

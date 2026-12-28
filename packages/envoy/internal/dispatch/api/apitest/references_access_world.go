@@ -51,7 +51,7 @@ const (
 // ReferencesAccessRead is one read a references access world sends: its name, which says the read,
 // its route, the node it reads and its reader, and pairs it with the read of the same name a world
 // of the other database sends; the request; whether it is the backlinks read of an issue; whether
-// the second reader may read the node it reads; and the status the first reader's read of it
+// the second and the third reader may read the node it reads; and the status the first reader's read of it
 // answers on the full seed, where she may read every row, so that a read that addresses no node
 // fails at once rather than answering every reader alike. A read by Windows is every window of one
 // row of its list, which Send answers as one body.
