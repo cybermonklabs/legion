@@ -7,7 +7,8 @@ A closure has thousands of modules, and nearly every module of a project has one
 each build is found from its direct imports alone, and from what was found for each of them:
 
 - `graph`: which modules come along, in which order and how each is imported. While it is the same, so is the closure
-  as `standpoint` holds it, since Lake's walk (`Closure.ofSetup`) reads nothing else.
+  as `standpoint` holds it, since Lake's walk (`Closure.ofSetup`) reads nothing else, but for the records of the modules that
+  give more than Lake answers (`givesMore`).
 - `deep`: the same with the content of every record. While it is the same, a closure that was made is still good.
 - why nobody who loads it may be kept, by Lake's own check of each record (`checkClosure`).
 

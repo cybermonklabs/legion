@@ -34,6 +34,8 @@ structure Seen where
   /-- `Closure.outside?` of it. -/
   outside? : Option Digest
 
+def Seen.sight (s : Seen) : Sight := {imports := s.spec.imports, closure := s.closure, outside? := s.outside?}
+
 structure Project where
   ws : Workspace
   records : Records

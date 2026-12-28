@@ -58,7 +58,7 @@ def main (args : List String) : IO UInt32 := do
     let t2 ← IO.monoNanosNow
     let a ← w.records.answerer c githash (c.outside? w.tool.exact?)
     let t3 ← IO.monoNanosNow
-    let point := (standpoint c a.outside?).hex
+    let point := (standpoint {imports := w.imports m, closure := c, outside? := a.outside?}).hex
     let t4 ← IO.monoNanosNow
     match seen[graph.hex]? with
     | none => seen := seen.insert graph.hex point

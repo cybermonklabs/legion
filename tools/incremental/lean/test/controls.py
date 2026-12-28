@@ -16,6 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 FAULTS = {
     "order": "so what the module sees must show their order",
     "flags": "so what the module sees must show how each is imported",
+    "code": "so what the module sees must show the record of that module",
     "empty": "so what the module sees must show it (test 1)",
     "deaf": "so an answer for all from before the import was compiled must not be used after it (test 11)",
     "stale": "nor must one that is kept as long as the records are the same",

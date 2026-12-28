@@ -31,7 +31,7 @@ def readManifest (path : FilePath) : IO (Std.HashMap Name Captured) := do
     out := set ".qtrace" ({· with trace := sha}) (set ".qcontrib" ({· with contrib := sha}) (set ".olean" ({· with olean := sha}) out))
   return out
 
-/-- One state of the project: its records and its headers. -/
+/-- One state of the project: the records and the headers of the modules that were built, with all that they import. -/
 structure World where
   tool : Tool
   records : Records
@@ -54,6 +54,15 @@ def World.load (tool : Tool) (contribs : FilePath) (tree : Std.HashMap Name Capt
       else .legacy (f "olean")
     headers := headers.insert m {imports := c.contrib.imports, files, contrib := path}
     loaded := loaded.push (m, c)
+  -- a module that failed has no record, and what is above it was not built again
+  repeat
+    let lost ← headers.toArray.filterMapM fun (m, h) => do
+      for i in h.imports do
+        unless headers.contains i.module || (← tool.memo.toolchainModule? tool.libDir tool.exact? i.module).isSome do return some m
+      return none
+    if lost.isEmpty then break
+    headers := lost.foldl (·.erase ·) headers
+  loaded := loaded.filter fun (m, _) => headers.contains m
   let outside := headers.fold (init := ({} : Std.HashSet Name)) fun s _ h =>
     h.imports.foldl (init := s) fun s i => if headers.contains i.module then s else s.insert i.module
   tool.addTo records outside.toArray fun _ => return none
@@ -81,6 +90,9 @@ def World.closure (w : World) (m : Name) : IO Closure := do
     | some held => return held.loaded
     | none => w.tool.record arts n
   Closure.ofSetup setup source h.imports isModule
+
+/-- The imports of `m`. -/
+def World.imports (w : World) (m : Name) : Array Import := (w.headers[m]?).elim #[] (·.imports)
 
 def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
   let c ← w.closure m

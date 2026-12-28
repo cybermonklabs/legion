@@ -6,6 +6,8 @@ The plug-in with one thing left out on purpose, to show that the tests can fail:
 - `order`: what a module sees forgets the order of the imports.
 - `flags`: what a module sees forgets how each module is imported.
 - `empty`: what a module sees forgets the modules that declare nothing.
+- `code`: what a module sees forgets the records of the modules of which it has names from the code (`givesMore`).
+- `loaded`: what a module sees forgets which of its imports loaded each module (`loadedByImports`).
 - `deaf`: the answer for all to a name is always the same, whatever the project gives under it.
 - `deaf=KIND`: the same for the questions of one of Lake's kinds.
 - `stale`: `records`, on which the answers for all rest, never changes.
@@ -26,6 +28,10 @@ def main (args : List String) : IO UInt32 := do
     let answer (q : Question) : BaseIO Digest :=
       if kinds.contains q.kind.label then return .absent else backend.records.free backend.githash q
     serve backend (forAll := return answer)
+  -- what a module sees with its closure changed. Without its imports it doesn't say which of them loaded a module, from which
+  -- the engine could still see what is left out
+  let blurred (change : Array ClosureModule → Array ClosureModule) : IO UInt32 :=
+    serve backend fun s => standpoint {s with imports := #[], closure := {s.closure with modules := change s.closure.modules}}
   let writesLate (c : Compiled) : Compiled := {c with settle := do
     c.settle
     let some (_, .arr #[.str place, .str path]) := c.outputs.find? (·.1 == "log") | throw <| IO.userError "it has no messages"
@@ -33,10 +39,14 @@ def main (args : List String) : IO UInt32 := do
     let file : System.FilePath := (dir : System.FilePath) / path
     IO.FS.writeFile file (← IO.FS.readFile file)}
   match fault with
-  | "order" => serve backend fun c => standpoint {c with modules := c.modules.qsort (Name.quickLt ·.name ·.name)}
-  | "flags" => serve backend fun c => standpoint {c with modules := c.modules.map fun m =>
-      {m with importAll := true, isExported := true, isMeta := true, irPhases := .all, hasData := true, hasIR := true}}
-  | "empty" => serve backend fun c => standpoint {c with modules := c.modules.filter fun m => !m.loaded.contrib.consts.isEmpty}
+  | "order" => blurred fun ms => ms.qsort (Name.quickLt ·.name ·.name)
+  | "flags" => blurred fun ms => ms.map fun m =>
+      {m with importAll := true, isExported := true, isMeta := true, irPhases := .all, hasData := true, hasIR := true}
+  | "empty" => blurred fun ms => ms.filter fun m => !m.loaded.contrib.consts.isEmpty
+  | "loaded" => serve backend fun s => standpoint {s with imports := #[]}
+  | "code" =>
+    let without (m : ClosureModule) : ClosureModule := if givesMore m then {m with hasData := true, hasIR := false} else m
+    serve backend fun s => standpoint {s with closure := {s.closure with modules := s.closure.modules.map without}}
   | "deaf" => deafTo ["resolve", "const"]
   | "stale" => serve backend (digest := return .absent)
   | "still" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with graph := .absent}}

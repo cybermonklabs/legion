@@ -27,6 +27,7 @@ def remove(path):
 
 
 TARGETS = 'defaultTargets = ["Garden"]\n'
+ROOTS = 'roots = ["Garden", "Garden.Veil.Top"]\n'  # the end of the file: what comes after it is of no other library
 BODY = [replace("Garden/Num.lean", "def double (n : Nat) : Nat := n + n", "def double (n : Nat) : Nat := 2 * n")]
 BROKEN = [replace("Garden/Num.lean", "def triple (n : Nat) : Nat := n + double n", "def triple (n : Nat) : Nat := n + double n + 1")]
 other_directory = replace("lakefile.toml", TARGETS, TARGETS + 'buildDir = ".lake/out"\n')
@@ -189,10 +190,51 @@ EDITS = {
             replace("Garden/Same/Last.lean", "/-! Comes", "import Garden.Same.Theorem\n\n/-! Comes"),
         ],
     ),
+    "theorem-holder": (
+        "a module drops an import that its importer has too, and without that the importer may not import two axioms together",
+        [replace("Garden/Same/Holder.lean", "import Garden.Same.AxiomB\n", "")],
+    ),
+    "theorem-holder-other": (
+        "such a module drops an import of which nothing is declared twice, so its importer is kept",
+        [replace("Garden/Same/Holder.lean", "import Garden.Same.Last\n", "")],
+    ),
+    "theorem-below": (
+        "a module gets a name below the one that two axioms share, so Lean compares these, and their importer fails",
+        [replace("Garden/Same/Under.lean", "-/\n", "-/\n\ntheorem Garden.same.under : True := trivial\n")],
+    ),
+    "theorem-below-other": (
+        "the same module gets a name that is below no other, so the importer is kept",
+        [replace("Garden/Same/Under.lean", "-/\n", "-/\n\ntheorem Garden.samely.under : True := trivial\n")],
+    ),
+    "theorem-head": (
+        "what two axioms of one name state is no proposition any more, so a module that only imports both fails",
+        [replace("Garden/Same/Head.lean", "Prop := n = n\n", "Type := Fin n\n")],
+    ),
     "private-name": (
         "a module gets a name that another declares too, which loads it only through a private import",
         [replace("Garden/Veil/Inner.lean", "inner : Nat := 0\n", "inner : Nat := 0\n\npublic def Garden.Veil.top : Nat := 0\n")],
     ),
+    "private-seen": (
+        "a module gets a name that another looks for by hand, which loads it only through a private import",
+        [replace("Garden/Veil/Inner.lean", "inner : Nat := 0\n", "inner : Nat := 0\n\npublic def Garden.Veil.seen : Nat := 0\n")],
+    ),
+    "private-imports": (
+        "such a module drops an import that its importer has too, and another module prints its imports",
+        [replace("Garden/Veil/Inner.lean", "import Garden.Veil.Deep\n\n", "")],
+    ),
+    "private-helper": (
+        "a module gets a definition of its own that another looks for by hand, which loads the code of the module too",
+        [replace("Garden/Veil/Mid.lean", "mid : Nat := 1\n", "mid : Nat := 1\n\ndef Garden.Veil.helper : Nat := 5\n")],
+    ),
+    "private-kind": (
+        "a theorem of such a module becomes a definition, whose name an importer declares too",
+        [replace("Garden/Veil/Inner.lean", "public theorem Garden.Veil.even : 2 = 1 + 1 := rfl\n", "public def Garden.Veil.even : Nat := 2\n")],
+    ),
+    "private-other": (
+        "such a module gets a name that nobody asked for, so its importers are kept",
+        [replace("Garden/Veil/Inner.lean", "inner : Nat := 0\n", "inner : Nat := 0\n\npublic def Garden.Veil.other : Nat := 0\n")],
+    ),
+    "private-body": ("the body of a definition in such a module", [replace("Garden/Veil/Inner.lean", "inner : Nat := 0\n", "inner : Nat := 0 + 0\n")]),
     "broken": ("a theorem that no longer holds", BROKEN),
     "odd-name": (
         "a new module whose name is no plain word",
@@ -205,22 +247,22 @@ EDITS = {
     "gone": ("a module that others import is gone", [remove("Garden/Hint.lean")]),
     "other-library": (
         "a second library, which `lake build` is not asked for, and which does not compile",
-        [replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\n\n[[lean_lib]]\nname = "Shelf"\n'), write("Shelf.lean", "theorem wrong : 1 = 2 := rfl\n")],
+        [replace("lakefile.toml", ROOTS, ROOTS + '\n[[lean_lib]]\nname = "Shelf"\n'), write("Shelf.lean", "theorem wrong : 1 = 2 := rfl\n")],
     ),
     "same-name": (
         "a library of the project takes the name of one of the toolchain, and has none of its modules",
-        [replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\n\n[[lean_lib]]\nname = "Lean"\n')],
+        [replace("lakefile.toml", ROOTS, ROOTS + '\n[[lean_lib]]\nname = "Lean"\n')],
     ),
     "bad-header": ("an import that nobody can read", [replace("Garden/Fast.lean", "import Garden.Num\n", "import Garden.Num\nimport 5\n")]),
     "no-root": (
         "the library names one more module, which has no file, and a definition changes",
-        [replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\nroots = ["Garden", "GardenShed"]\n'), *BODY],
+        [replace("lakefile.toml", 'roots = ["Garden", ', 'roots = ["Garden", "GardenShed", '), *BODY],
     ),
     "program": (
         "`lake build` is asked for a program only, and a theorem that the program never names no longer holds",
         [
             replace("lakefile.toml", TARGETS, 'defaultTargets = ["gardener"]\n'),
-            replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\n\n[[lean_exe]]\nname = "gardener"\nroot = "Gardener"\n'),
+            replace("lakefile.toml", ROOTS, ROOTS + '\n[[lean_exe]]\nname = "gardener"\nroot = "Gardener"\n'),
             write("Gardener.lean", "import Garden\n\ndef main : IO Unit := IO.println (Garden.double 21)\n"),
             *BROKEN,
         ],

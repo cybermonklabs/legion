@@ -38,11 +38,14 @@ def main (args : List String) : IO UInt32 := do
   finish
   let named := (← IO.FS.readFile units).splitOn "\n" |>.filter (!·.isEmpty) |>.map (·.toName)
   let file (m : Name) : FilePath := FilePath.mk traces / s!"{(tree.getD m {}).trace}.qtrace"
-  let units ← named.toArray.filterM fun m => do return tree.contains m && (← (file m).pathExists)
+  let units ← named.toArray.filterM fun m => do return w.headers.contains m && (← (file m).pathExists)
   let known : Std.HashSet Name := units.foldl (·.insert ·) {}
   let recent : Recent Closure ← IO.mkRef #[]
   let answerers : Recent Answerer ← IO.mkRef #[]
   let closure (m : Name) : IO Closure := do recent.get m (← w.below m).deep (w.closure m)
+  let answerer (m : Name) : IO Answerer := do answerers.get m (← w.below m).deep do
+    let c ← closure m
+    w.records.answerer c githash (c.outside? tool.exact?)
   let edited := (← IO.getEnv "CAPTURED_EDITED").map (·.toName)
   let mut times : Std.HashMap Name (Nat × Nat) := {}
   if let some times' ← IO.getEnv "CAPTURED_TIMES" then
@@ -59,19 +62,18 @@ def main (args : List String) : IO UInt32 := do
     identity := fun m => some <$> identity m
     below := fun m => return .ok (← w.below m)
     sources := fun _ => return #[]
-    sees := fun m => do let c ← closure m; return .ok (c, c.outside? tool.exact?)
-    answerer := fun m => do
-      return .ok <| ← answerers.get m (← w.below m).deep do
-        let c ← closure m
-        w.records.answerer c githash (c.outside? tool.exact?)
+    sees := fun m => do let c ← closure m; return .ok {imports := w.imports m, closure := c, outside? := c.outside? tool.exact?}
+    answerer := fun m => return .ok (← answerer m, w.imports m)
     run := fun m => do
       if let some (wall, cpu) := times[m]? then compileFor wall cpu
       let t ← ofExcept s!"the trace of {m}" (Trace.decode? (← IO.FS.readBinFile (file m)))
       -- as `Project.compile` does, for a module that is not strict, which the capture does not say
       let flags := (private% Lake.Build.Usage.Decide Lake.Usage.refusingFlags) false t
       let below ← w.below m
+      let a ← ownAnswerer (← answerer m)
+      let more ← beyond w.records {imports := w.imports m, closure := a.closure}
       return {
         identity := ← identity m
-        questions := t.questions, texts := #[("olean", (tree.getD m {}).olean)]
+        questions := ← t.questions.mapM fun (q, saw) => return (q, ← more.beside a q saw), texts := #[("olean", (tree.getD m {}).olean)]
         below? := if flags.any (lostImports ·.1) then some below.deep else none
         missing := flags.filter (!lostImports ·.1) |>.map fun (f, why) => s!"{f.label}: {why}" } }

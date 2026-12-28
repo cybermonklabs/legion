@@ -193,8 +193,10 @@ def Project.asked (p : Project) (spec : CompileSpec) (answerer : Answerer) (belo
     unless now.digest == saw do
       let saw := Lake.Usage.Answer.ofDigest saw
       missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
+  let more ← beyond p.records {imports := spec.imports, closure := answerer.closure}
+  let questions ← trace.questions.mapM fun (q, saw) => return (q, ← more.beside own q saw)
   return {
-    questions := trace.questions, used, inParts, missing := missing ++ unread
+    questions, used, inParts, missing := missing ++ unread
     below? := if trace.flags.any (lostImports ·.1) then some below.deep else none }
 
 /-- Compiles `m`, whose imports are settled. -/
