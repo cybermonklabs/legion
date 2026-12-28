@@ -336,12 +336,44 @@ func transport(err error) bool {
 	return tlsError(err)
 }
 
-const descriptionNotPrinted = "(description not printed: it may hold a URL that carries a credential)"
+const (
+	descriptionNotPrinted = "(description not printed: it may hold a credential)"
+	answerLimit           = 1 << 20
+)
 
-// Description returns the text of a sign-in server's refusal, or a fixed text in its place when it
-// may hold a credential in a URL.
+var (
+	errorCode      = regexp.MustCompile(`^[A-Za-z_]{1,64}$`)
+	plainWord      = regexp.MustCompile("^[\\p{L}\\p{N}.,;!()'\"`*>\\[\\]—_-]+:?$")
+	serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9.-]{1,63}:[a-z0-9.-]{1,63}('s)?[.,;)]*$`)
+	mailbox        = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,32}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+('s)?[.,;)]*$`)
+)
+
+// Code returns the error code of a server's answer, or "" where it is not of a code's form: at most
+// 64 letters and underscores.
+func Code(code string) string {
+	if errorCode.MatchString(code) {
+		return code
+	}
+	return ""
+}
+
+// Description returns the description of a server's refusal where each word of it is plain, and a
+// fixed text in its place otherwise. A mailbox beside a URL is not plain: a password with a space in
+// it splits into the two.
 func Description(text string) string {
-	if mayHoldURLCredential(text) {
+	addressed, mailed := false, false
+	for word := range strings.SplitSeq(text, " ") {
+		switch {
+		case word == "" || plainWord.MatchString(word):
+		case clean(word) || serviceAccount.MatchString(word):
+			addressed = true
+		case mailbox.MatchString(word):
+			mailed = true
+		default:
+			return descriptionNotPrinted
+		}
+	}
+	if addressed && mailed {
 		return descriptionNotPrinted
 	}
 	return text
@@ -349,28 +381,15 @@ func Description(text string) string {
 
 func trustedAnswer(err error) bool {
 	re, ok := codedAnswer(err)
-	return ok && !mayHoldURLCredential(re.ErrorDescription)
+	return ok && Description(re.ErrorDescription) == re.ErrorDescription
 }
 
 func codedAnswer(err error) (*oauth2.RetrieveError, bool) {
 	re, ok := err.(*oauth2.RetrieveError)
-	return re, ok && re.ErrorCode != "" && re.ErrorURI == "" && !mayHoldURLCredential(re.ErrorCode)
+	return re, ok && Code(re.ErrorCode) != "" && re.ErrorURI == "" && !cut(re)
 }
 
-var credentialPart = regexp.MustCompile(`:.*@|[?#&].*=|%[0-9A-Fa-f]{2}|\\|&#`)
-
-func mayHoldURLCredential(text string) bool {
-	afterURL := false
-	for word := range strings.FieldsSeq(text) {
-		word = strings.Trim(word, "\"'`()[]{}<>.,:;!")
-		holdsURL := strings.Contains(word, "//")
-		if holdsURL && !clean(word) || credentialPart.MatchString(word) || afterURL && strings.ContainsAny(word, "@?#=") {
-			return true
-		}
-		afterURL = afterURL || holdsURL
-	}
-	return false
-}
+func cut(re *oauth2.RetrieveError) bool { return len(re.Body) >= answerLimit }
 
 type classified struct {
 	text string

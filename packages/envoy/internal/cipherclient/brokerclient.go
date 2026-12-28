@@ -453,7 +453,7 @@ func retriedTrade(err error) (string, []any) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
 		return "the secrets broker refused a trade, which a later trade may cure",
-			[]any{"status", refused.Status, "code", refused.Code, "error", err.Error()}
+			[]any{"status", refused.Status, "code", redact.Code(refused.Code), "error", err.Error()}
 	}
 	return "a trade got no usable answer from the secrets broker", []any{"error", err.Error()}
 }
@@ -682,7 +682,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(answer.Error), withCode(sentence, answer.Error)}
+		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(redact.Code(answer.Error)), withCode(sentence, answer.Error)}
 	}
 	return body, shown, nil
 }
@@ -696,7 +696,7 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 		sentence = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d",
 			shown, refusedIdentity(c.subject), status)
 	}
-	outage.text = sentence + " " + c.brokerURL.Words(answer.Error)
+	outage.text = sentence + " " + c.brokerURL.Words(redact.Code(answer.Error))
 	outage.unquoted = withCode(sentence, answer.Error)
 	if status == http.StatusServiceUnavailable && outage.RetryAfter > 0 {
 		c.gate.Store(&outageGate{until: now.Add(outage.RetryAfter), outage: outage})

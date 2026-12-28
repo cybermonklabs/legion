@@ -549,9 +549,9 @@ func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.
 		{"the broker's refusal", "application/json",
 			`{"error":"invalid_request","error_description":"the fleet example-fleet is listed with no session of its own, so the request names one"}`,
 			`oauth2: "invalid_request" "the fleet example-fleet is listed with no session of its own, so the request names one"`, ""},
-		{"a refusal naming a mailbox and a page after a colon", "application/json",
-			`{"error":"access_denied","error_description":"no entry lists ops@example.test: ask at https://docs.example.test/fleets"}`,
-			`oauth2: "access_denied" "no entry lists ops@example.test: ask at https://docs.example.test/fleets"`, ""},
+		{"a refusal naming a mailbox", "application/json",
+			`{"error":"access_denied","error_description":"no entry lists ops@example.test, so ask the fleet's owner"}`,
+			`oauth2: "access_denied" "no entry lists ops@example.test, so ask the fleet's owner"`, ""},
 		{"an error_uri", "application/json",
 			`{"error":"invalid_request","error_description":"see the page","error_uri":"https://demouser7q:demopass9z-not-a-secret@files.example.test/demouri5v"}`,
 			"", "demouri5v"},
@@ -611,19 +611,22 @@ func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.
 	}
 }
 
-func TestErrorPrintsAnAnswersCodeAloneWhenItsDescriptionMayHoldAURLsCredential(t *testing.T) {
+func TestErrorPrintsADescriptionOnlyWhenEachWordIsPlain(t *testing.T) {
 	const (
 		base     = "http://127.0.0.1:1"
 		call     = base + "/v1/oauth/token"
 		user     = "demouser7q"
 		password = "demopass9z-not-a-secret"
 		token    = "demotoken4k-not-a-secret"
-		withheld = " (description not printed: it may hold a URL that carries a credential)"
+		withheld = " (description not printed: it may hold a credential)"
 	)
 	type answer struct{ code, description, want string }
 	answers := map[string]answer{
-		"a code of the server's own": {"example_refusal", "no answer from https://" + user + ":" + password + "@issuer.example.test", `oauth2: "example_refusal"` + withheld},
-		"a code that holds the URL":  {"https://" + user + ":" + password + "@issuer.example.test", "no answer", "the broker answered HTTP 400"},
+		"a code of the server's own":    {"example_refusal", "no answer from https://" + user + ":" + password + "@issuer.example.test", `oauth2: "example_refusal"` + withheld},
+		"a code that holds a URL":       {"https://" + user + ":" + password + "@issuer.example.test", "no answer", "the broker answered HTTP 400"},
+		"a code that is a token":        {token, "no answer", "the broker answered HTTP 400"},
+		"a code of 65 letters":          {strings.Repeat("a", 65), "no answer", "the broker answered HTTP 400"},
+		"ordinary words, a longer code": {strings.Repeat("a", 64), "no answer", `oauth2: "` + strings.Repeat("a", 64) + `" "no answer"`},
 	}
 	for name, description := range map[string]string{
 		"a user and a password":                  "no answer from https://" + user + ":" + password + "@issuer.example.test/token",
@@ -651,19 +654,41 @@ func TestErrorPrintsAnAnswersCodeAloneWhenItsDescriptionMayHoldAURLsCredential(t
 		"a space before the fragment":            "no answer from https://issuer.example.test/callback #" + token,
 		"a space before a value":                 "no answer from https://issuer.example.test/callback access_token=" + token,
 		"a space before a query with no name":    "no answer from https://issuer.example.test/callback ?" + token,
+		"an app's link":                          "no answer from app:/callback#" + token,
+		"a link with no slash":                   "no answer from app:" + token,
+		"no scheme, a space in the password":     "no answer from alice:DEMO SECRET@id.example.test",
+		"no scheme, a password alone":            "no answer from :DEMO@id.example.test",
+		"named HTML references":                  "no answer from https&colon;&sol;&sol;alice&colon;DEMO&commat;id.example.test",
+		"a password that starts as a port":       "no answer from https://alice:12 34@id.example.test",
+		"a mailbox beside a URL":                 "ask ops@example.test, or read https://docs.example.test/fleets",
+		"a mailbox beside a service account":     "ops@example.test runs system:serviceaccount:legion:daemon",
+		"a mailbox of 33 characters":             "ask " + strings.Repeat("a", 33) + "@example.test",
+		"a mailbox at a host with no dot":        "ask ops@localhost",
+		"a mailbox with a port":                  "ask ops@example.test:443",
+		"a service account's part of 64":         "no entry lists system:serviceaccount:legion:" + strings.Repeat("a", 64),
+		"a service account with a fourth part":   "no entry lists system:serviceaccount:legion:daemon:DEMO",
+		"a service account before an @":          "no entry lists system:serviceaccount:legion:daemon@example.test",
+		"another account of the system":          "no entry lists system:node:legion:daemon",
+		"a setting":                              "send approve=true once",
+		"a path":                                 "no entry lists the workflow .github/workflows/deploy.yaml",
+		"a URL before a comma":                   "The token is for https://broker.example.test, which it does not name.",
+		"two lines":                              "the client's secret has expired.\r\nTrace ID 0000-demo",
+		"a tab":                                  "the client's secret\thas expired",
+		"a zero-width space":                     "the client's secret \u200b has expired",
 	} {
 		answers[name] = answer{"invalid_request", description, `oauth2: "invalid_request"` + withheld}
 	}
 	for name, description := range map[string]string{
-		"ordinary words":                   "a login is already pending",
-		"ordinary words, a mailbox":        "ada@example.test revoked this machine's sign-in. Sign in again with `agent-secrets login`.",
-		"ordinary words, a setting":        "LOGIN_REFUSED: send approve=true once; is 100% of ops/fleet#12 signed in?",
-		"ordinary words, a name pattern":   "ada@example.test presented a token minted on the instance fleet-12, and its entry takes the names fleet-?-node-[0-9]*.",
-		"ordinary words, a workflow":       "no entry lists the workflow ops/fleet/.github/workflows/deploy.yaml@refs/heads/main: ask its owner",
-		"ordinary words, plain URLs":       "The token is for 'https://broker.example.test', which (https://issuer.example.test:8443/realms/demo) does not name.",
-		"ordinary words, plain last":       "ask ops@example.test, or read https://docs.example.test/fleets.",
-		"ordinary words over two lines":    "the client's secret has expired.\r\nTrace ID: 0000-demo",
-		"ordinary words in another script": "naïve — café: refused",
+		"ordinary words":                           "a login is already pending",
+		"ordinary words after a code":              "LOGIN_REFUSED: \"machine\" is no scope of this broker's; name 'person' (or none)!",
+		"ordinary words in another script":         "naïve — café: refused",
+		"ordinary words, a mailbox":                "ada@example.test revoked this machine's sign-in. Sign in again with `agent-secrets login`.",
+		"ordinary words, mailboxes and their ends": "ada@example.test's sign-in (made by box+1@fleet.example.test), ops_a-b@example.test; ask ops.team@example.test.",
+		"ordinary words, a mailbox of 32":          "ask " + strings.Repeat("a", 32) + "@example.test",
+		"ordinary words, a service account":        "system:serviceaccount:legion:legion-daemon is listed by no exchange entry",
+		"ordinary words, a service account's end":  "no entry lists the service account system:serviceaccount:legion:daemon.",
+		"ordinary words, a service account of 63":  "no entry lists system:serviceaccount:legion:" + strings.Repeat("a", 63),
+		"ordinary words, plain URLs":               "The token is for https://broker.example.test and https://issuer.example.test:8443/realms/demo names another.",
 	} {
 		answers[name] = answer{"invalid_request", description, fmt.Sprintf("oauth2: %q %q", "invalid_request", description)}
 	}
@@ -704,7 +729,7 @@ func TestErrorPrintsAnAnswersCodeAloneWhenItsDescriptionMayHoldAURLsCredential(t
 					if printed.got.Error() != printed.want {
 						t.Errorf("%s of %s = %q, want %q", printed.by, shape, printed.got, printed.want)
 					}
-					for _, secret := range []string{user, password, token} {
+					for _, secret := range []string{user, password, token, "DEMO", "alice"} {
 						if strings.Contains(printed.got.Error(), secret) {
 							t.Errorf("%s of %s = %q, which holds %q", printed.by, shape, printed.got, secret)
 						}
@@ -713,6 +738,45 @@ func TestErrorPrintsAnAnswersCodeAloneWhenItsDescriptionMayHoldAURLsCredential(t
 					if !errors.As(printed.got, &reached) || reached != refusal {
 						t.Errorf("errors.As(%s of %s = %q) does not reach the answer", printed.by, shape, printed.got)
 					}
+				}
+			}
+		})
+	}
+}
+
+func TestErrorPrintsOnlyTheStatusOfAnAnswerCutAtTheReadLimit(t *testing.T) {
+	const (
+		limit = 1 << 20
+		base  = "http://127.0.0.1:1"
+		start = "error=invalid_grant&pad="
+	)
+	sized := func(size int, description string) string {
+		end := "&error_description=" + description
+		return start + strings.Repeat("p", size-len(start)-len(end)) + end
+	}
+	for name, row := range map[string]struct {
+		body, want, class string
+	}{
+		"cut inside a password": {sized(limit, "https%3A%2F%2Falice%3A1234") + "%40id.example.test",
+			"the broker answered HTTP 400", "the server answered HTTP 400"},
+		"one byte short of the limit": {sized(limit-1, "refused"),
+			`oauth2: "invalid_grant" "refused"`, "the server answered HTTP 400 invalid_grant"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refusal := oauthAnswer(t, "application/x-www-form-urlencoded", row.body)
+			if refusal.ErrorCode != "invalid_grant" || refusal.ErrorDescription == "" {
+				t.Fatalf("the fixture's answer holds the code %q and the description %q", refusal.ErrorCode, refusal.ErrorDescription)
+			}
+			for by, printed := range map[string]struct {
+				got  error
+				want string
+			}{
+				"Error": {Error(refusal, base), row.want},
+				"Cause": {Cause(refusal, base), row.want},
+				"Class": {Class(refusal), row.class},
+			} {
+				if printed.got.Error() != printed.want {
+					t.Errorf("%s = %q, want %q", by, printed.got, printed.want)
 				}
 			}
 		})
@@ -806,10 +870,11 @@ func (v *vouched) Unwrap() error { return v.err }
 
 func TestErrorPrintsAPrintablesTextOnlyDirectlyOverATrustedAnswer(t *testing.T) {
 	const (
-		raw  = "http://127.0.0.1:1"
-		call = raw + "/v1/oauth/token"
-		id   = grantID("grant-2b8e41-demo-not-a-secret")
-		text = "the stand-in broker refused the grant"
+		raw      = "http://127.0.0.1:1"
+		call     = raw + "/v1/oauth/token"
+		id       = grantID("grant-2b8e41-demo-not-a-secret")
+		text     = "the stand-in broker refused the grant"
+		withheld = `oauth2: "invalid_grant" (description not printed: it may hold a credential)`
 	)
 	status := &http.Response{StatusCode: http.StatusBadRequest}
 	trusted := &oauth2.RetrieveError{Response: status, ErrorCode: "invalid_grant", ErrorDescription: "the grant has ended"}
@@ -828,8 +893,8 @@ func TestErrorPrintsAPrintablesTextOnlyDirectlyOverATrustedAnswer(t *testing.T) 
 		{"under a caller's %w in a call", inCall(fmt.Errorf("grant %s: %w", id, &vouched{id, trusted})), prefix + text, text},
 		{"over an answer with an error_uri", &vouched{id, withURI}, "the broker answered HTTP 400", "the broker answered HTTP 400"},
 		{"over a trusted answer under a wrapper of its own", &vouched{id, fmt.Errorf("grant %s: %w", id, trusted)}, trusted.Error(), trusted.Error()},
-		{"with a line break from the answer", &vouched{id, forging}, forging.Error(), forging.Error()},
-		{"with an escape sequence from the answer, in a call", inCall(&vouched{id, escaping}), prefix + escaping.Error(), escaping.Error()},
+		{"with a line break from the answer", &vouched{id, forging}, withheld, withheld},
+		{"with an escape sequence from the answer, in a call", inCall(&vouched{id, escaping}), prefix + withheld, withheld},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			gotError, gotCause := Error(row.err, raw), Cause(row.err, raw)

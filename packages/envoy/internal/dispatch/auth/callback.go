@@ -16,11 +16,14 @@ type CallbackError struct {
 }
 
 func (e *CallbackError) Error() string {
-	code := redact.Description(e.Code)
-	if e.Description != "" {
-		return fmt.Sprintf("sign-in callback %s: %s", code, redact.Description(e.Description))
+	code := redact.Code(e.Code)
+	switch {
+	case code == "":
+		return "sign-in callback: the sign-in server refused, and its error code is not printed"
+	case e.Description == "":
+		return "sign-in callback: " + code
 	}
-	return "sign-in callback: " + code
+	return fmt.Sprintf("sign-in callback %s: %s", code, redact.Description(e.Description))
 }
 
 func ParseCallback(req *http.Request) (code, state string, err error) {

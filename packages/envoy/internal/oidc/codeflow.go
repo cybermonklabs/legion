@@ -372,10 +372,10 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	var body struct {
 		Error string `json:"error"`
 	}
-	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&body) != nil || body.Error == "" {
+	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&body) != nil || redact.Code(body.Error) == "" {
 		return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d", response.StatusCode)
 	}
-	return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d %s", response.StatusCode, body.Error)
+	return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d %s", response.StatusCode, redact.Code(body.Error))
 }
 
 func (f *CodeFlow) session(ctx context.Context, issuer *codeFlowIssuer, token *oauth2.Token) (Session, error) {

@@ -64,8 +64,8 @@ func TestCodeFlowPrintsNoCredentialOfARefusal(t *testing.T) {
 		password = "demopass9z-not-a-secret"
 		token    = "demotoken4k-not-a-secret"
 		leaky    = "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token
-		ordinary = "no entry lists ops@example.test: ask at https://docs.example.test/fleets"
-		withheld = " (description not printed: it may hold a URL that carries a credential)"
+		ordinary = "no entry lists ops@example.test, so ask the fleet's owner"
+		withheld = " (description not printed: it may hold a credential)"
 	)
 	for _, c := range []struct {
 		name   string

@@ -1,11 +1,13 @@
 kind: Fixed
 body: |-
   When a sign-in server or the secrets broker refuses a request, the error prints the refusal's
-  code, and no longer its `error_description` where that text may hold a credential in a URL: a
-  user and password, a query or a fragment. The error says that the description is not printed. An
-  ordinary description prints as before. The browser sign-in of Dispatch and of the broker's
-  approval page follows the same rule in its logs and answers. For an answer that names no error
-  code it prints the HTTP status, and no longer the answer's body.
+  `error_description` only when each word of it is plain: letters, digits and ordinary punctuation,
+  a whole http(s) URL with no user, password, query or fragment, a Kubernetes service account, or a
+  mailbox with no URL beside it. Any other description could hold a credential, so the error prints
+  the code and says that the description is not printed. An error code prints only when it is at most
+  64 letters and underscores. An answer with no such code, or one cut at the 1 MiB read limit, prints
+  as its HTTP status. The browser sign-in of Dispatch and of the broker's approval page follows the
+  same rule in its logs and answers.
 time: 2026-12-28T08:02:00Z
 custom:
   Issue: INFRA-4442

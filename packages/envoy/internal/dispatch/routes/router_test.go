@@ -655,7 +655,7 @@ func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
 		password = "demopass9z-not-a-secret"
 		token    = "demotoken4k-not-a-secret"
 		leaky    = "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token
-		withheld = "(description not printed: it may hold a URL that carries a credential)"
+		withheld = "(description not printed: it may hold a credential)"
 	)
 	requireWithheld := func(t *testing.T, what, text, code string) {
 		t.Helper()
@@ -691,14 +691,21 @@ func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a refusal in the callback's address", func(t *testing.T) {
-		rig := newSignInRig(t, "")
-		response := httptest.NewRecorder()
-		rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+
-			url.Values{"error": {"access_denied"}, "error_description": {leaky}}.Encode(), nil))
-		requireCodedRefusal(t, "a refused sign-in", response, http.StatusBadRequest, codeAuthParamsInvalid)
-		requireWithheld(t, "the answer", response.Body.String(), "access_denied")
-	})
+	for _, c := range []struct{ name, code, description, want string }{
+		{"a refusal in the callback's address", "access_denied", leaky, "sign-in callback access_denied: " + withheld},
+		{"a code in the callback's address that is a URL", leaky, "", "sign-in callback: the sign-in server refused, and its error code is not printed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newSignInRig(t, "")
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+
+				url.Values{"error": {c.code}, "error_description": {c.description}}.Encode(), nil))
+			requireCodedRefusal(t, "a refused sign-in", response, http.StatusBadRequest, codeAuthParamsInvalid)
+			if !strings.Contains(response.Body.String(), `"error":"`+c.want+`"`) {
+				t.Errorf("the answer = %s, want the error %q", response.Body.String(), c.want)
+			}
+		})
+	}
 }
 
 // A callback's code is chosen by whoever holds the browser, so Dispatch sends the issuer's token

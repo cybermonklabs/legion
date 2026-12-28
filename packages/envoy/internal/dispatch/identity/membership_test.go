@@ -361,7 +361,7 @@ func TestAnEndedSignInLogsNoCredentialOfTheIssuersRefusal(t *testing.T) {
 			if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 				t.Fatalf("Confirm when the issuer refuses the refresh token: err = %v, want ErrNoIdentity", err)
 			}
-			for _, want := range []string{"dispatch: sign-in ended", "invalid_grant", "(description not printed: it may hold a URL that carries a credential)"} {
+			for _, want := range []string{"dispatch: sign-in ended", "invalid_grant", "(description not printed: it may hold a credential)"} {
 				if !strings.Contains(logged.String(), want) {
 					t.Errorf("the log does not hold %q:\n%s", want, logged.String())
 				}

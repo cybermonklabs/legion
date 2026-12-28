@@ -85,7 +85,7 @@ func TestNoAccessorCopiesACallsURLIntoAnotherLine(t *testing.T) {
 				Response:  &http.Response{StatusCode: http.StatusBadRequest},
 				ErrorCode: "invalid_request", ErrorDescription: "no answer from " + issuer,
 			}),
-			class: `oauth2: "invalid_request" (description not printed: it may hold a URL that carries a credential)`,
+			class: `oauth2: "invalid_request" (description not printed: it may hold a credential)`,
 		},
 		{
 			name:  "Cause",
