@@ -67,6 +67,16 @@ func (run *v1JudgeRun) spoil(form string, reads int, into func(s *wholeSummary, 
 	}
 }
 
+func (run *v1JudgeRun) keep(form string, reads int) {
+	lines := run.lines[form]
+	kept := make([]accessLine, reads)
+	for i := range kept {
+		kept[i] = lines[i*len(lines)/reads]
+	}
+	run.lines[form] = kept
+	run.spoil(form, len(lines)-reads, nil)
+}
+
 func (run *v1JudgeRun) offers() map[string]summaryReads {
 	sent := map[string]summaryReads{}
 	for _, rt := range run.mix.Routes {
@@ -173,6 +183,12 @@ func TestTheV1FormsJudgeHoldsEachRuleApart(t *testing.T) {
 			run.lines["v1-done"] = slices.Delete(run.lines["v1-done"], 10, 11)
 			run.spoil("v1-done", 1, nil)
 		}, map[string]string{load: "v1-done: 80.0 s between two reads, over 60 s"}, ""},
+		{"the route at 4.98 reads a second", func(run *v1JudgeRun) { run.keep("v1-page", 9000-(10863-8964)) }, nil, ""},
+		{"the route under 4.98 reads a second", func(run *v1JudgeRun) { run.keep("v1-page", 9000-(10863-8946)) },
+			map[string]string{load: "GET /api/v1/issues: 4.97 a second"}, ""},
+		{"the lists of one priority at 0.95 reads a second", func(run *v1JudgeRun) { run.keep("v1-one-priority-1", 1710) }, nil, ""},
+		{"the lists of one priority under 0.95 reads a second", func(run *v1JudgeRun) { run.keep("v1-one-priority-1", 1692) },
+			map[string]string{load: "the lists of one priority: 0.94 a second"}, ""},
 		{"a form never read", func(run *v1JudgeRun) {
 			run.lines["v1-all"], run.sent["v1-all"] = nil, nil
 		}, map[string]string{few: "v1-all: " + unmeasured, load: "v1-all: 1800.0 s between two reads, over 120 s"}, ""},

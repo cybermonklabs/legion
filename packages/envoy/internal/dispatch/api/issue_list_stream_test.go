@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -518,39 +519,124 @@ func scaleListingFilters(corpus issuelistseed.Corpus) []string {
 //go:embed testdata/priority-list-main-ef59383e.sql
 var mainEf59383ePriorityList string
 
-func TestAStreamedListingPlansUnderItsOwnSettings(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedSmallStreamIssues(t, database, "MEMORY", 3)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
-	const settings = "select array[current_setting('work_mem'), current_setting('plan_cache_mode'), current_setting('random_page_cost'), current_setting('cursor_tuple_fraction')]"
-	want := []string{"16MB", "force_custom_plan", "1.1", "1"}
-	var usual, streams []string
-	if err := database.Pool.QueryRow(t.Context(), settings).Scan(&usual); err != nil {
+const readPlanSettings = "select unnest(array[current_setting('work_mem'), current_setting('plan_cache_mode'), current_setting('random_page_cost'), current_setting('cursor_tuple_fraction'), current_setting('enable_material')])"
+
+func planSettings(ctx context.Context, q interface {
+	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
+}) ([]string, error) {
+	rows, err := q.Query(ctx, readPlanSettings)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func usualPlanSettings(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	usual, err := planSettings(t.Context(), database.Pool)
+	if err != nil {
 		t.Fatalf("read the server's settings: %v", err)
 	}
-	for at, value := range usual {
-		if value == want[at] {
-			t.Fatalf("the server already runs under %v, so the test cannot see the stream leave out %s", usual, value)
+	return usual
+}
+
+func requireOwnPlanSettings(t *testing.T, usual []string, read string, got, own []string) {
+	t.Helper()
+	want := slices.Clone(usual)
+	for at, value := range own {
+		if value == usual[at] {
+			t.Fatalf("the server already runs under %v, so the test cannot see %s leave out %s", usual, read, value)
+		}
+		if value != "" {
+			want[at] = value
 		}
 	}
-	setIssueStreamBeforeFetch(served, func(ctx context.Context, _ int, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, settings).Scan(&streams)
-	})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=MEMORY", nil)
-	req.Header.Set("X-Dispatch-User", "alice")
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", req.URL.RequestURI(), rec.Code, rec.Body.String())
-	}
-	if got := decodeBody[[]displaymodel.IssueSummary](t, rec); len(got) != 3 {
-		t.Fatalf("got %d issues, want 3", len(got))
-	}
-	if !slices.Equal(streams, want) {
-		t.Errorf("the stream runs under %v, want %v", streams, want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s runs under %v, want %v", read, got, want)
 	}
 }
+
+func TestAStreamedListingPlansUnderItsOwnSettings(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedSmallStreamIssues(t, database, "MEMORY", 3)
+	var settings []string
+	setIssueStreamBeforeFetch(served, func(ctx context.Context, _ int, tx pgx.Tx) (err error) {
+		settings, err = planSettings(ctx, tx)
+		return err
+	})
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=MEMORY", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	if got := decodeBody[[]displaymodel.IssueSummary](t, response); len(got) != 3 {
+		t.Fatalf("got %d issues, want 3", len(got))
+	}
+	requireOwnPlanSettings(t, usualPlanSettings(t, database), "the stream", settings, []string{"16MB", "force_custom_plan", "1.1", "1", ""})
+}
+
+func TestAPageOfIssuesPlansUnderItsOwnSettings(t *testing.T) {
+	t.Parallel()
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	var settings []string
+	if _, err := served.readIssuePageByKeys(t.Context(), readPlanSettings, nil, false, func(_ *pgx.Batch, read []string) []string {
+		settings = read
+		return nil
+	}); err != nil {
+		t.Fatalf("read a page: %v", err)
+	}
+	requireOwnPlanSettings(t, usualPlanSettings(t, database), "a page", settings, []string{plainReadWorkMem, "force_custom_plan", "1.1", "", ""})
+}
+
+func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
+	t.Parallel()
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	usual := usualPlanSettings(t, database)
+	var settings []string
+	cut := asof.WithCut(t.Context(), asof.CutAt(time.Now()))
+	if err := served.queryListing(cut, readPlanSettings, nil, func(rows pgx.Rows) (err error) {
+		settings, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("read a listing at a cut: %v", err)
+	}
+	requireOwnPlanSettings(t, usual, "a listing at a cut", settings, []string{"", "force_custom_plan", "", "", "off"})
+	idle := database.Pool.AcquireAllIdle(t.Context())
+	defer func() {
+		for _, conn := range idle {
+			conn.Release()
+		}
+	}()
+	if len(idle) == 0 {
+		t.Fatal("the pool holds no connection to read the settings of")
+	}
+	for _, conn := range idle {
+		after, err := planSettings(t.Context(), conn)
+		if err != nil {
+			t.Fatalf("read the settings after the listing: %v", err)
+		}
+		requireOwnPlanSettings(t, usual, "the next statement on the listing's connection", after, make([]string, len(usual)))
+	}
+}
+
+type deadlineOfStatement struct {
+	sql   string
+	mu    sync.Mutex
+	runs  int
+	until time.Time
+}
+
+func (d *deadlineOfStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == d.sql {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.runs++
+		d.until, _ = ctx.Deadline()
+	}
+	return ctx
+}
+
+func (*deadlineOfStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testing.T) {
 	t.Parallel()
@@ -560,10 +646,11 @@ func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testin
 		case asked <- time.Now():
 		default:
 		}
-		_, _ = io.WriteString(w, "[]")
+		http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 	}))
 	testcleanup.Add(t, listener.Close)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	existence := &deadlineOfStatement{sql: listingTextsV1.now.pick(false).needsRoster}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, tracer: existence})
 	const bound = 30 * time.Second
 	setIssueStreamBound(served, bound)
 	var ends time.Time
@@ -572,11 +659,19 @@ func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testin
 		return nil
 	})
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?route_status=no_holder", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
+		t.Fatalf("status=%d body=%s, want 200 and no issue", response.Code, response.Body.String())
 	}
-	if latest := (<-asked).Add(bound); ends.IsZero() || ends.After(latest) {
-		t.Errorf("the listing ends at %v, want no later than %v, its bound after it asked for the sessions", ends, latest)
+	existence.mu.Lock()
+	defer existence.mu.Unlock()
+	if existence.runs != 1 {
+		t.Fatalf("the listing asked %d times whether an issue needs the sessions, want once", existence.runs)
+	}
+	latest := (<-asked).Add(bound)
+	for read, until := range map[string]time.Time{"the existence test": existence.until, "the stream": ends} {
+		if until.IsZero() || until.After(latest) {
+			t.Errorf("%s ends at %v, want no later than %v, its bound after the listing asked for the sessions", read, until, latest)
+		}
 	}
 }
 
@@ -2760,6 +2855,38 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 		t.Error(err)
 	}
 	requireStreamPoolClean(t, sentDB, 0)
+}
+
+func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedSmallStreamIssues(t, database, "LAST", 5)
+	base := database.Pool.Stat().AcquiredConns()
+	for _, c := range []struct {
+		name           string
+		first, largest int
+		held           []int32
+	}{
+		{"one block", 5, 6, []int32{0}},
+		{"three blocks", 2, 2, []int32{1, 1, 0}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setIssueStreamBlocks(served, c.first, c.largest)
+			var held []int32
+			writer := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func(int, []byte) {
+				held = append(held, database.Pool.Stat().AcquiredConns()-base)
+			}}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=LAST", nil)
+			request.Header.Set("X-Dispatch-User", "alice")
+			handler.ServeHTTP(writer, request)
+			if got := decodeBody[[]displaymodel.IssueSummary](t, writer.ResponseRecorder); writer.Code != http.StatusOK || len(got) != 5 {
+				t.Fatalf("status=%d with %d issues, want 200 with 5", writer.Code, len(got))
+			}
+			if !slices.Equal(held, c.held) {
+				t.Errorf("the stream holds %v connections during its writes, want %v", held, c.held)
+			}
+			requireStreamPoolClean(t, database, base)
+		})
+	}
 }
 
 // TestTwoStreamsHoldOneConnectionEachAndGiveItBack verifies that two concurrent streamed listings

@@ -228,7 +228,7 @@ func (pair v1ListPair) baseAnswersWhole(t *testing.T, form v1ListForm) bool {
 func (pair v1ListPair) read(t *testing.T, form v1ListForm, reading int) (again int) {
 	t.Helper()
 	var database, full, trips [2][]float64
-	keys := 0
+	var keys [2]int
 	for try := range form.reads + 1 {
 		for turn := range pair.servers {
 			side := (turn + try) % len(pair.servers)
@@ -239,8 +239,11 @@ func (pair v1ListPair) read(t *testing.T, form v1ListForm, reading int) (again i
 				t.Fatalf("%s: server %d answered %d, cut %q: %s", form.name, side, read.status, read.cut, read.access)
 			}
 			if try == 0 {
-				keys = read.keys
+				keys[side] = read.keys
 				continue
+			}
+			if read.keys != keys[side] || read.keys != keys[1-side] {
+				t.Fatalf("%s: server %d answered %d issues, and the first two reads %v", form.name, side, read.keys, keys)
 			}
 			database[side], full[side], trips[side] = append(database[side], read.databaseMS), append(full[side], read.wholeMS), append(trips[side], made)
 		}
@@ -251,11 +254,11 @@ func (pair v1ListPair) read(t *testing.T, form v1ListForm, reading int) (again i
 		judged bool
 	}{{"db_ms", database, true}, {"full time", full, form.fullTime}} {
 		baseMean, half := mean(timed.sides[1]), mean(timed.sides[1])/20
-		if keys <= v1PairSmallKeys {
+		if keys[0] <= v1PairSmallKeys {
 			half = v1PairSmallMS / 2
 		}
 		difference, margin, deviation := pairedInterval(timed.sides[0], timed.sides[1])
-		fmt.Fprintf(pair.report, "| %s | %s | %d | %d | %d | %s | %.1f | %.1f | %.1f | %.1f | %.1f | %+.2f | %+.2f to %+.2f | %.2f | %.0f | %.0f |\n", pair.corpus, form.name, keys, reading, form.reads, timed.name,
+		fmt.Fprintf(pair.report, "| %s | %s | %d | %d | %d | %s | %.1f | %.1f | %.1f | %.1f | %.1f | %+.2f | %+.2f to %+.2f | %.2f | %.0f | %.0f |\n", pair.corpus, form.name, keys[0], reading, form.reads, timed.name,
 			quantile(timed.sides[0], 50), quantile(timed.sides[0], 95), quantile(timed.sides[1], 50), quantile(timed.sides[1], 95), baseMean, difference, difference-margin, difference+margin, 2*half, quantile(trips[0], 50), quantile(trips[1], 50))
 		if timed.judged && difference+margin >= 2*half {
 			again = max(again, form.reads, pairsWithin(deviation, half))

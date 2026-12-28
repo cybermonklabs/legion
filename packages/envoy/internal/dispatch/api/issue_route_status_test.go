@@ -589,6 +589,33 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 // one, never as the listener's silence (503 ENVOY_UNAVAILABLE, whose remedy - route_status=unknown
 // - points an operator at the listener). A read that only shows a route still serves the issue,
 // with its route unknown.
+func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	roster.down.Store(true)
+	handler, database := routeStatusServer(t, roster)
+	key := routedIssueKey(t, handler, "")
+	for _, c := range []struct {
+		holder string
+		status int
+		body   string
+	}{
+		{"user", http.StatusOK, "[]"},
+		{"session", http.StatusServiceUnavailable, `"code":"ENVOY_UNAVAILABLE"`},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = jsonb_build_object('kind', $2::text, 'id', 'holder-1'), claimed_at = now() where key = $1`, key, c.holder); err != nil {
+			t.Fatalf("claim %s as a %s: %v", key, c.holder, err)
+		}
+		for _, filter := range []string{"live", "holder_unresponsive", "no_holder"} {
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
+			if response.Code != c.status || !strings.Contains(response.Body.String(), c.body) {
+				t.Errorf("route_status=%s with the listener down and one issue, which a %s claims and which has no route: status=%d body=%s, want %d %s",
+					filter, c.holder, response.Code, response.Body.String(), c.status, c.body)
+			}
+		}
+	}
+}
+
 func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}

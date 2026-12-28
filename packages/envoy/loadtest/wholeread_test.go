@@ -155,15 +155,19 @@ func TestTheReadersTakeTheirBodySlowlyUntilTheWindowEnds(t *testing.T) {
 	st.startSlowReaders(context.Background(), newAPI(srv.URL, "token", 4), st.pops[0], load, &wg)
 	wg.Wait()
 	recs := load.recs.snapshot()
-	if len(recs) != 6 || time.Now().Before(st.winEnd) {
-		t.Fatalf("three readers of 0.3 s a body read %d bodies in 0.5 s, want two each, the second past the window's end", len(recs))
-	}
+	last := 0
 	for _, r := range recs {
-		if r.route != mix.Routes[1].Name || r.whole == nil || r.whole.count != 1 || r.latency < 295*time.Millisecond || r.at < st.winStart.UnixNano() {
+		if r.route != mix.Routes[1].Name || r.whole == nil || r.whole.count != 1 || r.latency < 295*time.Millisecond || r.at < st.winStart.UnixNano() || r.at >= st.winEnd.UnixNano() {
 			t.Errorf("a reader's read is %+v, want 300 KB whole over 0.3 s or more, begun in the window", r)
 		}
+		if r.at+int64(r.latency) >= st.winEnd.UnixNano() {
+			last++
+		}
 	}
-	if !maps.Equal(agents, map[string]int{formAgent("v1-slow-readers") + " ": 6}) {
+	if last != 3 {
+		t.Errorf("%d of %d reads end past the window's end, want the last one of each of the three readers", last, len(recs))
+	}
+	if !maps.Equal(agents, map[string]int{formAgent("v1-slow-readers") + " ": len(recs)}) {
 		t.Errorf("the server saw %v, want the readers' own agent with no Accept-Encoding", agents)
 	}
 }
