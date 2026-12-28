@@ -13479,20 +13479,25 @@ describe("executeDispatchTool", () => {
         failing: liveList,
       }
     );
-    for (const [reference, id] of [
-      ["plan-v2", "artifact-v2"],
-      ["plan-v1", "artifact-v1"],
+    for (const [reference, expected] of [
+      ["plan-v2", "# artifact-v2"],
+      [
+        "plan-v1",
+        "# artifact-v1\n\nRetired: Dispatch retired this document, so no list of this project's documents " +
+          "names it and it takes no new text.",
+      ],
     ] as const) {
       const result = await readDocument(
         { ref: `dispatch://GREF/artifact/${reference}` },
         fetchImpl
       );
-      expect(result.text).toBe(`# ${id}`);
+      expect(result.text).toBe(expected);
     }
     expect(requests.filter((request) => request.startsWith("GET /api/v1/projects/"))).toEqual([
       "GET /api/v1/projects/GREF/artifacts/plan-v2",
       "GET /api/v1/projects/GREF/artifacts/plan-v1",
     ]);
+    expect(requests.some((request) => request.startsWith(`GET ${liveList}`))).toBe(false);
     requests.length = 0;
     await expect(readDocument({ project: "GREF", artifact: "plan-v2" }, fetchImpl)).rejects.toThrow(
       `${liveList} failed`
