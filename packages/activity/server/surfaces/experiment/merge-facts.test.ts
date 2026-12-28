@@ -1,13 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
-import { openModel, surfaceStepBudgetMs } from "../../model";
+import { migrate, openModel, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type Params, type StoreReader } from "../../sources/store";
 import type { Experiment } from "./contract";
 import { readGraded } from "./graded";
 import { migrations } from "./index";
 import { mergeFactsRefresh } from "./merge-facts";
-import { readMerges } from "./merges";
+import { mergeFactsSurface, readMerges } from "./merges";
 
 const at = (isoTime: string) => Date.parse(isoTime);
 const from = at("2026-12-25T00:00:00Z");
@@ -79,8 +79,10 @@ const mergeRow = (sha: string, pr: number | null, mergedAt: string | null, field
 const commitRow = (sha: string, prState: string, committedAt: string | null) =>
   mergeRow(sha, null, null, { kind: "commit", prState, committedAt });
 
-function model(members: readonly (string | readonly [string, string])[] = [experiment]) {
-  const { db } = openModel(":memory:", migrations);
+function model(
+  members: readonly (string | readonly [string, string])[] = [experiment],
+  db = openModel(":memory:", migrations).db
+) {
   for (const [index, entry] of members.entries()) {
     const [id, evidence] = typeof entry === "string" ? [entry, launched] : entry;
     db.run(
@@ -532,6 +534,61 @@ describe("the merge facts step, through a recording store", () => {
     expect(counts(delivered)).toEqual(unknownCounts);
     expect(delivered.reason).toContain("27 Dec, 06:00 UTC");
   });
+});
+
+describe("a read model that applied an earlier experiment.003", () => {
+  const earlier: [string, () => Database][] = [
+    [
+      "its first text, holding a merge row of that text",
+      () => {
+        const { db } = openModel(
+          ":memory:",
+          migrations.filter((migration) => migration.id !== "experiment.005")
+        );
+        db.run(
+          "INSERT INTO experiment_merge_files (repo, number, adds_proof, paths) VALUES (?, 7, 1, ?)",
+          [repo, '["Linux/A/Proof.lean"]']
+        );
+        return db;
+      },
+    ],
+    [
+      "the tables a model built before experiment.005 holds, with an answer of that model",
+      () => {
+        const { db } = openModel(":memory:", migrations);
+        db.run("DELETE FROM schema_migrations WHERE id = 'experiment.005'");
+        db.run(
+          `INSERT INTO experiment_merge_reads
+             (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at)
+           VALUES (?, ?, ?, 1, ?, 'v0', ?)`,
+          [experiment, from, to, runKey, from]
+        );
+        return db;
+      },
+    ],
+  ];
+  test.each(earlier)(
+    "upgrades from %s: the merges read unknown until the next refresh, which writes again and counts the merge its read gives",
+    async (_, build) => {
+      const db = model([experiment], build());
+      db.run("INSERT INTO surface_preparations VALUES (?, 'g0', ?, NULL, NULL, NULL)", [
+        mergeFactsSurface,
+        cut.from,
+      ]);
+      migrate(db, migrations);
+      const upgraded = readMerges(db, [experiment], from, to, "g0", project).delivered;
+      const { store } = answering({
+        [experiment]: [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000")],
+      });
+      const delivered = await refreshed(db, store);
+      expect([
+        counts(upgraded),
+        upgraded.reason === null,
+        counts(delivered),
+        numbers(delivered),
+      ]).toEqual([unknownCounts, false, { merges: 1, proofs: 1, unknown: 0 }, [7]]);
+    }
+  );
 });
 
 const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;

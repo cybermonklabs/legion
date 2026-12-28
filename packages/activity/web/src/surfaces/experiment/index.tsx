@@ -593,7 +593,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
 
       <section className={panel} aria-labelledby="experiment-graded">
         <h3 id="experiment-graded" className={heading}>
-          Graded output of main
+          Graded output
         </h3>
         <Notes
           texts={[...ages("grades"), ...(graded.repositories.length > 0 ? why(graded.reason) : [])]}

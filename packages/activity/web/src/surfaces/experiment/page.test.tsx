@@ -347,7 +347,7 @@ const feeds: Record<string, readonly SourceName[]> = {
   "roles Most tool time": ["calls"],
   "section Tool time by kind of call": ["calls"],
   "section Merges by day": ["merges"],
-  "section Graded output of main": ["grades"],
+  "section Graded output": ["grades"],
   "section How these numbers are made": [],
 };
 const fedBy = (source: SourceName) =>

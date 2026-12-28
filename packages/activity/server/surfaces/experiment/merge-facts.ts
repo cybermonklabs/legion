@@ -40,11 +40,31 @@ import { hourMs } from "./storage";
  * `sorry_before` and `sorry_after` (null where the file does not exist on that side or the read
  * could not count it), and `complete` (0 where the read could not read or count the file with
  * certainty). The read lists only entries with a proof side.
+ *
+ * `experiment.003` keeps its first text, an earlier form of `experiment_merge_files`.
+ * `experiment.005` drops each of the four tables that any text of `experiment.003` made and
+ * creates them as above. A refresh writes all their rows again; until it does, the merges read
+ * unknown, because no answer is kept.
  */
 export const mergeFactsMigrations: readonly Migration[] = [
   {
     id: "experiment.003",
     sql: `
+      CREATE TABLE experiment_merge_files (
+        repo TEXT NOT NULL, number INTEGER NOT NULL,
+        adds_proof INTEGER NOT NULL CHECK (adds_proof IN (0, 1)),
+        paths TEXT NOT NULL,
+        PRIMARY KEY (repo, number)
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
+  {
+    id: "experiment.005",
+    sql: `
+      DROP TABLE IF EXISTS experiment_merge_reads;
+      DROP TABLE IF EXISTS experiment_merge_coverage;
+      DROP TABLE IF EXISTS experiment_merge_facts;
+      DROP TABLE IF EXISTS experiment_merge_files;
       CREATE TABLE experiment_merge_reads (
         experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL,
         requested_until INTEGER NOT NULL,
