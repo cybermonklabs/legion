@@ -332,6 +332,31 @@ describe("a claim", () => {
     }
   }
 
+  for (const [what, comes] of [
+    ["new connection", connected],
+    ["heartbeat", heartbeat],
+  ] as const) {
+    test(`rule 10: a ${what} does not shorten the pause after claim_again`, () => {
+      const desk = new Desk().start();
+      for (let i = 0; i < 2; i += 1) {
+        desk.held = undefined;
+        desk.take(claimAgain(desk.lease, desk.now, least)).run();
+      }
+      desk.since();
+      desk.wait(SECOND).lease = comes(desk.lease, desk.now);
+      expect(desk.wait(3 * SECOND).since()).toEqual([]);
+      expect(desk.wait(SECOND).since()).toEqual(["claim soft"]);
+    });
+
+    test(`a ${what} brings no claim for a role that waits for its release`, () => {
+      const desk = new Desk().start();
+      desk.lease = comes(giveUp(desk.lease, "release"), desk.now);
+      desk.since();
+      expect(desk.wait(MINUTE).since()).toEqual(["release 1"]);
+      expect(desk.held).toBeUndefined();
+    });
+  }
+
   test("K11: a role that the host lets go while its claim has no answer is not claimed again, but looked for and released", () => {
     const desk = new Desk().silent("claim").start();
     desk.claim({ verb: "claim", mode: "soft" });
