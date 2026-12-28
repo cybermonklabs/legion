@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,13 +41,18 @@ const (
 
 func newHiddenReadsRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) (*privateProjectRig, *answersFixture) {
 	t.Helper()
+	return newHiddenReadsRigWith(t, nil, intercepts...)
+}
+
+func newHiddenReadsRigWith(t *testing.T, embedder embed.Embedder, intercepts ...func(http.ResponseWriter, *http.Request) bool) (*privateProjectRig, *answersFixture) {
+	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
 		{"session_id":"`+readHidden+`","title":"Hidden","roles":["`+readHiddenRole+`"],"capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+readShown+`","title":"Shown","roles":["`+readShownRole+`"],"capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
-	rig := newPrivateProjectRig(t, testServerOptions{store: database, envoyURL: listener.URL, relay: true, testHooks: true})
+	rig := newPrivateProjectRig(t, testServerOptions{store: database, envoyURL: listener.URL, relay: true, testHooks: true, embedder: embedder})
 	for _, reader := range followerReaders {
 		rig.seedReader(t, reader)
 	}

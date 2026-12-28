@@ -118,7 +118,25 @@ func (scene Scene) Cases(t testing.TB) []Case {
 	cases = append(cases,
 		Case{Name: "a hidden writer with a credential of no project", Event: written(scene.Agent.Actor("")), agent: scene.Agent, titled: true},
 		Case{Name: "a hidden writer with a credential of the public project", Event: written(scene.Agent.Actor(scene.IssueProject)), agent: scene.Agent, titled: true},
-		Case{Name: "a hidden agent that acts with a person's token", Event: written(person), agent: scene.Agent, kept: []string{scene.Person, hiddenAct}})
+		Case{Name: "a hidden agent that acts with a person's token", Event: written(person), agent: scene.Agent, kept: []string{scene.Person, hiddenAct}},
+		Case{Name: "a hidden agent that acts with a person's token in an event that names nobody else", agent: scene.Agent, kept: []string{scene.Person, hiddenAct},
+			Event: Event(t, scene.Issue, "decision.kept", person, `{"artifact_id":`+post+`,"block_id":"a-decision","version":1}`)})
+	for _, session := range []struct {
+		name, id string
+		shown    map[Reader]bool
+	}{
+		{"a session without a stored row", unstored, map[Reader]bool{Inside: true, Outside: true, Limited: false}},
+		{"the daemon of the hidden project", contracts.LegionDaemonSessionPrefix + scene.AgentProject, map[Reader]bool{Inside: true, Outside: false, Limited: false}},
+	} {
+		named := strings.NewReplacer("ISSUE", scene.Issue, "AGENT", session.id)
+		for _, row := range fieldRows() {
+			if !slices.Contains([]string{model.StepRecordedEventType, "project.controller_changed", "issue.role_holders_changed"}, row.kinds[0]) {
+				continue
+			}
+			cases = append(cases, Case{Name: session.name + " in " + row.kinds[0] + " " + row.field, writer: session.id, shown: session.shown,
+				Event: Event(t, scene.Issue, row.kinds[0], model.Actor{Kind: "user", ID: scene.Person}, named.Replace(row.payload))})
+		}
+	}
 	for _, session := range []struct{ name, id string }{{"a writer without a stored row", unstored}, {"a writer without a project", unplaced}} {
 		cases = append(cases,
 			Case{Name: session.name, Event: written(model.Actor{Kind: "session", ID: session.id}), writer: session.id,

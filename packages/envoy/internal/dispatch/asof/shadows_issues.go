@@ -45,6 +45,18 @@ func issueClaimAt(issue, state, cut string) string {
 		) x order by x.seq desc limit 1)`
 }
 
+// IssueReachAt is the select of the two things that send a person's words on an issue to a session, as they were at cut: the
+// issue's route, and the actor that had claimed it. issue is a relation whose column key is the issue's key. An issue older
+// than the event log has no state event, and its claim then stands in the events of its claims alone.
+func IssueReachAt(issue, cut string) string {
+	return `select state.payload->>'route' as route, ` + issueClaimAt(issue, "state", cut) + `->'actor' as claimant
+		from (
+			select coalesce(newest.seq, 0) as seq, newest.payload
+			from (select 1) one
+			left join lateral (` + issueStateAt(issue, cut) + `) newest on true
+		) state`
+}
+
 func issueActivityAt(aggregate, cut string) string {
 	return `(select ` + aggregate + ` from public.events e
 				where e.issue_key = i.key and e.type not in ` + issueStateList + ` and e.created_at <= ` + cut + `)`
