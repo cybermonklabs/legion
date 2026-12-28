@@ -1,0 +1,56 @@
+diff --git a/packages/envoy/cmd/dispatch/twobuild_t7307_roleholders_test.go b/packages/envoy/cmd/dispatch/twobuild_t7307_roleholders_test.go
+index 82dc6bc734..b18bb4348d 100644
+--- a/packages/envoy/cmd/dispatch/twobuild_t7307_roleholders_test.go
++++ b/packages/envoy/cmd/dispatch/twobuild_t7307_roleholders_test.go
+@@ -250,6 +250,20 @@ func rhEarlierBuildAt(t *testing.T, route rhRoute, builds *twoBuilds, current *d
+ 
+ 	// Step 3: the earlier build changes one pair.
+ 	// TESTER-CONTROL-POINT: the negative control's patch drops the three revision triggers here.
++	for _, drop := range []struct{ table, trigger string }{
++		{"issue_role_holders", "issue_role_holders_revise_insert"},
++		{"issue_role_holders", "issue_role_holders_revise_delete"},
++		{"issue_role_holders", "issue_role_holders_revise_update"},
++		{"issue_role_session_holders", "issue_role_session_holders_revise_insert"},
++		{"issue_role_session_holders", "issue_role_session_holders_revise_delete"},
++		{"issue_role_session_holders", "issue_role_session_holders_revise_update"},
++	} {
++		if _, err := builds.database.Pool.Exec(context.Background(), "drop trigger "+drop.trigger+" on public."+drop.table); err != nil {
++			t.Fatalf("TESTER CONTROL: drop the trigger %s on %s: %v", drop.trigger, drop.table, err)
++		}
++		t.Logf("TESTER CONTROL: dropped the trigger %s on %s", drop.trigger, drop.table)
++	}
++	t.Logf("TESTER CONTROL: triggers left on issue_role_session_holders: %v", rhSessionTriggers(t, builds.database))
+ 	t.Logf("OBSERVED step 3: triggers on issue_role_holders before the earlier build's change: %v", rhTriggers(t, builds.database))
+ 	second := route.holders(issue, "implementer=ses-i-2", "tester=ses-t-1")
+ 	if answer := rhPut(t, earlier, "earlier build", earlierPath, second, nil, "step 3"); answer.status != http.StatusOK || !slices.Equal(answer.pairs, rhPairs(second)) {
+@@ -295,3 +309,15 @@ func rhEarlierBuildAt(t *testing.T, route rhRoute, builds *twoBuilds, current *d
+ 	}
+ 	t.Logf("PASS step 5: the head's PUT naming the current revision %d answered 200 with revision %d, which its reads answer with %v", r4, answer.revision, rhPairs(third))
+ }
++
++// rhSessionTriggers names each user trigger on issue_role_session_holders (the control's log only).
++func rhSessionTriggers(t *testing.T, database *store.Store) []string {
++	t.Helper()
++	var names []string
++	if err := database.Pool.QueryRow(context.Background(), `
++		select coalesce(array_agg(tgname::text order by tgname), '{}')
++		from pg_trigger where tgrelid = 'public.issue_role_session_holders'::regclass and not tgisinternal`).Scan(&names); err != nil {
++		t.Fatalf("TESTER: read the triggers on issue_role_session_holders: %v", err)
++	}
++	return names
++}
+diff --git a/packages/envoy/cmd/dispatch/twobuild_t7307_tester_test.go b/packages/envoy/cmd/dispatch/twobuild_t7307_tester_test.go
+index 13e2d86dae..a0f35f8a75 100644
+--- a/packages/envoy/cmd/dispatch/twobuild_t7307_tester_test.go
++++ b/packages/envoy/cmd/dispatch/twobuild_t7307_tester_test.go
+@@ -197,6 +197,10 @@ func TestT7307TesterEarlierBuildBesideTheFence(t *testing.T) {
+ 
+ 	// Step 4: the earlier build starts again beside P's fence at 1.
+ 	// TESTER-CONTROL-POINT: the negative control's patch drops the trigger here.
++	if _, err := builds.database.Pool.Exec(context.Background(), `drop trigger server_processes_legion_fence_activation on public.server_processes`); err != nil {
++		t.Fatalf("TESTER CONTROL: drop the trigger on server_processes: %v", err)
++	}
++	t.Logf("TESTER CONTROL: dropped the trigger server_processes_legion_fence_activation on server_processes")
+ 	t.Logf("OBSERVED step 4: triggers on server_processes before the earlier build's second start: %v", testerTriggers(t, builds))
+ 	options := builds.options(nil)
+ 	options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
