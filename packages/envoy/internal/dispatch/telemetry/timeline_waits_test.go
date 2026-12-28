@@ -127,6 +127,7 @@ func TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits(t *testing.T) {
 	}
 	restore()
 
+	// The loop leaves events.stage_visits as its last control made it: a check of the shipped view goes above.
 	for _, control := range []struct {
 		what, issue  string
 		replacements []string
