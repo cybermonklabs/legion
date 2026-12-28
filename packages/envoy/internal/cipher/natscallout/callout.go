@@ -59,7 +59,6 @@ type Settings struct {
 }
 
 type Service struct {
-	conn                 *nats.Conn
 	hub                  *natsHub
 	login                *loginStatus
 	offered              []int

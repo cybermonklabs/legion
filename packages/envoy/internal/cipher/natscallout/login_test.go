@@ -161,6 +161,22 @@ func (h *scriptedHub) take(accepts ...string) {
 	}
 }
 
+// hearLate tells of a loss and of the connection that followed it once the loop may have asked on that
+// connection: nats.go's callbacks run later than the connection that they tell of.
+func (h *scriptedHub) hearLate() {
+	for _, connected := range []bool{false, true} {
+		h.mu.Lock()
+		if h.connected == connected {
+			h.mu.Unlock()
+			return
+		}
+		h.connected = connected
+		h.mu.Unlock()
+		h.change()
+		synctest.Wait()
+	}
+}
+
 func (h *scriptedHub) held() []*scriptedSub {
 	return slices.DeleteFunc(slices.Clone(h.subs), func(sub *scriptedSub) bool { return sub.left })
 }
@@ -326,6 +342,7 @@ func TestLoginLevelLoopEveryOrderOfEvents(t *testing.T) {
 		{"answer", (*loopRig).answer},
 		{"lose the connection", (*loopRig).lose},
 		{"refuse the key", (*loopRig).refuseKey},
+		{"hear late of the last loss and reconnect", (*loopRig).hearLate},
 		{"take the held queue", func(r *loopRig) {
 			if slices.Equal(r.accepts, queuesOf(1)) {
 				r.take(queuesOf(0)...)
@@ -403,7 +420,8 @@ func loopFault(rig *loopRig) error {
 }
 
 // TestLoginLevelLoopDropsTheAnswerOfALostConnection loses the connection between a hub's answer and the
-// loop's read of it. A level reported from it would keep a pod healthy that no hub accepts.
+// loop's read of it. A level reported from it would keep a pod healthy that no hub accepts. The loop
+// reports an answer again at each change of a connection that it asked, so equal ones in a row are one.
 func TestLoginLevelLoopDropsTheAnswerOfALostConnection(t *testing.T) {
 	for _, row := range []struct {
 		name        string
@@ -440,7 +458,7 @@ func TestLoginLevelLoopDropsTheAnswerOfALostConnection(t *testing.T) {
 				synctest.Wait()
 				cancel()
 				<-ended
-				require.Equal(t, []loginAnswer{row.want}, answers)
+				require.Equal(t, []loginAnswer{row.want}, slices.Compact(answers))
 			})
 		})
 	}

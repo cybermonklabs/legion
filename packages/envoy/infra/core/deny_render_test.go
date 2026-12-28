@@ -146,11 +146,27 @@ accounts {
 		{`authorization { users: [{user: a, permissions: {import: ">", publish: b}}] }`, "import and publish"},
 		{`authorization { users: [{user: a, permissions: {subscribe: b, sub: ">"}}] }`, "sub and subscribe"},
 		{`authorization { users: [{user: a, permissions: {publish: {deny: b, Deny: c}}}] }`, "Deny and deny"},
+		{`authorization { users: [{nkey: UA, NKEY: UB}] }`, "NKEY and nkey"},
 	} {
 		for range 50 {
 			_, err := core.ConfUsers([]byte(twice.conf))
 			require.ErrorContains(t, err, twice.names)
 		}
+	}
+	for _, other := range []struct{ conf, names string }{
+		{`authorization { users: [{username: a}] }`, "username"},
+		{`authorization { users: [{user: a, permission: {publish: b}}] }`, "permission,"},
+		{`authorization { users: [{user: a, authorization: {publish: b}}] }`, "authorization,"},
+		{`authorization { users: [{user: a, permissions: {pub: {deny: b}}}] }`, "pub"},
+		{`authorization { users: [{user: a, permissions: {import: b}}] }`, "import"},
+		{`authorization { users: [{user: a, permissions: {sub: b}}] }`, "sub"},
+		{`accounts { A { users: [{user: a, permissions: {Export: b}}] } }`, "Export"},
+		{`authorization { permissions: {publish: b}, users: [{user: a}] }`, "authorization holds permissions"},
+		{`authorization { default_permission: {publish: b}, users: [{user: a}] }`, "default_permission"},
+		{`accounts { A { default_permissions: {subscribe: b}, users: [{user: a}] } }`, "accounts.A holds default_permissions"},
+	} {
+		_, err := core.ConfUsers([]byte(other.conf))
+		require.ErrorContains(t, err, other.names, other.conf)
 	}
 	users, err := core.ConfUsers([]byte(`accounts { a { users: [{user: a}] }, A { users: [{user: b}] } }`))
 	require.NoError(t, err, "two accounts whose names differ in case alone")

@@ -51,10 +51,11 @@ type ConfUser struct {
 // authorization.users, then those of each accounts.<name>.users, the accounts in sorted order and
 // each list's users in the text's order. Each permission is normalized from the three forms
 // nats-server takes, a subject, a list of subjects, or a map of allow and deny, each of those a
-// subject or a list; an absent permission is nil. It is an error for a block to hold one setting
-// under two of the names that nats-server reads it by, such as sub and SUBSCRIBE: nats-server walks
-// a Go map and keeps either. The deny digest, the reads and the snapshot comparison take their users
-// from it alone.
+// subject or a list; an absent permission is nil. The deny digest, the reads and the snapshot
+// comparison take their users from it alone, so it refuses a text whose rules it would read other
+// than nats-server does: a setting under another of nats-server's names for it, such as sub for
+// subscribe, or in two spellings, of which nats-server keeps either, and a block's permissions for
+// its users that have none. Render writes none of these.
 func ConfUsers(authConf []byte) ([]ConfUser, error) {
 	parsed, err := conf.ParseWithChecks(string(authConf))
 	if err != nil {
@@ -95,6 +96,9 @@ func confUserList(block any, account, path string, lines []string) ([]ConfUser, 
 	}
 	if err := confNamedOnce(fields, path, "users"); err != nil {
 		return nil, err
+	}
+	if names := confNames(fields, "default_permission", "default_permissions", "permissions"); len(names) > 0 {
+		return nil, fmt.Errorf("auth.conf: %s holds %s, the rules of its users that have none, which no render writes", path, strings.Join(names, " and "))
 	}
 	list := confValue(fields, "users")
 	if list == nil {
@@ -225,18 +229,26 @@ var confOtherNames = map[string][]string{
 
 func confNamedOnce(fields map[string]any, path string, settings ...string) error {
 	for _, setting := range settings {
-		var names []string
-		for name := range fields {
-			if folded := strings.ToLower(name); folded == setting || slices.Contains(confOtherNames[setting], folded) {
-				names = append(names, name)
-			}
-		}
+		names := confNames(fields, append([]string{setting}, confOtherNames[setting]...)...)
 		if len(names) > 1 {
-			slices.Sort(names)
 			return fmt.Errorf("auth.conf: %s holds %s, which nats-server reads as one setting, in no fixed order", path, strings.Join(names, " and "))
+		}
+		if len(names) == 1 && !strings.EqualFold(names[0], setting) {
+			return fmt.Errorf("auth.conf: %s holds %s, another of nats-server's names for %s, which no render writes", path, names[0], setting)
 		}
 	}
 	return nil
+}
+
+func confNames(fields map[string]any, settings ...string) []string {
+	var names []string
+	for name := range fields {
+		if slices.Contains(settings, strings.ToLower(name)) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 func plain(value any) any {

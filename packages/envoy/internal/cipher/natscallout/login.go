@@ -38,10 +38,9 @@ type loginLoop struct {
 	offered []int
 	report  func(loginAnswer)
 
-	held     levelSub
-	level    int
-	asked    bool
-	askedFor uint64
+	held   levelSub
+	asked  bool
+	answer loginAnswer
 }
 
 type loginAnswer struct {
@@ -77,19 +76,18 @@ func (l *loginLoop) settle(ctx context.Context) {
 		case !connected:
 			l.report(loginAnswer{epoch: epoch, level: noLevel})
 			return
-		case l.asked && epoch == l.askedFor:
+		case l.asked && epoch == l.answer.epoch:
+			l.report(l.answer)
 			return
 		}
-		if answer, answered := l.ask(ctx, epoch); answered {
-			l.report(answer)
-		}
+		l.ask(ctx, epoch)
 	}
 }
 
-func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answer loginAnswer, answered bool) {
+func (l *loginLoop) ask(ctx context.Context, epoch uint64) {
 	asked := make(map[int]levelSub, len(l.offered)+1)
 	if l.held != nil {
-		asked[l.level] = l.held
+		asked[l.answer.level] = l.held
 	}
 	defer func() {
 		for _, sub := range asked {
@@ -108,14 +106,14 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answer loginAnswer, 
 		}
 		sub, err := l.hub.Subscribe(queue)
 		if err != nil {
-			return loginAnswer{}, false
+			return
 		}
 		asked[level] = sub
 	}
 	if l.hub.RoundTrip(ctx) != nil {
-		return loginAnswer{}, false
+		return
 	}
-	answer = loginAnswer{epoch: epoch, level: noLevel, refuse: refusedLevels}
+	answer := loginAnswer{epoch: epoch, level: noLevel, refuse: refusedLevels}
 	for _, level := range l.offered {
 		if asked[level].Refused() != nil {
 			continue
@@ -126,13 +124,12 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answer loginAnswer, 
 		}
 	}
 	if now, connected, _ := l.hub.Connection(); !connected || now != epoch {
-		return loginAnswer{}, false
+		return
 	}
-	l.asked, l.askedFor, l.held = true, epoch, nil
+	l.asked, l.answer, l.held = true, answer, nil
 	if answer.level != noLevel {
-		l.held, l.level = asked[answer.level], answer.level
+		l.held = asked[answer.level]
 	}
-	return answer, true
 }
 
 func (l *loginLoop) leaveHeld() {

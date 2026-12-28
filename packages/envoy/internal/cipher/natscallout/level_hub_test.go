@@ -200,6 +200,53 @@ func TestLoginLevelLoopCallsTheCallbacksThatItFollows(t *testing.T) {
 	}, called)
 }
 
+// TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp calls each callback by hand, since
+// nats.go runs them later than the connection that they tell of.
+func TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
+	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url)
+	var options nats.Options
+	require.NoError(t, hub.follow(&options))
+	connection := func(call func()) (connected, keyRefused bool) {
+		t.Helper()
+		select {
+		case <-hub.Changed():
+		default:
+		}
+		call()
+		testwait.Receive(t, "the callback to tell the loop of a change", hub.Changed())
+		_, connected, keyRefused = hub.Connection()
+		return connected, keyRefused
+	}
+	up := func() { options.ReconnectedCB(conn) }
+	for _, row := range []struct {
+		name                  string
+		call                  func()
+		connected, keyRefused bool
+	}{
+		{"disconnected", func() { options.DisconnectedErrCB(conn, nats.ErrStaleConnection) }, false, false},
+		{"a try that failed", func() { options.ReconnectErrCB(conn, nats.ErrStaleConnection) }, false, false},
+		{"a try that the hub refused", func() { options.ReconnectErrCB(conn, nats.ErrAuthorization) }, false, true},
+		{"connected", func() { options.ConnectedCB(conn) }, true, false},
+		{"reconnected", up, true, false},
+	} {
+		if !row.connected {
+			connected, _ := connection(up)
+			require.True(t, connected, "before %s", row.name)
+		} else {
+			connected, _ := connection(func() { options.DisconnectedErrCB(conn, nats.ErrStaleConnection) })
+			require.False(t, connected, "before %s", row.name)
+		}
+		connected, keyRefused := connection(row.call)
+		require.Equal(t, row.connected, connected, row.name)
+		require.Equal(t, row.keyRefused, keyRefused, row.name)
+	}
+	conn.Close()
+	connected, _ := connection(up)
+	require.False(t, connected, "a connection that has ended since the callback was called")
+}
+
 // TestLoginLevelLoopWaitsForItsConnection holds the time between nats.go's word that the connection is up
 // and the dial's return of it.
 func TestLoginLevelLoopWaitsForItsConnection(t *testing.T) {
