@@ -28,7 +28,7 @@ export interface CodexUserTurnOptions {
   readonly ask: (question: string) => Promise<string>
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
-  readonly tell?: TellSession
+  readonly tell: TellSession
   readonly managedAcceptance?:
     | ((sessionId: string) =>
         | (UserTurnAcceptance & {
@@ -47,7 +47,7 @@ export const CODEX_COMMAND_REFUSAL =
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { state, warn } = options
   const writes = routerWrites(options.taken, state, warn)
-  const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
+  const lost = lostAnswers((notice, sessionId) => options.tell(notice, sessionId))
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -107,17 +107,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
+              const result = { body: said, command_outcome: "refused" } as const
               void postThenRecordTake(
-                () =>
-                  options.reply(
-                    delivery,
-                    { body: said, command_outcome: "refused" },
-                    acceptingSessionId,
-                  ),
+                () => options.reply(delivery, result, acceptingSessionId),
                 () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
               ).catch((error: unknown) => {
                 warn(replyWarning(delivery.id, error))
-                lost.tell(delivery, { body: said }, acceptingSessionId, error)
+                lost.tell(delivery, result, acceptingSessionId, error)
               })
             }
           },

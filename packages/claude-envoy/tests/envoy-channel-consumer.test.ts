@@ -374,6 +374,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
       client,
       router: (state, reply, taken) =>
         createUserTurnRouter({
+          tell: () => undefined,
           state,
           reply,
           taken,
@@ -481,6 +482,7 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
       client,
       router: (state, reply, taken) =>
         createUserTurnRouter({
+          tell: () => undefined,
           state,
           reply,
           taken,

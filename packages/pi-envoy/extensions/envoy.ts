@@ -3493,16 +3493,16 @@ function* acceptPersonTurn(
 }
 
 function dispatchRefusalFor(
-  scope: Pick<DispatchReplyPart, "postDispatchReply"> & {
+  scope: Pick<DispatchReplyPart, "postAnswer"> & {
     readonly held: DeliveryClaim;
     readonly relayed: ConsumerFrame;
     readonly session: string;
   }
 ): (delivery: DispatchDelivery, error: string) => Promise<void> {
-  const { postDispatchReply, held, relayed, session } = scope;
+  const { postAnswer, held, relayed, session } = scope;
   return async (delivery: DispatchDelivery, error: string): Promise<void> => {
     held.release();
-    await postDispatchReply(delivery, { error }, session);
+    await postAnswer(delivery, { error }, session);
     relayed.done();
   };
 }
@@ -3738,7 +3738,7 @@ function showLateBtw(
 }
 
 function startBtwSideTurn(
-  scope: Pick<DispatchReplyPart, "postDispatchReply"> &
+  scope: Pick<DispatchReplyPart, "postAnswer"> &
     Pick<MessageTakenPart, "recordTake"> & {
       readonly vars: EnvoyExtensionState;
       readonly logger: EnvoyExtensionSetup["logger"];
@@ -3753,7 +3753,7 @@ function startBtwSideTurn(
     }
 ): void {
   const {
-    postDispatchReply,
+    postAnswer,
     recordTake,
     vars,
     logger,
@@ -3773,7 +3773,7 @@ function startBtwSideTurn(
     offWorker(async () => {
       try {
         const reply = await answer({ prompt: delivery.body });
-        await postDispatchReply(delivery, { body: reply.replyText }, session);
+        await postAnswer(delivery, { body: reply.replyText }, session);
         recordTake(session, delivery.id);
         await taken();
       } catch (error) {
@@ -3859,7 +3859,7 @@ function personTurnPictures(scope: {
 
 function handPersonTurn(
   scope: Pick<PersonTurnsPart, "returnPendingCommand" | "markCommand" | "runTypedInput"> &
-    Pick<DispatchReplyPart, "postDispatchReply"> &
+    Pick<DispatchReplyPart, "postAnswer"> &
     Pick<DispatchTurnsAndAsksPart, "notedSessionIDs"> &
     Pick<ShownPicturesPart, "markPicturesShown"> &
     Pick<UnwrittenFramesPart, "unwritten"> & {
@@ -3888,7 +3888,7 @@ function handPersonTurn(
     returnPendingCommand,
     markCommand,
     runTypedInput,
-    postDispatchReply,
+    postAnswer,
     notedSessionIDs,
     markPicturesShown,
     unwritten,
@@ -3927,7 +3927,7 @@ function handPersonTurn(
     const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
     if (refusal !== undefined) {
       offWorker(async () => {
-        await postDispatchReply(accepted.delivery, refusal, session);
+        await postAnswer(accepted.delivery, refusal, session);
         await taken();
       });
       return;
@@ -4314,7 +4314,7 @@ function installDelivery(
       });
       claim.release();
     };
-    const refuse = dispatchRefusalFor({ postDispatchReply: postAnswer, held, relayed, session });
+    const refuse = dispatchRefusalFor({ postAnswer, held, relayed, session });
     const offWorker = (work: () => Promise<void>): void => {
       void underWay(session, work).catch((error: unknown) => {
         held.release();
@@ -4399,7 +4399,7 @@ function installDelivery(
         owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
         startBtwSideTurn({
-          postDispatchReply: postAnswer,
+          postAnswer,
           recordTake,
           vars,
           logger,
@@ -4465,7 +4465,7 @@ function installDelivery(
             returnPendingCommand,
             markCommand,
             runTypedInput,
-            postDispatchReply: postAnswer,
+            postAnswer,
             notedSessionIDs,
             markPicturesShown,
             unwritten,

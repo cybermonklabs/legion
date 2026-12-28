@@ -479,6 +479,7 @@ async function paneSendHarness(
           const router =
             options.host === "Codex"
               ? createCodexUserTurnRouter({
+                  tell: () => undefined,
                   ...shared,
                   ask: async (question) => {
                     sideTurns.push(question)
@@ -492,6 +493,7 @@ async function paneSendHarness(
                   },
                 })
               : createUserTurnRouter({
+                  tell: () => undefined,
                   ...shared,
                   effortPicked: () => undefined,
                   inbox: notifier.notification,

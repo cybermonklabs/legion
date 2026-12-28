@@ -528,6 +528,52 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
 const ANSWERS_FOR_ITS_SESSION =
   "dispatch comment --reply-to answers a direct post only for the session it was sent to";
 
+function replyResult(
+  reply: { readonly id: string; readonly body: string; readonly duplicate?: boolean | undefined },
+  sent: {
+    readonly kind: "comment" | "message";
+    readonly details: Readonly<Record<string, string>>;
+    readonly to: string;
+    readonly body: string;
+    readonly follows: string | undefined;
+    readonly readBack: string;
+  }
+): DispatchToolResult {
+  const { kind, details, to, body, follows, readBack } = sent;
+  if (!sameButForLineEnds(reply.body, body)) {
+    const [answered, next] = kind === "comment" ? ["Comment", "post"] : ["Message", "message"];
+    return withWriteRecipients(
+      {
+        text:
+          `${answered} ${to} was already answered by ${kind} ${reply.id}; Dispatch kept that reply and ` +
+          `posted nothing. Wait for their next ${next} rather than answering this one again.`,
+        details: { ...details, posted: false },
+      },
+      reply
+    );
+  }
+  if (reply.duplicate === true) {
+    return withWriteRecipients(
+      {
+        text:
+          `Dispatch already has this exact text in the conversation (${kind} ${reply.id}); ` +
+          "nothing new was posted. Send different text if you have more to say.",
+        details: { ...details, posted: false, duplicate: true },
+      },
+      reply
+    );
+  }
+  const threaded =
+    follows === undefined ? "" : `, a follow-up threaded under your reply ${follows}`;
+  return withWriteRecipients(
+    {
+      text: `Replied to ${kind} ${to} with ${kind} ${reply.id}${threaded}. ${readBack}`,
+      details: { ...details, posted: true, ...(follows === undefined ? {} : { follows }) },
+    },
+    reply
+  );
+}
+
 async function directReplyCommand(
   context: CommandContext,
   id: string,
@@ -563,46 +609,14 @@ async function directReplyCommand(
           )
         : error;
     });
-  if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
-    return withWriteRecipients(
-      {
-        text:
-          `Dispatch already has this exact text in the conversation (comment ${reply.id}); ` +
-          "nothing new was posted. Send different text if you have more to say.",
-        details: { comment: reply.id, reply_to: id, posted: false, duplicate: true },
-      },
-      reply
-    );
-  }
-  if (!sameButForLineEnds(reply.body, body)) {
-    return withWriteRecipients(
-      {
-        text:
-          `Comment ${id} was already answered by comment ${reply.id}; Dispatch kept that answer ` +
-          "and posted nothing. Wait for their next post rather than answering this one again.",
-        details: { comment: reply.id, reply_to: id, posted: false },
-      },
-      reply
-    );
-  }
-  const readBack = commentConversationReadBack(reply.reply_to ?? id);
-  const follows = reply.answers == null || reply.answers === id ? undefined : reply.answers;
-  return withWriteRecipients(
-    {
-      text:
-        follows === undefined
-          ? `Replied to comment ${id} with comment ${reply.id}. ${readBack}`
-          : `Replied to comment ${id} with comment ${reply.id}, a follow-up threaded under your ` +
-            `reply ${follows}. ${readBack}`,
-      details: {
-        comment: reply.id,
-        reply_to: id,
-        posted: true,
-        ...(follows === undefined ? {} : { follows }),
-      },
-    },
-    reply
-  );
+  return replyResult(reply, {
+    kind: "comment",
+    details: { comment: reply.id, reply_to: id },
+    to: id,
+    body,
+    follows: reply.answers == null || reply.answers === id ? undefined : reply.answers,
+    readBack: commentConversationReadBack(reply.reply_to ?? id),
+  });
 }
 
 async function ownedComment(
@@ -764,48 +778,15 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       { body, attempt: 1, actor },
       { followUp: true }
     );
-    if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
-      return withWriteRecipients(
-        {
-          text:
-            `Dispatch already has this exact text in the conversation (message ${reply.id}); ` +
-            "nothing new was posted. Send different text if you have more to say.",
-          details: { message: reply.id, in_reply_to: inReplyTo, posted: false, duplicate: true },
-        },
-        reply
-      );
-    }
-    if (!sameButForLineEnds(reply.body, body)) {
-      return withWriteRecipients(
-        {
-          text:
-            `Message ${inReplyTo} was already answered by message ${reply.id}; Dispatch kept ` +
-            "that reply and posted nothing. Wait for their next message rather than answering " +
-            "this one again.",
-          details: { message: reply.id, in_reply_to: inReplyTo, posted: false },
-        },
-        reply
-      );
-    }
-    const readBack = conversationReadBack(inReplyTo);
     const parent = reply.in_reply_to ?? undefined;
-    const follows = parent === inReplyTo ? undefined : parent;
-    return withWriteRecipients(
-      {
-        text:
-          follows === undefined
-            ? `Replied to message ${inReplyTo} with message ${reply.id}. ${readBack}`
-            : `Replied to message ${inReplyTo} with message ${reply.id}, a follow-up threaded ` +
-              `under your reply ${follows}. ${readBack}`,
-        details: {
-          message: reply.id,
-          in_reply_to: inReplyTo,
-          posted: true,
-          ...(follows === undefined ? {} : { follows }),
-        },
-      },
-      reply
-    );
+    return replyResult(reply, {
+      kind: "message",
+      details: { message: reply.id, in_reply_to: inReplyTo },
+      to: inReplyTo,
+      body,
+      follows: parent === inReplyTo ? undefined : parent,
+      readBack: conversationReadBack(inReplyTo),
+    });
   }
   const issueKey = issue();
   const body = await postWithPictures(written, issueKey, (upload) =>

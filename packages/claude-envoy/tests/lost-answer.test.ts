@@ -289,6 +289,18 @@ for (const { host, shown, outcome } of [
       expect(notice).toEndWith(`: ${cardCommand(raw, SESSION)}`)
     })
 
+    test("a post edited into a command after its frame left has its lost outcome told", async () => {
+      const standIn = directReplyStandIn(() => "older build", COMMAND)
+      const { take, told } = await start(host, standIn)
+
+      take(frame("Switch the model, please.", "steer"))
+      await throughRouteWaits(standIn, 1)
+      await turnsUntil("the notice", () => told().length > 0)
+      await noMore()
+
+      expect(told()).toEqual([expect.stringContaining(outcome)])
+    })
+
     for (const [ending, end] of [
       ["shut down", ({ session }) => void session.shutdown()],
       ["moved to another id", ({ identity }) => identity.set("ses_after_clear")],

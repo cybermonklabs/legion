@@ -200,7 +200,7 @@ export interface UserTurnRouterOptions {
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   readonly refreshSettings: () => void
   readonly warn: (text: string) => void
-  readonly tell?: TellSession
+  readonly tell: TellSession
   readonly commandWaitingMs?: number
 }
 
@@ -342,7 +342,7 @@ export function createModUserTurnRouter<Effort>(
   const shownPictures = new Set<string>()
   const awaited: AwaitedRow[] = []
   const answered = new Set<string>()
-  const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
+  const lost = lostAnswers((notice, sessionId) => options.tell(notice, sessionId))
 
   const expectRow = (body: string, messageId: string): AwaitedRow => {
     const row = { body, messageId }
@@ -509,12 +509,8 @@ export function createModUserTurnRouter<Effort>(
   ): Promise<void> => {
     if (body === undefined) return
     const outcome = final?.outcome
-    const posting = () =>
-      post(
-        delivery,
-        { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
-        final?.acceptingSessionId,
-      )
+    const result = { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) }
+    const posting = () => post(delivery, result, final?.acceptingSessionId)
     try {
       await (final === undefined
         ? posting()
@@ -523,7 +519,7 @@ export function createModUserTurnRouter<Effort>(
           ))
     } catch (error) {
       warn(replyWarning(delivery.id, error))
-      if (final !== undefined) lost.tell(delivery, { body }, final.acceptingSessionId, error)
+      if (final !== undefined) lost.tell(delivery, result, final.acceptingSessionId, error)
     }
   }
 

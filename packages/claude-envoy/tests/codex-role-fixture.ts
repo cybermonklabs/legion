@@ -703,6 +703,7 @@ Database.prototype.run = function (query, ...args) {
               pluginName: "@sjawhar/codex-envoy",
               router: (state, reply, taken) =>
                 createCodexUserTurnRouter({
+                  tell: () => undefined,
                   ask: async () => {
                     throw new Error("the fixture received a side question")
                   },

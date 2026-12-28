@@ -2011,7 +2011,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.details).toEqual({ comment: "reply-1", reply_to: NAMED_COMMENT, posted: false });
     expect(result.text).toBe(
-      `Comment ${NAMED_COMMENT} was already answered by comment reply-1; Dispatch kept that answer and posted nothing. Wait for their next post rather than answering this one again.`
+      `Comment ${NAMED_COMMENT} was already answered by comment reply-1; Dispatch kept that reply and posted nothing. Wait for their next post rather than answering this one again.`
     );
   });
 
@@ -2162,7 +2162,6 @@ describe("executeDispatchTool", () => {
       expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
     });
   }
-
 
   test("a bare --reply-to to an id no comment has says so and posts nothing", async () => {
     const dispatch = recordingDispatch(() =>

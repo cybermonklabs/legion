@@ -1695,6 +1695,7 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
     warn: () => undefined,
   })
   const router = createUserTurnRouter({
+    tell: () => undefined,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

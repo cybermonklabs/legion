@@ -1449,6 +1449,7 @@ async function commandDelivery(
   })
   const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
   const router = createUserTurnRouter({
+    tell: () => undefined,
     taken: async () => undefined,
     session,
     state: userTurnState(file, await readUserTurnState(file)),
@@ -1922,6 +1923,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   const claude = modSession({ link: server, warn: () => undefined })
   const warned: string[] = []
   const router = createUserTurnRouter({
+    tell: () => undefined,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

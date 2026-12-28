@@ -93,6 +93,7 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
     rows: [],
   })
   const router = createUserTurnRouter({
+    tell: () => undefined,
     taken: async () => undefined,
     state,
     sessionId: () => SESSION,
@@ -1028,6 +1029,7 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     rows: [],
   })
   const router = createUserTurnRouter({
+    tell: () => undefined,
     taken: async () => undefined,
     state,
     sessionId: () => SESSION,

@@ -687,6 +687,7 @@ describe("the Codex router of a person's messages", () => {
     const dispatchBounds: number[] = []
     const warned = Promise.withResolvers<void>()
     const router = createCodexUserTurnRouter({
+      tell: () => undefined,
       ask: async (question) => {
         asked.push(question)
         if (options.askThrows !== undefined) throw options.askThrows
