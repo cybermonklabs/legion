@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -447,9 +448,9 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	}
 }
 
-// slowAdoptionRead is a statementTracer under which each adoption's read takes took of timers.
+// slowAdoptionRead is a storetest.StatementArgsRecorder under which each adoption's read takes took of timers.
 type slowAdoptionRead struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	timers *clocktest.Fake
 	took   time.Duration
 }
@@ -458,7 +459,7 @@ func (s *slowAdoptionRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 	if strings.Contains(data.SQL, adoptionRead) {
 		s.timers.StepWall(s.took)
 	}
-	return s.statementTracer.TraceQueryStart(ctx, conn, data)
+	return s.StatementArgsRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 // TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend: a pass whose adoption fails relays nothing. So
