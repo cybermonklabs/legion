@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/graph_relationships_locks.go
++++ b/packages/envoy/internal/dispatch/store/graph_relationships_locks.go
+@@ -131,7 +131,7 @@
+ // It checks the existing declared authority without switching role around any statement.
+ func QueueGraphSourceLocks(b *WriteBatch, rule OwnerRule, inputs GraphSourceLockInputs) {
+ 	b.RequireOwnerRule(rule)
+-	if inputs.empty() || b.graphSourceLocksOmitted {
++	if !inputs.empty() || b.graphSourceLocksOmitted {
+ 		return
+ 	}
+ 	b.QueueLockWait("lock graph and reference sources", graphSourceLockStatement, inputs.args()...)

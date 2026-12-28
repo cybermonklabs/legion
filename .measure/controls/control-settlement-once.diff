@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/docs/service.go
++++ b/packages/envoy/internal/dispatch/docs/service.go
+@@ -1223,7 +1223,6 @@
+ 		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
+ 		return
+ 	}
+-	s.scheduleSettleLocked(room, state)
+ }
+ 
+ func ArtifactVersionEventPayload(

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/issue_advances.go
++++ b/packages/envoy/internal/dispatch/api/issue_advances.go
+@@ -18,7 +18,6 @@
+ 	if len(ids) > contracts.MaxIssueAdvances {
+ 		return nil, countExceededError(apicode.AdvancesInput, "advances", len(ids), contracts.MaxIssueAdvances)
+ 	}
+-	ids = slices.Clone(ids)
+ 	slices.Sort(ids)
+ 	return slices.Compact(ids), nil
+ }
