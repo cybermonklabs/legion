@@ -233,7 +233,7 @@ elif [ "$control" = typed-part-omitted ]; then
     (all(.[]; if .row == "curation" or .row == "design" then
         (.failures // [] | length) == 0
       else
-        (.failures | (length == 1) and (.[0] | contains("0 copies of fixture marker")))
+        (.failures | (length == 1) and (.[0] | contains("holds 0 copies of fixture marker \"FIXTURE_BUILTIN_ROLE_")))
       end))
   ' "$evidence/report.json" >/dev/null ||
     fail "the negative control $control did not observe all six first requests with only the four missing parts; see $evidence/report.json"
