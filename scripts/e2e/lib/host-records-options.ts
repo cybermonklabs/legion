@@ -73,6 +73,7 @@ export const schedules: readonly Schedule[] = [
   { case: "event-restore", name: "database-restore", placement: ["local"] },
   { case: "rollback", name: "new-old-new", placement: ["pod"] },
   { case: "rollback", name: "tester-born-old", placement: ["pod"] },
+  { case: "conformance", name: "tester-replacement-saves", placement: ["pod"] },
 ];
 const relayCases = [
   "startup",

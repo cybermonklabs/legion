@@ -217,7 +217,9 @@ export async function roleReleased(scenarios: PiScenarios, dir: string): Promise
   await host.nats(false);
   const owed = await owedPosts(scenarios, host, roles);
   await scenarios.takeRole(host, `host-records-${randomUUID().slice(0, 8)}`);
-  assert.notEqual(await scenarios.holder(roles.role), host.id);
+  await until("the listener to free the role that the session left", async () =>
+    (await scenarios.holder(roles.role)) === host.id ? undefined : true
+  );
   for (const { words } of owed)
     assert.equal((await scenarios.rows(host, words)).length, 0, "A cut session was shown a post");
   await host.capture("released-before-kill");

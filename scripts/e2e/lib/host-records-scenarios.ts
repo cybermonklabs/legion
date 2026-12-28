@@ -67,6 +67,7 @@ import {
   forgedCards,
   lastCard,
   type Probe,
+  savesDuringReplacement,
   stopUnechoed,
   subagentList,
   takeoverScale,
@@ -958,6 +959,10 @@ export class Scenarios {
         }
         case "tester-scale":
         case "tester-scale-keeper": {
+          if (host.localKeeper)
+            await until("the older plugin's first periodic save", async () =>
+              host.sqlTranscriptPath().catch(() => undefined)
+            );
           const words = marker("an-old-card");
           const delivery = await this.send(host, words);
           await this.shown(host, words);
@@ -1025,6 +1030,9 @@ export class Scenarios {
         }
         case "tester-stop-unechoed":
           await stopUnechoed(this, host);
+          break;
+        case "tester-replacement-saves":
+          await savesDuringReplacement(this, host);
           break;
         case "tester-copies":
           await copies(this.probe(host), async () => {

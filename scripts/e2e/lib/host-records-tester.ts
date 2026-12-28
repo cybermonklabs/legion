@@ -516,6 +516,11 @@ export async function cleared(
   };
   await follow(topic);
   const old = await mail(host.id, "clear-before");
+  const shared = randomUUID();
+  const event = { event_id: shared, source_event_id: shared, dedupe_key: `host-records-${shared}` };
+  const both = tag("clear-one-event-to-two-sessions");
+  await relay.publish(host.id, both, event);
+  await shownIn(host.id, both);
   const known = new Set(transcripts(host.root).keys());
   await host.prompt("/clear");
   await Bun.sleep(3_000);
@@ -531,6 +536,8 @@ export async function cleared(
     60_000
   );
   const own = await mail(next, "clear-own-mail");
+  await relay.publish(next, both, event);
+  await shownIn(next, both);
   const owed = tag("clear-owed-to-the-old-session");
   await relay.publish(host.id, owed, {}, topic);
   const direct = tag("clear-direct-to-the-old-session");
@@ -557,6 +564,7 @@ export async function cleared(
     assert.equal(rowsIn(next, each.words), 1, "Mail of the session after /clear showed again at its restart");
   }
   const later = await mail(next, "clear-own-mail-after-restart");
+  assert.equal(rowsIn(next, both), 1, "One event to two sessions showed twice in the second");
   seen.nextFollowsAfterRestart = await topicsOf(next);
   await resumedNew.kill();
 
@@ -566,6 +574,7 @@ export async function cleared(
   await relay.done(await relay.deliverDirectly(host.id, old.delivery.data));
   seen.oldFollowsAfterResume = await topicsOf(host.id);
   seen.oldRows = rowsIn(host.id, old.words);
+  seen.sharedRows = [rowsIn(host.id, both), rowsIn(next, both)];
   seen.laterInOld = rowsIn(host.id, later.words);
   console.log(`LIST clear ${JSON.stringify(seen)}`);
   record(join(host.dir, "clear.jsonl"), seen);
@@ -853,5 +862,82 @@ export async function stopUnechoed(scenarios: Scenarios, host: Host): Promise<vo
     }
   } finally {
     watch();
+  }
+}
+
+/** A pod that is replaced while it still writes and saves: the replacement holds one unbroken conversation, and nothing of the old pod after it. */
+export async function savesDuringReplacement(scenarios: Scenarios, host: Host): Promise<void> {
+  const { relay } = scenarios;
+  const send = async (id: string, name: string): Promise<{ words: string; delivery: Json }> => {
+    const words = tag(name);
+    const floor = relay.deliveries.length;
+    await relay.publish(id, words);
+    return { words, delivery: await relay.delivery(id, words, floor) };
+  };
+  const seen: Json[] = [];
+  let old = host;
+  for (let round = 0; round < 3; round += 1) {
+    const before = await send(old.id, `replace-${round}-before`);
+    await scenarios.shown(old, before.words);
+    await relay.done(before.delivery);
+    const next = scenarios.host(join(host.dir, `replacement-${round}`), false, old.id, old.run);
+    next.generation = old.generation;
+    let writing = true;
+    const typed: string[] = [];
+    const loop = (async () => {
+      while (writing) {
+        const words = tag(`replace-${round}-old-pod-${typed.length}`);
+        typed.push(words);
+        await old.prompt(words).catch(() => undefined);
+        await Bun.sleep(150);
+      }
+    })();
+    try {
+      await next.start(true);
+    } finally {
+      await Bun.sleep(3_000);
+      writing = false;
+      await loop;
+    }
+    const held = await next.stored("transcript");
+    const kept = typed.map((words) => held.includes(words));
+    const lastKept = kept.lastIndexOf(true);
+    const lines = held.split("\n").filter((line) => line.trim() !== "");
+    const broken = lines.filter((line) => {
+      try {
+        JSON.parse(line);
+        return false;
+      } catch {
+        return true;
+      }
+    }).length;
+    const after = await send(next.id, `replace-${round}-after`);
+    await scenarios.shown(next, after.words);
+    await relay.done(after.delivery);
+    await Bun.sleep(4_000);
+    const settled = await next.stored("transcript");
+    const again = await relay.deliverDirectly(next.id, before.delivery.data);
+    await relay.done(again);
+    const result = {
+      round,
+      typed: typed.length,
+      kept: lastKept + 1,
+      gap: kept.slice(0, lastKept + 1).includes(false),
+      broken,
+      late: typed.filter((words) => !held.includes(words) && settled.includes(words)).length,
+      beforeRows: matching(await next.stored("transcript"), next.id, before.words).length,
+    };
+    seen.push(result);
+    console.log(`LIST replacement ${JSON.stringify(result)}`);
+    record(join(host.dir, "replacement-saves.jsonl"), result);
+    await next.capture(`replacement-${round}`);
+    await old.kill(true);
+    old = next;
+  }
+  for (const { round, gap, broken, late, beforeRows } of seen) {
+    assert.equal(gap, false, `The replacement of round ${round} lacks a row that stands before one it holds`);
+    assert.equal(broken, 0, `The conversation of round ${round} holds a broken line`);
+    assert.equal(late, 0, `The old pod of round ${round} still changed the saved conversation`);
+    assert.equal(beforeRows, 1, `A handled message showed again after the replacement of round ${round}`);
   }
 }

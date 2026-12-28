@@ -71,10 +71,15 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     run: async (scenarios, dir) => {
       const host = scenarios.pi(dir);
       await host.start();
-      await copies(scenarios.probe(host), async () => {
-        const { busy } = await scenarios.busyTurn(host);
-        return () => scenarios.model.release(busy);
-      });
+      const watched = scenarios.relay.watchTurns(host.id);
+      try {
+        await copies(scenarios.probe(host), async () => {
+          const { busy } = await scenarios.busyTurn(host);
+          return () => scenarios.model.release(busy);
+        });
+      } finally {
+        watched();
+      }
     },
   },
   { case: "outage", name: "before-admission", placement: ["local"] },
