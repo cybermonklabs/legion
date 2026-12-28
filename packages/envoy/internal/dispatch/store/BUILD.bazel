@@ -20,6 +20,7 @@ RANKERS = {
         "store_builtin_ranker_test",
         [
             "TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch",
+            "TestEachBaselineChosenAloneRunsWithoutPgTextsearch",
             "TestTheRepackLineNamesOnlyVersionsBelow170",
         ],
     ),
