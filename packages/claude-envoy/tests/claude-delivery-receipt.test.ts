@@ -55,9 +55,6 @@ async function withTranscript(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Without a receipt the notifier resolves as soon as show returns.
-// ---------------------------------------------------------------------------
 
 test("without a receipt, terminalNotifier resolves immediately after show", async () => {
   const notifier = terminalNotifier(fakeShow({ as: "row", uuid: UUID }))
@@ -65,10 +62,6 @@ test("without a receipt, terminalNotifier resolves immediately after show", asyn
   expect(outcome).toBe("taken")
 })
 
-// ---------------------------------------------------------------------------
-// With a receipt, terminalNotifier returns TakenWithReceipt immediately.
-// The receipt runs concurrently, not blocking the notification queue.
-// ---------------------------------------------------------------------------
 
 test("with a receipt, terminalNotifier returns TakenWithReceipt immediately", async () => {
   const gate = Promise.withResolvers<void>()
@@ -104,9 +97,6 @@ test("receipt receives content text, not eventId", async () => {
   expect(calls).toEqual([[{ as: "prompt" }, TEXT]])
 })
 
-// ---------------------------------------------------------------------------
-// Row (busy) path — red then green
-// ---------------------------------------------------------------------------
 
 test("RED: row receipt rejects on abort when uuid not yet in transcript", async () => {
   await withTranscript(async (root, transcript) => {
@@ -139,9 +129,6 @@ test("GREEN: row receipt finds reconciliation hit from full scan, not just tail"
   })
 })
 
-// ---------------------------------------------------------------------------
-// Row path — content verification
-// ---------------------------------------------------------------------------
 
 test("RED: row with matching uuid but wrong content is not matched", async () => {
   await withTranscript(async (root, transcript) => {
@@ -153,9 +140,6 @@ test("RED: row with matching uuid but wrong content is not matched", async () =>
   })
 })
 
-// ---------------------------------------------------------------------------
-// Prompt (idle) path — red then green
-// ---------------------------------------------------------------------------
 
 test("RED: prompt receipt rejects on abort when content not in transcript", async () => {
   await withTranscript(async (root, transcript) => {
@@ -196,9 +180,6 @@ test("RED: prompt receipt does not match type=attachment row with same content",
   })
 })
 
-// ---------------------------------------------------------------------------
-// Partial row: incomplete JSON line must not match
-// ---------------------------------------------------------------------------
 
 test("RED then GREEN: partial row does not match, complete row does", async () => {
   await withTranscript(async (root, transcript) => {
@@ -213,9 +194,6 @@ test("RED then GREEN: partial row does not match, complete row does", async () =
   })
 })
 
-// ---------------------------------------------------------------------------
-// Post-row/pre-ack reconciliation (second crash boundary)
-// ---------------------------------------------------------------------------
 
 test("GREEN: post-row/pre-ack: receipt finds existing row on restart", async () => {
   await withTranscript(async (root, transcript) => {
@@ -231,9 +209,6 @@ test("GREEN: post-row/pre-ack: receipt finds existing row on restart", async () 
   })
 })
 
-// ---------------------------------------------------------------------------
-// Malformed, nested, wrong-event, api-request-blob exclusions
-// ---------------------------------------------------------------------------
 
 test("RED: malformed JSON does not match", async () => {
   await withTranscript(async (root, transcript) => {
@@ -309,9 +284,6 @@ test("RED: agentId row with matching uuid is excluded", async () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Cancellation: abort rejects even when the row exists
-// ---------------------------------------------------------------------------
 
 test("RED: aborted receipt rejects even with matching row on disk", async () => {
   await withTranscript(async (root, transcript) => {
@@ -323,9 +295,6 @@ test("RED: aborted receipt rejects even with matching row on disk", async () => 
   })
 })
 
-// ---------------------------------------------------------------------------
-// Session switch: new abort controller cancels receipt
-// ---------------------------------------------------------------------------
 
 test("RED: session switch aborts pending receipt", async () => {
   await withTranscript(async (root, transcript) => {
@@ -339,9 +308,6 @@ test("RED: session switch aborts pending receipt", async () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Two deliveries each await independent receipts
-// ---------------------------------------------------------------------------
 
 test("two deliveries each await their own receipt independently", async () => {
   const gate1 = Promise.withResolvers<void>()
@@ -379,9 +345,6 @@ test("two deliveries each await their own receipt independently", async () => {
   expect(firstDone).toBe(true)
 })
 
-// ---------------------------------------------------------------------------
-// Transcript not yet created — receipt waits then finds it
-// ---------------------------------------------------------------------------
 
 test("GREEN: receipt waits for transcript to appear", async () => {
   await withTranscript(async (root, transcript) => {
@@ -393,9 +356,6 @@ test("GREEN: receipt waits for transcript to appear", async () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Stale cache absence: cached unwritten prompt
-// ---------------------------------------------------------------------------
 
 test("RED then GREEN: cached unwritten prompt — content absent then appears", async () => {
   await withTranscript(async (root, transcript) => {
@@ -408,9 +368,6 @@ test("RED then GREEN: cached unwritten prompt — content absent then appears", 
   })
 })
 
-// ---------------------------------------------------------------------------
-// Status kind must not trigger receipt or stall the notification.
-// ---------------------------------------------------------------------------
 
 test("GREEN: status kind resolves taken without receipt", async () => {
   const calls: [DeliveryReceiptAnswer, string][] = []
@@ -425,10 +382,6 @@ test("GREEN: status kind resolves taken without receipt", async () => {
   expect(calls).toHaveLength(0)
 })
 
-// ---------------------------------------------------------------------------
-// Split UTF-8: multi-byte character split across read boundaries.
-// The scanner carries partial bytes and reassembles them.
-// ---------------------------------------------------------------------------
 
 test("GREEN: split UTF-8 — multi-byte chars across chunk boundary", async () => {
   await withTranscript(async (root, transcript) => {
@@ -446,10 +399,6 @@ test("GREEN: split UTF-8 — multi-byte chars across chunk boundary", async () =
   })
 })
 
-// ---------------------------------------------------------------------------
-// File replacement: transcript path replaced by a new inode, receipt
-// must re-discover and re-scan the new file.
-// ---------------------------------------------------------------------------
 
 test("GREEN: file replacement — receipt re-scans new inode", async () => {
   await withTranscript(async (root, transcript) => {
@@ -464,9 +413,6 @@ test("GREEN: file replacement — receipt re-scans new inode", async () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Cancellation on owning session switch.
-// ---------------------------------------------------------------------------
 
 test("RED: session switch aborts receipt even mid-scan", async () => {
   await withTranscript(async (root, transcript) => {

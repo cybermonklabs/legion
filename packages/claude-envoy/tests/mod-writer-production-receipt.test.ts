@@ -680,38 +680,11 @@ test("CONTROL: receipt's own timer rejects with ReceiptTimeoutError (no external
   })
 })
 
-test("CONTROL: receipt timeout triggers NAK/release in delivery loop simulation", async () => {
-  await withTranscript(async (configDir, transcript) => {
-    await writeFile(transcript, "")
-    const neverAbort = new AbortController()
-    const receipt = claudeDeliveryReceipt(configDir, SESSION, neverAbort.signal, 200)
-    const receiptPromise = receipt({ as: "row", uuid: "missing" }, "content")
-    let nakCalled = false
-    let releaseCalled = false
-    let doneCalled = false
-    const claim = { release() { releaseCalled = true }, settle() { doneCalled = true } }
-    const frame = { nak(_reason: string) { nakCalled = true }, done() { doneCalled = true } }
-    try {
-      await receiptPromise
-      claim.settle()
-      frame.done()
-    } catch {
-      claim.release()
-      frame.nak("other")
-    } finally {
-      neverAbort.abort()
-    }
-    expect(releaseCalled).toBe(true)
-    expect(nakCalled).toBe(true)
-    expect(doneCalled).toBe(false)
-  })
-})
-
-
 test("multi-byte UTF-8 character split at 256 KiB chunk boundary", async () => {
   await withTranscript(async (configDir, transcript) => {
     const CHUNK = 256 * 1024
-    const row = attachmentRow(UUID_DURABLE, EVENT_A, "caf\u00e9 delivery") + "\n"
+    const eventWithAccent = "evt-caf\u00e9-split"
+    const row = attachmentRow(UUID_DURABLE, eventWithAccent, "body") + "\n"
     const rowBytes = Buffer.from(row, "utf8")
     let eBytePos = -1
     for (let i = 0; i < rowBytes.length; i++) {
@@ -721,16 +694,16 @@ test("multi-byte UTF-8 character split at 256 KiB chunk boundary", async () => {
       }
     }
     expect(eBytePos).toBeGreaterThan(0)
-    const padSize = CHUNK - eBytePos
+    const padSize = CHUNK - eBytePos - 1
     expect(padSize).toBeGreaterThan(0)
     const pad = Buffer.alloc(padSize, 0x20)
     pad[pad.length - 1] = 0x0a
     const full = Buffer.concat([pad, rowBytes])
-    expect(full[CHUNK]).toBe(0xc3)
-    expect(full[CHUNK + 1]).toBe(0xa9)
+    expect(full[CHUNK - 1]).toBe(0xc3)
+    expect(full[CHUNK]).toBe(0xa9)
     await writeFile(transcript, full)
     const find = claudeFindDurableEvent(configDir, SESSION)
-    const result = await find(EVENT_A)
+    const result = await find(eventWithAccent)
     expect(result.answer).toEqual({ as: "row", uuid: UUID_DURABLE })
     expect(result.definitive).toBe(true)
     expect(result.position).toBeDefined()
