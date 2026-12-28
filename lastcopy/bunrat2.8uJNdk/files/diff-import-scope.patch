@@ -1,0 +1,270 @@
+diff --git a/bazel/casecap/bun-timeout-ast.cjs b/bazel/casecap/bun-timeout-ast.cjs
+index afd0ee28750..7c5a706900b 100644
+--- a/bazel/casecap/bun-timeout-ast.cjs
++++ b/bazel/casecap/bun-timeout-ast.cjs
+@@ -52,6 +52,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+   const references = new Map();
+   const written = new Set();
+   let directEval = false;
++  const namedImports = [];
+   const unmodeledImports = new Set();
+   const mocks = [];
+   const virtualModules = [];
+@@ -123,8 +124,14 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+       const name = simple(node.moduleSpecifier);
+       const clause = node.importClause;
+       const bindings = clause?.namedBindings;
+-      if (!clause?.isTypeOnly && (clause?.name || (bindings && ts.isNamespaceImport(bindings))))
+-        unmodeledImports.add(name);
++      if (!clause?.isTypeOnly) {
++        if (!clause || clause.name || (bindings && ts.isNamespaceImport(bindings)))
++          unmodeledImports.add(name);
++        if (bindings && ts.isNamedImports(bindings)) {
++          for (const item of bindings.elements)
++            if (!item.isTypeOnly) namedImports.push([name, (item.propertyName ?? item.name).text]);
++        }
++      }
+       if (
+         name &&
+         /(?:^|\/)bazel\/bun\/case-hook(?:\.ts)?$/.test(name) &&
+@@ -191,8 +198,12 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     if (ts.isCallExpression(node)) {
+       const target = node.expression;
+       if (ts.isIdentifier(target) && target.text === "eval") directEval = true;
+-      if (target.kind === ts.SyntaxKind.ImportKeyword || simple(target) === "require")
+-        unmodeledImports.add(directModule(node) ?? "*");
++      if (target.kind === ts.SyntaxKind.ImportKeyword || simple(target) === "require") {
++        const [argument] = node.arguments;
++        const fixed =
++          argument && ts.isIdentifier(argument) ? literalText(initializer(argument)) : null;
++        unmodeledImports.add(directModule(node) ?? fixed ?? "*");
++      }
+     }
+     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
+     if (
+@@ -855,13 +866,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     const result = new Map();
+     for (const [name, [root]] of named) result.set(name, root);
+     for (const [maker, valid] of factories) if (valid && !result.has(maker)) result.set(maker, "*");
+-    const exempt = new Set();
+-    for (const [, fn] of named.values()) exempt.add(fn);
++    const exempt = new Map();
++    for (const [name, [, fn]] of named) exempt.set(fn, name);
+     for (const fn of owners.keys()) {
+       const factory = factoryOf(fn);
+-      if (factory && result.get(factory[0]) === "*") exempt.add(fn);
++      if (factory && result.get(factory[0]) === "*") exempt.set(fn, factory[0]);
+     }
+-    for (const [name, root, fn] of eaches) if (result.get(name) === root) exempt.add(fn);
++    for (const [name, root, fn] of eaches) if (result.get(name) === root) exempt.set(fn, name);
+     return { result, exempt };
+   }
+   let { result: localWrappers, exempt } = wrapperAliases();
+@@ -870,8 +881,6 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     runInspect();
+     ({ result: localWrappers, exempt } = wrapperAliases());
+   }
+-  for (const site of sites)
+-    if (site.through && exempt.has(site.through)) site.record.passthrough = true;
+   function safeBunReceiver(use, receiver) {
+     if (!ts.isCallExpression(use)) return false;
+     if (callee(use.expression) === "spyOn" && use.arguments[0] === receiver) {
+@@ -990,6 +999,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+       .filter((ref) => ts.isExportSpecifier(ref.parent))
+       .map((ref) => ref.parent.name.text),
+   ];
++  for (const site of sites) {
++    const name = exempt.get(site.through);
++    if (name) {
++      site.record.passthrough = true;
++      site.record.wrapperExports = exportNames(name);
++    }
++  }
+   const wrappersOut = {};
+   for (const [name, alias] of localWrappers)
+     for (const exportName of exportNames(name))
+@@ -1057,6 +1073,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     transformsModules,
+     wrappers: wrappersOut,
+     importedCallees,
++    namedImports,
+     unmodeledImports: [...unmodeledImports],
+     staticRows: computedNames
+       ? null
+diff --git a/bazel/casecap/bun_timeouts.py b/bazel/casecap/bun_timeouts.py
+index 4267b7586eb..ca710be7835 100644
+--- a/bazel/casecap/bun_timeouts.py
++++ b/bazel/casecap/bun_timeouts.py
+@@ -12,7 +12,7 @@ import subprocess
+ import sys
+ import tomllib
+ from collections import defaultdict
+-from functools import partial
++from functools import cache, partial
+ from pathlib import Path, PurePosixPath
+ 
+ from casecap.graph import EXCEPTIONS, read_rows
+@@ -454,12 +454,41 @@ def modeled_wrappers(tree, scanned, ids, given, revision):
+             continue
+         unread = scanned[ids[path]]["unmodeledImports"]
+         if "*" not in unread:
+-            result[path] = {tree.resolve(path, specifier) for specifier in wrappers} - {
+-                candidate for specifier in unread for candidate in tree.candidates(path, specifier) or ()
+-            }
++            blocked = {candidate for specifier in unread
++                       for candidate in tree.candidates(path, specifier) or ()}
++            models = result[path] = defaultdict(set)
++            for specifier, names in wrappers.items():
++                if (module := tree.resolve(path, specifier)) is not None and module not in blocked:
++                    models[module].update(names)
+     return result
+ 
+ 
++def wrapper_imports(trees, scanned, ids):
++    @cache
++    def imports(source, module):
++        names = set()
++        for rev, tree in trees.items():
++            if source not in tree.paths:
++                continue
++            direct = tree.imports({source})[source]
++            scan = scanned.get(ids[rev].get(source))
++            if scan is None or "*" in scan["unmodeledImports"]:
++                return None
++            unread = {path for specifier in scan["unmodeledImports"]
++                      for path in tree.candidates(source, re.split(r"[?#]", specifier, maxsplit=1)[0]) or ()}
++            if module in tree.closure((direct - {module}) | unread):
++                return None
++            if module in direct:
++                bindings = {name for specifier, name in scan["namedImports"]
++                            if tree.resolve(source, specifier) == module}
++                if not bindings:
++                    return None
++                names.update(bindings)
++        return names
++
++    return imports
++
++
+ 
+ def callers_of(trees, changed):
+     """Each module that a changed source imports, directly or not, with those sources."""
+@@ -554,14 +583,21 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virt
+     return scanned
+ 
+ 
+-def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, mock_changes=()):
+-    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it.
+-
+-    `callers` holds, for each module, the changed sources that import it; `modeled` holds, for
+-    each source, the modules whose wrappers its scan applied."""
++def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, imports_for, mock_changes=()):
++    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it."""
+     if call["passthrough"]:
+-        unmodeled = sorted(source for source in callers.get(path, ()) if path not in modeled.get(source, ()))
+-        return f"a file that calls it changed: {unmodeled[0]}" if unmodeled else None
++        for mocker, (replaced, virtual) in sorted(mock_changes):
++            if "*" in replaced or path in replaced or any(
++                tree.exports.get(name) == path for tree in trees for name in virtual
++            ):
++                return f"a file that mocks a module of its command changed: {mocker}"
++        exports = set(call["wrapperExports"])
++        for source in sorted(callers.get(path, ())):
++            imported = imports_for(source, path)
++            if exports and imported is not None and (exports & imported) <= modeled.get(source, {}).get(path, set()):
++                continue
++            return f"a file that calls it changed: {source}"
++        return None
+     if path in changed:
+         return "its file changed"
+     if call["escapes"] and (found := sorted(callers.get(path, ()))):
+@@ -1141,12 +1177,7 @@ def check(graph, scratch, base):
+                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
+                 if after > MAX_MS or (key in previous and after > before):
+                     problems.append(f"{key}: Bun default rose from {before} to {after} ms or exceeds {MAX_MS} ms")
+-        members = set().union(*(command[7] for command in file_commands))
+-        always = {
+-            path for path in changed
+-            if SOURCE.search(path) and (DISCOVERY.search(path) or path in preload_sources or path in members)
+-        }
+-        always.update(mock_sources)
++        always = changed | mock_sources
+         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head, always)
+         if not inputs and scope is None:
+             raise ValueError("no Bun registration source files found")
+@@ -1155,6 +1186,7 @@ def check(graph, scratch, base):
+         parsed = parse_sources(inputs, compiler) if inputs else {}
+         given = wrap_imports(parsed, inputs, ids, trees, compiler)
+         modeled = modeled_wrappers(head_tree, parsed, after_ids, given, "head")
++        imports_for = wrapper_imports(trees, parsed, ids)
+         preloads = {rev: defaultdict(set) for rev in ids}
+         for *_, members, old_preloads, new_preloads in file_commands:
+             for path in members:
+@@ -1208,6 +1240,7 @@ def check(graph, scratch, base):
+                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
+                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,
+                                preloads["base"][path] | preloads["head"][path], callers, modeled, path,
++                               imports_for=imports_for,
+                                mock_changes=mock_changes[path].items()),
+                 table_bounds=old_tables.get(path),
+             )
+diff --git a/bazel/casecap/bun_timeouts_test.py b/bazel/casecap/bun_timeouts_test.py
+index a54203779f2..348f0aabc5a 100644
+--- a/bazel/casecap/bun_timeouts_test.py
++++ b/bazel/casecap/bun_timeouts_test.py
+@@ -104,10 +104,13 @@ def compare_all(pairs, sources):
+         heads = (trees[f"head{index}"], trees[f"base{index}"])
+         rev = f"head{index}"
+         modeled = modeled_wrappers(heads[0], scanned, ids[rev], given, rev)
++        pair_trees = {revision: trees[revision] for revision in (rev, f"base{index}")}
++        imports_for = bun_timeouts.wrapper_imports(pair_trees, scanned, ids)
+         problems = bun_timeouts.source_problems(FILE, prior["problems"], current["problems"], changed)
+         compare_sources(
+             FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
+-            opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, FILE),
++            opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, FILE,
++                           imports_for=imports_for),
+             table_bounds=table_bounds,
+         )
+         results.append(problems)
+@@ -445,6 +448,26 @@ def a_wrapper_site_is_unknown_when_a_caller_it_cannot_read_changes():
+     ]
+ 
+ 
++@pairs
++def wrapper_scope_follows_the_imported_binding():
++    gate = GATE + 'export function skipWithout(...names: string[]): boolean {\n  return names.length === 0;\n}\n'
++    caller = 'import { skipWithout } from "./control.test";\nconst skip = skipWithout("jj");\n'
++    gated = 'import { hostGate } from "./control.test";\nconst gate = hostGate();\ngate.test("slow", () => {}, 30_000);\n'
++    caller_path = "test/caller.test.ts"
++    skip_base = {FILE: gate, caller_path: caller}
++    gate_base = {FILE: gate, caller_path: gated}
++    mock = 'import { mock } from "bun:test";\nmock.module("@oh-my-pi/pi-coding-agent", () => ({}));\n'
++    mock_base = {**skip_base, caller_path: mock + caller}
++    raise_base = {FILE: gated.replace("./control.test", "./host-tools"), "test/host-tools.ts": gate}
++    return [
++        (skip_base, {**skip_base, caller_path: caller + 'console.log(skip);\n'}),
++        (gate_base, {**gate_base, caller_path: gated + 'console.log(gate.missing);\n'}),
++        (skip_base, {**skip_base, "test/other.test.ts": 'import { test } from "bun:test";\ntest("x", () => {});\n'}),
++        (mock_base, {**mock_base, caller_path: mock + caller + 'console.log(skip);\n'}),
++        (raise_base, {**raise_base, FILE: raise_base[FILE].replace("30_000", "600_000")}),
++    ]
++
++
+ IMP = 'import { test } from "bun:test";\n'
+ 
+ 
+@@ -777,6 +800,13 @@ class BunTimeoutTest(TestCase):
+         self.assertEqual(direct, [])
+         self.assertEqual(unrelated, [])
+ 
++    def test_wrapper_scope_follows_the_imported_binding(self):
++        skip, gate, unrelated, mocked, raised = self.results["wrapper_scope_follows_the_imported_binding"]
++        for name, problems in (("skipWithout", skip), ("hostGate", gate), ("unrelated", unrelated), ("skipWithout and mock", mocked)):
++            with self.subTest(name=name):
++                self.assertEqual(problems, [])
++        self.assertIn("timeout rose from 30000 to 600000 ms", raised[0])
++
+     def test_every_registration_form_is_read_or_unknown(self):
+         escaped, global_, applied, passed, held, regex = self.results["every_registration_form_is_read_or_unknown"]
+         for problems in (escaped, global_):

@@ -1,0 +1,8 @@
+fix(test): read Bun registration binding patterns (INFRA-9347)
+
+Follow literal property bindings and sole rest aliases recursively, including
+nested mock and jest methods. Refuse computed keys, defaults, mixed rest and
+array binding when the reader cannot give them a known Bun API. Unreadable
+bindings also prevent the check from trusting possibly mocked modules.
+
+Keep the runtime regressions in the existing batch of syntax reader inputs.

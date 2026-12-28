@@ -1,0 +1,455 @@
+diff --git a/bazel/casecap/bun-timeout-ast.cjs b/bazel/casecap/bun-timeout-ast.cjs
+index 2a74aee6dc6..4190f46a3bd 100644
+--- a/bazel/casecap/bun-timeout-ast.cjs
++++ b/bazel/casecap/bun-timeout-ast.cjs
+@@ -11,6 +11,13 @@ const mockRoots = new Set(["mock", "jest", "vi"]);
+ const unknownMock = (api) => /^(?:mock|jest|vi)\.unknown(?:\.|$)/.test(api ?? "");
+ const loaderApi = (api) => /^bun\.(?:plugin|unknown)(?:\.|$)/.test(api ?? "");
+ const retry = new Set(["retry", "repeat", "repeats"]);
++const globalObjects = new Set(["globalThis", "global", "self"]);
++const computedBun = "computed-bun";
++function memberAlias(value, member) {
++  if (value === "*") return member === "default" ? "*" : (member ?? "unknown");
++  return `${value === computedBun ? "bun" : value}.${member ?? "unknown"}`;
++}
++
+ 
+ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
+   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+@@ -48,6 +55,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+   let directEval = false;
+   const unmodeledImports = new Set();
+   const mocks = [];
++  const virtualModules = [];
+   let transformsModules = false;
+   const sites = [];
+   const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
+@@ -87,19 +95,16 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+       return name ? aliases.get(name) : expr.text === "Bun" ? "bun" : globals.has(expr.text) ? expr.text : undefined;
+     }
+     if (propertyAccess(expr)) {
++      const receiver = ts.skipOuterExpressions(expr.expression);
++      const member = memberName(expr);
++      if (ts.isIdentifier(receiver) && !symbol(receiver)?.declarations?.length && globalObjects.has(receiver.text))
++        return member === "Bun" ? "bun" : member === null ? computedBun : undefined;
+       const left = callee(expr.expression);
+-      const right = memberName(expr);
+-      return left
+-        ? left === "*"
+-          ? (right ?? "unknown")
+-          : `${left}.${right ?? "unknown"}`
+-        : undefined;
++      return left ? memberAlias(left, member) : undefined;
+     }
+     if (ts.isCallExpression(expr)) {
+-      const target = ts.skipOuterExpressions(expr.expression);
+-      if (propertyAccess(target) && memberName(target) === "jest" && callee(target.expression) === "bun")
+-        return "*";
+-      return callee(target);
++      const api = callee(expr.expression);
++      return api === "bun.jest" ? "*" : api;
+     }
+   }
+   function collect(node) {
+@@ -149,13 +154,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+               aliases.set(symbol(item.name), "bun.plugin");
+         }
+       }
+-      if (name === "bun:test" && !node.importClause?.isTypeOnly) {
+-        const binding = node.importClause?.namedBindings;
+-        if (binding && ts.isNamespaceImport(binding)) aliases.set(symbol(binding.name), "*");
+-        if (binding && ts.isNamedImports(binding)) {
+-          for (const item of binding.elements)
++      if (name === "bun:test" && clause && !clause.isTypeOnly) {
++        if (clause.name) aliases.set(symbol(clause.name), "*");
++        if (bindings && ts.isNamespaceImport(bindings)) aliases.set(symbol(bindings.name), "*");
++        if (bindings && ts.isNamedImports(bindings)) {
++          for (const item of bindings.elements)
+             if (!item.isTypeOnly)
+-              aliases.set(symbol(item.name), simple(item.propertyName ?? item.name));
++              aliases.set(symbol(item.name), memberAlias("*", simple(item.propertyName ?? item.name)));
+         }
+       }
+       if (name && Object.hasOwn(wrappers, name) && !node.importClause?.isTypeOnly) {
+@@ -198,11 +203,12 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+       return true;
+     }
+     const root = value.split(".")[0];
+-    if (root !== "*" && root !== "unknown" && root !== "bun" && !roots.has(root) && !mockRoots.has(root))
++    if (root !== "*" && root !== "unknown" && root !== "bun" && root !== computedBun &&
++        !roots.has(root) && !mockRoots.has(root))
+       return false;
+     if (root === "bun" && value !== "bun" && !loaderApi(value)) return false;
+     if (!ts.isObjectBindingPattern(name)) {
+-      transformsModules ||= root === "bun";
++      transformsModules ||= root === "bun" || root === computedBun;
+       unread.set(name, "a Bun registration is used as a value, so its timeout is UNKNOWN");
+       return false;
+     }
+@@ -216,9 +222,9 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+         updated = bindPattern(item.name, value, unread) || updated;
+       } else if (item.dotDotDotToken || member === null || item.initializer) {
+         unread.set(item, "computed Bun registration or mock binding is UNKNOWN");
+-        transformsModules ||= root === "bun";
++        transformsModules ||= root === "bun" || root === computedBun;
+       } else {
+-        updated = bindPattern(item.name, value === "*" ? member : `${value}.${member}`, unread) || updated;
++        updated = bindPattern(item.name, memberAlias(value, member), unread) || updated;
+       }
+     }
+     return updated;
+@@ -500,7 +506,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     const api = callee(node.expression);
+     if (loaderApi(api)) {
+       const modules = api === "bun.plugin" ? objectPluginModules(node) : undefined;
+-      if (modules) mocks.push(...modules);
++      if (modules) virtualModules.push(...modules);
+       else transformsModules = true;
+     }
+     if (mockApis.has(api)) mocks.push(literalText(node.arguments[0]));
+@@ -732,6 +738,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     calls.length = 0;
+     problems.length = 0;
+     mocks.length = 0;
++    virtualModules.length = 0;
+     sites.length = 0;
+     transformsModules = false;
+     occurrence.clear();
+@@ -828,7 +835,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+       (ts.isShorthandPropertyAssignment(node.parent) ||
+         (ts.isExpressionNode(node) &&
+           !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)));
+-    const binding = reference ? callee(node) : undefined;
++    const binding = reference ? callee(node)
++      : propertyAccess(node) && memberName(node) === "Bun" && callee(node) === "bun" ? "bun" : undefined;
+     if (mockApis.has(binding) || mockRoots.has(binding) || loaderApi(binding) || binding === "bun") {
+       const outer = outerUse(node);
+       const use = outer.parent;
+@@ -945,6 +953,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     problems,
+     exports,
+     mocks,
++    virtualModules,
+     transformsModules,
+     wrappers: wrappersOut,
+     importedCallees,
+diff --git a/bazel/casecap/bun_timeouts.py b/bazel/casecap/bun_timeouts.py
+index 8c79bfc3f6f..4267b7586eb 100644
+--- a/bazel/casecap/bun_timeouts.py
++++ b/bazel/casecap/bun_timeouts.py
+@@ -199,11 +199,19 @@ def tracked_files(base=None):
+     return set(subprocess.check_output(["git", *args], text=True).rstrip("\0").split("\0")) - {""}
+ 
+ 
+-def git_files(base, paths):
++def tree_objects(base):
++    entries = subprocess.check_output(["git", "ls-tree", "-rz", base], text=True).split("\0")
++    return {path: metadata.rsplit(" ", 1)[1]
++            for entry in entries if entry for metadata, path in (entry.split("\t", 1),)}
++
++
++def git_files(base, paths, objects=None):
+     paths = sorted(paths)
+     if not paths:
+         return {}
+-    output = subprocess.check_output(["git", "cat-file", "--batch"], input="".join(f"{base}:{path}\n" for path in paths).encode())
++    names = (objects[path] if objects is not None else f"{base}:{path}" for path in paths)
++    output = subprocess.check_output(["git", "cat-file", "--batch", "--buffer"],
++                                     input="".join(f"{name}\n" for name in names).encode())
+     result, pos = {}, 0
+     for path in paths:
+         end = output.index(b"\n", pos)
+@@ -232,6 +240,7 @@ class Tree:
+     def __init__(self, paths, read, manifests):
+         self.paths, self.read, self.exports = paths, read, workspace_exports(manifests)
+         self._texts, self._imports = dict(manifests), {}
++        self._specifiers = {}
+         self._nearest_configs, self._configs = {}, {}
+ 
+     def texts(self, paths):
+@@ -323,7 +332,7 @@ class Tree:
+     def imports(self, paths):
+         """Each source's repository imports, read with a pattern: a TypeScript run per module costs too much."""
+         for path, text in self.texts(sorted(path for path in paths if path not in self._imports and SOURCE.search(path))).items():
+-            specifiers = IMPORT.findall(text)
++            specifiers = self._specifiers[path] = set(IMPORT.findall(text))
+             modules = set().union(*(self.candidates(path, specifier) or () for specifier in specifiers))
+             if any(not specifier.startswith((".", "node:", "bun:")) for specifier in specifiers):
+                 modules.update(self.config_at(posixpath.dirname(path))[0])
+@@ -384,7 +393,7 @@ def command_mock_inputs(trees, commands):
+ 
+ 
+ def command_mocks(trees, commands, mock_inputs, parsed, ids, changed, problems):
+-    replaced, changes = defaultdict(set), defaultdict(dict)
++    replaced, virtual, changes = defaultdict(set), defaultdict(set), defaultdict(dict)
+     for target, *_, members, old_preloads, new_preloads in commands:
+         old, new = (mock_inputs[rev, target] for rev in ("base", "head"))
+         for path in sorted(new):
+@@ -393,14 +402,19 @@ def command_mocks(trees, commands, mock_inputs, parsed, ids, changed, problems):
+         touched = ((old | new) & changed) | (old ^ new)
+         for rev, files, preloads in (("base", old, old_preloads), ("head", new, new_preloads)):
+             by_mock = {path: mocked_modules(trees[rev], {path: parsed[ids[rev][path]]}) for path in files}
++            by_virtual = {path: parsed[ids[rev][path]]["virtualModules"] for path in files}
+             modules = set().union(*by_mock.values())
+-            if modules:
+-                touched_mocks = {path: by_mock[path] for path in touched & by_mock.keys() if by_mock[path]}
++            names = set().union(*by_virtual.values())
++            if modules or names:
++                touched_mocks = [path for path in touched & files if by_mock[path] or by_virtual[path]]
+                 for member in (members | set(preloads)) & ids[rev].keys():
+                     replaced[rev, member].update(modules)
+-                    for path, mocked in touched_mocks.items():
+-                        changes[member].setdefault(path, set()).update(mocked)
+-    return replaced, changes
++                    virtual[rev, member].update(names)
++                    for path in touched_mocks:
++                        paths, specifiers = changes[member].setdefault(path, (set(), set()))
++                        paths.update(by_mock[path])
++                        specifiers.update(by_virtual[path])
++    return replaced, virtual, changes
+ 
+ 
+ def wrap_imports(scanned, inputs, ids, trees, compiler):
+@@ -457,7 +471,7 @@ def callers_of(trees, changed):
+     return callers
+ 
+ 
+-def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers):
++def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virtual):
+     """Reduce the exported constants that timeouts import, in each revision on its own.
+ 
+     A source that reads one is scanned again per revision with the reduced values, so an
+@@ -479,15 +493,19 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers):
+                 wanted[(rev, module)].add(name)
+                 dirty.add((rev, module))
+ 
+-    def chain(rev, module, name, seen):
+-        if (rev, module, name) in seen:
+-            return set()
+-        seen.add((rev, module, name))
+-        modules = {module}
++    def replaced_chain(rev, module, name, seen, paths, specifiers):
++        if module in paths:
++            return True
++        if (module, name) in seen:
++            return False
++        seen.add((module, name))
+         for specifier, read in reads.get((rev, module, name), ()):
++            if specifier in specifiers:
++                return True
+             if (target := trees[rev].resolve(module, specifier)) is not None:
+-                modules |= chain(rev, target, read, seen)
+-        return modules
++                if replaced_chain(rev, target, read, seen, paths, specifiers):
++                    return True
++        return False
+ 
+     for rev, table in ids.items():
+         for path, key in table.items():
+@@ -516,12 +534,15 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers):
+     for rev, table in ids.items():
+         for path, key in table.items():
+             replaced = mocked.get((rev, path), set())
++            replaced_names = virtual.get((rev, path), set())
+             given = {
+                 specifier: kept for specifier, names in external.get((rev, path), {}).items()
+-                if (kept := {
++                if specifier not in replaced_names and (kept := {
+                     name: value for name, value in names.items()
+                     if "*" not in replaced
+-                    and not chain(rev, trees[rev].resolve(path, specifier), name, set()) & replaced
++                    and not ((replaced or replaced_names) and replaced_chain(
++                        rev, trees[rev].resolve(path, specifier), name, set(), replaced, replaced_names
++                    ))
+                 })
+             }
+             if given:
+@@ -545,9 +566,11 @@ def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, moc
+         return "its file changed"
+     if call["escapes"] and (found := sorted(callers.get(path, ()))):
+         return f"a file that calls it changed: {found[0]}"
+-    if touched := sorted(preloads & changed):
+-        return f"a preload of its command changed: {touched[0]}"
++    touched_preloads = sorted(preloads & changed)
++    if touched_preloads and not any(names for _, (_, names) in mock_changes):
++        return f"a preload of its command changed: {touched_preloads[0]}"
+     closures = []
++    specifiers = set(call["reach"])
+     for tree in trees:
+         modules = set()
+         for specifier in call["reach"]:
+@@ -556,12 +579,16 @@ def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, moc
+                 return f"it reads {specifier}, which the check cannot resolve to one file"
+             modules.update(found or ())
+         closures.append(tree.closure(modules))
++        if mock_changes:
++            specifiers.update(specifier for module in closures[-1] for specifier in tree._specifiers.get(module, ()))
+     if any(closure != closures[0] for closure in closures):
+         return "what it reads resolves to other files than at the base"
+     reads = set().union(*closures)
+-    for mocker, replaced in sorted(mock_changes):
+-        if ("*" in replaced and call["reach"]) or reads & replaced:
++    for mocker, (replaced, virtual) in sorted(mock_changes):
++        if ("*" in replaced and call["reach"]) or reads & replaced or specifiers & virtual:
+             return f"a file that mocks a module of its command changed: {mocker}"
++    if touched_preloads:
++        return f"a preload of its command changed: {touched_preloads[0]}"
+     if touched := sorted(reads & changed):
+         return f"it reads {touched[0]}, which changed"
+     return None
+@@ -1020,7 +1047,8 @@ def check(graph, scratch, base):
+             if os.environ.get("GITHUB_ACTIONS") == "true":
+                 raise ValueError("trusted change base is missing")
+             base = "HEAD"
+-        old_files = tracked_files(base)
++        objects = tree_objects(base)
++        old_files = set(objects)
+         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
+         introduced = has_trusted_base and _CHECK_PATH in old_files
+         scope = registration_scope(changed, introduced=introduced)
+@@ -1040,14 +1068,14 @@ def check(graph, scratch, base):
+                                      or fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], "[tj]sconfig*.json")}
+         if str(EXCEPTIONS) not in old_files:
+             selected.update(_TABLE_HEAD_FILES)
+-        base_texts = git_files(base, selected & old_files)
++        base_texts = git_files(base, selected & old_files, objects)
+         head_texts = {path: text for path, text in base_texts.items() if path in head_files and path not in new_paths}
+         head_texts.update({path: Path(path).read_text() for path in selected & head_files & new_paths})
+         head_tree = Tree(head_files, lambda paths: {path: Path(path).read_text() for path in paths}, head_texts)
+         base_tree = Tree(
+             old_files, lambda paths: {
+                 **head_tree.texts(set(paths) - old_paths),
+-                **git_files(base, set(paths) & old_paths),
++                **git_files(base, set(paths) & old_paths, objects),
+             }, base_texts,
+         )
+         callers = callers_of((head_tree, base_tree), changed)
+@@ -1089,7 +1117,15 @@ def check(graph, scratch, base):
+                 scope = None
+                 preload_sources.update(candidates)
+             else:
+-                affected_commands = [command for command in file_commands if scope & command[7]]
++                affected_commands = []
++                for command in file_commands:
++                    _, directory, words, before_dir, before_words, _, _, members, _, _ = command
++                    if not (changed_sources := scope & members):
++                        continue
++                    selects = source_selector(directory, words)
++                    selected_before = source_selector(before_dir, before_words)
++                    if any(selects(path) or selected_before(path) for path in changed_sources):
++                        affected_commands.append(command)
+         mock_inputs = command_mock_inputs(trees, affected_commands)
+         mock_sources = set().union(*mock_inputs.values())
+         if scope is not None:
+@@ -1124,11 +1160,11 @@ def check(graph, scratch, base):
+             for path in members:
+                 preloads["base"][path].update(old_preloads)
+                 preloads["head"][path].update(new_preloads)
+-        mocked, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed, problems)
++        mocked, virtual, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed, problems)
+         for rev, tree in trees.items():
+             for path, key in ids[rev].items():
+                 mocked[rev, path].update(mocked_modules(tree, {path: parsed[key]}))
+-        scanned = reduce_imports(parsed, inputs, ids, trees, compiler, mocked, given)
++        scanned = reduce_imports(parsed, inputs, ids, trees, compiler, mocked, given, virtual)
+         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
+         by_file = defaultdict(list)
+         if introduced:
+diff --git a/bazel/casecap/bun_timeouts_test.py b/bazel/casecap/bun_timeouts_test.py
+index 4e0360e4971..a54203779f2 100644
+--- a/bazel/casecap/bun_timeouts_test.py
++++ b/bazel/casecap/bun_timeouts_test.py
+@@ -94,7 +94,7 @@ def compare_all(pairs, sources):
+         })
+         for rev, table in ids.items() for path, key in table.items()
+     }
+-    scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked, given)
++    scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked, given, {})
+     results = []
+     for index, (_, _, measured, table_bounds, preloads) in enumerate(pairs):
+         base, head = sides[f"base{index}"], sides[f"head{index}"]
+@@ -478,6 +478,15 @@ def bun_bindings_are_read_or_refused():
+     ]
+ 
+ 
++@pairs
++def bun_references_are_read_or_refused():
++    return [("", source) for source in (
++        'import runner from "bun:test"; runner.setDefaultTimeout(600_000);',
++        'const { default: d } = await import("bun:test"); d.setDefaultTimeout(600_000);',
++        'import { default as runner } from "bun:test"; runner.setDefaultTimeout(600_000);',
++    )]
++
++
+ @pairs
+ def helper_can_be_changed_at_runtime():
+     body = 'test("slow", () => {}, limit(1000));'
+@@ -562,6 +571,14 @@ SOURCES["safe-bun-receiver"] = [
+ ]
+ SOURCES["loader-receiver"] = [FILE, 'import { spyOn } from "bun:test"; spyOn(Bun, "plugin");']
+ SOURCES["empty-loader"] = [FILE, 'Bun.plugin({ name: "empty", setup() {} });']
++SOURCES["global-loader"] = [FILE, 'globalThis.Bun.plugin({ setup(build) { build.onLoad({ filter: /limit/ }, load); } });']
++SOURCES["computed-global-loader"] = [
++    FILE, 'const runtime = globalThis[key]; runtime.plugin({ setup(build) { build.onLoad({}, load); } });',
++]
++SOURCES["global-controls"] = [
++    FILE, 'import { jest } from "bun:test"; globalThis.jest = jest; typeof globalThis.Bun; '
++          'const registry = globalThis[key]; if (registry) String(registry);',
++]
+ 
+ CENSUS_PATH = "web/sample.test.ts"
+ CENSUS = 'import {describe, test} from "bun:test";'
+@@ -874,7 +891,8 @@ class BunTimeoutTest(TestCase):
+                 target.write_text(text)
+             with (
+                 patch.object(bun_timeouts, "tracked_files", lambda rev=None: set(base if rev else head)),
+-                patch.object(bun_timeouts, "git_files", lambda rev, paths: {path: base[path] for path in paths}),
++                patch.object(bun_timeouts, "tree_objects", lambda rev: dict.fromkeys(base)),
++                patch.object(bun_timeouts, "git_files", lambda rev, paths, objects=None: {path: base[path] for path in paths}),
+                 patch.object(bun_timeouts, "source_candidates", wraps=bun_timeouts.source_candidates) as walk,
+                 patch.object(bun_timeouts, "timeout_compiler", compiler),
+                 patch.object(subprocess, "check_output", command),
+@@ -898,6 +916,17 @@ class BunTimeoutTest(TestCase):
+         self.assert_unknown(fallback, 1, "computed Bun registration or mock binding is UNKNOWN")
+         self.assert_unknown(array, 1, "a Bun registration is used as a value, so its timeout is UNKNOWN")
+ 
++    def test_bun_references_are_read_or_refused(self):
++        for problems in self.results["bun_references_are_read_or_refused"]:
++            self.assertEqual(len(problems), 1, problems)
++            self.assertIn("timeout rose from 60000 to 600000 ms", problems[0])
++        self.assertTrue(self.scans["global-loader"]["transformsModules"])
++        self.assertTrue(self.scans["computed-global-loader"]["transformsModules"])
++        control = self.scans["global-controls"]
++        self.assertFalse(control["transformsModules"])
++        self.assertEqual(len(control["problems"]), 1, control)
++        self.assertIn("jest (use 1): a Bun registration is used as a value", control["problems"][0])
++
+     def test_helper_can_be_changed_at_runtime(self):
+         for problems in self.results["helper_can_be_changed_at_runtime"]:
+             self.assert_unknown(problems, 1, "its file changed")
+@@ -964,9 +993,24 @@ class BunTimeoutTest(TestCase):
+         self.assertFalse(self.scans["safe-bun-receiver"]["transformsModules"])
+         self.assertTrue(self.scans["loader-receiver"]["transformsModules"])
+         self.assertFalse(self.scans["scoped-object-loader"]["transformsModules"])
+-        self.assertEqual(self.scans["scoped-object-loader"]["mocks"], ["@probe/external"])
++        self.assertEqual(self.scans["scoped-object-loader"]["virtualModules"], ["@probe/external"])
+         self.assertFalse(self.scans["empty-loader"]["transformsModules"])
+ 
++        virtual_test = "test/sub/virtual.test.ts"
++        virtual_base = {
++            virtual_test: LIMITED.replace("./limits", "./relay"),
++            "test/sub/relay.ts": 'export { LIMIT } from "@fx/limits";',
++            "test/sub/tsconfig.json": '{"compilerOptions":{"paths":{"@fx/limits":["./limits.ts"]}}}',
++            "test/sub/limits.ts": "export const LIMIT = 30000;",
++        }
++        err, _, _ = self.check_change(virtual_base, {
++            "test/bunfig.toml": '[test]\npreload = ["./plugin.ts"]\n',
++            "test/plugin.ts": 'import { plugin } from "bun"; plugin({ name: "override", setup(build) {'
++                              'build.module("@fx/limits", () => ({ loader: "object", exports: { LIMIT: 600_000 } })); } });',
++        }, [(virtual_test,)])
++        self.assertIn(f"{virtual_test}:3: Bun row", err)
++        self.assertIn("a file that mocks a module of its command changed: test/plugin.ts", err)
++
+     def test_registration_scan_scope(self):
+         changed = {"web/list.test.ts", "docs/notes.md"}
+         self.assertIsNone(registration_scope(changed, introduced=False))

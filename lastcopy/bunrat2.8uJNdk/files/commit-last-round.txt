@@ -1,0 +1,10 @@
+fix(test): follow Bun namespace and virtual module names (INFRA-9347)
+
+Read the bun:test default namespace and the global Bun loader receiver.
+Invalidate literal virtual modules by import specifier throughout a timeout
+operand's export chain, not by a path resolved from the plugin's directory.
+
+For scoped changes, inspect loader inputs only for commands that select an
+affected source. Read the base snapshot by object ID in a buffered Git
+batch. The saved-graph TypeScript control reads the same 11 sources and
+went from 88.007 seconds to 17.225 seconds locally.

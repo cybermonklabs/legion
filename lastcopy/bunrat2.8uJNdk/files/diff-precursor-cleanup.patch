@@ -1,0 +1,46 @@
+diff --git a/packages/pi-legion/scripts/skill-scenarios/tree-key-fixtures.ts b/packages/pi-legion/scripts/skill-scenarios/tree-key-fixtures.ts
+deleted file mode 100644
+index 75a3f9412b5..00000000000
+--- a/packages/pi-legion/scripts/skill-scenarios/tree-key-fixtures.ts
++++ /dev/null
+@@ -1,30 +0,0 @@
+-import { writeFileSync } from "node:fs";
+-import path from "node:path";
+-import { hostTool } from "@legion/test-fixtures/host-tools";
+-import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories";
+-
+-export const realGit = hostTool("git");
+-
+-export const KEY_STEPS = ["rev-parse", "status", "diff", "ls-files", "sha256sum"] as const;
+-export type KeyStep = (typeof KEY_STEPS)[number];
+-
+-export function failingStep(directory: TemporaryDirectoryMaker, step: KeyStep): string {
+-  const dir = directory(`fails-${step}`);
+-  if (step === "sha256sum") {
+-    writeFileSync(
+-      path.join(dir, step),
+-      `#!/bin/sh\necho '${step}: planted failure' >&2\nexit 1\n`,
+-      {
+-        mode: 0o755,
+-      }
+-    );
+-    return dir;
+-  }
+-  if (realGit === null) throw new Error("a failing step of tree_key needs git on this host's PATH");
+-  writeFileSync(
+-    path.join(dir, "git"),
+-    `#!/bin/sh\nfor word in "$@"; do\n  if [ "$word" = ${step} ]; then echo 'git ${step}: planted failure' >&2; exit 1; fi\ndone\nexec '${realGit}' "$@"\n`,
+-    { mode: 0o755 }
+-  );
+-  return dir;
+-}
+diff --git a/scripts/e2e/docs/lib/row-waits.md b/scripts/e2e/docs/lib/row-waits.md
+index 2f1fcfb4ac1..a399101667b 100644
+--- a/scripts/e2e/docs/lib/row-waits.md
++++ b/scripts/e2e/docs/lib/row-waits.md
+@@ -5,4 +5,4 @@ No fake clock drives the kernel, and a loaded host took more than 10 s to delive
+ Bun ends a row at its bound and names no wait, so each wait gives up `rowWaitMarginMs` (20 s) before that bound, naming what it waited for and what it saw instead.
+ `rowWaits(rowBoundMs)` makes `rowBoundMs` the bound of every row of the calling file (`setDefaultTimeout`), whatever the runner's command line, and marks each row's start (`beforeEach`): its `end()` is that start plus the bound less the margin, and its `secondsLeft()` the whole seconds from now to that end, which each shell a row starts sets [`until_true_deadline`](./rig.md#librigsh) from, so every wait of the row, the shell's own polls included, shares one end.
+ `libRowBoundMs` is 200 s: about twice the slowest row of the directory measured with 8 busy loops on its two CPUs (98.5 s).
+-`untilTrue(what, end, look)` polls `look` every 50 ms until it answers true, looks once more at `end` itself, as `until_true` does, and then fails naming `what` and `look`'s last answer; `untilGone(pid, what, end)` waits so for `pid` to end, a zombie counting as ended, and refuses at once a pid that names no process at all, which would read as gone.
++`untilTrue(what, end, look)` in `lib/until-true.ts` polls `look` every 50 ms until it answers true, looks once more at `end` itself, as `until_true` does, and then fails naming `what` and `look`'s last answer; `untilGone(pid, what, end)` waits so for `pid` to end, a zombie counting as ended, and refuses at once a pid that names no process at all, which would read as gone.

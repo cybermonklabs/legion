@@ -1,0 +1,3 @@
+fix(test-fixtures): export the host tool bin helper (INFRA-9347)
+
+Keep the label-features test on the fixture package's public import surface.

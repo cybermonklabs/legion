@@ -1,0 +1,868 @@
+diff --git a/bazel/bun/case-cap.test.sh b/bazel/bun/case-cap.test.sh
+index 4117e462645..eddbabd574d 100755
+--- a/bazel/bun/case-cap.test.sh
++++ b/bazel/bun/case-cap.test.sh
+@@ -133,6 +133,10 @@ if run retry --retry=1 > "$scratch/retry.log" 2>&1; then
+   exit 1
+ fi
+ grep -F -- '--retry=1 is not allowed' "$scratch/retry.log"
++if run conditions --conditions=custom > "$scratch/conditions.log" 2>&1; then
++  exit 1
++fi
++grep -F -- '--conditions=custom is not allowed' "$scratch/conditions.log"
+ if (export BUN_OPTIONS=--timeout=600000; run options --test-name-pattern '^control.title$') > "$scratch/options.log" 2>&1; then
+   echo 'the Bazel runner accepted BUN_OPTIONS, which can set the timeout' >&2
+   exit 1
+diff --git a/bazel/bun/case-timeout.sh b/bazel/bun/case-timeout.sh
+index 4105f3a1d1e..b0fbf07c2c1 100755
+--- a/bazel/bun/case-timeout.sh
++++ b/bazel/bun/case-timeout.sh
+@@ -9,7 +9,7 @@ bun_case_timeout_args() {
+     arg=$1
+     shift
+     case "${arg%%=*}" in
+-      --retry|--rerun-each|--reporter|--reporter-outfile|--dots|--test-worker|--config|-c|--cwd|--)
++      --retry|--rerun-each|--reporter|--reporter-outfile|--dots|--test-worker|--config|-c|--cwd|--conditions|--)
+         printf 'Bun case cap: %s is not allowed in a capped Bun run\n' "$arg" >&2
+         return 2 ;;
+       --timeout)
+diff --git a/bazel/casecap/bun-timeout-ast.cjs b/bazel/casecap/bun-timeout-ast.cjs
+index 783d14ffa80..edbda1030ca 100644
+--- a/bazel/casecap/bun-timeout-ast.cjs
++++ b/bazel/casecap/bun-timeout-ast.cjs
+@@ -5,7 +5,8 @@ const ts = require(process.argv[2]);
+ const input = JSON.parse(fs.readFileSync(0, "utf8"));
+ const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
+ const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
+-const globals = new Set([...roots, "mock"]);
++const globals = new Set([...roots, "mock", "vi"]);
++const mockApis = new Set(["mock.module", "jest.mock", "vi.mock"]);
+ const retry = new Set(["retry", "repeat", "repeats"]);
+ 
+ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
+@@ -41,6 +42,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+   const invoked = new Map();
+   const references = new Map();
+   const written = new Set();
++  let directEval = false;
++  const unmodeledImports = new Set();
+   const mocks = [];
+   const sites = [];
+   const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
+@@ -81,6 +84,10 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+   function collect(node) {
+     if (ts.isImportDeclaration(node)) {
+       const name = simple(node.moduleSpecifier);
++      const clause = node.importClause;
++      const bindings = clause?.namedBindings;
++      if (!clause?.isTypeOnly && (clause?.name || (bindings && ts.isNamespaceImport(bindings))))
++        unmodeledImports.add(name);
+       if (
+         name &&
+         /(?:^|\/)bazel\/bun\/case-hook(?:\.ts)?$/.test(name) &&
+@@ -130,6 +137,14 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+         }
+       }
+     }
++    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier)
++      unmodeledImports.add(simple(node.moduleSpecifier));
++    if (ts.isCallExpression(node)) {
++      const target = node.expression;
++      if (ts.isIdentifier(target) && target.text === "eval") directEval = true;
++      if (target.kind === ts.SyntaxKind.ImportKeyword || simple(target) === "require")
++        unmodeledImports.add(directModule(node) ?? "*");
++    }
+     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
+     if (
+       ts.isBinaryExpression(node) &&
+@@ -235,7 +250,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     }
+     function helperCall(node, scope) {
+       const fn = ts.isIdentifier(node.expression) && symbol(node.expression);
+-      if (fn?.declarations?.length !== 1 || written.has(fn)) return undefined;
++      if (directEval || fn?.declarations?.length !== 1 || written.has(fn)) return undefined;
+       const declaration = fn.valueDeclaration;
+       const helper =
+         declaration && ts.isFunctionDeclaration(declaration)
+@@ -261,7 +276,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+       }
+       const inner = new Map(scope);
+       for (const [position, parameter] of helper.parameters.entries()) {
+-        if (!ts.isIdentifier(parameter.name)) return undefined;
++        if (!ts.isIdentifier(parameter.name) || written.has(symbol(parameter.name))) return undefined;
+         let bound = parameter.dotDotDotToken ? args.slice(position) : args[position];
+         if (bound === undefined && parameter.initializer)
+           bound = value(parameter.initializer, inner);
+@@ -383,7 +398,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+   function inspect(node, scopes = []) {
+     if (!ts.isCallExpression(node)) return ts.forEachChild(node, (child) => inspect(child, scopes));
+     const api = callee(node.expression);
+-    if (api === "mock.module" || api === "jest.mock" || api === "vi.mock") {
++    if (mockApis.has(api)) {
+       const [target] = node.arguments;
+       mocks.push(
+         target && (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target))
+@@ -549,7 +564,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     if (!operand || node.arguments[slot] !== operand || !ts.isIdentifier(operand)) return undefined;
+     const name = symbol(operand);
+     const parameter = name?.valueDeclaration;
+-    if (!parameter || !ts.isParameter(parameter) || written.has(name)) return undefined;
++    if (!parameter || !ts.isParameter(parameter) || parameter.initializer || written.has(name))
++      return undefined;
+     const owner = parameter.parent;
+     if (
+       ts.findAncestor(node.parent, ts.isFunctionLike) !== owner ||
+@@ -650,7 +666,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+       if (name && root) named.set(name, [root, fn]);
+       else if (factory) {
+         const [maker, property] = factory;
+-        const valid = (factories.get(maker) ?? true) && (!roots.has(property) || root === property);
++        const valid = (factories.get(maker) ?? true) && roots.has(property) && root === property;
+         factories.set(maker, valid && Boolean(root));
+       } else if (each && root) eaches.push([each, root, fn]);
+     }
+@@ -676,18 +692,20 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     if (site.through && exempt.has(site.through)) site.record.passthrough = true;
+   const valueOrdinals = new Map();
+   function valueUses(node) {
++    const used = (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
++      ["module", "mock"].includes(simple(node.name ?? node.argumentExpression)) ? callee(node) : undefined;
++    if (mockApis.has(used) && !(ts.isCallExpression(node.parent) && node.parent.expression === node))
++      mocks.push(null);
+     const reference =
+       ts.isIdentifier(node) &&
+       !ts.findAncestor(node, ts.isTypeNode) &&
+       (ts.isShorthandPropertyAssignment(node.parent) ||
+         (ts.isExpressionNode(node) &&
+           !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)));
+-    const api = reference ? callee(node) : undefined;
+-    const root = api?.split(".")[0];
+-    if (
+-      api === "*" ||
+-      (roots.has(root) && (root !== "jest" || api === "jest" || api === "jest.setTimeout"))
+-    ) {
++    const binding = reference ? callee(node) : undefined;
++    if (mockApis.has(binding) && !(ts.isCallExpression(node.parent) && node.parent.expression === node))
++      mocks.push(null);
++    if (binding) {
+       let chain = node;
+       const members = [];
+       while (
+@@ -698,15 +716,19 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+         members.push(simple(chain.parent.name ?? chain.parent.argumentExpression));
+         chain = chain.parent;
+       }
++      const api = callee(chain);
++      const root = api?.split(".")[0];
++      const registration = api === "*" || (binding === "*" && members[0] === null) ||
++        (roots.has(root) && (root !== "jest" || api === "jest" || api.startsWith("jest.setTimeout")));
+       const parent = chain.parent;
+       const called = ts.isCallExpression(parent) && parent.expression === chain;
+       const allowed =
+         (called &&
+-          !members.some((part) => part === "apply" || part === "call" || part === "bind")) ||
++          !members.some((part) => part === null || part === "apply" || part === "call" || part === "bind")) ||
+         (ts.isVariableDeclaration(parent) && parent.initializer === chain) ||
+         ts.isTypeOfExpression(parent) ||
+         (chain !== node && ts.isAssignmentTarget(chain));
+-      if (!allowed) {
++      if (registration && !allowed) {
+         const ordinal = (valueOrdinals.get(node.text) ?? 0) + 1;
+         valueOrdinals.set(node.text, ordinal);
+         problems.push(
+@@ -788,6 +810,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     mocks,
+     wrappers: wrappersOut,
+     importedCallees,
++    unmodeledImports: [...unmodeledImports],
+     staticRows: computedNames
+       ? null
+       : calls.filter((call) => call.kind === "row").map((call) => call.id),
+diff --git a/bazel/casecap/bun_timeouts.py b/bazel/casecap/bun_timeouts.py
+index f3c27ed7f6c..4e87943a8f1 100644
+--- a/bazel/casecap/bun_timeouts.py
++++ b/bazel/casecap/bun_timeouts.py
+@@ -23,6 +23,8 @@ ONE_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
+ BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
+ SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
+ MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
++MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
++MOCK_SYNTAX = re.compile(r"\bmock\b|\\u")
+ IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
+ REGISTRATION = re.compile(
+     r"bun(?::|\\u003[aA]|\\x3[aA]|\\u\{0*3[aA]\})test|setDefaultTimeout|jest\.setTimeout"
+@@ -31,12 +33,12 @@ REGISTRATION = re.compile(
+ DISCOVERY = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
+ CHAIN_ROUNDS = 6
+ CHECKER = Path(__file__).resolve().parent
+-FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
++FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--conditions", "--"))
+ VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
+ _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
+ _LAUNCH_FILES = frozenset((
+     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
+-    ".bazelrc", "bun.lock", "bunfig.toml", "package.json", "test-case-exceptions.tsv",
++    ".bazelrc", "bun.lock", "bunfig.toml", "package.json", "test-case-exceptions.tsv", "tsconfig.json",
+ ))
+ 
+ 
+@@ -108,7 +110,7 @@ def export_entry(entry):
+             if condition in ("bun", "import", "default"):
+                 entry = value
+                 break
+-            if condition in ("node", "module", "require", "worker", "browser", "development", "production"):
++            if condition != "types":
+                 return None
+         else:
+             return None
+@@ -212,32 +214,99 @@ def git_files(base, paths):
+     return result
+ 
+ 
++JSON_STRING = r'"(?:\\.|[^"\\])*"'
++JSON_COMMENT = re.compile(rf"({JSON_STRING})|//[^\r\n]*|/\*[\s\S]*?\*/")
++JSON_TRAILING_COMMA = re.compile(rf"({JSON_STRING})|,(?=\s*[}}\]])")
++
++
++def jsonc(text):
++    without_comments = JSON_COMMENT.sub(lambda match: match[1] or "", text)
++    return json.loads(JSON_TRAILING_COMMA.sub(lambda match: match[1] or "", without_comments))
++
++
+ class Tree:
+     """One revision's tracked files, resolved as Bun resolves a relative or workspace import."""
+ 
+     def __init__(self, paths, read, manifests):
+         self.paths, self.read, self.exports = paths, read, workspace_exports(manifests)
+-        self._texts, self._imports = {}, {}
++        self._texts, self._imports = dict(manifests), {}
++        self._nearest_configs, self._configs = {}, {}
+ 
+     def texts(self, paths):
+         if missing := [path for path in paths if path not in self._texts]:
+             self._texts.update(self.read(missing))
+         return {path: self._texts[path] for path in paths}
+ 
+-    def candidates(self, importer, specifier):
+-        """Every tracked file Bun could load for the import, or None for a package or builtin."""
+-        if specifier.startswith("."):
+-            target = posixpath.normpath(posixpath.join(posixpath.dirname(importer), specifier))
+-        elif specifier in self.exports:
+-            target = self.exports[specifier]
+-            if target is None:
+-                return []
+-        else:
+-            return None
++    def nearest_config(self, directory):
++        if directory not in self._nearest_configs:
++            config = posixpath.join(directory, "tsconfig.json")
++            self._nearest_configs[directory] = (
++                config if config in self.paths else self.nearest_config(posixpath.dirname(directory)) if directory else None
++            )
++        return self._nearest_configs[directory]
++
++    def config(self, path, parents=()):
++        if path is None:
++            return (), None, {}, False
++        if path in parents:
++            return (path,), None, {}, True
++        if path not in self._configs:
++            raw = jsonc(self.texts([path])[path])
++            directory = posixpath.dirname(path)
++            extends = raw.get("extends", [])
++            inputs, base_url, aliases, unknown = [path], None, {}, False
++            for specifier in [extends] if isinstance(extends, str) else extends:
++                stem = posixpath.normpath(posixpath.join(directory, specifier))
++                parent = next((p for p in (stem, stem + ".json", posixpath.join(stem, "tsconfig.json")) if p in self.paths), None)
++                if not specifier.startswith(".") or parent is None:
++                    unknown = True
++                    continue
++                used, inherited_url, inherited_aliases, unresolved = self.config(parent, (*parents, path))
++                inputs.extend(used)
++                base_url, aliases, unknown = inherited_url, inherited_aliases, unknown or unresolved
++            options = raw.get("compilerOptions", {})
++            if "baseUrl" in options:
++                base_url = posixpath.normpath(posixpath.join(directory, options["baseUrl"]))
++            if "paths" in options:
++                root = base_url if base_url is not None else directory
++                aliases = {key: tuple(posixpath.join(root, value) for value in values)
++                           for key, values in options["paths"].items()}
++            self._configs[path] = tuple(inputs), base_url, aliases, unknown
++        return self._configs[path]
++
++    def module_files(self, target):
+         stem = re.sub(r"\.[cm]?jsx?$", "", target)
+         names = (target, *(stem + suffix for suffix in MODULE_SUFFIXES),
+                  *(f"{target}/index{suffix}" for suffix in MODULE_SUFFIXES), f"{target}/package.json")
+-        return [name for name in dict.fromkeys(names) if name in self.paths]
++        return [name for name in names if name in self.paths]
++
++    def candidates(self, importer, specifier):
++        directory = posixpath.dirname(importer)
++        if specifier.startswith("."):
++            return list(dict.fromkeys(self.module_files(posixpath.normpath(posixpath.join(directory, specifier)))))
++        if specifier.startswith(("bun:", "node:")):
++            return None
++        _, base_url, aliases, unknown = self.config(self.nearest_config(directory))
++        if unknown:
++            return []
++        found = []
++        for key, values in aliases.items():
++            prefix, star, suffix = key.partition("*")
++            if (star and specifier.startswith(prefix) and specifier.endswith(suffix)
++                    and len(specifier) >= len(prefix) + len(suffix)):
++                middle = specifier[len(prefix):len(specifier) - len(suffix)]
++            elif key == specifier:
++                middle = ""
++            else:
++                continue
++            for value in values:
++                found.extend(self.module_files(posixpath.normpath(value.replace("*", middle))))
++        if base_url is not None:
++            found.extend(self.module_files(posixpath.normpath(posixpath.join(base_url, specifier))))
++        target = self.exports.get(specifier)
++        if target is not None:
++            found.extend(self.module_files(target))
++        return list(dict.fromkeys(found)) if found or specifier in self.exports else None
+ 
+     def resolve(self, importer, specifier):
+         """The one module an import loads; None when Bun's choice among several files is not read here."""
+@@ -247,7 +316,11 @@ class Tree:
+     def imports(self, paths):
+         """Each source's repository imports, read with a pattern: a TypeScript run per module costs too much."""
+         for path, text in self.texts(sorted(path for path in paths if path not in self._imports and SOURCE.search(path))).items():
+-            self._imports[path] = set().union(*(self.candidates(path, specifier) or () for specifier in IMPORT.findall(text)))
++            specifiers = IMPORT.findall(text)
++            modules = set().union(*(self.candidates(path, specifier) or () for specifier in specifiers))
++            if any(not specifier.startswith((".", "node:", "bun:")) for specifier in specifiers):
++                modules.update(self.config(self.nearest_config(posixpath.dirname(path)))[0])
++            self._imports[path] = modules
+         return {path: self._imports.get(path, set()) for path in paths}
+ 
+     def closure(self, paths):
+@@ -286,6 +359,40 @@ def mocked_modules(tree, mockers):
+     return mocked
+ 
+ 
++def command_mock_inputs(trees, commands):
++    roots = {}
++    for target, directory, words, old_dir, old_words, _, _, members, old_preloads, new_preloads in commands:
++        for rev, cwd, args, preloads in (("base", old_dir, old_words, old_preloads),
++                                         ("head", directory, words, new_preloads)):
++            selects = source_selector(cwd, args)
++            roots[rev, target] = set(preloads) | {path for path in members & trees[rev].paths if selects(path)}
++    result = {}
++    for rev, tree in trees.items():
++        runs = {target: paths for (at, target), paths in roots.items() if at == rev}
++        reachable = tree.closure(set().union(*runs.values()))
++        mockers = {path for path, text in tree.texts({p for p in reachable if SOURCE.search(p)}).items()
++                   if MOCK_SYNTAX.search(text)}
++        result.update({(rev, target): tree.closure(paths) & mockers for target, paths in runs.items()})
++    return result
++
++
++def command_mocks(trees, commands, mock_inputs, parsed, ids, changed):
++    replaced, changes = defaultdict(set), defaultdict(dict)
++    for target, *_, members, old_preloads, new_preloads in commands:
++        old, new = (mock_inputs[rev, target] for rev in ("base", "head"))
++        touched = ((old | new) & changed) | (old ^ new)
++        for rev, files, preloads in (("base", old, old_preloads), ("head", new, new_preloads)):
++            by_mock = {path: mocked_modules(trees[rev], {path: parsed[ids[rev][path]]}) for path in files}
++            modules = set().union(*by_mock.values())
++            if modules:
++                touched_mocks = {path: by_mock[path] for path in touched & by_mock.keys() if by_mock[path]}
++                for member in (members | set(preloads)) & ids[rev].keys():
++                    replaced[rev, member].update(modules)
++                    for path, mocked in touched_mocks.items():
++                        changes[member].setdefault(path, set()).update(mocked)
++    return replaced, changes
++
++
+ def wrap_imports(scanned, inputs, ids, trees, compiler):
+     """Read the registration wrappers each source imports and scan it again with them, so that
+     a call of one is compared at the caller. Returns the wrappers each (rev, path) received."""
+@@ -316,6 +423,19 @@ def wrap_imports(scanned, inputs, ids, trees, compiler):
+         ids[rev][path] = key
+     return given
+ 
++def modeled_wrappers(tree, scanned, ids, given, revision):
++    result = {}
++    for (rev, path), wrappers in given.items():
++        if rev != revision:
++            continue
++        unread = scanned[ids[path]]["unmodeledImports"]
++        if "*" not in unread:
++            result[path] = {tree.resolve(path, specifier) for specifier in wrappers} - {
++                candidate for specifier in unread for candidate in tree.candidates(path, specifier) or ()
++            }
++    return result
++
++
+ 
+ def callers_of(trees, changed):
+     """Each module that a changed source imports, directly or not, with those sources."""
+@@ -403,7 +523,7 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers):
+     return scanned
+ 
+ 
+-def opaque_reason(trees, changed, preloads, callers, modeled, path, call):
++def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, mock_changes=()):
+     """Why main's run of an operand the ratchet cannot reduce no longer vouches for it.
+ 
+     `callers` holds, for each module, the changed sources that import it; `modeled` holds, for
+@@ -428,21 +548,18 @@ def opaque_reason(trees, changed, preloads, callers, modeled, path, call):
+         closures.append(tree.closure(modules))
+     if any(closure != closures[0] for closure in closures):
+         return "what it reads resolves to other files than at the base"
+-    if touched := sorted(set().union(*closures) & changed):
++    reads = set().union(*closures)
++    for mocker, replaced in sorted(mock_changes):
++        if ("*" in replaced and call["reach"]) or reads & replaced:
++            return f"a file that mocks a module of its command changed: {mocker}"
++    if touched := sorted(reads & changed):
+         return f"it reads {touched[0]}, which changed"
+     return None
+ 
+ 
+-def source_candidates():
+-    """Every tracked source that can register a Bun test: by Bun's discovery name or its text."""
+-    listed = subprocess.run(
+-        ["git", "grep", "-l", "-z", "-P", "-e", REGISTRATION.pattern, "--",
+-         "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"],
+-        check=False, capture_output=True, text=True,
+-    )
+-    if listed.returncode not in (0, 1):
+-        raise ValueError(f"could not enumerate Bun test callers: {listed.stderr.strip()}")
+-    return {path for path in listed.stdout.split("\0") if path} | {path for path in tracked_files() if DISCOVERY.search(path)}
++def source_candidates(tree):
++    return {path for path, text in tree.texts({p for p in tree.paths if SOURCE.search(p)}).items()
++            if DISCOVERY.search(path) or REGISTRATION.search(text)}
+ 
+ 
+ def syntax_inputs(old_files, old, head, always):
+@@ -604,16 +721,19 @@ def read_caps(text, commands):
+     return cases
+ 
+ 
+-def applies(path, directory, words):
+-    rel = PurePosixPath(path)
+-    try:
+-        rel = str(rel.relative_to(PurePosixPath(directory)))
+-    except ValueError:
+-        return False
++def source_selector(directory, words):
++    directory = posixpath.normpath(directory)
++    prefix = "" if directory == "." else directory.rstrip("/") + "/"
+     includes, excludes, preloads = track_words(words)
+-    discovered = re.search(r"[._](?:test|spec)\.[cm]?[jt]sx?$", rel)
+-    picked = any(include in rel for include in includes) if includes else discovered
+-    return (picked or rel in preloads) and not any(fnmatch.fnmatch(rel, pattern) for pattern in excludes)
++
++    def selects(path):
++        if not path.startswith(prefix):
++            return False
++        rel = path[len(prefix):]
++        picked = any(include in rel for include in includes) if includes else DISCOVERY.search(rel)
++        return (picked or rel in preloads) and not any(fnmatch.fnmatchcase(rel, pattern) for pattern in excludes)
++
++    return selects
+ 
+ 
+ def effective(calls, command_default, target):
+@@ -885,39 +1005,50 @@ def check(graph, scratch, base):
+             if os.environ.get("GITHUB_ACTIONS") == "true":
+                 raise ValueError("trusted change base is missing")
+             base = "HEAD"
+-        head_files, old_files = tracked_files(), tracked_files(base)
++        old_files = tracked_files(base)
+         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
+         introduced = has_trusted_base and _CHECK_PATH in old_files
+         scope = registration_scope(changed, introduced=introduced)
+-        manifest_paths = {path for path in head_files | old_files if path.rsplit("/", 1)[-1] == "package.json"}
+-        head_tree = Tree(
+-            head_files, lambda paths: {path: Path(path).read_text() for path in paths},
+-            {path: Path(path).read_text() for path in manifest_paths & head_files},
++        if scope is not None and not any(MODULE_INPUT.search(path) for path in changed):
++            print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
++            return
++        head_files = tracked_files()
++        head_files -= {path for path in changed & head_files if not Path(path).is_file()}
++        new_paths = changed | (head_files - old_files)
++        old_paths = changed | (old_files - head_files)
++        manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
++        if scope is None:
++            manifests.update(("BUILD.bazel", "BUILD"))
++        files = head_files | old_files
++        manifest_paths = {path for path in files if path.rsplit("/", 1)[-1] in manifests}
++        selected = manifest_paths | {path for path in files if SOURCE.search(path)
++                                     or fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], "tsconfig*.json")}
++        if str(EXCEPTIONS) not in old_files:
++            selected.update(_TABLE_HEAD_FILES)
++        base_texts = git_files(base, selected & old_files)
++        head_texts = {path: text for path, text in base_texts.items() if path in head_files and path not in new_paths}
++        head_texts.update({path: Path(path).read_text() for path in selected & head_files & new_paths})
++        head_tree = Tree(head_files, lambda paths: {path: Path(path).read_text() for path in paths}, head_texts)
++        base_tree = Tree(
++            old_files, lambda paths: {
++                **head_tree.texts(set(paths) - old_paths),
++                **git_files(base, set(paths) & old_paths),
++            }, base_texts,
+         )
+-        base_tree = Tree(old_files, lambda paths: git_files(base, paths), git_files(base, manifest_paths & old_files))
+         callers = callers_of((head_tree, base_tree), changed)
++        candidates = source_candidates(head_tree)
+         if scope is not None:
+-            candidates = source_candidates()
+             scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
+             scope |= callers.keys() & candidates
+-            if not scope:
+-                print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
+-                return
+-        manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
+         if scope is None:
+-            relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
+-            manifests.update(("BUILD.bazel", "BUILD"))
++            relevant = candidates | {path for path in changed if SOURCE.search(path)}
+         else:
+             relevant = scope.copy()
+-        relevant.update(
+-            path for path in head_files | old_files
+-            if path.rsplit("/", 1)[-1] in manifests
+-        )
++        relevant.update(manifest_paths)
+         if str(EXCEPTIONS) not in old_files:
+             relevant.update(_TABLE_HEAD_FILES)
+-        head = {path: Path(path).read_text() for path in relevant & head_files if Path(path).is_file()}
+-        old = {path: text for path, text in head.items() if path in old_files and path not in changed}
+-        old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
++        head = head_tree.texts(relevant & head_files)
++        old = base_tree.texts(relevant & old_files)
+         trees = {"base": base_tree, "head": head_tree}
+         problems = []
+         current_commands = bun_commands(graph, head, problems)
+@@ -932,18 +1063,29 @@ def check(graph, scratch, base):
+             if after > before:
+                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
+             held = graph.sources(graph.deps([target]))
+-            members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held}
++            members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held if SOURCE.search(label)}
+             old_preloads = preload_paths(before_dir, before_words, old, old_exports)
+             new_preloads = preload_paths(directory, words, head, head_exports)
+             preload_sources.update(old_preloads + new_preloads)
+             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
+-        if scope is not None and changed & preload_sources:
+-            scope = None  # Other sources can inherit the changed command default.
+-            preload_sources.update(source_candidates())
+-        additional = preload_sources - relevant
+-        head.update({path: Path(path).read_text() for path in additional & head_files if Path(path).is_file()})
+-        old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
+-        old.update(git_files(base, (changed | (old_files - head_files)) & additional & old_files))
++        affected_commands = file_commands
++        if scope is not None:
++            affected_preloads = set().union(*(tree.reaching(preload_sources & tree.paths, changed) for tree in trees.values()))
++            if affected_preloads:
++                scope = None
++                preload_sources.update(candidates)
++            else:
++                affected_commands = [command for command in file_commands if scope & command[7]]
++        mock_inputs = command_mock_inputs(trees, affected_commands)
++        mock_sources = set().union(*mock_inputs.values())
++        if scope is not None:
++            for target, *_, members, _, _ in affected_commands:
++                before, after = mock_inputs["base", target], mock_inputs["head", target]
++                if (before ^ after) or changed & (before | after):
++                    scope.update(members & candidates)
++        additional = (preload_sources | mock_sources | (scope or set())) - relevant
++        head.update(head_tree.texts(additional & head_files))
++        old.update(base_tree.texts(additional & old_files))
+         for current, previous in ((dict(manifest_commands(head, enforce=True)), dict(manifest_commands(old, enforce=False))), (dict(config_values(head)), dict(config_values(old)))):
+             for key in current.keys() | previous.keys():
+                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
+@@ -954,6 +1096,7 @@ def check(graph, scratch, base):
+             path for path in changed
+             if SOURCE.search(path) and (DISCOVERY.search(path) or path in preload_sources or path in members)
+         }
++        always.update(mock_sources)
+         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head, always)
+         if not inputs and scope is None:
+             raise ValueError("no Bun registration source files found")
+@@ -961,21 +1104,16 @@ def check(graph, scratch, base):
+         ids = {"base": before_ids, "head": after_ids}
+         parsed = parse_sources(inputs, compiler) if inputs else {}
+         given = wrap_imports(parsed, inputs, ids, trees, compiler)
+-        modeled = {
+-            path: {head_tree.resolve(path, specifier) for specifier in wrappers}
+-            for (rev, path), wrappers in given.items() if rev == "head"
+-        }
++        modeled = modeled_wrappers(head_tree, parsed, after_ids, given, "head")
+         preloads = {rev: defaultdict(set) for rev in ids}
+         for *_, members, old_preloads, new_preloads in file_commands:
+             for path in members:
+                 preloads["base"][path].update(old_preloads)
+                 preloads["head"][path].update(new_preloads)
+-        mocked = {
+-            (rev, path): mocked_modules(trees[rev], {
+-                source: parsed[ids[rev][source]] for source in (path, *preloads[rev][path]) if source in ids[rev]
+-            })
+-            for rev in ids for path in ids[rev]
+-        }
++        mocked, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed)
++        for rev, tree in trees.items():
++            for path, key in ids[rev].items():
++                mocked[rev, path].update(mocked_modules(tree, {path: parsed[key]}))
+         scanned = reduce_imports(parsed, inputs, ids, trees, compiler, mocked, given)
+         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
+         by_file = defaultdict(list)
+@@ -992,7 +1130,8 @@ def check(graph, scratch, base):
+             new_limit = inherited_default(words, after, new_preloads, after_ids, scanned)
+             if new_limit > old_limit:
+                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
+-            effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
++            effective.append((target, source_selector(directory, words), source_selector(old_dir, old_words),
++                              old_limit, new_limit, members))
+         checked = after_ids if scope is None else {
+             path: key for path, key in after_ids.items() if path in scope
+         }
+@@ -1002,23 +1141,28 @@ def check(graph, scratch, base):
+             maps = {target for call in current["calls"] + prior["calls"] for target in (call.get("map") or {})}
+             comparisons = set()
+             direct = set()
+-            for target, directory, words, old_dir, old_words, before, after, members in effective:
++            for target, selects, selected_before, before, after, members in effective:
+                 if path not in members and target not in maps:
+                     continue
+                 comparison = (target, before, after)
+-                if target in maps or (applies(path, directory, words) and applies(path, old_dir, old_words)):
++                if target in maps or (selects(path) and selected_before(path)):
+                     direct.add(comparison)
+-                elif not re.search(r"[._](?:test|spec)\.[cm]?[jt]sx?$", path):
++                elif not DISCOVERY.search(path):
+                     comparisons.add(comparison)
+             if direct:
+                 comparisons = direct
+             elif comparisons:
+                 comparisons = {max(comparisons, key=lambda command: command[1])}
+-            problems.extend(set(current["problems"]) - set(prior["problems"]))
++            new_problems = set(current["problems"]) - set(prior["problems"])
++            if path in changed and path != "bazel/bun/case-caps.ts":
++                new_problems.update(problem for problem in current["problems"]
++                                    if problem.endswith("a Bun registration is used as a value, so its timeout is UNKNOWN"))
++            problems.extend(new_problems)
+             compare_sources(
+                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
+                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,
+-                               preloads["base"][path] | preloads["head"][path], callers, modeled, path),
++                               preloads["base"][path] | preloads["head"][path], callers, modeled, path,
++                               mock_changes=mock_changes[path].items()),
+                 table_bounds=old_tables.get(path),
+             )
+         for path in changed & by_file.keys():
+diff --git a/bazel/casecap/bun_timeouts_test.py b/bazel/casecap/bun_timeouts_test.py
+index 8ec81bf3303..3f6de1d2e11 100644
+--- a/bazel/casecap/bun_timeouts_test.py
++++ b/bazel/casecap/bun_timeouts_test.py
+@@ -6,11 +6,15 @@ reader run, plus one run per round of an imported constant's chain."""
+ import io
+ import json
+ import os
+-from contextlib import redirect_stderr
++import subprocess
++from contextlib import chdir, redirect_stderr, redirect_stdout
+ from functools import partial
+ from pathlib import Path
++from tempfile import TemporaryDirectory
+ from unittest import TestCase, main
++from unittest.mock import patch
+ 
++from casecap import bun_timeouts
+ from bazel_patterns import RuleGraph
+ 
+ from casecap.bun_timeouts import (
+@@ -24,6 +28,7 @@ from casecap.bun_timeouts import (
+     config_values,
+     inherited_default,
+     mocked_modules,
++    modeled_wrappers,
+     opaque_reason,
+     parse_sources,
+     preload_paths,
+@@ -97,10 +102,8 @@ def compare_all(pairs, sources):
+         apply_bootstrap_bounds(FILE, prior["calls"], measured or {})
+         changed = {path for path in base.keys() | head.keys() if base.get(path) != head.get(path)}
+         heads = (trees[f"head{index}"], trees[f"base{index}"])
+-        modeled = {
+-            path: {heads[0].resolve(path, specifier) for specifier in wrappers}
+-            for (rev, path), wrappers in given.items() if rev == f"head{index}"
+-        }
++        rev = f"head{index}"
++        modeled = modeled_wrappers(heads[0], scanned, ids[rev], given, rev)
+         problems = current["problems"]
+         compare_sources(
+             FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
+@@ -480,7 +483,8 @@ class BunTimeoutTest(TestCase):
+ 
+     def test_cli_literal_and_toml_types(self):
+         self.assertEqual(command_timeout(["--timeout", "20000"]), 20_000)
+-        for args in (["--timeout=61000"], ["--timeout=$WAIT"], ["--rerun-each", "2"], ["--retry=1"]):
++        for args in (["--timeout=61000"], ["--timeout=$WAIT"], ["--rerun-each", "2"], ["--retry=1"],
++                     ["--conditions=custom"], ["--conditions", "custom"]):
+             with self.assertRaises(ValueError):
+                 command_timeout(args)
+         with self.assertRaisesRegex(ValueError, "integer literal"):
+@@ -741,6 +745,156 @@ class BunTimeoutTest(TestCase):
+         self.assertEqual(tree.reaching(sources, {"docs/notes.md"}), set())
+         self.assertEqual(tree.reaching(sources, {"test/limits/index.ts"}), {"test/c.test.ts"})
+ 
++    def check_change(self, base, edits, commands):
++        base = {
++            "bazel/casecap/bun_timeouts.py": "",
++            "bazel/test-case-exceptions.tsv": "public_target\trunner\tcase_id\tcap_seconds\tfrom\n",
++            **base,
++        }
++        head = {**base, **edits}
++        graph = RuleGraph(json.dumps({"type": "RULE", "rule": {
++            "name": f"//test:rows{index}", "ruleClass": "sh_test",
++            "attribute": [{"name": "args", "stringListValue": [
++                "$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test",
++            ]}],
++            "ruleInput": ["//test:" + path.removeprefix("test/") for path in members],
++        }}) for index, members in enumerate(commands))
++        output = subprocess.check_output
++
++        def command(args, **kwargs):
++            if args[:2] == ["git", "diff"]:
++                return "\0".join(edits)
++            return output(args, **kwargs)
++
++        err, out = io.StringIO(), io.StringIO()
++        with TemporaryDirectory() as scratch, chdir(scratch):
++            for path, text in head.items():
++                target = Path(path)
++                target.parent.mkdir(parents=True, exist_ok=True)
++                target.write_text(text)
++            with (
++                patch.object(bun_timeouts, "tracked_files", lambda rev=None: set(base if rev else head)),
++                patch.object(bun_timeouts, "git_files", lambda rev, paths: {path: base[path] for path in paths}),
++                patch.object(bun_timeouts, "source_candidates", wraps=bun_timeouts.source_candidates) as walk,
++                patch.object(bun_timeouts, "timeout_compiler", compiler),
++                patch.object(subprocess, "check_output", command),
++                redirect_stderr(err), redirect_stdout(out),
++            ):
++                try:
++                    bun_timeouts.check(graph, scratch, "base")
++                except SystemExit as exit:
++                    self.assertEqual(exit.code, 1)
++        return err.getvalue(), out.getvalue(), walk.called
++
++    def test_helper_can_be_changed_at_runtime(self):
++        for helper in (
++            "function limit(ms: number) { const unused = (ms = 600_000); return ms; }\n",
++            'function limit(ms: number) { return ms; }\neval("limit = () => 600_000");\n',
++        ):
++            with self.subTest(helper=helper):
++                source = IMP + helper + 'test("slow", () => {}, limit(1000));'
++                err, _, _ = self.check_change({}, {FILE: source}, [(FILE,)])
++                self.assertIn("timeout is UNKNOWN: limit(1000)", err)
++
++    def test_tsconfig_paths_can_shadow_a_workspace_export(self):
++        base = {
++            FILE: LIMITED.replace("./limits", "@fx/limits"),
++            "package.json": '{"workspaces": ["limits"]}',
++            "limits/package.json": '{"name":"@fx/limits","exports":"./index.ts"}',
++            "limits/index.ts": "export const LIMIT = 30_000;",
++            "test/shadow.ts": "export const LIMIT = 600_000;",
++            "test/base-options.json": '{"compilerOptions":{"paths":{"@fx/*":["./*"]}}}',
++        }
++        for edits in (
++            {"test/tsconfig.json": '{"compilerOptions":{"paths":{"@fx/limits":["./shadow.ts"]}}}'},
++            {"test/tsconfig.json": '{"extends":"./base-options.json"}',
++             "test/base-options.json": '{// remap\n"compilerOptions":{"paths":{"@fx/*":["./shadow.ts",],},},}'},
++        ):
++            with self.subTest(edits=edits):
++                err, _, _ = self.check_change(base, edits, [(FILE,)])
++                self.assertIn(f"{FILE}:3: Bun row", err)
++                self.assertTrue("timeout is UNKNOWN" in err or "rose from 30000 to 600000" in err, err)
++        extended = {**base, "test/tsconfig.json": '{"extends":"./base-options.json"}'}
++        err, _, _ = self.check_change(
++            extended, {"test/base-options.json": '{"compilerOptions":{"paths":{"@fx/*":["./shadow.ts"]}}}'}, [(FILE,)],
++        )
++        self.assertIn(f"{FILE}:3: Bun row", err)
++        self.assertTrue("timeout is UNKNOWN" in err or "rose from 30000 to 600000" in err, err)
++
++    def test_indirect_mock_makes_the_imported_value_unknown(self):
++        base = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30_000;"}
++        for call in (
++            'mock.module.call(mock, "./limits", () => ({ LIMIT: 600_000 }));\n',
++            'Reflect.apply(mock.module, mock, ["./limits", () => ({ LIMIT: 600_000 })]);\n',
++        ):
++            with self.subTest(call=call):
++                source = LIMITED.replace("{ test }", "{ test, mock }").replace('test("b"', call + 'test("b"')
++                err, _, _ = self.check_change(base, {FILE: source}, [(FILE,)])
++                self.assertIn("timeout is UNKNOWN: LIMIT", err)
++
++    def test_wrapper_can_only_pass_through_arguments_the_reader_models(self):
++        waits = "test/row-waits.ts"
++        gate = "test/host-tools.ts"
++        direct = 'import { rowWaits } from "./row-waits";\nrowWaits(30_000);\n'
++        for name, base, edits in (
++            ("default", {FILE: IMP + direct, waits: ROW_WAITS},
++             {FILE: IMP + direct.replace("30_000", ""), waits: ROW_WAITS.replace("rowBoundMs: number", "rowBoundMs: number = 600_000")}),
++            ("factory", {FILE: IMP}, {
++                gate: GATE.replace("    test:", "    slow:"),
++                FILE: 'import { hostGate } from "./host-tools";\nconst { slow } = hostGate();\nslow("slow", () => {}, 600_000);\n',
++             }),
++            ("namespace", {FILE: IMP + direct, waits: ROW_WAITS},
++             {FILE: IMP + 'import * as rw from "./row-waits";\n' + direct + 'rw.rowWaits(600_000);\n'}),
++        ):
++            with self.subTest(name=name):
++                err, _, _ = self.check_change(base, edits, [(FILE,)])
++                self.assertIn("timeout is UNKNOWN", err)
++
++    def test_preexisting_opaque_registration_does_not_hide_new_rows(self):
++        source = IMP + 'const execTest = group === "exec" ? test : undefined;\nexecTest?.("a", () => {});\n'
++        err, _, _ = self.check_change(
++            {FILE: source}, {FILE: source + 'execTest?.("slow", () => {}, 600_000);'}, [(FILE,)],
++        )
++        self.assertIn("a Bun registration is used as a value, so its timeout is UNKNOWN", err)
++
++        setup = 'import { hostGate } from "./host-tools";\nconst gate = hostGate();\ngate.test("a", () => {});\n'
++        err, _, _ = self.check_change(
++            {FILE: setup, "test/host-tools.ts": GATE}, {FILE: setup + "console.log(gate.missing);"}, [(FILE,)],
++        )
++        self.assertEqual(err, "")
++
++    def test_changed_mock_reaches_other_test_files_of_its_command(self):
++        sibling, helper, limits = "test/sibling.test.ts", "test/setup.ts", "test/limits.ts"
++        source = 'import { mock } from "bun:test";\n'
++        mock = source + 'mock.module("./limits", () => ({ LIMIT: 600_000 }));\n'
++        base = {FILE: LIMITED, sibling: 'test("sibling", () => {});', limits: "export const LIMIT = 30000;"}
++        cases = (
++            ("sibling", base, {sibling: mock + base[sibling]}, [(FILE, sibling)], True),
++            ("imported", {**base, sibling: 'import "./setup";\n' + base[sibling], helper: ""},
++             {helper: mock}, [(FILE, sibling)], True),
++            ("separate", base, {sibling: mock + base[sibling]}, [(FILE,), (sibling,)], False),
++            ("unrelated", base, {sibling: mock.replace("./limits", "node:fs") + base[sibling]}, [(FILE, sibling)], False),
++        )
++        for name, before, edits, commands, refused in cases:
++            with self.subTest(name=name):
++                err, _, _ = self.check_change(before, edits, commands)
++                if refused:
++                    self.assertIn(f"{FILE}:3: Bun row", err)
++                    self.assertIn("timeout is UNKNOWN", err)
++                else:
++                    self.assertEqual(err, "")
++
++    def test_non_bun_change_skips_the_source_walk(self):
++        base = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30000;"}
++        err, out, walked = self.check_change(base, {"test/store.go": "package store"}, [(FILE,)])
++        self.assertEqual(err, "")
++        self.assertIn("no launch inputs or registration sources changed", out)
++        self.assertFalse(walked)
++
++        err, _, walked = self.check_change(base, {"test/limits.ts": "export const LIMIT = 600000;"}, [(FILE,)])
++        self.assertTrue(walked)
++        self.assertIn("timeout rose from 30000 to 600000 ms", err)
++
+     def test_registration_scan_scope(self):
+         changed = {"web/list.test.ts", "docs/notes.md"}
+         self.assertIsNone(registration_scope(changed, introduced=False))

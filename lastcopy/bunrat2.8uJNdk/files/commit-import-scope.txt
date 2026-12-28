@@ -1,0 +1,6 @@
+fix(ratchet): scope Bun callers to the bindings they import (INFRA-9347)
+
+The Bun timeout reader treated a caller of skipWithout as a caller of
+hostGate when mock.module brought the command into scope. Track each
+pass-through site's exported binding and use only imports and mocks that
+reach it. Keep unknown, indirect, and unmodeled wrapper uses fail-closed.

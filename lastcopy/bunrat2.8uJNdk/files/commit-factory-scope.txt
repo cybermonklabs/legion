@@ -1,0 +1,5 @@
+fix(ratchet): keep unproven Bun factory exports in scope (INFRA-9347)
+
+Only exempt an imported name when the reader can account for it as a modeled
+wrapper or an independent primitive helper or constant in both revisions.
+An export that forwards the factory no longer hides new or raised timeouts.

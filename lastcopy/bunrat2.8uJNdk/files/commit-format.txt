@@ -1,0 +1,1 @@
+style(casecap): bun-timeout-ast.cjs is formatted as Biome writes it (INFRA-9347)

@@ -1,0 +1,5 @@
+fix(test-fixtures): separate setup helpers from Bun timeout wrappers (INFRA-9347)
+
+Keep temporary host-tool directories and predicate waits out of modules
+that register test timeouts. Their callers no longer need a wider static
+ratchet exemption. Preserve the setup hooks, wait behavior, and bounds.

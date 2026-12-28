@@ -1,0 +1,162 @@
+diff --git a/packages/pi-legion/scripts/skill-scenarios/label-features.test.ts b/packages/pi-legion/scripts/skill-scenarios/label-features.test.ts
+index 6380a235837..27e19eacad7 100644
+--- a/packages/pi-legion/scripts/skill-scenarios/label-features.test.ts
++++ b/packages/pi-legion/scripts/skill-scenarios/label-features.test.ts
+@@ -1,9 +1,10 @@
+ import { expect, test } from "bun:test";
+ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import path from "node:path";
+-import { hostTool, hostToolsBin, requireHostTools } from "@legion/test-fixtures/host-tools";
++import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
+ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+ import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
++import { hostToolsBin } from "../../../test-fixtures/src/host-tools-bin";
+ import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
+ import {
+   attestPlan,
+@@ -17,10 +18,14 @@ import { ownerCasesSet } from "./owner-cases";
+ import { OWNER_CASES_ROW_FIXTURE } from "./owner-cases-fixture";
+ import { ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
+ import { RunRow } from "./scored-runs-contracts";
+-import { realGit } from "./tree-key-fixtures";
+ 
+ const fresh = temporaryDirectories("label-features");
+-const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash: hostTool("bash") };
++const HOST_TOOLS = {
++  git: hostTool("git"),
++  go: hostTool("go"),
++  jq: hostTool("jq"),
++  bash: hostTool("bash"),
++};
+ const hostBin = hostToolsBin("label-features-tools", HOST_TOOLS);
+ const YET = " This release of Legion does not carry it out yet.";
+ type PlanReason = { task: string; reason: string };
+diff --git a/packages/test-fixtures/src/host-tools-bin.ts b/packages/test-fixtures/src/host-tools-bin.ts
+new file mode 100644
+index 00000000000..c8bcd91f70a
+--- /dev/null
++++ b/packages/test-fixtures/src/host-tools-bin.ts
+@@ -0,0 +1,16 @@
++import { beforeAll } from "bun:test";
++import { symlinkSync } from "node:fs";
++import { join } from "node:path";
++import { temporaryDirectory } from "./temporary-directories";
++
++export function hostToolsBin(
++  prefix: string,
++  tools: Readonly<Record<string, string | null>>
++): string {
++  const bin = temporaryDirectory(prefix);
++  beforeAll(() => {
++    for (const [name, tool] of Object.entries(tools))
++      if (tool !== null) symlinkSync(tool, join(bin, name));
++  });
++  return bin;
++}
+diff --git a/packages/test-fixtures/src/host-tools.ts b/packages/test-fixtures/src/host-tools.ts
+index bc84c60d603..c61b3e19e8f 100644
+--- a/packages/test-fixtures/src/host-tools.ts
++++ b/packages/test-fixtures/src/host-tools.ts
+@@ -1,7 +1,8 @@
+-import { beforeAll, beforeEach, describe as bunDescribe, test as bunTest } from "bun:test";
+-import { accessSync, constants, existsSync, realpathSync, statSync, symlinkSync } from "node:fs";
+-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+-import { temporaryDirectory } from "./temporary-directories";
++import { beforeEach, describe as bunDescribe, test as bunTest } from "bun:test";
++import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
++import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from "node:path";
++
++export { hostToolsBin } from "./host-tools-bin";
+ 
+ export function hostTool(name: string, outside?: string): string | null {
+   if (name.includes(sep)) {
+@@ -45,18 +46,6 @@ function programAt(candidate: string, name: string, outside: string | undefined)
+   return existsSync(path) && beyond(outside, path) ? path : null;
+ }
+ 
+-export function hostToolsBin(
+-  prefix: string,
+-  tools: Readonly<Record<string, string | null>>
+-): string {
+-  const bin = temporaryDirectory(prefix);
+-  beforeAll(() => {
+-    for (const [name, tool] of Object.entries(tools))
+-      if (tool !== null) symlinkSync(tool, join(bin, name));
+-  });
+-  return bin;
+-}
+-
+ export function skipWithout(...names: string[]): boolean {
+   const missing = names.filter((name) => hostTool(name) === null);
+   if (missing.length === 0) return false;
+diff --git a/scripts/e2e/lib/own-group.ts b/scripts/e2e/lib/own-group.ts
+index 8942eec4be1..3b36f34ec75 100644
+--- a/scripts/e2e/lib/own-group.ts
++++ b/scripts/e2e/lib/own-group.ts
+@@ -1,6 +1,6 @@
+ import { readlinkSync, realpathSync } from "node:fs";
+ import { hostTool } from "@legion/test-fixtures/host-tools";
+-import { untilTrue } from "./row-waits";
++import { untilTrue } from "./until-true";
+ 
+ let perl = "";
+ 
+diff --git a/scripts/e2e/lib/row-waits.ts b/scripts/e2e/lib/row-waits.ts
+index 829e11d569a..1533f09befb 100644
+--- a/scripts/e2e/lib/row-waits.ts
++++ b/scripts/e2e/lib/row-waits.ts
+@@ -1,5 +1,6 @@
+ import { beforeEach, setDefaultTimeout } from "bun:test";
+ import { readFileSync } from "node:fs";
++import { untilTrue } from "./until-true";
+ 
+ export const rowWaitMarginMs = 20_000;
+ 
+@@ -28,24 +29,6 @@ export function rowWaits(rowBoundMs: number): RowWaits {
+   };
+ }
+ 
+-export async function untilTrue(
+-  what: string,
+-  end: number,
+-  look: () => true | string | Promise<true | string>
+-): Promise<void> {
+-  const began = performance.now();
+-  for (;;) {
+-    const seen = await look();
+-    if (seen === true) return;
+-    const now = performance.now();
+-    if (now >= end) {
+-      const waited = ((now - began) / 1000).toFixed(1);
+-      throw new Error(`waited ${waited} s, to the end of the row's waits, for ${what}: ${seen}`);
+-    }
+-    await Bun.sleep(Math.min(50, end - now));
+-  }
+-}
+-
+ function stateOf(pid: number): string {
+   try {
+     return readFileSync(`/proc/${pid}/stat`, "utf8")
+diff --git a/scripts/e2e/lib/until-true.ts b/scripts/e2e/lib/until-true.ts
+new file mode 100644
+index 00000000000..1a473093e9f
+--- /dev/null
++++ b/scripts/e2e/lib/until-true.ts
+@@ -0,0 +1,17 @@
++export async function untilTrue(
++  what: string,
++  end: number,
++  look: () => true | string | Promise<true | string>
++): Promise<void> {
++  const began = performance.now();
++  for (;;) {
++    const seen = await look();
++    if (seen === true) return;
++    const now = performance.now();
++    if (now >= end) {
++      const waited = ((now - began) / 1000).toFixed(1);
++      throw new Error(`waited ${waited} s, to the end of the row's waits, for ${what}: ${seen}`);
++    }
++    await Bun.sleep(Math.min(50, end - now));
++  }
++}

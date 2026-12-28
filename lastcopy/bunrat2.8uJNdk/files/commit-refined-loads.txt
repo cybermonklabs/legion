@@ -1,0 +1,7 @@
+fix(ratchet): check module loads before exempting Bun factory callers (INFRA-9347)
+
+Resolve tracked dynamic loads alongside imports. An unknown load, a whole
+wrapper module, or an unmodeled wrapper binding keeps the caller in scope.
+
+Only prove a non-wrapper helper independent when it is a single function
+declaration, is not used as a value, and cannot load another module.

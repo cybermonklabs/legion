@@ -1,0 +1,15 @@
+Old: 9fa847fbb6d92d6a2bbb02964b33701899b0aa81..278074f6d2cad87458ab130b614d5cdaa5bcbdc6
+New: ad0ac473f840ac514d423e6af48c62ef330fd769..HEAD^
+
+ 1:  60f856bd8c7 =  1:  eb9aa729ada fix(test): the Bun timeout ratchet reads timeouts passed through a helper (INFRA-9347)
+ 2:  ec82bbd5480 =  2:  df115534099 fix(test): the Bun ratchet refuses redefined helpers, ambiguous imports and mocked constants (INFRA-9347)
+ 3:  09cce614d9c =  3:  62aecc76316 fix(test): the Bun ratchet reads wrappers, globals and BUN_OPTIONS (INFRA-9347)
+ 4:  ccb58e9e987 =  4:  614321c4b1c fix(test): refuse unreadable Bun registrations and command mocks (INFRA-9347)
+ 5:  3372f84835b =  5:  72e210f4813 perf(test): batch Bun inventory input reads (INFRA-9347)
+ 6:  9cad5bc6202 =  6:  32092d575cd fix(test): refuse ambiguous Bun mocks and module remaps (INFRA-9347)
+ 7:  cbbee0f200b =  7:  94e9088ad30 fix(test): read Bun registration binding patterns (INFRA-9347)
+ 8:  50211b7537f =  8:  fe29214d94d fix(test): refuse unmodeled Bun module loaders (INFRA-9347)
+ 9:  2fe5b7c1d9e =  9:  70650d99e10 fix(test): recognize bounded Bun object loaders (INFRA-9347)
+10:  93ee6cefaf6 = 10:  5d947128b27 fix(test): follow Bun namespace and virtual module names (INFRA-9347)
+11:  b8d217c859a = 11:  74a4b8e5891 fix(test): distinguish the Bun loader from computed global values (INFRA-9347)
+12:  278074f6d2c <  -:  ----------- style(casecap): bun-timeout-ast.cjs is formatted as Biome writes it (INFRA-9347)

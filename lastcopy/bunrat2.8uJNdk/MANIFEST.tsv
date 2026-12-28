@@ -1,0 +1,134 @@
+kind	source	repo_path	blob	saved_as
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-round4.patch		4af22e236135cc69c9f37a96032689a0211215d9	files/diff-round4.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/trace-independent.cjs		ced0466d2cc376ad32a7b6e90f13e6e9170c9ae2	files/trace-independent.cjs
+authored text file	/work/.tmp/bunrat2.8uJNdk/range-diff-main.txt		52770588fbe23c4166d03d1d0b365a356b9b7d4e	files/range-diff-main.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/phase-profile.py		b7e514f2264ecab4f758bede34912daf8a60b590	files/phase-profile.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/fixture-cleanup-holders.json		5520f56208dc7b2d07b1656eb77cc55ca8b29e19	files/fixture-cleanup-holders.json
+authored text file	/work/.tmp/bunrat2.8uJNdk/mutations.py		ac2068189145a31eb326cca214040934eeee3c06	files/mutations.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-precursor-cleanup.patch		478ec902d0ae546a31ed7e4c1b66b021eca2bcf6	files/diff-precursor-cleanup.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/local-timing.py		f7c5d3ce1a0e8fd2d9de97fb6b2821175c0abc71	files/local-timing.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/replay-fixture-adoption.py		1671394c31c0fe79714645beb52063d344c946e2	files/replay-fixture-adoption.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-round5.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-round5.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-round5-6-final.patch		e0c0629fab4840bb70b7b67a95c1d577d14a6770	files/diff-round5-6-final.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-after.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-after.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-publisher-timing.txt		806ee8fbd2cb6949bce7334ea56d27e2d49a347a	files/commit-publisher-timing.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/pr-body.md		b97c619fc7712b5e730a0d29d5d0d37a90d5407c	files/pr-body.md
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-independent-exports.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-independent-exports.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-last-round.txt		4c55e566553a63eb236a21c5d018971734af2199	files/commit-last-round.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/rig-timer-body.md		8db83fa6041d6734ba6f442b20e15825a2db613f	files/rig-timer-body.md
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-cost.patch		185ffdaf306fe4cf0058f36381736b91ee018734	files/diff-cost.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-format-no-whitespace.patch		0bb3943847f114ae8f21254f2f88a04beed22e45	files/diff-format-no-whitespace.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-import-scope.txt		57e9e0a3527ac154cc8b64eef46d333c1f6ce01c	files/commit-import-scope.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-round6-proof.txt		17a942a95ff2454f69f7c2121c58dc4868de75d5	files/commit-round6-proof.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-format-rebased.patch		19f97c2cbcdfa3afff13d2dbe143f3d06847c0a6	files/diff-format-rebased.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-factory-scope.patch		b7b51dda8a4bf5790484a83b48995859f0db2cd0	files/diff-factory-scope.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-import-scope.patch		1109acf36736247c3b4752b5dccd2cf7fa6557a3	files/diff-import-scope.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/review-evidence.txt		f607b72dd115b72949c0d7f5aefa868c608975c7	files/review-evidence.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/probe-hidden-at-595.py		10bc40349dd5c458546b95f5d18df8d8bf628e7d	files/probe-hidden-at-595.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/check-format-equivalence.cjs		604c7fe2b899363ddb2f445c6f44008a7d2b575a	files/check-format-equivalence.cjs
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-refined-loads.patch		f04b042941d81f02b0de629886e2a2cba9789196	files/diff-refined-loads.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-last-registry.txt		6e71076aac0b4b82cf987079d87411af7f9c754e	files/commit-last-registry.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/probe-rig-bounded-operand.py		2b9a1dd499d5e54a50f3d6aef42bbb0dad76bf2e	files/probe-rig-bounded-operand.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-independent-exports-final.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-independent-exports-final.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-wrapper-provider-mock.txt		b2921d18308b596048f1c8239ea007f452b6c97b	files/commit-wrapper-provider-mock.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/replay-fixture-callers.py		6be2580b19d53aecf27dc853e1a3e049f73abc0b	files/replay-fixture-callers.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/extracted-fixtures.test.ts		ef7cf98286f4a08cb5cb41dab64005e11033c42f	files/extracted-fixtures.test.ts
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-rig-rpc-timers.txt		79e5967deed8de76e592e763c691d415df75f2ff	files/commit-rig-rpc-timers.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-fixture-public-export.txt		a4ef62f5b53ba34149aaa187a91d4b0fbc13daa1	files/commit-fixture-public-export.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-last-round.patch		a10a1b2da98dc7d720ba210e6f16fb4e6951f10e	files/diff-last-round.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-g3.patch		0929f8efbee514d7b14576f4c1576191093105e3	files/diff-g3.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/range-diff-negative.txt		944ffcfe536a9f824ee401cacbd3ba835337ae1f	files/range-diff-negative.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/check-range-diff.py		83cc7109b709523a4f08382d9823c46fcf3977e1	files/check-range-diff.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/inventory-arm.sh		6362356740649ab35bce4ec2390f1c04614c2b51	files/inventory-arm.sh
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-round5-6.patch		9ad66d94a5a35f8777f9925ebf9b2a9f45c67c27	files/diff-round5-6.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/global-this.test.ts		8d2c3886b9507aa700e58767837ea489538537a2	files/global-this.test.ts
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-final.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-final.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/fixture-precursor-body.md		53fae5f083e611e1940cea68a05552ce9c7548ac	files/fixture-precursor-body.md
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-separate-fixtures-final.patch		83d9d7471106fc4a2586aacdb35511b02666e00c	files/diff-separate-fixtures-final.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-import-scope.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-import-scope.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/run-timing.sh		ebe9893975cbba302e3f780247bf7dc77682b020	files/run-timing.sh
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-round4.txt		258ed2591502afbf2ec905f36c4c64828a05e2b3	files/commit-round4.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-rig-publisher-timing.patch		820ab8f45c402a4dc7b6f5e958d178ab6057609e	files/diff-rig-publisher-timing.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit.txt		be2170c8115716f184abc8ec55f9e2a8058596b6	files/commit.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-precursor-cleanup.txt		e02623841be45c5f15510ccc5c078bd0408b6c8a	files/commit-precursor-cleanup.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-round5.patch		17acb37f1006a46b667b75b7dae25f2b144239af	files/diff-round5.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-before.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-before.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-round6.txt		224b8130542486da22c3ce15eb6b4b1c6957dfe5	files/commit-round6.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/round6-mutations.py		3e8dbc197bd8778fe2f0a2fa7925aaa8decb135f	files/round6-mutations.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/check-moved-fixtures.cjs		d2e79b7b1983be7adc5a129c31797ba383b5485b	files/check-moved-fixtures.cjs
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-factory-scope.txt		6bfd8d7eabfaad433c24327908732bd1c9699c65	files/commit-factory-scope.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/check-cluster-timings.py		9b7ab34fcbb5f15a8dbfd7774153f38a68e15fa8	files/check-cluster-timings.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/check-open-fixture-overlap.py		d3f6421d1ed92bac3d7bcf348fb1d5b7c00c5f05	files/check-open-fixture-overlap.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-census.py		95416ff905b09ac1fab4466cc86fec2cd23cc274	files/main-census.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-round6-scoped.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-round6-scoped.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/fixture-holder-conflicts.py		8c4e2309c680e7627e7df25a71ac67db720f0638	files/fixture-holder-conflicts.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/check-legion-loads.py		c350a350c121fce470a2290d574201550d12b403	files/check-legion-loads.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/find-cleanup-holders.py		7103d2df3e7a2ab29c96133064c273afe3f997d6	files/find-cleanup-holders.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-wrapper-provider-mock.patch		92ec01448d568ca6a404a4f4f123603dc6799297	files/diff-wrapper-provider-mock.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-round5.txt		a2c116861645335f3f8a12e7bf1539df124be7c5	files/commit-round5.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/bun-timeout-inventory-runs.md		8c757e96c3994b2ad2d6449f59488b974df18cbd	files/bun-timeout-inventory-runs.md
+authored text file	/work/.tmp/bunrat2.8uJNdk/trace-fixture-dependencies.py		a36da7af5e81ec6872f755b1db3b58b170cffbbb	files/trace-fixture-dependencies.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-format-rebased-no-whitespace.patch		0bb3943847f114ae8f21254f2f88a04beed22e45	files/diff-format-rebased-no-whitespace.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-format.patch		19f97c2cbcdfa3afff13d2dbe143f3d06847c0a6	files/diff-format.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-separate-fixtures.patch		20b94e9b05a126a2a4846aeaec8838a7b6e39b8a	files/diff-separate-fixtures.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-refined-loads.txt		cdcac4c420d797560d9264aba3185b5e3fc51051	files/commit-refined-loads.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/push-state.py		1a8490c85450f437ab56877a23a23eb2b96d39e3	files/push-state.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-fixture-public-export.patch		c12ff651d913ccf2cbf93e106195d6b6b9bb546c	files/diff-fixture-public-export.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-fixture-separation.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-fixture-separation.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/main-refined-loads.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/main-refined-loads.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/replay-five-factory-leaks.py		3a5f78e7dab29533c4e37d4fc7dfeb6b7fc99507	files/replay-five-factory-leaks.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/current-main-import-scope.tsv		b104aba585bb98a900679dbeb237998f8d07e522	files/current-main-import-scope.tsv
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-cost.txt		902763f57732a3f2f3bbc152164eb68fc45d6c3d	files/commit-cost.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/diff-final.patch		fd8b6c9f65053fd46b6d9ddc1a61e9825b52dbfc	files/diff-final.patch
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-format.txt		afe36f638d0c2c3798061647966cf2ed9f5401c1	files/commit-format.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/probe-targeted-wrapper-mock.py		a3f6de92b3a19876d51b00cfb91099f77d39f0ee	files/probe-targeted-wrapper-mock.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/link-direct-test-deps.ts		c431b753cd67777382fd2b786d3171f8a3325865	files/link-direct-test-deps.ts
+authored text file	/work/.tmp/bunrat2.8uJNdk/commit-separate-fixture-helpers.txt		7b8bb08f941b48e04c530f5f82ea7eaf337f67f9	files/commit-separate-fixture-helpers.txt
+authored text file	/work/.tmp/bunrat2.8uJNdk/mutate-wrapper-provider-mock.py		4bc66bc37eb64462e7ac0ff7ab944558fee76d1a	files/mutate-wrapper-provider-mock.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/fetch-rig-job-log.py		15662a1e919d9c3b1b5268b5ab2df6d8133e6f7e	files/fetch-rig-job-log.py
+authored text file	/work/.tmp/bunrat2.8uJNdk/preload-config-control/top.ts		fda00b862aec7fbd52383ae8ab627a7ae5db35a8	files/preload-config-control/top.ts
+authored text file	/work/.tmp/bunrat2.8uJNdk/preload-config-control/test-only.ts		ed7fdbb4aaefc6b0223f9429e248cff9009dcf08	files/preload-config-control/test-only.ts
+authored text file	/work/.tmp/bunrat2.8uJNdk/preload-config-control/bunfig.toml		59fcbc36446cc0fb958fdc998dfe50f45039a2fc	files/preload-config-control/bunfig.toml
+authored text file	/work/.tmp/bunrat2.8uJNdk/preload-config-control/child/paths.test.ts		e2e5d1fb6f2f48d46cf57e7a38ced711fc349d43	files/preload-config-control/child/paths.test.ts
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/control_imported_constant_raise.pxfpynv0		b9645c2a264b0b173df1ea73a60235651d5f4ef5	fixture-repos/control_imported_constant_raise.pxfpynv0.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/control_literal_raise.trxiembh		d9311b083fbc11803bdf4a1711c9ba33f7df39cf	fixture-repos/control_literal_raise.trxiembh.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/control_unchanged.7olf8n8o		2799077feedb58793a2e9eaffdd77f8202e6f12d	fixture-repos/control_unchanged.7olf8n8o.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/control_unchanged._0bcmobe		37af62db318c4ebef4a658218934590edffecdd0	fixture-repos/control_unchanged._0bcmobe.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/mock_in_imported_helper.8jslf3xw		bf97e5a46dab4fbdf7e402570de1cf5d6fc67607	fixture-repos/mock_in_imported_helper.8jslf3xw.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/mock_in_imported_helper.kz_t_n7e		859f152f2330d1aff1868201b7667f6c94c6847a	fixture-repos/mock_in_imported_helper.kz_t_n7e.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/mock_in_imported_helper.mpf3y2dj		ae68e454b4ce429aa93f2a7fe3cfeabdc3ab6c70	fixture-repos/mock_in_imported_helper.mpf3y2dj.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/mock_in_sibling_test_file.6z5iarfk		77ca2977ec1bfe95d5ec67970da01245efdfc732	fixture-repos/mock_in_sibling_test_file.6z5iarfk.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/mock_in_sibling_test_file.9eomhmz4		0723c39525e2c6c70b000e8c5d5e06c32a8f8caa	fixture-repos/mock_in_sibling_test_file.9eomhmz4.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/mock_in_sibling_test_file.s3lxhcfx		5bd1c2883a4ca719a72f0541ef6fc096f2176111	fixture-repos/mock_in_sibling_test_file.s3lxhcfx.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/plugin_preload_replaces_module.6pu98auq		081a92802b23430fdc6763758135842d901fd579	fixture-repos/plugin_preload_replaces_module.6pu98auq.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/plugin_preload_replaces_module.yklyd4k4		035fb7262dc03229db3f5862cdda02a29c45ca2a	fixture-repos/plugin_preload_replaces_module.yklyd4k4.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-control--literal-600-s-row		b1bd75a57abee456102b06901e65b72720e9e39d	fixture-repos/repo-control--literal-600-s-row.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g2---conditions-picks-a-condition-the-checker-skips		6c1b50b9a0f565ab8d4c87bc871babaee45b7b3b	fixture-repos/repo-g2---conditions-picks-a-condition-the-checker-skips.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g2-eval-rebinds-a-helper		11308b8c69e0005665cbc1453e3b189eeeed1295	fixture-repos/repo-g2-eval-rebinds-a-helper.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g2-helper-parameter-written-in-a-const-initializer		52b37725a818e87cca477d052b82bd2bbe4b640e	fixture-repos/repo-g2-helper-parameter-written-in-a-const-initializer.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g2-mock-module-call-in-the-test-file		1039441688a16c292c157a88ef5c1870a13158fb	fixture-repos/repo-g2-mock-module-call-in-the-test-file.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g2-mock-module-in-another-test-file-of-the-run		5fd7fe0551aeae95af6ce98c73999b83afc7012e	fixture-repos/repo-g2-mock-module-in-another-test-file-of-the-run.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g2-tsconfig-paths-remap-a-workspace-import		d433be8d4ef74c140150acfe0bf7be15bd5f9306	fixture-repos/repo-g2-tsconfig-paths-remap-a-workspace-import.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g3-control--wrapper-caller-raises-its-argument		48c9e0467c4677f4032709b594c190312b238ab5	fixture-repos/repo-g3-control--wrapper-caller-raises-its-argument.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g3-factory-property-not-named-after-a-Bun-root		90e2b9e83fd7cda0a288c5849f5ebc08819204d8	fixture-repos/repo-g3-factory-property-not-named-after-a-Bun-root.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g3-globalThis-test		81a6035765251275dce3a8dcc7f71aeef56a56ba	fixture-repos/repo-g3-globalThis-test.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g3-rowWaits-default-parameter--caller-omits-the-bound		ace7d9b0e197cbd7b250534b634f54f1903f6f58	fixture-repos/repo-g3-rowWaits-default-parameter--caller-omits-the-bound.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g3-wrapper-called-through-a-namespace-beside-a-named-import		724de5a055549aff1d1133c1c7578e74a0ccbe20	fixture-repos/repo-g3-wrapper-called-through-a-namespace-beside-a-named-import.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g3-wrapper-default-parameter--caller-omits-the-timeout		9fc591ed16b3152aaf21588afc77bd67abc837b1	fixture-repos/repo-g3-wrapper-default-parameter--caller-omits-the-timeout.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g4-Bun-jest---mock-module		cb75697e8c504863587e1ca5b1f163d78dbb9294	fixture-repos/repo-g4-Bun-jest---mock-module.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g4-computed-mock-module-key		bad97baac64e665ae5efaff48493efa98b69f6cd	fixture-repos/repo-g4-computed-mock-module-key.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g4-jsconfig-json-paths-remap-a-workspace-import		d91a0d7b1a88db0e7abcb46101db72ed2e6f2022	fixture-repos/repo-g4-jsconfig-json-paths-remap-a-workspace-import.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g5-computed-destructuring-of-setDefaultTimeout		a4c26f6ededbc219fd788d8a48e023e114a29ee9	fixture-repos/repo-g5-computed-destructuring-of-setDefaultTimeout.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g5-computed-destructuring-without-a-cast		00e69b18afbc448a7a0b655954b0cf97f2b07258	fixture-repos/repo-g5-computed-destructuring-without-a-cast.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g5-jest-computed-setTimeout		0331e18b165825606420fe277bcbc05bcbacbe82	fixture-repos/repo-g5-jest-computed-setTimeout.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g5-nested-destructuring-of-jest-setTimeout		6cb165f2eedc1a7c6e686d09c9ba8d7b1bc66332	fixture-repos/repo-g5-nested-destructuring-of-jest-setTimeout.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g5-nested-destructuring-of-mock-module		d4704275f17218b9e438d6b1f5f0b27bb2e12770	fixture-repos/repo-g5-nested-destructuring-of-mock-module.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g5-rest-destructuring-of-the-namespace		a1a8d25a57fa54dd26be91a6eb2c7e2c05ef3249	fixture-repos/repo-g5-rest-destructuring-of-the-namespace.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g6-Bun-plugin-onLoad-in-a-bunfig-preload--test-file-unchanged		4c79fa748ce2bdb381b843595cafd156543c749c	fixture-repos/repo-g6-Bun-plugin-onLoad-in-a-bunfig-preload--test-file-unchanged.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g7-default-import-of-bun-test		52c1933b7015d6c43c41871317f655c7ae6e5129	fixture-repos/repo-g7-default-import-of-bun-test.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g7-default-of-a-dynamic-bun-test-import		75f5b882f6d2a94dd00a725c1a982182428ec7fd	fixture-repos/repo-g7-default-of-a-dynamic-bun-test-import.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g7-globalThis-Bun-plugin-in-a-bunfig-preload		8f933997ad7e5e253d33763eb3f19f071e6bba35	fixture-repos/repo-g7-globalThis-Bun-plugin-in-a-bunfig-preload.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g9-control--raise-in-sub-limits-ts		491d5adbfbc5ecc48f3fdf23e8cc381af4192cc3	fixture-repos/repo-g9-control--raise-in-sub-limits-ts.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/repo-g9-object-module-plugin-named-for-another-directory-s-tsconfig-path		a5f502b01bffa46ea15521dd5e62305dadcdbebc	fixture-repos/repo-g9-object-module-plugin-named-for-another-directory-s-tsconfig-path.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/standing_plugin_blocks_unrelated_edit.eyer3jmm		5861f8e80314fb730a8af39cc6c1f818f7f72133	fixture-repos/standing_plugin_blocks_unrelated_edit.eyer3jmm.patch
+fixture repo, git format-patch --root of HEAD (2 commits, authors ['probe@example.invalid'])	/work/.tmp/bunrat2.8uJNdk/standing_plugin_blocks_unrelated_edit.t4zrnu8l		ec7b952878bd52d24381257415406f03564be557	fixture-repos/standing_plugin_blocks_unrelated_edit.t4zrnu8l.patch

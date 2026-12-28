@@ -1,0 +1,3 @@
+preload = ["./top.ts"]
+[test]
+preload = ["./test-only.ts"]

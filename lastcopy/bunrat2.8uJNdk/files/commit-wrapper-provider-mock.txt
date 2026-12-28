@@ -1,0 +1,5 @@
+test(ratchet): cover a mock of the Bun wrapper provider (INFRA-9347)
+
+Exercise the command-level check with a caller that imports only an
+independent helper. Reject a mock of its wrapper module, but allow an
+unrelated mock.

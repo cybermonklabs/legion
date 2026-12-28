@@ -1,0 +1,30 @@
+diff --git a/packages/pi-legion/scripts/skill-scenarios/label-features.test.ts b/packages/pi-legion/scripts/skill-scenarios/label-features.test.ts
+index 27e19eacad7..2fa0591b157 100644
+--- a/packages/pi-legion/scripts/skill-scenarios/label-features.test.ts
++++ b/packages/pi-legion/scripts/skill-scenarios/label-features.test.ts
+@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
+ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import path from "node:path";
+ import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
++import { hostToolsBin } from "@legion/test-fixtures/host-tools-bin";
+ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+ import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+-import { hostToolsBin } from "../../../test-fixtures/src/host-tools-bin";
+ import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
+ import {
+   attestPlan,
+diff --git a/packages/test-fixtures/package.json b/packages/test-fixtures/package.json
+index 7c8f39616fc..36f14deb27b 100644
+--- a/packages/test-fixtures/package.json
++++ b/packages/test-fixtures/package.json
+@@ -49,6 +49,10 @@
+       "types": "./src/host-tools.ts",
+       "bun": "./src/host-tools.ts"
+     },
++    "./host-tools-bin": {
++      "types": "./src/host-tools-bin.ts",
++      "bun": "./src/host-tools-bin.ts"
++    },
+     "./row-clock": {
+       "types": "./src/row-clock.ts",
+       "bun": "./src/row-clock.ts"

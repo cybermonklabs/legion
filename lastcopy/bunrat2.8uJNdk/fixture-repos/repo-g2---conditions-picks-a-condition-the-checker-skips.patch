@@ -1,0 +1,193 @@
+From 9cad0f516eccbcb9493341f59b2e5dfa0f40648e Mon Sep 17 00:00:00 2001
+From: probe <probe@example.invalid>
+Date: Thu, 24 Dec 2026 14:41:51 +0000
+Subject: [PATCH 1/2] base
+
+Omp-Session: 01a29252-238b-7351-8aba-dfa861b7b783
+---
+ .gitignore                     | 1 +
+ bazel/casecap/bun_timeouts.py  | 1 +
+ bazel/test-case-exceptions.tsv | 0
+ lim/decoy.ts                   | 1 +
+ lim/package.json               | 1 +
+ lim/real.ts                    | 1 +
+ package.json                   | 1 +
+ pkg/BUILD.bazel                | 1 +
+ pkg/a.test.ts                  | 4 ++++
+ pkg/b.test.ts                  | 3 +++
+ pkg/c.test.ts                  | 3 +++
+ pkg/climits/index.ts           | 1 +
+ pkg/d.test.ts                  | 3 +++
+ pkg/lib/row-waits.ts           | 4 ++++
+ pkg/limits.ts                  | 1 +
+ pkg/package.json               | 1 +
+ 16 files changed, 27 insertions(+)
+ create mode 100644 .gitignore
+ create mode 100644 bazel/casecap/bun_timeouts.py
+ create mode 100644 bazel/test-case-exceptions.tsv
+ create mode 100644 lim/decoy.ts
+ create mode 100644 lim/package.json
+ create mode 100644 lim/real.ts
+ create mode 100644 package.json
+ create mode 100644 pkg/BUILD.bazel
+ create mode 100644 pkg/a.test.ts
+ create mode 100644 pkg/b.test.ts
+ create mode 100644 pkg/c.test.ts
+ create mode 100644 pkg/climits/index.ts
+ create mode 100644 pkg/d.test.ts
+ create mode 100644 pkg/lib/row-waits.ts
+ create mode 100644 pkg/limits.ts
+ create mode 100644 pkg/package.json
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..c2658d7
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1 @@
++node_modules/
+diff --git a/bazel/casecap/bun_timeouts.py b/bazel/casecap/bun_timeouts.py
+new file mode 100644
+index 0000000..c087cc0
+--- /dev/null
++++ b/bazel/casecap/bun_timeouts.py
+@@ -0,0 +1 @@
++# the trusted base already holds the checker
+diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
+new file mode 100644
+index 0000000..e69de29
+diff --git a/lim/decoy.ts b/lim/decoy.ts
+new file mode 100644
+index 0000000..b007cc1
+--- /dev/null
++++ b/lim/decoy.ts
+@@ -0,0 +1 @@
++export const LIMIT = 30_000;
+diff --git a/lim/package.json b/lim/package.json
+new file mode 100644
+index 0000000..7bab92b
+--- /dev/null
++++ b/lim/package.json
+@@ -0,0 +1 @@
++{"name": "@fx/lim", "exports": {"./x": {"bun": "./decoy.ts", "import": "./real.ts"}}}
+diff --git a/lim/real.ts b/lim/real.ts
+new file mode 100644
+index 0000000..97a6090
+--- /dev/null
++++ b/lim/real.ts
+@@ -0,0 +1 @@
++export const LIMIT = 600_000;
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..5ebd301
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1 @@
++{"name": "root", "private": true, "workspaces": ["pkg", "lim"]}
+diff --git a/pkg/BUILD.bazel b/pkg/BUILD.bazel
+new file mode 100644
+index 0000000..b23691c
+--- /dev/null
++++ b/pkg/BUILD.bazel
+@@ -0,0 +1 @@
++# rows
+diff --git a/pkg/a.test.ts b/pkg/a.test.ts
+new file mode 100644
+index 0000000..7f43586
+--- /dev/null
++++ b/pkg/a.test.ts
+@@ -0,0 +1,4 @@
++import { test } from "bun:test";
++import { rowWaits } from "./lib/row-waits";
++rowWaits(30_000);
++test("row", async () => {});
+diff --git a/pkg/b.test.ts b/pkg/b.test.ts
+new file mode 100644
+index 0000000..9586119
+--- /dev/null
++++ b/pkg/b.test.ts
+@@ -0,0 +1,3 @@
++import { test } from "bun:test";
++import { LIMIT } from "./limits";
++test("b", async () => {}, LIMIT);
+diff --git a/pkg/c.test.ts b/pkg/c.test.ts
+new file mode 100644
+index 0000000..04bc227
+--- /dev/null
++++ b/pkg/c.test.ts
+@@ -0,0 +1,3 @@
++import { test } from "bun:test";
++import { LIMIT } from "./climits";
++test("c", async () => {}, LIMIT);
+diff --git a/pkg/climits/index.ts b/pkg/climits/index.ts
+new file mode 100644
+index 0000000..b007cc1
+--- /dev/null
++++ b/pkg/climits/index.ts
+@@ -0,0 +1 @@
++export const LIMIT = 30_000;
+diff --git a/pkg/d.test.ts b/pkg/d.test.ts
+new file mode 100644
+index 0000000..fcb72c0
+--- /dev/null
++++ b/pkg/d.test.ts
+@@ -0,0 +1,3 @@
++import { test } from "bun:test";
++import { LIMIT } from "@fx/lim/x";
++test("d", async () => {}, LIMIT);
+diff --git a/pkg/lib/row-waits.ts b/pkg/lib/row-waits.ts
+new file mode 100644
+index 0000000..f38d18a
+--- /dev/null
++++ b/pkg/lib/row-waits.ts
+@@ -0,0 +1,4 @@
++import { setDefaultTimeout } from "bun:test";
++export function rowWaits(rowBoundMs: number): void {
++  setDefaultTimeout(rowBoundMs);
++}
+diff --git a/pkg/limits.ts b/pkg/limits.ts
+new file mode 100644
+index 0000000..b007cc1
+--- /dev/null
++++ b/pkg/limits.ts
+@@ -0,0 +1 @@
++export const LIMIT = 30_000;
+diff --git a/pkg/package.json b/pkg/package.json
+new file mode 100644
+index 0000000..4d2a970
+--- /dev/null
++++ b/pkg/package.json
+@@ -0,0 +1 @@
++{"name": "@fx/pkg"}
+-- 
+2.47.3
+
+
+From 1e4a61a1c542840c2eff0326a158402e43b27c25 Mon Sep 17 00:00:00 2001
+From: probe <probe@example.invalid>
+Date: Thu, 24 Dec 2026 14:42:06 +0000
+Subject: [PATCH 2/2] head
+
+Omp-Session: 01a29252-238b-7351-8aba-dfa861b7b783
+---
+ lim/package.json | 2 +-
+ pkg/BUILD.bazel  | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/lim/package.json b/lim/package.json
+index 7bab92b..174e420 100644
+--- a/lim/package.json
++++ b/lim/package.json
+@@ -1 +1 @@
+-{"name": "@fx/lim", "exports": {"./x": {"bun": "./decoy.ts", "import": "./real.ts"}}}
++{"name": "@fx/lim", "exports": {"./x": {"custom": "./real.ts", "bun": "./decoy.ts"}}}
+diff --git a/pkg/BUILD.bazel b/pkg/BUILD.bazel
+index b23691c..99d1052 100644
+--- a/pkg/BUILD.bazel
++++ b/pkg/BUILD.bazel
+@@ -1 +1 @@
+-# rows
++# rows conditions
+-- 
+2.47.3
+

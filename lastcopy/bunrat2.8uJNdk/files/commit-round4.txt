@@ -1,0 +1,8 @@
+fix(test): refuse ambiguous Bun mocks and module remaps (INFRA-9347)
+
+Treat computed and escaped mock access as unknown and recognize the Bun
+namespace returned by Bun.jest. Include jsconfig.json in module resolution;
+do not trust an import when both project configs can direct it.
+
+Batch the syntax and timeout fixtures; keep one full scope-walk control so
+the small Bazel target spends its time checking behavior, not starting Node.

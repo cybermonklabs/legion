@@ -1,0 +1,8 @@
+fix(test): bound the rig RPC fixture to 60 seconds (INFRA-9347)
+
+Use file-local allowances for the fake readiness signal, RPC phases, the
+child watchdog and the fixture archive. Keep a fact-specific readiness
+failure inside the outer Bun timer, and cover it with a missing-ready case.
+
+Set up the pane's single jq link without importing the gate module's tool
+bin helper, so this fix can merge independently of the ratchet.

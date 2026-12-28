@@ -1,0 +1,8 @@
+fix(test): recognize bounded Bun object loaders (INFRA-9347)
+
+An empty setup cannot replace modules. A setup that only registers literal
+object modules with inert loaders identifies every replacement. Compare
+those module names like ordinary mocks. Keep all other loaders UNKNOWN.
+
+Do not mistake literal Bun member spies or the spawn receiver for access to
+Bun's loader API.

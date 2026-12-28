@@ -1,0 +1,6 @@
+perf(test): batch Bun inventory input reads (INFRA-9347)
+
+Read tracked source and launch inputs in one Git batch instead of starting
+Git for each level of the import walk. Select command members with the
+parsed launch arguments and a path prefix, not a path-object conversion
+and argument parse for every source-command pair.

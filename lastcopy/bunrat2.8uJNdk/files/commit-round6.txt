@@ -1,0 +1,8 @@
+fix(test): refuse unmodeled Bun module loaders (INFRA-9347)
+
+A Bun plugin can replace test code or its imports before registration. Mark
+its command UNKNOWN instead of trusting deadlines from the original files.
+Require test preloads to resolve to one tracked source so an unreadable
+preload cannot silently escape that check.
+
+Exercise a plugin that replaces a literal timeout from a Bun test preload.

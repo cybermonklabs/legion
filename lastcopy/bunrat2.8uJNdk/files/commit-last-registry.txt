@@ -1,0 +1,5 @@
+fix(test): distinguish the Bun loader from computed global values (INFRA-9347)
+
+Follow a computed global alias into Bun loader members without treating an
+ordinary symbol-key registry read or its string conversion as a loader call.
+Keep literal global Bun references subject to the existing receiver check.

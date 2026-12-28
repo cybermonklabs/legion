@@ -1,0 +1,4 @@
+test(pi-legion): distinguish prompt publisher failure from the deadline (INFRA-9347)
+
+Keep the catch-up publisher's phase longer than the assertion so noticing
+its exit only when the phase expires still fails the test.

@@ -1,0 +1,461 @@
+diff --git a/bazel/casecap/bun-timeout-ast.cjs b/bazel/casecap/bun-timeout-ast.cjs
+index 390af9e97e0..2a74aee6dc6 100644
+--- a/bazel/casecap/bun-timeout-ast.cjs
++++ b/bazel/casecap/bun-timeout-ast.cjs
+@@ -9,6 +9,7 @@ const globals = new Set([...roots, "mock", "vi"]);
+ const mockApis = new Set(["mock.module", "jest.mock", "vi.mock"]);
+ const mockRoots = new Set(["mock", "jest", "vi"]);
+ const unknownMock = (api) => /^(?:mock|jest|vi)\.unknown(?:\.|$)/.test(api ?? "");
++const loaderApi = (api) => /^bun\.(?:plugin|unknown)(?:\.|$)/.test(api ?? "");
+ const retry = new Set(["retry", "repeat", "repeats"]);
+ 
+ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
+@@ -47,6 +48,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+   let directEval = false;
+   const unmodeledImports = new Set();
+   const mocks = [];
++  let transformsModules = false;
+   const sites = [];
+   const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
+   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+@@ -77,10 +79,12 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+   }
+   function callee(expr) {
+     expr = ts.skipOuterExpressions(expr);
+-    if (directModule(expr) === "bun:test") return "*";
++    const module = directModule(expr);
++    if (module === "bun:test") return "*";
++    if (module === "bun") return "bun";
+     if (ts.isIdentifier(expr)) {
+       const name = symbol(expr);
+-      return name ? aliases.get(name) : globals.has(expr.text) ? expr.text : undefined;
++      return name ? aliases.get(name) : expr.text === "Bun" ? "bun" : globals.has(expr.text) ? expr.text : undefined;
+     }
+     if (propertyAccess(expr)) {
+       const left = callee(expr.expression);
+@@ -93,10 +97,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     }
+     if (ts.isCallExpression(expr)) {
+       const target = ts.skipOuterExpressions(expr.expression);
+-      if (propertyAccess(target) && memberName(target) === "jest") {
+-        const receiver = ts.skipOuterExpressions(target.expression);
+-        if (ts.isIdentifier(receiver) && receiver.text === "Bun" && !symbol(receiver)) return "*";
+-      }
++      if (propertyAccess(target) && memberName(target) === "jest" && callee(target.expression) === "bun")
++        return "*";
+       return callee(target);
+     }
+   }
+@@ -138,6 +140,15 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+           }
+         }
+       }
++      if (name === "bun" && clause && !clause.isTypeOnly) {
++        if (clause.name) aliases.set(symbol(clause.name), "bun");
++        if (bindings && ts.isNamespaceImport(bindings)) aliases.set(symbol(bindings.name), "bun");
++        if (bindings && ts.isNamedImports(bindings)) {
++          for (const item of bindings.elements)
++            if (!item.isTypeOnly && simple(item.propertyName ?? item.name) === "plugin")
++              aliases.set(symbol(item.name), "bun.plugin");
++        }
++      }
+       if (name === "bun:test" && !node.importClause?.isTypeOnly) {
+         const binding = node.importClause?.namedBindings;
+         if (binding && ts.isNamespaceImport(binding)) aliases.set(symbol(binding.name), "*");
+@@ -179,24 +190,49 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     ts.forEachChild(node, collect);
+   }
+   collect(source);
+-  for (let updated = true; updated; ) {
+-    updated = false;
+-    for (const node of binds) {
+-      const value = callee(node.initializer);
+-      if (!value) continue;
+-      for (const [name, key] of ts.isObjectBindingPattern(node.name)
+-        ? node.name.elements.map((item) => [
+-            item.name,
+-            value === "*"
+-              ? simple(item.propertyName ?? item.name)
+-              : `${value}.${simple(item.propertyName ?? item.name)}`,
+-          ])
+-        : [[node.name, value]]) {
+-        if (!ts.isIdentifier(name) || aliases.has(symbol(name))) continue;
+-        aliases.set(symbol(name), key);
+-        updated = true;
++  function bindPattern(name, value, unread) {
++    if (ts.isIdentifier(name)) {
++      const key = symbol(name);
++      if (!key || aliases.has(key)) return false;
++      aliases.set(key, value);
++      return true;
++    }
++    const root = value.split(".")[0];
++    if (root !== "*" && root !== "unknown" && root !== "bun" && !roots.has(root) && !mockRoots.has(root))
++      return false;
++    if (root === "bun" && value !== "bun" && !loaderApi(value)) return false;
++    if (!ts.isObjectBindingPattern(name)) {
++      transformsModules ||= root === "bun";
++      unread.set(name, "a Bun registration is used as a value, so its timeout is UNKNOWN");
++      return false;
++    }
++    let updated = false;
++    for (const item of name.elements) {
++      const property = item.propertyName ?? item.name;
++      const member = ts.isComputedPropertyName(property)
++        ? literalText(property.expression)
++        : simple(property);
++      if (item.dotDotDotToken && name.elements.length === 1 && !item.initializer) {
++        updated = bindPattern(item.name, value, unread) || updated;
++      } else if (item.dotDotDotToken || member === null || item.initializer) {
++        unread.set(item, "computed Bun registration or mock binding is UNKNOWN");
++        transformsModules ||= root === "bun";
++      } else {
++        updated = bindPattern(item.name, value === "*" ? member : `${value}.${member}`, unread) || updated;
+       }
+     }
++    return updated;
++  }
++  function bindAliases() {
++    const unread = new Map();
++    for (let updated = true; updated; ) {
++      updated = false;
++      for (const node of binds) {
++        const value = callee(node.initializer);
++        if (value) updated = bindPattern(node.name, value, unread) || updated;
++      }
++    }
++    return unread;
+   }
+   function initializer(operand) {
+     const declaration = ts.isIdentifier(operand) && symbol(operand)?.valueDeclaration;
+@@ -414,9 +450,59 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+       : null;
+   }
+ 
++  function inertValue(node) {
++    return !!node && (literalText(node) !== null || ts.isNumericLiteral(node) ||
++      node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||
++      node.kind === ts.SyntaxKind.NullKeyword || ts.isArrowFunction(node) || ts.isFunctionExpression(node) ||
++      (ts.isObjectLiteralExpression(node) && node.properties.every(
++        (prop) => ts.isPropertyAssignment(prop) && simple(prop.name) !== null && inertValue(prop.initializer)
++      )));
++  }
++  function objectPluginModules(node) {
++    const [options] = node.arguments;
++    if (node.arguments.length !== 1 || !ts.isObjectLiteralExpression(options)) return;
++    const setups = options.properties.filter((prop) => simple(prop.name) === "setup");
++    if (setups.length !== 1 || options.properties.some((prop) => prop !== setups[0] &&
++        !(ts.isPropertyAssignment(prop) && simple(prop.name) === "name" && literalText(prop.initializer) !== null)))
++      return;
++    const setup = setups[0];
++    if (!ts.isMethodDeclaration(setup) || !setup.body) return;
++    if (!setup.parameters.length && !setup.body.statements.length) return [];
++    if (setup.parameters.length !== 1 ||
++        !ts.isIdentifier(setup.parameters[0].name) || setup.parameters[0].initializer || setup.parameters[0].dotDotDotToken)
++      return;
++    const builder = symbol(setup.parameters[0].name);
++    if (!builder) return;
++    const modules = [];
++    for (const statement of setup.body.statements) {
++      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return;
++      const { expression, arguments: args } = statement.expression;
++      if (args.length !== 2 || !propertyAccess(expression) || memberName(expression) !== "module" ||
++          !ts.isIdentifier(expression.expression) || symbol(expression.expression) !== builder)
++        return;
++      const name = literalText(args[0]);
++      if (name === null || name.startsWith(".") || name === "bun" ||
++          !/^(?:@[\w.-]+\/)?[\w.-]+(?:\/[\w.-]+)*$/.test(name) ||
++          !ts.isArrowFunction(args[1]) || args[1].parameters.length || args[1].modifiers?.length)
++        return;
++      const body = ts.skipOuterExpressions(args[1].body);
++      if (!ts.isObjectLiteralExpression(body) || !inertValue(body) || body.properties.length !== 2 ||
++          !body.properties.some((prop) => simple(prop.name) === "loader" && literalText(prop.initializer) === "object") ||
++          !body.properties.some((prop) => simple(prop.name) === "exports" && ts.isObjectLiteralExpression(prop.initializer)))
++        return;
++      modules.push(name);
++    }
++    return modules;
++  }
++
+   function inspect(node, scopes = []) {
+     if (!ts.isCallExpression(node)) return ts.forEachChild(node, (child) => inspect(child, scopes));
+     const api = callee(node.expression);
++    if (loaderApi(api)) {
++      const modules = api === "bun.plugin" ? objectPluginModules(node) : undefined;
++      if (modules) mocks.push(...modules);
++      else transformsModules = true;
++    }
+     if (mockApis.has(api)) mocks.push(literalText(node.arguments[0]));
+     else if (unknownMock(api) || api === "unknown") mocks.push(null);
+     if (api === "unknown")
+@@ -647,8 +733,15 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     problems.length = 0;
+     mocks.length = 0;
+     sites.length = 0;
++    transformsModules = false;
+     occurrence.clear();
+     computedNames = false;
++    const unread = bindAliases();
++    if (unread.size) {
++      computedNames = true;
++      mocks.push(null);
++      for (const [node, problem] of unread) problems.push(`${file}:${lineOf(node)}: ${problem}`);
++    }
+     inspect(source);
+   }
+   runInspect();
+@@ -705,14 +798,29 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+   }
+   for (const site of sites)
+     if (site.through && exempt.has(site.through)) site.record.passthrough = true;
++  function safeBunReceiver(use, receiver) {
++    if (!ts.isCallExpression(use)) return false;
++    if (callee(use.expression) === "spyOn" && use.arguments[0] === receiver) {
++      const member = literalText(use.arguments[1]);
++      return member !== null && member !== "plugin" && member !== "jest";
++    }
++    const target = use.expression;
++    if (!propertyAccess(target) || memberName(target) !== "apply" || use.arguments[1] !== receiver ||
++        !ts.isIdentifier(target.expression) || target.expression.text !== "Reflect" || symbol(target.expression))
++      return false;
++    const fn = use.arguments[0];
++    return !(ts.isIdentifier(fn) && written.has(symbol(fn))) &&
++      ["bun.spawn", "bun.spawnSync"].includes(callee(fn));
++  }
++
+   const valueOrdinals = new Map();
+   function valueUses(node) {
+-    if (propertyAccess(node) && (memberName(node) === null || ["module", "mock"].includes(memberName(node)))) {
++    if (propertyAccess(node) && (memberName(node) === null || ["module", "mock", "plugin"].includes(memberName(node)))) {
+       const api = callee(node);
+       const outer = outerUse(node);
+-      if ((mockApis.has(api) || unknownMock(api)) &&
+-          !(ts.isCallExpression(outer.parent) && outer.parent.expression === outer))
+-        mocks.push(null);
++      const called = ts.isCallExpression(outer.parent) && outer.parent.expression === outer;
++      if (loaderApi(api) && !called) transformsModules = true;
++      if ((mockApis.has(api) || unknownMock(api)) && !called) mocks.push(null);
+     }
+     const reference =
+       ts.isIdentifier(node) &&
+@@ -721,13 +829,17 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+         (ts.isExpressionNode(node) &&
+           !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)));
+     const binding = reference ? callee(node) : undefined;
+-    if (mockApis.has(binding) || mockRoots.has(binding)) {
++    if (mockApis.has(binding) || mockRoots.has(binding) || loaderApi(binding) || binding === "bun") {
+       const outer = outerUse(node);
+       const use = outer.parent;
+       const called = ts.isCallExpression(use) && use.expression === outer;
+       const readMember = propertyAccess(use) && use.expression === outer;
+-      const aliased = ts.isVariableDeclaration(use) && use.initializer === outer && ts.isIdentifier(use.name);
+-      if (!called && !(mockRoots.has(binding) && (readMember || aliased || ts.isTypeOfExpression(use))))
++      const aliased = ts.isVariableDeclaration(use) && use.initializer === outer;
++      if ((loaderApi(binding) && !called) ||
++          (binding === "bun" && !readMember && !aliased && !ts.isTypeOfExpression(use) && !safeBunReceiver(use, outer)))
++        transformsModules = true;
++      if ((mockApis.has(binding) || mockRoots.has(binding)) && !called &&
++          !(mockRoots.has(binding) && (readMember || aliased || ts.isTypeOfExpression(use))))
+         mocks.push(null);
+     }
+     if (binding) {
+@@ -833,6 +945,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
+     problems,
+     exports,
+     mocks,
++    transformsModules,
+     wrappers: wrappersOut,
+     importedCallees,
+     unmodeledImports: [...unmodeledImports],
+diff --git a/bazel/casecap/bun_timeouts.py b/bazel/casecap/bun_timeouts.py
+index 23d5c0c6933..8c79bfc3f6f 100644
+--- a/bazel/casecap/bun_timeouts.py
++++ b/bazel/casecap/bun_timeouts.py
+@@ -24,7 +24,8 @@ BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
+ SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
+ MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+ MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
+-MOCK_SYNTAX = re.compile(r"\b(?:mock|jest|vi)\b|\\u")
++MOCK_SYNTAX = re.compile(r"""\b(?:mock|jest|vi|plugin)\b|["']bun["']|\bBun\s*(?:\[|\?\.)|\\u""")
++BINDING_PATTERN = re.compile(r"\b(?:const|let|var)\s*[\[{]")
+ IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
+ REGISTRATION = re.compile(
+     r"bun(?::|\\u003[aA]|\\x3[aA]|\\u\{0*3[aA]\})test|setDefaultTimeout|jest\.setTimeout"
+@@ -142,7 +143,7 @@ def workspace_exports(files):
+     return exports
+ 
+ 
+-def preload_paths(directory, words, files, exports):
++def preload_paths(directory, words, files, tree):
+     config = str(PurePosixPath(directory) / "bunfig.toml")
+     declared = tomllib.loads(files.get(config, "")).get("test", {}).get("preload", [])
+     if isinstance(declared, str):
+@@ -151,12 +152,13 @@ def preload_paths(directory, words, files, exports):
+         raise ValueError(f"{config}: Bun test preload must name source files")
+     paths = []
+     for name in (*declared, *track_words(words)[2]):
+-        if name in exports:
+-            if exports[name] is None:
+-                raise ValueError(f"{config}: UNKNOWN: no file of preload {name} is exported for Bun")
+-            paths.append(exports[name])
+-        elif SOURCE.search(name) and not name.startswith(("@", "/")):
+-            paths.append(posixpath.normpath(posixpath.join(directory, name)))
++        specifier = name
++        if name not in tree.exports and SOURCE.search(name) and not name.startswith((".", "@", "/")):
++            specifier = f"./{name}"
++        path = tree.resolve(config, specifier)
++        if path is None or not SOURCE.search(path):
++            raise ValueError(f"{config}: UNKNOWN: Bun preload {name!r} does not name one tracked source")
++        paths.append(path)
+     return tuple(dict.fromkeys(paths))
+ 
+ 
+@@ -376,15 +378,18 @@ def command_mock_inputs(trees, commands):
+         runs = {target: paths for (at, target), paths in roots.items() if at == rev}
+         reachable = tree.closure(set().union(*runs.values()))
+         mockers = {path for path, text in tree.texts({p for p in reachable if SOURCE.search(p)}).items()
+-                   if MOCK_SYNTAX.search(text)}
++                   if MOCK_SYNTAX.search(text) or ("bun:test" in text and BINDING_PATTERN.search(text))}
+         result.update({(rev, target): tree.closure(paths) & mockers for target, paths in runs.items()})
+     return result
+ 
+ 
+-def command_mocks(trees, commands, mock_inputs, parsed, ids, changed):
++def command_mocks(trees, commands, mock_inputs, parsed, ids, changed, problems):
+     replaced, changes = defaultdict(set), defaultdict(dict)
+     for target, *_, members, old_preloads, new_preloads in commands:
+         old, new = (mock_inputs[rev, target] for rev in ("base", "head"))
++        for path in sorted(new):
++            if parsed[ids["head"][path]]["transformsModules"]:
++                problems.append(f"{target}: Bun module loader in {path} is UNKNOWN")
+         touched = ((old | new) & changed) | (old ^ new)
+         for rev, files, preloads in (("base", old, old_preloads), ("head", new, new_preloads)):
+             by_mock = {path: mocked_modules(trees[rev], {path: parsed[ids[rev][path]]}) for path in files}
+@@ -1063,7 +1068,6 @@ def check(graph, scratch, base):
+         problems = []
+         current_commands = bun_commands(graph, head, problems)
+         old_commands = source_commands(old)
+-        old_exports, head_exports = base_tree.exports, head_tree.exports
+         preload_sources = set()
+         file_commands = []
+         for target, directory, words in current_commands:
+@@ -1074,8 +1078,8 @@ def check(graph, scratch, base):
+                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
+             held = graph.sources(graph.deps([target]))
+             members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held if SOURCE.search(label)}
+-            old_preloads = preload_paths(before_dir, before_words, old, old_exports)
+-            new_preloads = preload_paths(directory, words, head, head_exports)
++            old_preloads = preload_paths(before_dir, before_words, old, base_tree)
++            new_preloads = preload_paths(directory, words, head, head_tree)
+             preload_sources.update(old_preloads + new_preloads)
+             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
+         affected_commands = file_commands
+@@ -1120,7 +1124,7 @@ def check(graph, scratch, base):
+             for path in members:
+                 preloads["base"][path].update(old_preloads)
+                 preloads["head"][path].update(new_preloads)
+-        mocked, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed)
++        mocked, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed, problems)
+         for rev, tree in trees.items():
+             for path, key in ids[rev].items():
+                 mocked[rev, path].update(mocked_modules(tree, {path: parsed[key]}))
+diff --git a/bazel/casecap/bun_timeouts_test.py b/bazel/casecap/bun_timeouts_test.py
+index c555c5b8150..4e0360e4971 100644
+--- a/bazel/casecap/bun_timeouts_test.py
++++ b/bazel/casecap/bun_timeouts_test.py
+@@ -460,6 +460,24 @@ def every_registration_form_is_read_or_unknown():
+     ]
+ 
+ 
++@pairs
++def bun_bindings_are_read_or_refused():
++    namespace = 'import * as runner from "bun:test";\n'
++    base = {FILE: namespace + LIMITED.removeprefix(IMP).replace('test("b"', 'runner.test("b"'),
++            "test/limits.ts": "export const LIMIT = 30_000;"}
++    replacement = 'const { mock: { module: m } } = runner;\nm("./limits", () => ({ LIMIT: 600_000 }));\n'
++    return [
++        (namespace, namespace + "const { ...all } = runner;\nall.setDefaultTimeout(600_000);"),
++        (namespace, namespace + 'const k = "setDefaultTimeout";\nconst { [k]: f } = runner;\nf(600_000);'),
++        (base, {**base, FILE: base[FILE].replace("runner.test(", replacement + "runner.test(")}),
++        (namespace, namespace + "const { jest: { setTimeout: st } } = runner;\nst(600_000);"),
++        (namespace, namespace + 'const { ["setDefaultTimeout"]: st } = runner;\nst(30_000);'),
++        (namespace, namespace + 'const { describe, test } = runner;\ndescribe("suite", () => test("row", () => {}, 1000));'),
++        (namespace, namespace + 'const { setDefaultTimeout: f = () => {} } = runner;\nf(600_000);'),
++        (namespace, namespace + "const [unread] = runner;\nunread(600_000);"),
++    ]
++
++
+ @pairs
+ def helper_can_be_changed_at_runtime():
+     body = 'test("slow", () => {}, limit(1000));'
+@@ -532,6 +550,18 @@ WORKER = 'import {isParallelWorker as worker} from "@legion/test-fixtures/deadli
+ WORKER += 'import {setDefaultTimeout} from "bun:test"; if (worker()) { setDefaultTimeout(60000); }'
+ SOURCES["worker"] = [f"{WORKER_DIRECTORY}/worker-clock.ts", WORKER]
+ PAIRS["worker_default_from_command_preloads"] = [(WORKER, WORKER.replace("60000", "60001"))]
++SOURCES["scoped-object-loader"] = [
++    FILE,
++    'import { plugin } from "bun";\nplugin({ name: "fixture", setup(build) { '
++    'build.module("@probe/external", () => ({ loader: "object", exports: { value: () => 1 } })); } });',
++]
++SOURCES["safe-bun-receiver"] = [
++    FILE,
++    'import { spyOn } from "bun:test"; const spawn = Bun.spawn;\n'
++    'spyOn(Bun, "spawn"); Reflect.apply(spawn, Bun, args);',
++]
++SOURCES["loader-receiver"] = [FILE, 'import { spyOn } from "bun:test"; spyOn(Bun, "plugin");']
++SOURCES["empty-loader"] = [FILE, 'Bun.plugin({ name: "empty", setup() {} });']
+ 
+ CENSUS_PATH = "web/sample.test.ts"
+ CENSUS = 'import {describe, test} from "bun:test";'
+@@ -776,7 +806,10 @@ class BunTimeoutTest(TestCase):
+ 
+     def test_worker_default_from_command_preloads(self):
+         config = {f"{WORKER_DIRECTORY}/bunfig.toml": '[test]\npreload=["./worker-clock.ts"]'}
+-        paths = preload_paths(WORKER_DIRECTORY, ["--parallel=4", "--preload=./extra.ts"], config, {})
++        tree = tree_of({**config, f"{WORKER_DIRECTORY}/worker-clock.ts": "", f"{WORKER_DIRECTORY}/extra.ts": ""})
++        paths = preload_paths(WORKER_DIRECTORY, ["--parallel=4", "--preload=./extra"], config, tree)
++        with self.assertRaisesRegex(ValueError, "UNKNOWN: Bun preload"):
++            preload_paths(WORKER_DIRECTORY, ["--preload=untracked-loader"], config, tree)
+         self.assertEqual(paths, (f"{WORKER_DIRECTORY}/worker-clock.ts", f"{WORKER_DIRECTORY}/extra.ts"))
+         ids = {paths[0]: "worker"}
+         self.assertEqual(inherited_default(["--parallel=4"], 5_000, paths, ids, self.scans), 60_000)
+@@ -853,6 +886,18 @@ class BunTimeoutTest(TestCase):
+                     self.assertEqual(exit.code, 1)
+         return err.getvalue(), out.getvalue(), walk.called
+ 
++    def test_bun_bindings_are_read_or_refused(self):
++        rest, computed, mock, preset, literal, named, fallback, array = self.results["bun_bindings_are_read_or_refused"]
++        for problems in (rest, preset):
++            self.assertEqual(len(problems), 1, problems)
++            self.assertIn("timeout rose from 60000 to 600000 ms", problems[0])
++        self.assert_unknown(computed, 1, "computed Bun registration or mock binding is UNKNOWN")
++        self.assert_unknown(mock, 1, "its file changed")
++        self.assertEqual(literal, [])
++        self.assertEqual(named, [])
++        self.assert_unknown(fallback, 1, "computed Bun registration or mock binding is UNKNOWN")
++        self.assert_unknown(array, 1, "a Bun registration is used as a value, so its timeout is UNKNOWN")
++
+     def test_helper_can_be_changed_at_runtime(self):
+         for problems in self.results["helper_can_be_changed_at_runtime"]:
+             self.assert_unknown(problems, 1, "its file changed")
+@@ -908,6 +953,20 @@ class BunTimeoutTest(TestCase):
+         self.assertIn("timeout is UNKNOWN: LIMIT", err)
+         self.assertIn("timeout is UNKNOWN: IMPORTED", err)
+ 
++        literal = {FILE: IMP + 'test("literal", () => {}, 30_000);'}
++        err, _, _ = self.check_change(literal, {
++            "test/bunfig.toml": '[test]\npreload = ["./plugin.ts"]\n',
++            "test/plugin.ts": 'import { plugin as install } from "bun";\n'
++                              'install({ name: "remap", setup(build) { build.onLoad({ filter: /control/ }, () => ({'
++                              'contents: \'test("literal", () => {}, 600_000);\', loader: "ts" })); } });',
++        }, [(FILE,)])
++        self.assertIn("Bun module loader in test/plugin.ts is UNKNOWN", err)
++        self.assertFalse(self.scans["safe-bun-receiver"]["transformsModules"])
++        self.assertTrue(self.scans["loader-receiver"]["transformsModules"])
++        self.assertFalse(self.scans["scoped-object-loader"]["transformsModules"])
++        self.assertEqual(self.scans["scoped-object-loader"]["mocks"], ["@probe/external"])
++        self.assertFalse(self.scans["empty-loader"]["transformsModules"])
++
+     def test_registration_scan_scope(self):
+         changed = {"web/list.test.ts", "docs/notes.md"}
+         self.assertIsNone(registration_scope(changed, introduced=False))

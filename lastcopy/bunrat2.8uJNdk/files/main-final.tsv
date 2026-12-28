@@ -1,0 +1,34 @@
+packages/claude-envoy/tests/channel-fatal-exit.test.ts:341	row ["a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed",1]	DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS
+packages/envoy-client/src/__tests__/results-reading-one-line.test.ts:8	default ["setDefaultTimeout",1]	fileLimit(60_000 + ROW_MARGIN_MS)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:150	row ["a captured answered ask survives edits with the served commit's own rendering",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:178	row ["a captured blocks read restores answered and copied ask attributes before listing",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:204	row ["captured block metadata survives restored text and blocks reads without counting an ask twice",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:265	row ["captured ask state is applied after the listing assigns the block ids",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:29	hook ["beforeAll",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:295	row ["a missing or differently typed listed block retains the sparse range fallback",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:319	row ["uploads over a captured document retain the served ask answer through repeated replacements",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:349	row ["an answered ask whose block a write removes reads answered again once a later write brings the block back",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:381	row ["node-only served builds retain captured text asks through edits and uploads without writing answer attributes",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts:502	row ["the replay serves restored captured text before the first write",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/case-world.test.ts:10	default ["setDefaultTimeout",1]	fileRowLimit( { part: "the patched case's git commands", boundMs: 23 * VCS_COMMAND.boundMs }, { part: "the patched case's scripts", boundMs: 6 * SCRIPT_RUN.boundMs } )
+packages/pi-legion/scripts/skill-scenarios/controller-p0-world-check.test.ts:10	default ["setDefaultTimeout",1]	fileRowLimit(SCRIPT_RUN)
+packages/pi-legion/scripts/skill-scenarios/controller-p0-world-check.test.ts:271	row ["settings FIFO","T47: refuses a settings FIFO without reading it",1]	limit
+packages/pi-legion/scripts/skill-scenarios/controller-p0-world-check.test.ts:362	row ["T47: a failing world check prints no home, client path or settings text","for %s, names the pane HOME and the password-file home as different sources","each",1]	limit
+packages/pi-legion/scripts/skill-scenarios/controller-p0-world-check.test.ts:374	row ["T47: a failing world check prints no home, client path or settings text","for a second client under the pane HOME on PATH, prints neither the home nor the path",1]	limit
+packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts:264	hook ["beforeAll",1]	rowWithLimit(SCRIPT_RUN)
+packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts:28	default ["setDefaultTimeout",1]	fileRowLimit(SCRIPT_RUN, SCRIPT_RUN, SCRIPT_RUN)
+packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts:106	row ["a module the program does not build against is a rig error naming the build's error",1]	rowWithLimit(PARSER_BUILD)
+packages/pi-legion/scripts/skill-scenarios/fetch-spec-sources.test.ts:9	default ["setDefaultTimeout",1]	fileRowLimit()
+packages/pi-legion/scripts/skill-scenarios/label-checkouts.test.ts:8	default ["setDefaultTimeout",1]	fileRowLimit(LABEL_CHECKOUTS, LABEL_CHECKOUTS)
+packages/pi-legion/scripts/skill-scenarios/label-comments.test.ts:9	default ["setDefaultTimeout",1]	fileRowLimit()
+packages/pi-legion/scripts/skill-scenarios/owner-cases-shell.test.ts:165	row ["a bundleFor bundle answers the owner's `dispatch read --issue` in the replay's Dispatch stand-in, each read captured",1]	rowWithLimit(SCRIPT_RUN)
+packages/pi-legion/scripts/skill-scenarios/production-dispatch.test.ts:16	default ["setDefaultTimeout",1]	fileRowLimit()
+packages/pi-legion/scripts/skill-scenarios/rig-controller-profile.test.ts:14	default ["setDefaultTimeout",1]	fileLimit(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP))
+packages/pi-legion/scripts/skill-scenarios/rig-judge-omp.test.ts:20	default ["setDefaultTimeout",1]	fileLimit(rowLimit(JUDGE_OMP))
+packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts:12	default ["setDefaultTimeout",1]	fileLimit(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP))
+packages/pi-legion/scripts/skill-scenarios/rig.test.ts:42	default ["setDefaultTimeout",1]	fileLimit(Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP)))
+packages/pi-legion/scripts/skill-scenarios/run-names.test.ts:7	default ["setDefaultTimeout",1]	fileRowLimit({ ...SCRIPT_RUN, part: "run-names.ts" })
+packages/test-fixtures/src/temporary-directories.ts:144	hook ["beforeAll",1]	NO_HOOK_LIMIT
+packages/test-fixtures/src/temporary-directories.ts:147	hook ["afterAll",2]	NO_HOOK_LIMIT
+packages/test-fixtures/src/temporary-directories.ts:39	hook ["afterEach",1]	NO_HOOK_LIMIT
+packages/test-fixtures/src/temporary-directories.ts:45	hook ["afterAll",1]	NO_HOOK_LIMIT

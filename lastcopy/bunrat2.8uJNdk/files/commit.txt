@@ -1,0 +1,12 @@
+fix(test): refuse unreadable Bun registrations and command mocks (INFRA-9347)
+
+A test can change a shared timeout without changing its source when another
+file in the same Bun command mocks the module. Resolve mockers across the
+command's tests, preloads and imported helpers, and compare affected reads.
+
+Refuse helpers with runtime writes, ambiguous TypeScript path mappings,
+custom export conditions, and wrapper calls the reader cannot trace. A
+changed file cannot reuse an earlier unreadable registration to add rows.
+
+Skip import discovery for changes outside the Bun source and launch inputs,
+and read unchanged module contents in batches from the comparison tree.

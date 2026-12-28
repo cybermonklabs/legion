@@ -1,0 +1,81 @@
+From 0bede9bbbcbdb1f64d1981272def6ab8703e5f50 Mon Sep 17 00:00:00 2001
+From: probe <probe@example.invalid>
+Date: Thu, 24 Dec 2026 13:50:56 +0000
+Subject: [PATCH 1/2] base
+
+Omp-Session: 01a29252-238b-7351-8aba-dfa861b7b783
+---
+ .gitignore                     | 1 +
+ bazel/casecap/bun_timeouts.py  | 1 +
+ bazel/test-case-exceptions.tsv | 1 +
+ pkg/package.json               | 1 +
+ pkg/rows.test.ts               | 2 ++
+ 5 files changed, 6 insertions(+)
+ create mode 100644 .gitignore
+ create mode 100644 bazel/casecap/bun_timeouts.py
+ create mode 100644 bazel/test-case-exceptions.tsv
+ create mode 100644 pkg/package.json
+ create mode 100644 pkg/rows.test.ts
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..3c3629e
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1 @@
++node_modules
+diff --git a/bazel/casecap/bun_timeouts.py b/bazel/casecap/bun_timeouts.py
+new file mode 100644
+index 0000000..2154bc9
+--- /dev/null
++++ b/bazel/casecap/bun_timeouts.py
+@@ -0,0 +1 @@
++# placeholder so the checker counts as introduced
+diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
+new file mode 100644
+index 0000000..5b83d13
+--- /dev/null
++++ b/bazel/test-case-exceptions.tsv
+@@ -0,0 +1 @@
++public_target	runner	case_id	cap_seconds	from
+diff --git a/pkg/package.json b/pkg/package.json
+new file mode 100644
+index 0000000..5923f58
+--- /dev/null
++++ b/pkg/package.json
+@@ -0,0 +1 @@
++{"name": "@probe/pkg"}
+\ No newline at end of file
+diff --git a/pkg/rows.test.ts b/pkg/rows.test.ts
+new file mode 100644
+index 0000000..90386fc
+--- /dev/null
++++ b/pkg/rows.test.ts
+@@ -0,0 +1,2 @@
++import { test } from "bun:test";
++test("a", () => {}, 30_000);
+-- 
+2.47.3
+
+
+From 7d2a810f3689227a9ffa8d124f44e3a60f5c7242 Mon Sep 17 00:00:00 2001
+From: probe <probe@example.invalid>
+Date: Thu, 24 Dec 2026 13:51:12 +0000
+Subject: [PATCH 2/2] head
+
+Omp-Session: 01a29252-238b-7351-8aba-dfa861b7b783
+---
+ pkg/notes.ts | 1 +
+ 1 file changed, 1 insertion(+)
+ create mode 100644 pkg/notes.ts
+
+diff --git a/pkg/notes.ts b/pkg/notes.ts
+new file mode 100644
+index 0000000..ad1d380
+--- /dev/null
++++ b/pkg/notes.ts
+@@ -0,0 +1 @@
++export const x = 1;
+-- 
+2.47.3
+

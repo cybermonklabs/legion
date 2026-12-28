@@ -1,0 +1,33 @@
+The Bun timeout check now compares limits read through a same-file helper, an imported constant or a supported test wrapper. Previously it compared only literal limits; raising `HANG_GUARD_MS` in a separate module or passing a larger argument to `rowWaits` could leave the timeout expression unchanged and pass the check. This addresses the [test timeout requirement](https://dispatch.tail12ec1c.ts.net/issues/INFRA-9347). No timeout exception is added or raised.
+
+A changed test file cannot reuse an unreadable registration to add a row. The reader follows the Bun test namespace and literal destructuring, including its default export. It refuses bindings it cannot resolve. A mock in the same command invalidates values read from the module it replaces. A preload must resolve to one tracked source file. An empty plugin setup replaces nothing; a literal object plugin replaces the names it registers, regardless of each importer's path mappings. Other module loaders make the command's timeouts unknown.
+
+Host-tool bin setup and predicate waits now live outside the modules that register Bun timeouts. Their callers no longer need a broader exemption.
+
+## Contract change census
+
+- `bazel/test-inventory.sh` remains the checker's continuous integration entry point. The Python checker consumes the syntax reader's `transformsModules` flag and `virtualModules` names alongside its registration, mock and wrapper data. Search: `git grep -n -E 'bun-timeout-ast|casecap\.bun_timeouts|transformsModules|virtualModules'`.
+- The capped Bun launcher and the graph check both refuse `--conditions` because it can select a different timeout module. Both also refuse `BUN_OPTIONS`. The check reads tracked JavaScript and TypeScript path mappings and relative configuration inheritance, and refuses ambiguous resolution. The next edit to [`codex-real-suite.ts:86–87`](https://github.com/cybermonklabs/legion/blob/9cad5bc6202cd493085c433a70bef38cfeecb9e4/packages/claude-envoy/tests/codex-real-suite.ts#L86-L87) or [`setup.ts:39`](https://github.com/cybermonklabs/legion/blob/9cad5bc6202cd493085c433a70bef38cfeecb9e4/packages/dispatch/web/src/__tests__/setup.ts#L39) fails until the line that uses a Bun registration as a value is rewritten.
+
+## Known refusal
+
+- [`rig-rpc.test.ts:12`](https://github.com/cybermonklabs/legion/blob/32f39c7eb53a5902eaa485834a64bae6516c2ce0/packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts#L12) registers a 1,025-second Bun timer: four 240-second child allowances, 60 seconds of row work, and a 5-second margin. The reader cannot bound that call. Edits to the file stay refused until the timer is bounded; this pull request does not exempt it.
+
+## Verification
+
+- Earlier head `09cce614`: 31 timeout tests pass; 25 mutations fail their named controls. The same-tree source census counted 2,242 files, 499 literal operands, 190 reduced operands, 34 unreadable operands, six wrapper sites and six hook maps, with no timeout diagnostics. Those counts predate the final review fixes.
+- Real source controls at `09cce614`: raising the release-smoke limit reports 12 problems, raising `HANG_GUARD_MS` reports 360, and raising `COLD_PANE_GUARD_MS` reports 28. The release-smoke and cold-pane lowering controls report zero. An edit to an unreadable `DIAL_TIMEOUT_MS` input reports one problem.
+- The new tests first failed on same-command mocks, indirect mocks, a helper changed by an assignment or `eval`, TypeScript path remapping, `--conditions`, wrapper defaults and namespace calls, a renamed factory property, a new row through an unreadable alias, and the Go-only scan. A separate real Git probe showed the wrong result before the sibling/ancestor mock fix and a timeout diagnostic after it. Four additional mutations remove command scope, import traversal, mock invalidation, or the Go-only skip; each fails its named test.
+- At `b8d217c8`, `python3 -m unittest --durations 5 casecap.bun_timeouts_test casecap.graph_test casecap.seed_test` passed all 50 tests in 16.439 s. Git-backed probes reject the four destructuring bypasses, both default-namespace bypasses, the global Bun preload loader, and an object loader that replaces a module resolved through the importing file's project configuration. An ordinary edit beside an unchanged empty plugin passes.
+- The full source census of pinned main `b4008b05` used the saved 19,027-rule build graph and compared 2,354 sources across 188 commands in 95.411 s, with no Bun diagnostics or new unreadable operands. The same 34 unreadable operand sites remain in 18 files. The final Go-only reader skipped discovery and exited in 6.723 s.
+- With the same saved graph and TypeScript-only edit, the local reader took 88.007 s before the cost fix and 17.225 s after it. Git blob retrieval fell from 25.858 s to 7.663 s by reading object IDs in a buffered batch; syntax reads fell from 51.489 s to 2.677 s by walking only commands that select an affected source. Both runs compared 188 commands and 11 sources. The earlier build-cluster run at `9cad5bc6` measured 29.926 s for the Go-only inventory and 81.070 s for the TypeScript inventory; the uncached Bun unit target passed in 3.3 s. Those cluster measurements are not for this head.
+- The checker at `e68f036d` passed all 54 case-cap tests in 18.931 s, including the eight hidden wrapper routes. A separate probe refused a raise and a new 900-second row for each of five earlier forwarding forms. The checker is unchanged in the extraction commit. On pinned main `a1e28d8`, the same saved graph yielded no findings across 188 commands and 2,261 sources; the exact 34 unreadable operands did not change.
+- On the merge of `32f39c7e` and pinned main, the reader accepted separate edits to `legion.test.ts`, `label-features.test.ts`, and `own-group.ts`. Bun 1.4.4 passed smoke checks of the moved tool-bin and predicate-wait helpers. No case timer was raised or exempted.
+
+## Not proven
+
+- Complete inventory-stage wall time needs the two build-cluster runs: Go-only and TypeScript-only changes against the same candidate-on-main tree. Local source-reader timings are not inventory-stage timings. No Bazel build ran in the development pod.
+
+## Not covered
+
+- Deeper hiding of a registration or run-time module replacement is out of scope for this static reader. The case checker separately refuses a recorded duration over its cap. If a capped command starts reaching [`hold-lazy-loads.ts:51`](https://github.com/cybermonklabs/legion/blob/2fe5b7c1d9ef681683a9717c7b486bff160ed80f/packages/dispatch/web/src/__tests__/hold-lazy-loads.ts#L51), it fails closed because the reader cannot prove what that `onLoad` plugin replaces.
