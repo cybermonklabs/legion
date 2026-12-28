@@ -107,3 +107,16 @@ func TestADriveBuildIsBuiltBesideTheProgramsOwn(t *testing.T) {
 		}
 	}
 }
+
+func TestTwoFailedRequestsRefusesABuildWithAnotherStoreWait(t *testing.T) {
+	t.Parallel()
+	for _, build := range []BuildSpec{
+		{Program: programListener, Flags: map[string]string{"storeRequestWaitBuild": "20s"}},
+		{Program: programListener, LDFlags: []string{"-X", "main.storeRequestWaitBuild=20s"}},
+	} {
+		w := &loadWorkload{oc: &ObserverContext{Run: &EffectiveRun{Builds: []BuildSpec{build}}}}
+		if _, _, err := w.driveBuild(programListener, failedRequestsDrive); err == nil {
+			t.Errorf("the drive accepts another store wait: %+v", build)
+		}
+	}
+}

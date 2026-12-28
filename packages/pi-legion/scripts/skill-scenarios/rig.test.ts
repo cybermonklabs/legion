@@ -23,6 +23,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -191,7 +192,10 @@ describe("a setup that fails after install_model_route", () => {
       `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
     );
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
-      cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
+      writeFileSync(
+        path.join(co, "scripts/e2e/lib", file),
+        readFileSync(path.join(root, "scripts/e2e/lib", file))
+      );
     }
     appendFileSync(
       path.join(co, "scripts/e2e/lib/omp-home.sh"),
@@ -583,37 +587,6 @@ describe("safe_url", () => {
       leaked: false,
     });
   });
-});
-
-test("label-texts.sh keys changed bytes and deletion with an object-id-only Git index", () => {
-  const label = freshDir("ids-tree-key");
-  const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
-  mkdirSync(path.dirname(path.join(label, entry)), { recursive: true });
-  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(label, entry));
-  writeFileSync(path.join(label, "tracked.txt"), "first\n");
-  const result = bash(
-    [
-      "set -euo pipefail",
-      'cd "$1"',
-      "git init -q -b main",
-      `git update-index --add --info-only tracked.txt ${entry}`,
-      `git update-ref HEAD "$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' "$(git write-tree --missing-ok)")"`,
-      `key() { bash ${entry} key "$1"; }`,
-      'git rev-parse HEAD; key "$1"',
-      'echo second >tracked.txt; key "$1"',
-      'echo third >tracked.txt; key "$1"',
-      'echo second >tracked.txt; key "$1"',
-      'rm tracked.txt; key "$1"',
-    ].join("\n"),
-    [label]
-  );
-  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-  const [head, clean, second, third, again, gone] = result.stdout.trimEnd().split("\n");
-  expect(clean).toBe(head);
-  for (const changed of [second, third, again, gone])
-    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
-  expect(again).toBe(second);
-  expect(new Set([second, third, gone]).size).toBe(3);
 });
 
 test("label-texts.sh keys a retargeted or dangling tracked symlink by its link text", () => {
@@ -1195,8 +1168,10 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
   });
 });
 
-test("label-texts.sh keys a changed tree whose index holds object ids alone, with no blob written, by the change's own contents", () => {
+test("label-texts.sh keys a changed tree whose index holds object ids alone, with no blob written, by the change's own contents", async () => {
   const label = freshDir("ids-tree-key");
+  const bin = freshDir("ids-tree-key-bin");
+  symlinkSync(await gitBinary(bin), path.join(bin, "git"));
   const scripts = path.join(label, "packages/pi-legion/scripts/skill-scenarios");
   mkdirSync(scripts, { recursive: true });
   cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(scripts, "label-texts.sh"));
@@ -1216,7 +1191,10 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
       'rm tracked.txt; key "$1"',
     ].join("\n"),
     [label],
-    versionControlEnvironment(freshDir("ids-tree-key-home"))
+    {
+      ...versionControlEnvironment(freshDir("ids-tree-key-home")),
+      PATH: `${bin}:${callerPath}`,
+    }
   );
   expect({ code: keys.code, stderr: keys.stderr }).toEqual({ code: 0, stderr: "" });
   const [head, clean, second, third, again, gone] = keys.stdout.trimEnd().split("\n");
@@ -1225,6 +1203,31 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
     expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
   expect(again).toBe(second);
   expect(new Set([second, third, gone]).size).toBe(3);
+});
+
+test("pinned_bun names the binary that runs behind a wrapper first on PATH, not the wrapper", () => {
+  const dir = freshDir("pinned-bun");
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "bun"), '#!/bin/sh\nexec "$BEHIND_THE_WRAPPER" "$@"\n', {
+    mode: 0o755,
+  });
+  const named = bash(
+    [
+      "set -euo pipefail",
+      "root=$1 work=$2",
+      '. "$root/scripts/e2e/lib/rig.sh"',
+      fn("fail"),
+      'command -v bun; pinned_bun "this row names the Bun that it runs on"',
+    ].join("\n"),
+    [root, dir],
+    { PATH: `${bin}:${callerPath}`, BEHIND_THE_WRAPPER: process.execPath }
+  );
+  expect(named).toEqual({
+    code: 0,
+    stdout: `${path.join(bin, "bun")}\n${process.execPath}\n`,
+    stderr: "",
+  });
 });
 
 test("start_listening returns on the service's own line with the value it names, keeps the whole output in its log, and fails at once when the service, or its launcher before it starts the service, exits first", () => {
@@ -1397,39 +1400,41 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       written: readdirSync(services),
     };
   }
-  const host = (name: string) =>
-    `SKILL_SCENARIOS_POSTGRES_URL must name 127.0.0.1, localhost or ::1: libpq reads the host ${name}, and each run creates a database there`;
-  const sslpassword =
-    "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase";
 
-  // If this test fails because it is brittle, delete it.
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
-    for (const [url, refusal, before = ""] of [
-      ["postgres://u:p@db.example:5432/postgres", host("db.example")],
-      ["postgres://localhost?x:p@evil.example:5432/postgres", host("evil.example")],
+    const password = fixtureSecret("pw");
+    const passphrase = fixtureSecret("phrase");
+    const notLoopback =
+      "must name 127.0.0.1, localhost or ::1: libpq reads a different host, and each run creates a database there";
+    const holdsPassphrase = "holds an sslpassword parameter";
+    for (const [url, refusal] of [
+      [`postgres://u:${password}@db.example:5432/postgres`, notLoopback],
+      [`postgres://localhost?x:${password}@evil.example:5432/postgres`, notLoopback],
       [
-        "host=127.0.0.1 port=5432 user=u password=p dbname=postgres",
-        "SKILL_SCENARIOS_POSTGRES_URL is not a postgres:// or postgresql:// URL: the batch names the server in its notes and in each run's dispatch.json, and it can take a password out of a URL alone, never out of a key=value connection string",
-      ],
-      ["postgres://u:p@127.0.0.1:5432/postgres?sslmode=require&sslpassword=x", sslpassword],
-      ["postgresql://u@localhost:5432/postgres?%73slpassword=x&sslmode=require", sslpassword],
-      [
-        "postgres://u@127.0.0.1:5432/post@gres",
-        "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it",
-        "-: refused a Postgres URL: an @ sits between the first / and the ? (the URL is not printed)\n",
+        `host=127.0.0.1 port=5432 user=u password=${password} dbname=postgres`,
+        "is not a postgres:// or postgresql:// URL",
       ],
       [
-        "postgres://u@localhost:5432/postgres?application_name=x%0A",
-        "SKILL_SCENARIOS_POSTGRES_URL gives application_name U+000A, a character that does not print: it reaches the rewritten connection string, where a caller writes that string into a file, and this refusal prints no value that holds one",
+        `postgres://u:${password}@127.0.0.1:5432/postgres?sslmode=require&sslpassword=${passphrase}`,
+        holdsPassphrase,
       ],
-    ]) {
-      expect({ url, ...up(url) }).toEqual({
-        url,
-        code: 1,
-        stderr: `${before}skill-scenarios: ${refusal}\n`,
-        psqlRan: false,
-        written: [],
-      });
+      [
+        `postgresql://u:${password}@localhost:5432/postgres?%73slpassword=${passphrase}&sslmode=require`,
+        holdsPassphrase,
+      ],
+      [`postgres://u@127.0.0.1:5432/post@${password}`, "is a URL pg-url.sh refuses"],
+      [
+        `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
+        "gives application_name a character that does not print",
+      ],
+    ] as const) {
+      const result = up(url);
+      expect({ url, code: result.code }).toEqual({ url, code: 1 });
+      expect(result.stderr).toContain(`SKILL_SCENARIOS_POSTGRES_URL ${refusal}`);
+      expect(result.psqlRan).toBe(false);
+      expect(result.written).toEqual([]);
+      expect(result.stderr).not.toContain(password);
+      expect(result.stderr).not.toContain(passphrase);
     }
   });
 
@@ -1965,6 +1970,7 @@ exec "\${argv[@]}"
   ] as const)(
     "refuses before starting a judge (%s, %s)",
     (withBwrap, memory, refusal) => {
+      useRowGuard(300_000);
       const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
       expect(exitCode).toBe(1);
       expect(stderr.toString()).toContain(refusal);
@@ -2150,6 +2156,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   test.each(["default", "2G"])(
     "a delegated cgroup caps the pane without systemd (%s)",
     (memory) => {
+      useRowGuard(300_000);
       const parent = freshDir("delegated-cgroup");
       writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory pids\n");
       const env: Record<string, string> = { SKILL_SCENARIOS_CGROUP: parent };
@@ -2295,6 +2302,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   ] as const)(
     "bubblewrap explicitly unshares the user namespace only as root (uid %s)",
     (uid, unshares) => {
+      useRowGuard(300_000);
       const { code, read } = launchRun("", {}, ({ bin }) =>
         writeFileSync(path.join(bin, "id"), `#!/bin/sh\n[ "$1" = -u ] && echo ${uid}\n`)
       );

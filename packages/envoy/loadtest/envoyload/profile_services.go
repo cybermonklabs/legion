@@ -31,11 +31,12 @@ const profileServiceDrainPause = 10 * time.Millisecond
 var profileServiceGeneration atomic.Uint64
 
 type profileServiceReaders struct {
-	work    *loadWorkload
-	readers map[int]*profileServiceReader
-	ids     []int
-	mu      sync.RWMutex
-	closed  bool
+	work     *loadWorkload
+	readers  map[int]*profileServiceReader
+	ids      []int
+	mu       sync.RWMutex
+	closed   bool
+	subjects []string
 }
 
 type profileServiceReader struct {
@@ -72,10 +73,10 @@ type profileServiceEvent struct {
 }
 
 func (w *loadWorkload) prepareProfileServices(ctx context.Context, schedule Schedule) (_ *profileServiceReaders, err error) {
-	if schedule.resolved == nil || schedule.resolved.profile == nil {
-		return nil, errors.New("profile services: the schedule holds no resolved causal construction")
-	}
 	profile := schedule.resolved.profile
+	if len(profile.serviceRoles) == 0 && len(schedule.resolved.serviceFilters) == 0 {
+		return &profileServiceReaders{work: w}, nil
+	}
 	if profile.serviceFactor < 1 || len(profile.serviceRoles) == 0 ||
 		len(profile.serviceReaders) != len(profile.serviceRoles)*profile.serviceFactor ||
 		len(profile.serviceReaders) != len(schedule.resolved.serviceFilters) {
@@ -86,6 +87,10 @@ func (w *loadWorkload) prepareProfileServices(ctx context.Context, schedule Sche
 		work: w, readers: make(map[int]*profileServiceReader, len(profile.serviceReaders)),
 		ids: slices.Sorted(maps.Keys(profile.serviceReaders)),
 	}
+	for _, message := range schedule.resolved.messages {
+		r.subjects = append(r.subjects, message.subject)
+	}
+	r.subjects = slices.Compact(slices.Sorted(slices.Values(r.subjects)))
 	taken := make(map[peakServiceReader]bool, len(profile.serviceReaders))
 	for _, id := range r.ids {
 		position := profile.serviceReaders[id]
@@ -232,6 +237,20 @@ func (w *loadWorkload) listenerConsumerNames() (consumernames.Mode, error) {
 	return consumernames.ModeFixed, nil
 }
 
+func (w *loadWorkload) listenerOfAnotherBuild(role string) bool {
+	if !slices.ContainsFunc(w.runListeners(), func(program string) bool { return role == bus.ListenerDurable(program) }) {
+		return false
+	}
+	build, ok := buildFor(w.oc.Run.Builds, programListener, "")
+	return ok && build.Commit != w.oc.Run.Run.Harness.Commit
+}
+
+func (r *profileServiceReaders) readsAlike(modeled, own []string) bool {
+	return !slices.ContainsFunc(r.subjects, func(subject string) bool {
+		return serviceFilterMatches(modeled, subject) != serviceFilterMatches(own, subject)
+	})
+}
+
 func consumerNotFound(err error) bool {
 	var apiErr *jetstream.APIError
 	return errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeConsumerNotFound
@@ -312,6 +331,9 @@ func (r *profileServiceReaders) read(ctx context.Context, reader *profileService
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
+	}
+	if own := profileServiceFilters(filters); reader.created.IsZero() && r.work.listenerOfAnotherBuild(reader.role) && r.readsAlike(reader.filters, own) {
+		reader.filters = own
 	}
 	record := profileServiceRecord{
 		Reader: reader.id, Role: reader.role, Replica: reader.replica, Real: reader.real,

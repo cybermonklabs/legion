@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The descriptions of `GET /api/v1/references` and `GET /api/v1/issues/{key}/references` in
+  `schemas/dispatch-openapi/`, and of `GET /api/v2/references` and
+  `GET /api/v2/issues/{key}/references` in `schemas/dispatch-openapi-v2/`, say that a node the
+  caller may not read answers as one that no node holds: a read of it is the 404 of a missing node,
+  an edge or a row at it is left out of every list and total, and a parent or an issue key that
+  names it is withheld. The descriptions of `GET /api/v1/references` and `GET /api/v2/references`
+  also say that they answer no restricted member (`403 RESTRICTED_MEMBER`).
+time: 2026-12-24T08:57:56Z
+custom:
+    Issue: pr13449

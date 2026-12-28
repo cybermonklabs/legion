@@ -1,9 +1,15 @@
-load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/go:defs.bzl", "go_library")
 load("//bazel/sh:defs.bzl", "deadline_test")
 
 # gazelle:exclude check
 
-all_files()
+go_library(
+    name = "alerts",
+    srcs = ["alerts.go"],
+    embedsrcs = ["delivery.rules.yaml"],
+    importpath = "github.com/sjawhar/envoy/alerts",
+    visibility = ["//visibility:public"],
+)
 
 # keep
 exports_files(

@@ -24,7 +24,7 @@ _AGENTSESSION_PARTS = {
     "fault-fence": ["cpu:3"],
     "fault-log": ["cpu:3"],
     "fault-cancel": ["cpu:3"],
-    "fault-starting": [],
+    "fault-starting": ["cpu:2"],
 }
 
 AGENTSESSION_PART_IDS = ["agentsession/" + part for part in _AGENTSESSION_PARTS]

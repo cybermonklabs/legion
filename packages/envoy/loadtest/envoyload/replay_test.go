@@ -604,7 +604,7 @@ func TestStagingTakesOnlyACommittedCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{manifest.Name: manifestSHA(fixtures), generated.Name: manifestSHA(generator)}; !maps.Equal(committedCorpora, want) {
+	if want := map[string]committedCorpus{manifest.Name: {manifestSHA(fixtures), len(manifest.Deliveries)}, generated.Name: {manifestSHA(generator), len(generated.Deliveries)}}; !maps.Equal(committedCorpora, want) {
 		t.Errorf("the committed corpora are %v, want the fixture corpus and the generator's committed one: %v", committedCorpora, want)
 	}
 

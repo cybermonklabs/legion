@@ -94,9 +94,10 @@ type InterestRowRead struct {
 	Topics int  `json:"topics"`
 }
 
-// InterestRecordRead is the read interest_record: how many topics the drive registered and the
-// bytes of their JSON list, the first of them, a wildcard, and how many others it covers, and how
-// the interest store holds the record, in Chunks chunks of Generation, or whole where Chunks is 0.
+// InterestRecordRead is the read interest_record: how many of the topics that the drive registered
+// the stored record holds and the bytes of their JSON list, the first of them, a wildcard, and how
+// many others it covers, and how the interest store holds the record, in Chunks chunks of Generation,
+// or whole where Chunks is 0.
 type InterestRecordRead struct {
 	Topics        int    `json:"topics"`
 	TopicsBytes   int    `json:"topics_bytes"`
@@ -155,13 +156,35 @@ var heldMentionSteps = []string{heldEventStored, heldDeliveryRefused, heldMentio
 
 // RoleHolderKillReads is the read deliveries_to_next_holder: the role, its killed holder, the
 // session that took the role, the event ids of the role messages the killed holder owed, and each
-// copy of them that any session received by the phase's end.
+// copy of them that any session received by the phase's end. Kept is a read of its own.
 type RoleHolderKillReads struct {
-	Role         string         `json:"role"`
-	FormerHolder string         `json:"former_holder"`
-	NextHolder   string         `json:"next_holder"`
-	Owed         []string       `json:"owed"`
-	Received     []DriveMessage `json:"received"`
+	Role         string          `json:"role"`
+	FormerHolder string          `json:"former_holder"`
+	NextHolder   string          `json:"next_holder"`
+	Owed         []string        `json:"owed"`
+	Received     []DriveMessage  `json:"received"`
+	Kept         KeptRoleMessage `json:"-"`
+}
+
+// KeptRoleMessage is the read kept_role_message: one message to a role that no session had held,
+// which the listener has nobody to give to. Stored is each copy of it that the stream held before a
+// session took the role, ClaimedAt when the listener had answered NextHolder's claim, and Received
+// each copy that any session received by the phase's end.
+type KeptRoleMessage struct {
+	Role       string             `json:"role"`
+	EventID    string             `json:"event_id"`
+	SentAt     time.Time          `json:"sent_at"`
+	Stored     []RoleMessageStore `json:"stored"`
+	NextHolder string             `json:"next_holder"`
+	ClaimedAt  time.Time          `json:"claimed_at"`
+	Received   []DriveMessage     `json:"received"`
+}
+
+// RoleMessageStore is one stored copy of a role message: its place in the stream and its subject.
+type RoleMessageStore struct {
+	StreamSeq uint64    `json:"stream_seq"`
+	Subject   string    `json:"subject"`
+	At        time.Time `json:"at"`
 }
 
 // ResendReads are the answers of resend_in_process, and what NATS carried of each of its publishes.
@@ -222,8 +245,8 @@ type HandbackDriveHooks struct {
 // back; each incarnation of the durable; each delivery of a message of the drive, with the
 // incarnation that made it and that incarnation's own count of the message's deliveries; each -NAK
 // that reached the durable's name; and the holder's WARN lines that say it severed its connection.
-// A delivery names the durable but not the incarnation, so its incarnation is the last one created
-// before it arrived: a take-over deletes one before it creates the next.
+// Each incarnation numbers its deliveries from 1, so one whose number does not rise is the first of
+// the next incarnation. A -NAK names no process that sent it.
 type HandbackReads struct {
 	HandedBack     []string
 	DurableCreated []HandbackConsumer
@@ -234,7 +257,8 @@ type HandbackReads struct {
 
 // HandbackConsumer is one incarnation of the intake's durable, which a take-over deletes and creates
 // again under the same name: Consumer is its deliver subject, which no other incarnation has,
-// Receiver the process that created it and CreatedAt the server's time of its creation.
+// Receiver the process whose log says that it took the hold, and CreatedAt the server's time of its
+// creation.
 type HandbackConsumer struct {
 	Consumer  string    `json:"consumer"`
 	Receiver  string    `json:"receiver"`
@@ -326,14 +350,13 @@ type DriveAnswer struct {
 
 func (a DriveAnswer) accepted() bool { return a.Status == http.StatusOK && a.RetryAfter == "" }
 
-// DriveMessage is one copy of a message where a drive read it arrive. StreamSeq is the place of the
-// stored message the copy came from, where the drive reads it. Sender is the instance id of the
-// program that sent the message, where the drive reads that.
+// DriveMessage is one copy of a message where a drive read it arrive. EventID is the one that the copy
+// itself carried, or the drive's mark for a frame that nothing decodes. StreamSeq is the place of the
+// stored message the copy came from, where the drive reads it.
 type DriveMessage struct {
 	EventID   string    `json:"event_id"`
-	Receiver  string    `json:"receiver"`
+	Receiver  string    `json:"receiver,omitempty"`
 	Path      string    `json:"path,omitempty"`
-	Sender    string    `json:"sender,omitempty"`
 	StreamSeq uint64    `json:"stream_seq,omitempty"`
 	Consumer  string    `json:"consumer,omitempty"`
 	Count     uint64    `json:"count,omitempty"`
@@ -383,7 +406,7 @@ var driveSteps = map[string]driveStep{
 		authLockWait, FixedWait(2 * defaultReadyTimeout), SettleWait, settleOverrun, authLockWait, SettleWait, FixedWait(driveHeldMentionHold), authLockWait,
 		FixedWait(driveHeldRetryWait), SettleWait, settleOverrun, FixedWait(driveSecondCopyWait), FixedWait(2 * driveProgramStopWait), authLockWait, SettleWait,
 	}},
-	"role_holder_kill": {(*driveRun).roleHolderKill, []EventWait{SettleWait, settleOverrun, SettleWait}},
+	"role_holder_kill": {(*driveRun).roleHolderKill, []EventWait{SettleWait, FixedWait(driveKeptStoreWait), settleOverrun, SettleWait}},
 	handbackDrive: {(*driveRun).takeoverStalledHandback, []EventWait{
 		authLockWait, FixedWait(defaultReadyTimeout), FixedWait(defaultReadyTimeout), FixedWait(handbackSteps * handbackStepWait), FixedWait(handbackReadWait),
 		FixedWait(handbackRenewWait), FixedWait(handbackWindow), DriveWait, DriveWait, FixedWait(handbackSettle), FixedWait(driveProgramStopWait),
@@ -727,8 +750,17 @@ func (d *driveRun) roleHolderKill(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("role_holder_kill: read the copies of the owed messages at the phase's end: %w", err)
 		}
-		kill.Received = nonNilSlice(received)
+		kept := kill.Kept
+		kill.Received, kept.Received = []DriveMessage{}, []DriveMessage{}
+		for _, copy := range received {
+			if copy.EventID == kept.EventID {
+				kept.Received = append(kept.Received, copy)
+			} else {
+				kill.Received = append(kill.Received, copy)
+			}
+		}
 		d.read("deliveries_to_next_holder", kill)
+		d.read("kept_role_message", kept)
 		return nil
 	})
 	d.own = func(l DriveLogLine) bool {
@@ -1384,7 +1416,7 @@ func (p *readingProxy) Close() error {
 	return err
 }
 
-// DriveLogLine is one line of a program's log as ParseDriveLog reads it: a record of log/slog's
+// DriveLogLine is one line of a program's log as parseDriveLogLines reads it: a record of log/slog's
 // JSON handler (the listener's), a record of its text handler (Dispatch's), or a line of the
 // standard log package without its date and time: a record of log/slog's default handler (the
 // listener's NATS connections'), or a msg alone (the webhook routes' `<source> publish ...`). Any
@@ -1400,7 +1432,7 @@ type DriveLogLine struct {
 
 func (l DriveLogLine) at() (time.Time, error) { return time.Parse(time.RFC3339Nano, l.Attrs["time"]) }
 
-// DriveLogMatch is what ParseDriveLog read of a program's log for one drive.
+// DriveLogMatch is what judgeDriveLog read of a program's log for one drive.
 type DriveLogMatch struct {
 	Drive   string                    `json:"drive"`
 	Lines   map[string][]DriveLogLine `json:"lines"`
@@ -1672,13 +1704,6 @@ func logDuration(value string) (time.Duration, bool) {
 		return time.Duration(n), true
 	}
 	return 0, false
-}
-
-// ParseDriveLog reads logBytes, what the drive's program logged while the drive ran, and answers
-// the lines of the drive's pass read, the lines it forbids and whether the log shows it. A drive
-// whose reads are no log lines is an error.
-func ParseDriveLog(driveName string, logBytes []byte) (DriveLogMatch, error) {
-	return judgeDriveLog(driveName, parseDriveLogLines(logBytes))
 }
 
 func judgeDriveLog(driveName string, lines []DriveLogLine) (DriveLogMatch, error) {
