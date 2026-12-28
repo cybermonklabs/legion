@@ -1,0 +1,5 @@
+{"case":"TestFast","status":"pass","seconds":0.058794232}
+{"case":"TestChildSleep","status":"pass","seconds":0.000007159}
+{"case":"TestHelperSpawn","status":"pass","seconds":0.000003121}
+{"case":"TestHelperBody","status":"skip","seconds":0.000004334}
+{"complete":true}

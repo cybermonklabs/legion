@@ -1,0 +1,4 @@
+== clock2-old-1: wrapper exit 2 in 1.310495754 s; work /work/.tmp/capmultirun.CocVsX/ctl.clock2-old-1.lw6LxW
+   log: 2026/12/24 08:48:51 case cap: unexpected framed run for TestCaseCapLiveClock
+   log: //plant:clock2-old-1: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.clock2-old-1.lw6LxW/out/casecap/go-452590.jsonl: missing completion footer
+   record: {"case":"TestCaseCapLiveClock","status":"pass","seconds":0.0002268}

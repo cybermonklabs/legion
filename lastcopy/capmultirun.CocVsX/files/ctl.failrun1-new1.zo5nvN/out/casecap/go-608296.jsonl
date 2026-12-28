@@ -1,0 +1,6 @@
+{"case":"TestFast","status":"pass","seconds":0.000016472}
+{"case":"TestPlantedFail","status":"fail","seconds":0.000043163}
+{"case":"TestSecondRunSleep","status":"pass","seconds":0.000001693}
+{"case":"TestFast","status":"pass","seconds":0.000001159}
+{"case":"TestPlantedFail","status":"pass","seconds":8.95e-7}
+{"case":"TestSecondRunSleep","status":"pass","seconds":9.62e-7}

@@ -1,0 +1,23 @@
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestPlantedFail
+    plant_test.go:30: planted failure
+--- FAIL: TestPlantedFail (0.00s)
+=== NAME  
+=== RUN   TestSecondRunSleep
+--- PASS: TestSecondRunSleep (0.00s)
+=== NAME  
+FAIL
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestPlantedFail
+--- PASS: TestPlantedFail (0.00s)
+=== NAME  
+=== RUN   TestSecondRunSleep
+--- PASS: TestSecondRunSleep (0.00s)
+=== NAME  
+PASS
+2026/12/24 09:33:13 case cap: no framed package PASS from Go testing.M.Run
+//plant:failrun1-new1: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.failrun1-new1.zo5nvN/out/casecap/go-608296.jsonl: missing completion footer

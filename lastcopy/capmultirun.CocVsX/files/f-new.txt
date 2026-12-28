@@ -1,0 +1,6 @@
+== fix-new: wrapper exit 0 in 1.319744333 s; work /work/.tmp/capmultirun.CocVsX/ctl.fix-new.2nxvA0
+   log:     reexec.go:54: runs only as the helper
+   record: {"case":"TestRunsInTheReexecutedCopy","status":"pass","seconds":0.003934707}
+   record: {"case":"TestHelperSharesTheRunsOutput","status":"pass","seconds":0.035991524}
+   record: {"case":"TestHelperBody","status":"skip","seconds":0.000100382}
+   record: {"complete":true}

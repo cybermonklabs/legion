@@ -1,0 +1,3 @@
+== fix-old: wrapper exit 2 in 1.356796103 s; work /work/.tmp/capmultirun.CocVsX/ctl.fix-old.j0NLHS
+   log: 2026/12/24 10:34:39 case cap: no framed package PASS from Go testing.M.Run
+   log: //plant:fix-old: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.fix-old.j0NLHS/out/casecap/go-920654.jsonl: missing completion footer

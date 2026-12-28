@@ -1,0 +1,20 @@
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestChildSleep
+--- PASS: TestChildSleep (0.00s)
+=== NAME  
+=== RUN   TestHelperSpawn
+=== RUN   TestHelperBody
+--- PASS: TestHelperBody (0.00s)
+=== NAME  
+PASS
+--- PASS: TestHelperSpawn (0.05s)
+=== NAME  
+=== RUN   TestHelperBody
+    plant.go:68: runs only as the helper
+--- SKIP: TestHelperBody (0.00s)
+=== NAME  
+PASS
+2026/12/24 10:24:03 case cap: unfinished Go cases: TestHelperSpawn
+//plant:helper-mut: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.helper-mut.Gh2fIk/out/casecap/go-869066.jsonl: missing completion footer

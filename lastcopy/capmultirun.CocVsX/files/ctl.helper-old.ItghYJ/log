@@ -1,0 +1,15 @@
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestChildSleep
+--- PASS: TestChildSleep (0.00s)
+=== NAME  
+=== RUN   TestHelperSpawn
+PASS
+--- PASS: TestHelperSpawn (0.12s)
+=== NAME  
+=== RUN   TestHelperBody
+    plant.go:68: runs only as the helper
+--- SKIP: TestHelperBody (0.00s)
+=== NAME  
+PASS

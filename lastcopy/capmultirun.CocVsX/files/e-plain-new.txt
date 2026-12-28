@@ -1,0 +1,7 @@
+== plain-new: wrapper exit 0 in 2.011480610 s; work /work/.tmp/capmultirun.CocVsX/ctl.plain-new.jcawZv
+   log:     plant.go:68: runs only as the helper
+   record: {"case":"TestFast","status":"pass","seconds":0.058794232}
+   record: {"case":"TestChildSleep","status":"pass","seconds":0.000007159}
+   record: {"case":"TestHelperSpawn","status":"pass","seconds":0.000003121}
+   record: {"case":"TestHelperBody","status":"skip","seconds":0.000004334}
+   record: {"complete":true}

@@ -1,0 +1,4 @@
+== clock-new-2: wrapper exit 0 in 1.338345840 s; work /work/.tmp/capmultirun.CocVsX/ctl.clock-new-2.9nzHgJ
+   record: {"case":"TestCaseCapLiveClock","status":"pass","seconds":0.000937018}
+   record: {"case":"TestCaseCapLiveClock","status":"pass","seconds":1.199853522}
+   record: {"complete":true}

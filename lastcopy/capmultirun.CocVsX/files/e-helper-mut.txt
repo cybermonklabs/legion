@@ -1,0 +1,7 @@
+== helper-mut: wrapper exit 2 in .837038914 s; work /work/.tmp/capmultirun.CocVsX/ctl.helper-mut.Gh2fIk
+   log:     plant.go:68: runs only as the helper
+   log: 2026/12/24 10:24:03 case cap: unfinished Go cases: TestHelperSpawn
+   log: //plant:helper-mut: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.helper-mut.Gh2fIk/out/casecap/go-869066.jsonl: missing completion footer
+   record: {"case":"TestFast","status":"pass","seconds":0.033191806}
+   record: {"case":"TestChildSleep","status":"pass","seconds":0.000009327}
+   record: {"case":"TestHelperBody","status":"pass","seconds":0.000032675}

@@ -1,0 +1,24 @@
+=== RUN   TestCaseCapLiveClock
+=== PAUSE TestCaseCapLiveClock
+=== NAME  
+=== CONT  TestCaseCapLiveClock
+=== RUN   TestCaseCapLiveClock/parallel_child
+=== PAUSE TestCaseCapLiveClock/parallel_child
+=== NAME  TestCaseCapLiveClock
+=== CONT  TestCaseCapLiveClock/parallel_child
+--- PASS: TestCaseCapLiveClock/parallel_child (0.00s)
+--- PASS: TestCaseCapLiveClock (0.00s)
+PASS
+=== RUN   TestCaseCapLiveClock
+=== PAUSE TestCaseCapLiveClock
+=== NAME  
+=== CONT  TestCaseCapLiveClock
+=== RUN   TestCaseCapLiveClock/parallel_child
+=== PAUSE TestCaseCapLiveClock/parallel_child
+=== NAME  TestCaseCapLiveClock
+=== CONT  TestCaseCapLiveClock/parallel_child
+--- PASS: TestCaseCapLiveClock/parallel_child (1.20s)
+--- PASS: TestCaseCapLiveClock (0.00s)
+PASS
+2026/12/24 08:44:20 case cap: unexpected framed run for TestCaseCapLiveClock
+//plant:clock-old-1: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.clock-old-1.bPTcCb/out/casecap/go-441877.jsonl: missing completion footer

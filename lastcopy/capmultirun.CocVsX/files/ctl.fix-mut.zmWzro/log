@@ -1,0 +1,17 @@
+=== RUN   TestRunsInTheReexecutedCopy
+--- PASS: TestRunsInTheReexecutedCopy (0.00s)
+=== NAME  
+=== RUN   TestHelperSharesTheRunsOutput
+=== RUN   TestHelperBody
+--- PASS: TestHelperBody (0.00s)
+=== NAME  
+PASS
+--- PASS: TestHelperSharesTheRunsOutput (0.06s)
+=== NAME  
+=== RUN   TestHelperBody
+    reexec.go:54: runs only as the helper
+--- SKIP: TestHelperBody (0.00s)
+=== NAME  
+PASS
+2026/12/24 10:34:39 case cap: unfinished Go cases: TestHelperSharesTheRunsOutput
+//plant:fix-mut: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.fix-mut.zmWzro/out/casecap/go-920653.jsonl: missing completion footer

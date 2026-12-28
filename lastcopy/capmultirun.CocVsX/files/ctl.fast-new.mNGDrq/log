@@ -1,0 +1,14 @@
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestSecondRunSleep
+--- PASS: TestSecondRunSleep (0.00s)
+=== NAME  
+PASS
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestSecondRunSleep
+--- PASS: TestSecondRunSleep (0.01s)
+=== NAME  
+PASS

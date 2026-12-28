@@ -1,0 +1,6 @@
+== slow-old2: wrapper exit 2 in 61.467139066 s; work /work/.tmp/capmultirun.CocVsX/ctl.slow-old2.z2Jx0O
+   log: 2026/12/24 09:34:14 case cap: unexpected framed run for TestFast
+   log: //plant:slow-old2: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.slow-old2.z2Jx0O/out/casecap/go-608295.jsonl: missing completion footer
+   record: {"case":"TestFast","status":"pass","seconds":0.000011374}
+   record: {"case":"TestPlantedFail","status":"pass","seconds":0.000079027}
+   record: {"case":"TestSecondRunSleep","status":"pass","seconds":0.000001761}

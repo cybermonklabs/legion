@@ -1,0 +1,7 @@
+== reexec-new: wrapper exit 0 in 1.933948440 s; work /work/.tmp/capmultirun.CocVsX/ctl.reexec-new.Ku5kNu
+   log:     plant.go:68: runs only as the helper
+   record: {"case":"TestFast","status":"pass","seconds":0.047142726}
+   record: {"case":"TestChildSleep","status":"pass","seconds":0.000011018}
+   record: {"case":"TestHelperSpawn","status":"pass","seconds":0.000003273}
+   record: {"case":"TestHelperBody","status":"skip","seconds":0.000004612}
+   record: {"complete":true}

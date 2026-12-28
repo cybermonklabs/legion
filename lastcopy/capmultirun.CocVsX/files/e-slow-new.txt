@@ -1,0 +1,8 @@
+== slowchild-new: wrapper exit 1 in 62.069221356 s; work /work/.tmp/capmultirun.CocVsX/ctl.slowchild-new.nlSMS7
+   log:     plant.go:68: runs only as the helper
+   log: //plant:slowchild-new: ["TestChildSleep"] took 61.010316004 s; cap 60 s (default)
+   record: {"case":"TestFast","status":"pass","seconds":0.007578688}
+   record: {"case":"TestChildSleep","status":"pass","seconds":61.010316004}
+   record: {"case":"TestHelperSpawn","status":"pass","seconds":0.000006591}
+   record: {"case":"TestHelperBody","status":"skip","seconds":0.000005618}
+   record: {"complete":true}

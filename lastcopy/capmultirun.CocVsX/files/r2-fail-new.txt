@@ -1,0 +1,9 @@
+== failrun1-new2: wrapper exit 2 in .582614334 s; work /work/.tmp/capmultirun.CocVsX/ctl.failrun1-new2.INKbxB
+   log: 2026/12/24 09:33:13 case cap: a framed package FAIL from Go testing.M.Run, but the test binary exited 0
+   log: //plant:failrun1-new2: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.failrun1-new2.INKbxB/out/casecap/go-608294.jsonl: missing completion footer
+   record: {"case":"TestFast","status":"pass","seconds":0.00124595}
+   record: {"case":"TestPlantedFail","status":"fail","seconds":0.000061918}
+   record: {"case":"TestSecondRunSleep","status":"pass","seconds":0.000002052}
+   record: {"case":"TestFast","status":"pass","seconds":0.000001431}
+   record: {"case":"TestPlantedFail","status":"pass","seconds":0.000001454}
+   record: {"case":"TestSecondRunSleep","status":"pass","seconds":0.000001145}

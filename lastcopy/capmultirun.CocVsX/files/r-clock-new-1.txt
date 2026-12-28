@@ -1,0 +1,5 @@
+== clock-new-1: wrapper exit 1 in 1.347006154 s; work /work/.tmp/capmultirun.CocVsX/ctl.clock-new-1.TvuPHI
+   log: //plant:clock-new-1: ["TestCaseCapLiveClock"] took 1.200227343 s; cap 1 s (/work/.tmp/capmultirun.CocVsX/ctl.clock-new-1.TvuPHI/runfiles/cap.tsv)
+   record: {"case":"TestCaseCapLiveClock","status":"pass","seconds":0.000037012}
+   record: {"case":"TestCaseCapLiveClock","status":"pass","seconds":1.200227343}
+   record: {"complete":true}

@@ -1,0 +1,9 @@
+== slow-new2: wrapper exit 1 in 61.473397943 s; work /work/.tmp/capmultirun.CocVsX/ctl.slow-new2.Vmf4fW
+   log: //plant:slow-new2: ["TestSecondRunSleep"] took 61.047703585 s; cap 60 s (default)
+   record: {"case":"TestFast","status":"pass","seconds":0.000020728}
+   record: {"case":"TestPlantedFail","status":"pass","seconds":0.000003264}
+   record: {"case":"TestSecondRunSleep","status":"pass","seconds":0.000001304}
+   record: {"case":"TestFast","status":"pass","seconds":9.38e-7}
+   record: {"case":"TestPlantedFail","status":"pass","seconds":7.93e-7}
+   record: {"case":"TestSecondRunSleep","status":"pass","seconds":61.047703585}
+   record: {"complete":true}

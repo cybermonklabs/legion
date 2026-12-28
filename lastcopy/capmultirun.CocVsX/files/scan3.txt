@@ -1,0 +1,18 @@
+EXEC packages/daemon/cmd/legion (main)
+    exec.Command via TestMain>main>run>runIn>newRoot>newWorkingCopyCommand>warmTaskCopy>detachCodegraphBuild @/work/.tmp/capmultirun.CocVsX/src4/packages/daemon/cmd/legion/worker_shim_host.go:426:11
+EXEC packages/daemon/internal/daemon (daemon)
+    exec.CommandContext via TestMain>scratchDispatchTemplateMain>run>prepare>readBoot>readTmux>resolveTools>checkJJVersion @/work/.tmp/capmultirun.CocVsX/src4/packages/daemon/internal/daemon/tools.go:132:13
+EXEC packages/daemon/internal/launcher (launcher)
+    exec.Command via TestMain>sessionPeerShim @/work/.tmp/capmultirun.CocVsX/src4/packages/daemon/internal/launcher/sessionpeer_test.go:638:11
+    exec.Command via TestMain>runWithSandboxScratch=runWithLinuxScratch @/work/.tmp/capmultirun.CocVsX/src4/packages/daemon/internal/launcher/roleinit_temporaries_linux_test.go:53:10
+EXEC packages/daemon/internal/omprpc (omprpc)
+    exec.Command via TestMain>startShortOfDescriptors>Start @/work/.tmp/capmultirun.CocVsX/src4/packages/daemon/internal/omprpc/omprpc.go:108:9
+    exec.Command via TestMain>peer @/work/.tmp/capmultirun.CocVsX/src4/packages/daemon/internal/omprpc/omprpc_test.go:94:12
+EXEC packages/daemon/internal/shim (shim_test)
+    exec.Command via TestMain>fakeOMP @/work/.tmp/capmultirun.CocVsX/src4/packages/daemon/internal/shim/shim_test.go:205:16
+EXEC tools/bazelci/cmd/ci-size (main)
+    exec.Command via TestMain>binary @/work/.tmp/capmultirun.CocVsX/src4/tools/bazelci/cmd/ci-size/main_test.go:55:11
+EXEC tools/moves/gosplit (gosplit_test)
+    exec.Command via TestMain>build @/work/.tmp/capmultirun.CocVsX/src4/tools/moves/gosplit/gosplit_test.go:71:9
+EXEC tools/quality/internal/tools (tools)
+    exec.Command via TestMain>installTestNpmCache @/work/.tmp/capmultirun.CocVsX/src4/tools/quality/internal/tools/testmain_test.go:29:20

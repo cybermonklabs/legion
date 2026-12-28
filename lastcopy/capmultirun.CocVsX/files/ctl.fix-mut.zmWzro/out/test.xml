@@ -1,0 +1,13 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="1" tests="1" time="0.000" name="pkg.TestHelperBody" timestamp="2026-12-24T10:34:39.626Z">
+		<testcase classname="pkg" name="TestHelperBody" time="0.000">
+			<skipped message="Skipped" type="">=== RUN   TestHelperBody&#xA;--- PASS: TestHelperBody (0.00s)&#xA;=== RUN   TestHelperBody&#xA;    reexec.go:54: runs only as the helper&#xA;--- SKIP: TestHelperBody (0.00s)&#xA;</skipped>
+		</testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.060" name="pkg.TestHelperSharesTheRunsOutput" timestamp="2026-12-24T10:34:39.600Z">
+		<testcase classname="pkg" name="TestHelperSharesTheRunsOutput" time="0.060"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.043" name="pkg.TestRunsInTheReexecutedCopy" timestamp="2026-12-24T10:34:39.557Z">
+		<testcase classname="pkg" name="TestRunsInTheReexecutedCopy" time="0.000"></testcase>
+	</testsuite>
+</testsuites>

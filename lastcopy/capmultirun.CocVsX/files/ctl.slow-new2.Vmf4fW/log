@@ -1,0 +1,21 @@
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestPlantedFail
+--- PASS: TestPlantedFail (0.00s)
+=== NAME  
+=== RUN   TestSecondRunSleep
+--- PASS: TestSecondRunSleep (0.00s)
+=== NAME  
+PASS
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestPlantedFail
+--- PASS: TestPlantedFail (0.00s)
+=== NAME  
+=== RUN   TestSecondRunSleep
+--- PASS: TestSecondRunSleep (61.05s)
+=== NAME  
+PASS
+//plant:slow-new2: ["TestSecondRunSleep"] took 61.047703585 s; cap 60 s (default)

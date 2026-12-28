@@ -1,0 +1,16 @@
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestSecondRunSleep
+--- PASS: TestSecondRunSleep (0.00s)
+=== NAME  
+PASS
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestSecondRunSleep
+--- PASS: TestSecondRunSleep (0.01s)
+=== NAME  
+PASS
+2026/12/24 08:37:08 case cap: unexpected framed run for TestFast
+//plant:fast-old: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.fast-old.rpejU3/out/casecap/go-424506.jsonl: missing completion footer

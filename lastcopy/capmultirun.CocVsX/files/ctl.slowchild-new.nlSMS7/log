@@ -1,0 +1,15 @@
+=== RUN   TestFast
+--- PASS: TestFast (0.00s)
+=== NAME  
+=== RUN   TestChildSleep
+--- PASS: TestChildSleep (61.01s)
+=== NAME  
+=== RUN   TestHelperSpawn
+--- PASS: TestHelperSpawn (0.00s)
+=== NAME  
+=== RUN   TestHelperBody
+    plant.go:68: runs only as the helper
+--- SKIP: TestHelperBody (0.00s)
+=== NAME  
+PASS
+//plant:slowchild-new: ["TestChildSleep"] took 61.010316004 s; cap 60 s (default)

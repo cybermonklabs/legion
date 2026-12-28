@@ -1,0 +1,10 @@
+packages/daemon/internal/daemon/scratch_dispatch_template_test.go
+packages/daemon/internal/testbuild/testbuild.go
+packages/daemon/internal/testpg/sqlcheck/sqlcheck.go
+packages/daemon/internal/testpg/template.go
+packages/daemon/internal/testpg/testdb/template.go
+packages/envoy/cmd/cipher-refgen/codes_test.go
+packages/envoy/internal/cmdtest/cmdtest.go
+packages/envoy/internal/dispatch/mergewindow/mergewindowtest/template.go
+packages/envoy/internal/dispatch/store/storetest/storetest.go
+packages/envoy/internal/testnats/nats.go

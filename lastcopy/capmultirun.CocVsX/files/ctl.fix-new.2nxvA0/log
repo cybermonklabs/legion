@@ -1,0 +1,12 @@
+=== RUN   TestRunsInTheReexecutedCopy
+--- PASS: TestRunsInTheReexecutedCopy (0.00s)
+=== NAME  
+=== RUN   TestHelperSharesTheRunsOutput
+PASS
+--- PASS: TestHelperSharesTheRunsOutput (0.08s)
+=== NAME  
+=== RUN   TestHelperBody
+    reexec.go:54: runs only as the helper
+--- SKIP: TestHelperBody (0.00s)
+=== NAME  
+PASS

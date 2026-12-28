@@ -1,0 +1,6 @@
+== fix-mut: wrapper exit 2 in 1.336115497 s; work /work/.tmp/capmultirun.CocVsX/ctl.fix-mut.zmWzro
+   log:     reexec.go:54: runs only as the helper
+   log: 2026/12/24 10:34:39 case cap: unfinished Go cases: TestHelperSharesTheRunsOutput
+   log: //plant:fix-mut: case cap instrumentation: /work/.tmp/capmultirun.CocVsX/ctl.fix-mut.zmWzro/out/casecap/go-920653.jsonl: missing completion footer
+   record: {"case":"TestRunsInTheReexecutedCopy","status":"pass","seconds":0.003881945}
+   record: {"case":"TestHelperBody","status":"pass","seconds":0.00284139}

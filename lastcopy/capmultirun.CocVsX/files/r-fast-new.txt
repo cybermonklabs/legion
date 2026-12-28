@@ -1,0 +1,6 @@
+== fast-new: wrapper exit 0 in .184331487 s; work /work/.tmp/capmultirun.CocVsX/ctl.fast-new.mNGDrq
+   record: {"case":"TestFast","status":"pass","seconds":0.001970638}
+   record: {"case":"TestSecondRunSleep","status":"pass","seconds":0.000003018}
+   record: {"case":"TestFast","status":"pass","seconds":0.000001158}
+   record: {"case":"TestSecondRunSleep","status":"pass","seconds":0.007324628}
+   record: {"complete":true}

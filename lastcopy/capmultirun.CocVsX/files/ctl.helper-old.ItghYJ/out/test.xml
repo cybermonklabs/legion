@@ -1,0 +1,16 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name="plant.TestChildSleep" timestamp="2026-12-24T10:23:19.129Z">
+		<testcase classname="plant" name="TestChildSleep" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.079" name="plant.TestFast" timestamp="2026-12-24T10:23:19.050Z">
+		<testcase classname="plant" name="TestFast" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="1" tests="1" time="0.000" name="plant.TestHelperBody" timestamp="2026-12-24T10:23:19.141Z">
+		<testcase classname="plant" name="TestHelperBody" time="0.000">
+			<skipped message="Skipped" type="">=== RUN   TestHelperBody&#xA;    plant.go:68: runs only as the helper&#xA;--- SKIP: TestHelperBody (0.00s)&#xA;</skipped>
+		</testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.120" name="plant.TestHelperSpawn" timestamp="2026-12-24T10:23:19.129Z">
+		<testcase classname="plant" name="TestHelperSpawn" time="0.120"></testcase>
+	</testsuite>
+</testsuites>
