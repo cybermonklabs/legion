@@ -1,0 +1,112 @@
+I5 a taken .bzl is followed
+V8 def is followed by name(
+V9 a name given twice
+E1 a load of a repository that no version fixes
+E2 a load of one that a version fixes
+E3 a relative load where no package is
+E4 only of a relative load
+E5 a package by BUILD
+E6 a package by BUILD.bazel
+E8 a directory is no BUILD file
+E7 the files of MODULE.bazel are in every key
+W1 it is read
+W2 only of another repository
+W3 @tar
+W4 @go_module_proxy
+W5 the Go toolchain by its extension
+W6 nothing in MODULE.bazel
+M1 a missing include
+M2 bazel_dep fixes its module
+M3 an include outside bazel/
+M4 an include is read
+M5 a statement is judged
+M6 @bazel_tools
+M7 a rule or extension of ours
+M8 a rule of a module
+M9 a rule of a repository that nothing fixes
+M10 local.bzl
+M11 an extension of a module
+M12 an extension of ours fixes nothing
+M13 one pair of brackets
+M14 nothing after the bracket
+M15 something before it
+M16 what only makes repositories
+M17 an include has been judged
+M18 a tag has the name of its extension
+M19 use_repo in its form
+M20 of an extension of a module
+M35 go_deps fixes nothing
+M21 by another name
+M22 the names are fixed
+M23 a toolchain that nothing fixes
+M24 a statement that nobody read
+M25 an argument that nobody read
+M26 a file that no key holds
+M27 in single quotes too
+M28 patches of patches/
+M29 patches of bazel/patches
+M30 patches of no other place
+M31 go_work
+M32 nogo
+M33 fixes: only by its name
+M34 fixes: only of another repository
+D1 what uses the word
+D2 what gives the rule, and the tags
+D3 no other call of the rule
+D4 the extension of a use_repo
+D5 the text
+D6 contents refuses with it
+X1 a runner of ours is read as a kind
+X2 the runner's kind joins the kinds
+X3 timed_service_test is a read kind
+X4 its digest
+X5 a runner's name is known (ruleNames)
+X11 a Go test rule's name is known (ruleNames)
+X6 a string in single quotes, three quotes
+X6b a string with a prefix
+X7 a string with an escape
+Y1 go_srcs's digest
+Y2 inner_archive's digest
+Y3 go_sdk_tool's digest
+Y4 go_module_proxy's digest
+Y4b go_module_proxy's digest with the coverage binary
+Y5 go_module_command's digest
+Y6 go_coverage_test_binary's digest
+Y7 go_sdk_command's digest
+Y8 _clickhouse_state's digest
+Z1 a text is cut again where it is another
+X9 extract_go_module_proxy's digest
+X10 @tar//:files is read
+N1 a repository rule is read
+N2 a repository rule that cannot be read
+N3 its digest
+N4 deb_package's digest
+N5 go_module_proxy_repository's digest
+N6 @go_module_proxy's repository rule
+N7 @tar's repository rule
+N8 with what its file loads
+N9 the text of each file
+N10 a label of ours is exported
+N11 its file is in the keys
+N12 a relative label too
+N13 a relative label in the package of the definition
+N14 a label of the package's own name
+N15 BUILD.bazel before BUILD
+N16 a BUILD file that is there
+N17 no BUILD file
+N18 a file that is there
+N19 exports_files by its name
+N20 exports_files called
+N21 with a list
+N22 a list of strings
+N23 a list that ends the argument
+N24 the name in the list
+N25 a program is no file
+N26 the programs
+N27 the coverage binary is read with its proxy
+N28 a Go test binary by its exact name
+N29 a load of exports_files
+N30 the name in another place
+N31 the name given by =
+N32 a call that goes on
+N33 a BUILD file in another meaning leaves no file

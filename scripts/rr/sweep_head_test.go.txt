@@ -1,0 +1,153 @@
+package main
+
+// Scratch, never merged: for each public Go test that one cquery of tools and packages/envoy holds, whether
+// it has a key, a digest of all that ci puts into the key beside the analysis of its Go code, and for every
+// 25th the keys themselves.
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
+	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+)
+
+func TestKindSweep(t *testing.T) {
+	root, bazel := os.Getenv("SWEEP_ROOT"), os.Getenv("SWEEP_BAZEL")
+	g, err := readBazelCquery(os.Getenv("SWEEP"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.repos, err = readRepositories(os.Getenv("SWEEP_REPOS")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(os.Getenv("SWEEP_TARGETS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists := t.TempDir()
+	listed, err := os.ReadFile(os.Getenv("SWEEP_RUNFILES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(target string) string {
+		return filepath.Join(lists, strings.NewReplacer("/", "_", ":", "_").Replace(target))
+	}
+	for i, part := range strings.Split("\n"+string(listed), "\ntarget\t@@") {
+		if i > 0 {
+			target, _, _ := strings.Cut(part, "\n")
+			if err := os.WriteFile(at(target), []byte("target\t@@"+part+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	inputs, err := buildInputs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type listing struct {
+		once sync.Once
+		bin  *golist.Binary
+		err  error
+		busy sync.Mutex
+	}
+	var mu sync.Mutex
+	listings, said := map[string]*listing{}, map[string]string{}
+	st := store.NewMemory()
+	slots := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	targets := strings.Fields(string(raw))
+	for i, target := range targets {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			say := func(format string, args ...any) {
+				mu.Lock()
+				defer mu.Unlock()
+				said[target] = strings.ReplaceAll(fmt.Sprintf(format, args...), lists, "")
+			}
+			gets, err := readRunfiles(at(target), target)
+			if err != nil {
+				say("none\tno list of files: %v", err)
+				return
+			}
+			view, err := g.viewOf(target, "")
+			if err != nil {
+				say("none\t%v", err)
+				return
+			}
+			g.account(view, gets)
+			pkg, _ := labelPackage(target)
+			id := fmt.Sprint(pkg, view.tags, view.race)
+			mu.Lock()
+			l := listings[id]
+			if l == nil {
+				l = &listing{}
+				listings[id] = l
+			}
+			mu.Unlock()
+			l.once.Do(func() {
+				l.bin, l.err = golist.Load(context.Background(), root, pkg, golist.Options{Tags: view.tags, Race: view.race, Env: []string{"CGO_ENABLED=1"}})
+			})
+			if l.err != nil {
+				say("none\tgo list: %v", l.err)
+				return
+			}
+			differ := view.mismatches(root, l.bin)
+			view.named = append(view.named, view.readAsText(l.bin)...)
+			contents, unread := view.contents(root, bazel)
+			tags, unparsed := constraints(root, l.bin)
+			if why := cmp.Or(unread, unparsed); why != "" {
+				differ[ownPackage] = cmp.Or(differ[ownPackage], why)
+			}
+			if len(differ) > 0 {
+				say("none\t%s", cmp.Or(differ[ownPackage], differ[slices.Sorted(maps.Keys(differ))[0]]))
+				return
+			}
+			settings := slices.Concat(view.settings, contents, tags)
+			digest := sha256.Sum256([]byte(strings.Join(slices.Concat(settings, inputs), "\n")))
+			keyed := ""
+			if i%25 == 0 {
+				e, err := (&common{}).engine(st)
+				if err != nil {
+					say("none\tthe engine: %v", err)
+					return
+				}
+				e.Settings, e.BazelRoot = slices.Concat(e.Settings, settings), root
+				l.busy.Lock()
+				res, err := runIn(context.Background(), e, root, l.bin)
+				l.busy.Unlock()
+				if err != nil {
+					say("none\tthe keys: %v", err)
+					return
+				}
+				h, n := sha256.New(), 0
+				for _, k := range res.Tests {
+					fmt.Fprintln(h, k.Name, k.Key, k.Unknown)
+					if k.Key != "" {
+						n++
+					}
+				}
+				keyed = fmt.Sprintf("\t%d of %d tests have keys, digest %x", n, len(res.Tests), h.Sum(nil)[:8])
+			}
+			say("key\t%x %d lines of %s%s", digest[:12], len(settings)+len(inputs), strings.Join(slices.Compact(slices.Sorted(slices.Values(view.kinds))), ","), keyed)
+		})
+	}
+	wg.Wait()
+	var b strings.Builder
+	for _, target := range slices.Sorted(maps.Keys(said)) {
+		fmt.Fprintf(&b, "%s\t%s\n", target, said[target])
+	}
+	if err := os.WriteFile(os.Getenv("SWEEP_OUT"), []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
