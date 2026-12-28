@@ -326,7 +326,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	}
 	invoked := written[0]
 	answer := lensInvoked{
-		Address: invocation.address, ID: invocation.id, Kind: invocation.kind.ID, On: cmp.Or(invocation.on.Ref, input.On),
+		Address: invocation.address, ID: invocation.id, Kind: invocation.kindID, On: cmp.Or(invocation.on.Ref, input.On),
 		Verdict: invocation.verdict, TriggeredBy: invocation.triggeredBy, Author: writtenAuthor(invoked),
 		CreatedAt: invoked.MadeAt, State: invoked.State, Visibility: invoked.Visibility,
 		Findings: make([]lensFinding, 0, len(input.Findings)),
@@ -358,7 +358,7 @@ func lensInvocationRefusal(kind, on string, findings []string, version apiVersio
 
 type lensInvocation struct {
 	on           model.GraphNode
-	kind         model.GraphNode
+	kindID       string
 	id, address  string
 	visibility   string
 	verdict      *string
@@ -378,7 +378,7 @@ func readLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor
 		return lensInvocation{}, err
 	}
 	id := uuid.NewString()
-	invocation := lensInvocation{on: on, kind: kind, id: id, address: lensAddress(id), visibility: cmp.Or(input.Visibility, on.Visibility)}
+	invocation := lensInvocation{on: on, kindID: kind.ID, id: id, address: lensAddress(id), visibility: cmp.Or(input.Visibility, on.Visibility)}
 	if input.Verdict != nil && !blankText(*input.Verdict) {
 		invocation.verdict = input.Verdict
 	}

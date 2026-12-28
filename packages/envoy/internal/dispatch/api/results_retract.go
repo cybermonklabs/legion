@@ -92,12 +92,12 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	unchangedHolds, err := resultRetractionRefusal(r.Context(), tx, resultID, unchanged)
+	repeats, err := repeatsStandingRetraction(r.Context(), tx, resultID, unchanged)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if unchangedHolds {
+	if repeats {
 		return model.CheckResultRetraction{}, true
 	}
 
@@ -134,7 +134,7 @@ func retractionReasonRefusal(reason string) error {
 	return nil
 }
 
-func resultRetractionRefusal(
+func repeatsStandingRetraction(
 	ctx context.Context, q queryer, resultID string, unchanged func(model.CheckResultRetracted) bool,
 ) (bool, error) {
 	retracted, err := resultIsRetracted(ctx, q, resultID)

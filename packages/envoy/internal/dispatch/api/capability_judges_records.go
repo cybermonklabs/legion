@@ -48,7 +48,7 @@ func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ru
 	}
 	setter := false
 	unchanged := retractionUnchangedBy(body, writer.actor)
-	_, err = resultRetractionRefusal(ctx, q, id, func(standing model.CheckResultRetracted) bool {
+	_, err = repeatsStandingRetraction(ctx, q, id, func(standing model.CheckResultRetracted) bool {
 		if !reasonSent {
 			setter = actorIdentity(standing.Actor) == actorIdentity(writer.actor)
 			return false
