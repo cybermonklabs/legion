@@ -280,7 +280,7 @@ func observeHTTPQuotaBody(response *http.Response, answer QuotaResponse, graphQL
 	if kind != NoLimit {
 		answer.Kind, answer.RequestID = kind, requestID
 	}
-	if response.Body == http.NoBody || !graphQL && !refusalNeedsBody(response.StatusCode, response.Header) {
+	if response.Body == http.NoBody || !graphQL && !refusalNeedsBody(response) {
 		observe(answer, true)
 		return
 	}
@@ -503,23 +503,11 @@ func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 	return snapshot
 }
 
-func refusalNeedsBody(status int, header http.Header) bool {
-	return status == http.StatusForbidden || (status == http.StatusTooManyRequests && header.Get("X-RateLimit-Remaining") == "0")
-}
-
-// classifyRefusal is the limit the counter holds an installation for after a refusal. It reads a
-// 422 as a 403 of the same headers and body, since the refusal rule reads a 422 by a 403's rate
-// evidence: a secondary 422 holds the installation as a secondary 403 does.
-func classifyRefusal(response *http.Response) LimitKind {
-	status := response.StatusCode
-	if status == http.StatusUnprocessableEntity {
-		status = http.StatusForbidden
-	}
-	var body []byte
-	if compressed, supported := quotaBodyEncoding(response.Header); !compressed && supported && refusalNeedsBody(status, response.Header) {
-		body = peekBody(response)
-	}
-	return limitWithRefusalWording(status, limitFromHeaders(status, response.Header), body)
+// refusalNeedsBody is whether the old daemon's reader (observeHTTPQuotaBody) reads an answer's
+// body to classify it: a 403's, and a 429's with no request remaining.
+func refusalNeedsBody(response *http.Response) bool {
+	return response.StatusCode == http.StatusForbidden ||
+		(response.StatusCode == http.StatusTooManyRequests && response.Header.Get("X-RateLimit-Remaining") == "0")
 }
 
 func quotaRequestID(header http.Header) string {

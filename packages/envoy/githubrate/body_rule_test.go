@@ -20,8 +20,9 @@ import (
 // with requests remaining refused nothing (the named revert: githubrate-rule-drops-the-422-branch);
 // a 404 and a 200 refused nothing. Each reading names what LogRefusal writes for the same answer:
 // the class of its github_quota_refusal line, the kind of its github_quota_non_rate_refusal line,
-// and its github_quota_inspection_gap line. Whether the rule reads the status (Read) is held by
-// TestReadBodyNamesTheStatusesTheRuleReads.
+// and its github_quota_inspection_gap line. Whether the rule reads the status (Read) and whether
+// the body mentions a rate limit (MentionsRateLimit) are held by
+// TestReadBodyNamesTheStatusesTheRuleReads and TestReadBodyNamesAMentionOfARateLimit.
 func TestReadBodyReadsAnAnswerAsLogRefusalWritesIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -56,8 +57,8 @@ func TestReadBodyReadsAnAnswerAsLogRefusalWritesIt(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got := ReadBody(row.status, row.header, []byte(row.body), row.whole)
-			got.Read = false
+			read := ReadBody(row.status, row.header, []byte(row.body), row.whole)
+			got := BodyReading{Class: read.Class, Gap: read.Gap, NonRate: read.NonRate}
 			if got != row.want {
 				t.Errorf("ReadBody(%d, %v, %q, %t) = %+v; want %+v", row.status, row.header, row.body, row.whole, got, row.want)
 			}
@@ -101,6 +102,36 @@ func TestReadBodyNamesTheStatusesTheRuleReads(t *testing.T) {
 	} {
 		if got := ReadBody(row.status, http.Header{}, []byte(`{"message":"no"}`), true).Read; got != row.read {
 			t.Errorf("ReadBody of a %d names Read %t; want %t", row.status, got, row.read)
+		}
+	}
+}
+
+// TestReadBodyNamesAMentionOfARateLimit: ReadBody's MentionsRateLimit is whether the bytes its
+// caller read mention a rate limit, "rate limit" in any case, whole or cut off, as the counter's
+// peek read them before: an undocumented 403 that mentions one does, whole or cut off after the
+// mention, as a documented rate message does; a non-rate message and a body that mentions none do
+// not; and a body of a content encoding, whose bytes are not its text, is not read for it. The
+// counter holds an unclassified 403 or 422 for a minute on it (HoldOf). The named revert:
+// githubrate-counter-hold-drops-the-unclassified-floor.
+func TestReadBodyNamesAMentionOfARateLimit(t *testing.T) {
+	t.Parallel()
+	const mention = `{"message":"Repository RATE LIMIT reached for this integration"}`
+	for _, row := range []struct {
+		name     string
+		header   http.Header
+		body     string
+		whole    bool
+		mentions bool
+	}{
+		{"an undocumented message that mentions a rate limit", http.Header{}, mention, true, true},
+		{"that message cut off after the mention", http.Header{}, mention[:40], false, true},
+		{"the installation's limit", http.Header{}, `{"message":"API rate limit exceeded for installation ID 7."}`, true, true},
+		{"a message that mentions none", http.Header{}, `{"message":"Repository access blocked"}`, true, false},
+		{"a permission's message", http.Header{}, `{"message":"Must have admin rights to Repository."}`, true, false},
+		{"a gzip body whose bytes hold the words", http.Header{"Content-Encoding": {"gzip"}}, mention, true, false},
+	} {
+		if got := ReadBody(http.StatusForbidden, row.header, []byte(row.body), row.whole).MentionsRateLimit; got != row.mentions {
+			t.Errorf("ReadBody of %s names MentionsRateLimit %t; want %t", row.name, got, row.mentions)
 		}
 	}
 }

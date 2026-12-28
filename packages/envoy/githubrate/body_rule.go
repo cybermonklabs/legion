@@ -10,11 +10,15 @@ import "net/http"
 // rest), empty for any other answer, a rate refusal among them. Read is whether the rule reads an
 // answer of that status as a refusal it may write (a 401's, a 403's, a 422's or a 429's), so a
 // caller decides by the rule's own status predicate and keeps no list of statuses of its own.
+// MentionsRateLimit is whether the body's bytes, whole or not, mention a rate limit ("rate limit",
+// in any case), read only where the answer names no content encoding: the mention the counter
+// holds an unclassified 403 or 422 for (HoldOf).
 type BodyReading struct {
-	Class   string
-	Gap     bool
-	NonRate string
-	Read    bool
+	Class             string
+	Gap               bool
+	NonRate           string
+	Read              bool
+	MentionsRateLimit bool
 }
 
 // ReadBody reads one of GitHub's answers by the refusal rule ReadAnswer keeps, for a caller that
@@ -33,6 +37,9 @@ type BodyReading struct {
 // and it starts no goroutine.
 func ReadBody(status int, header http.Header, body []byte, whole bool) BodyReading {
 	reading := BodyReading{Read: isRuleRefusalStatus(status)}
+	if compressed, supported := quotaBodyEncoding(header); !compressed && supported {
+		reading.MentionsRateLimit = containsFold(body, rateLimitPhrase)
+	}
 	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, whole)}
 	readRefusal(response, false, func(result ruleReading) {
 		reading.Class, reading.Gap, reading.NonRate = result.kind.RefusalClass(), !result.inspected, result.nonRate

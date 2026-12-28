@@ -387,8 +387,13 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	if calls != 5 {
 		t.Errorf("got %d upstream attempts, want five", calls)
 	}
-	if !counter.SecondaryUntil("101").IsZero() || counter.SecondaryUntil("202") != now.Add(59*time.Second) {
-		t.Error("observation changed the legacy secondary holds")
+	// The primary 403 of the second answer holds installation 101 until its reset (HoldOf), and the
+	// unread 429 holds installation 202 for a minute from its answer.
+	if until, want := counter.SecondaryUntil("101"), now.Add(-2*time.Second).Add(time.Hour); !until.Equal(want) {
+		t.Errorf("installation 101 held until %v; want the primary 403's reset %v", until, want)
+	}
+	if until, want := counter.SecondaryUntil("202"), now.Add(59*time.Second); !until.Equal(want) {
+		t.Errorf("installation 202 held until %v; want a minute from the 429, %v", until, want)
 	}
 	text := scrapeGitHubQuota(t, registry)
 	for _, want := range []string{

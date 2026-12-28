@@ -250,7 +250,8 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	}
 	paid := response.StatusCode != http.StatusNotModified && !span.free
 	refusal := isRuleRefusalStatus(response.StatusCode)
-	if !refusal && (span.free || !counted) {
+	held := mayHold(response.StatusCode)
+	if !held && (span.free || !counted) {
 		return response, nil
 	}
 	var digest bearerDigest
@@ -262,7 +263,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		}
 		digest = span.quotaDigest
 	}
-	if refusal && digest.present {
+	if held && digest.present {
 		t.counter.noteSecondary(digest.sum, response)
 	}
 	if counted && (!span.free || span.quota != nil && refusal) {
@@ -301,7 +302,7 @@ func (t receiptTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	if span != nil {
 		span.answered = time.Now()
 		if span.quota != nil && err == nil && response != nil && response.StatusCode != http.StatusNotModified &&
-			(!span.free || isRuleRefusalStatus(response.StatusCode)) {
+			(!span.free || mayHold(response.StatusCode)) {
 			t.counter.captureQuotaArrival(span, request)
 		}
 	}
@@ -326,6 +327,17 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 
 const limitPeek = 64 << 10
 
+// mayHold is whether an answer of status may hold the installation whose token the call carried
+// (HoldOf): any 4xx, whether or not the refusal rule reads it.
+func mayHold(status int) bool {
+	return status >= 400 && status <= 499
+}
+
+// noteSecondary holds the installation of the registered installation token whose hash the call
+// carried, after GitHub answered it response, for the hold of HoldOf: the refusal rule's reading
+// of the answer over the body the counter peeks, the body of a 403 or a 422 that names no content
+// encoding (holdReadsBody; any other answer's hold is read from its headers alone). The hold names
+// the primary limit as its cause where it ends at a reset, and the secondary limit otherwise.
 func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
@@ -334,45 +346,59 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response)
 	if !registered || !held.installationAt(at) {
 		return
 	}
-	if classifyRefusal(response) == SecondaryLimit {
-		until := at.Add(LimitWait(response.Header, at))
-		c.mu.Lock()
-		extends := until.After(c.secondary[held.installation])
-		if extends {
-			c.secondary[held.installation] = until
-		}
-		c.mu.Unlock()
-		if accumulator := c.accumulator.Load(); extends && accumulator != nil && c.secondaryHolds.Load() {
-			accumulator.AddHold(held.installation, Hold{
-				HoldID: HoldID("installation:"+held.installation, at), ScopeKind: ScopeInstallation, ScopeID: held.installation,
-				Stops: StopsAll, StartedAt: at, Until: until, Cause: CauseSecondaryLimit,
-				Detail: secondaryDetail(peekBody(response), response.Header.Get("Retry-After")),
-			})
-		}
+	var body []byte
+	var whole bool
+	if compressed, supported := quotaBodyEncoding(response.Header); !compressed && supported && holdReadsBody(response.StatusCode) {
+		body, whole = peekBody(response)
+	}
+	kind, wait := HoldOf(response.StatusCode, response.Header, body, whole, at)
+	if kind == NoLimit {
+		return
+	}
+	cause := CauseSecondaryLimit
+	if kind == PrimaryLimit {
+		cause = CausePrimaryLimit
+	}
+	until := at.Add(wait)
+	c.mu.Lock()
+	extends := until.After(c.secondary[held.installation])
+	if extends {
+		c.secondary[held.installation] = until
+	}
+	c.mu.Unlock()
+	if accumulator := c.accumulator.Load(); extends && accumulator != nil && c.secondaryHolds.Load() {
+		head, _ := peekBody(response)
+		accumulator.AddHold(held.installation, Hold{
+			HoldID: HoldID("installation:"+held.installation, at), ScopeKind: ScopeInstallation, ScopeID: held.installation,
+			Stops: StopsAll, StartedAt: at, Until: until, Cause: cause,
+			Detail: secondaryDetail(head, response.Header.Get("Retry-After")),
+		})
 	}
 }
 
-func peekBody(response *http.Response) []byte {
+// peekBody is the first bytes of response's body, up to limitPeek, and whether they are all of it.
+// It leaves the body to its reader whole, and a body peeked once is not read again.
+func peekBody(response *http.Response) ([]byte, bool) {
 	if body, ok := response.Body.(quotaBodySnapshotter); ok {
-		head, _ := body.QuotaBodySnapshot()
-		return head
+		return body.QuotaBodySnapshot()
 	}
 	if response.Body == nil {
-		return nil
+		return nil, false
 	}
 	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
 	var rest io.Reader = response.Body
 	if err != nil {
 		rest = peekReadError{err}
 	}
-	response.Body = &peekedRefusalBody{
+	peeked := &peekedRefusalBody{
 		Reader: io.MultiReader(bytes.NewReader(head), rest), Closer: response.Body,
 		head: head, complete: err == nil && len(head) < limitPeek,
 	}
+	response.Body = peeked
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	return head
+	return head, peeked.complete
 }
 
 type peekedRefusalBody struct {
