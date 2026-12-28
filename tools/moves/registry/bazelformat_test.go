@@ -59,6 +59,8 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	const old, moved = "tools/formatfixture/internal/shape", "tools/formatfixture/shape"
 	const source = "package shape\n\n// N is the fixture package's one declaration.\nconst N = 1\n"
 	files := headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE"))
+	files["MODULE.bazel"] += "\nsingle_version_override(module_name = \"gazelle\", patch_strip = 1, patches = [\"//:gz.patch\"])\n"
+	files["gz.patch"] = "--- a/language/go/generate.go\n+++ b/language/go/generate.go\n@@ -871,7 +871,7 @@\n \n func (g *generator) setImportAttrs(r *rule.Rule, importPath string) {\n \tgc := getGoConfig(g.c)\n-\tr.SetAttr(\"importpath\", importPath)\n+\tr.SetAttr(\"importpath\", importPath+\"-from-the-entrys-gazelle\")\n \n \t// Set importpath_aliases if we need minimal module compatibility.\n \t// If a package is part of a module with a v2+ semantic import version\n"
 	files[old+"/shape.go"] = source
 	files[old+"/BUILD.bazel"] = shapeBuild(old, "//tools/formatfixture:__subpackages__")
 	dir := testrepo.Init(t, files)
