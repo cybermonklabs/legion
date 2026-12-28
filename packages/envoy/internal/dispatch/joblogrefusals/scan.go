@@ -486,7 +486,7 @@ func (s *scanner) copy(h hit) {
 // echoed answers whether h is the second print of an answer an earlier line of its step printed in
 // another form; where it is not, h waits for its own second print.
 func (s *scanner) echoed(h hit) bool {
-	if h.form == formNone {
+	if true {
 		return false
 	}
 	forms := s.at.unpaired[h.echo]
