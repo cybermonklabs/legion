@@ -34,10 +34,8 @@ type CapturePublishers struct {
 // each with each static user that can publish on the row's capture. A user can publish on a
 // subject where its publish allow minus deny reaches it, or where that allow minus deny reaches
 // the local subject of an import that carries the publish onto it: a service import of the user's
-// account, onto its subject in the exporting account and onto each subject the exporting account's
-// mappings map that subject to; a stream import another account takes from the user's account,
-// onto its local subject there; and every chain of those. A mapping of the user's own account adds
-// nothing, since nats-server checks the allow against the subject the mapping gives. A token that
+// account, onto its subject in the exporting account; a stream import another account takes from
+// the user's account, onto its local subject there; and every chain of those. An import's token that
 // holds a placeholder ($1 or {{...}}) widens its subject to every subject from that token on.
 //
 // Its error names each such user of a judged row that the row's Writers do not name, and a user
@@ -78,15 +76,15 @@ func ReleasedFamilies() []Family { return natsgrant.ProtectedFamilies() }
 // land on.
 type StaticUsers struct{ users []staticUser }
 
-// ReadStaticUsers reads the static users of a rendered auth.conf as StaticUserCensus reads them, each
-// field under any key nats-server reads it under. nats-server keeps no name for an nkey user, so an
-// entry without a user field takes its name from the comment line of one word that the render writes
-// above it, where the entry's line holds no other user.
+// ReadStaticUsers reads the static users of an auth.conf that the envoy-infra module's hub
+// components rendered. It knows the keys that they write, and refuses any other, since nats-server
+// reads more of them than this package does, and one passed over could hide a publisher: a key the
+// render gains is added here. It refuses as well an auth.conf that declares no user, and a value of
+// another form than they write. A refusal names the block and the key, and quotes no value, since
+// auth.conf can hold a credential.
 //
-// It refuses what it cannot judge: an auth.conf that declares no user, a credential of the
-// authorization block itself, one field under two keys, of which nats-server keeps either, and a
-// list, object or subject of another form. A refusal quotes no value, since auth.conf holds
-// credentials.
+// nats-server keeps no name for an nkey user. A user's name is the comment line of one word that
+// the render writes above it, where the user's line is that one JSON object; another user has none.
 func ReadStaticUsers(authConf string) (StaticUsers, error) {
 	users, err := staticUsersOf(authConf)
 	return StaticUsers{users: users}, err

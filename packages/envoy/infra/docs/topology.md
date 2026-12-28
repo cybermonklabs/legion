@@ -70,18 +70,17 @@ It returns each judged row's capture with each static user that can publish on i
 `static:<name>`, or `nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each
 one the row does not name a writer.
 Where no row is captured, it returns no row and no error.
-It refuses an empty table, no captured subject and an `auth.conf` it cannot judge: one that declares
-no user, holds a credential in the `authorization` block outside `users`, gives one field under two of
-its names, or holds a value of another form than nats-server reads.
+It refuses an empty table and no captured subject.
+It knows the keys that this module's hub components write in `auth.conf`, and refuses a file that
+holds any other key, declares no user, or gives a value another form, since nats-server reads forms
+that the census does not.
 A user can publish on a subject that its publish allow reaches outside its denies, taken together,
 and on one that an import carries such a publish onto: a service import of its account, onto the
-imported subject and each subject the exporting account's mappings map it to, a stream import another
-account takes from its account, and chains of those.
-A mapping of the user's own account adds nothing, since nats-server checks the allow against the
-subject the mapping gives, and a token holding a placeholder (`$1`, `{{...}}`) widens its subject to
-every subject from that token on.
-A static user whose name `auth.conf` does not give is a writer of no row. An nkey user's name is the
-comment line of one word above its line, where that line holds no other user.
+imported subject, a stream import another account takes from its account, and chains of those.
+A token of an import that holds a placeholder (`$1`, `{{...}}`) widens its subject to every subject
+from that token on.
+A static user whose name `auth.conf` does not give is a writer of no row. A user's name is the comment
+line of one word above it, where its own line is one JSON object, as the components write it.
 `ReleasedFamilies` of the same package returns the rows of the release's own family table
 (`natsgrant.ProtectedFamilies`), to pass as that table.
 

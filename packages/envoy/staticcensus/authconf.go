@@ -1,7 +1,7 @@
 package staticcensus
 
 import (
-	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,9 +15,8 @@ import (
 )
 
 type staticUser struct {
-	name, nkey string
-	publishRules
-	carried []string
+	name, nkey           string
+	allow, deny, carried []string
 }
 
 func (u staticUser) identity() string {
@@ -39,53 +38,43 @@ func (u staticUser) publishesOn(subject string) bool {
 		slices.ContainsFunc(u.carried, func(carried string) bool { return natsgrant.SubjectsOverlap(carried, subject) })
 }
 
-var userLine = regexp.MustCompile(`^\s*\{[^{}]*"nkey":\s*"([A-Z0-9]+)"`)
-
 const globalAccount = "$G"
 
 func staticUsersOf(text string) ([]staticUser, error) {
-	parsed, err := conf.Parse(text)
+	parsed, err := conf.ParseWithChecks(text)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("nats-server's configuration parser refuses it")
 	}
-	names := nkeyNamesOf(text)
 	var faults []error
-	accounts, _ := read[any](&faults, "auth.conf", parsed, "accounts").(map[string]any)
+	top := blockOf(&faults, "auth.conf", parsed, "accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "http")
+	authorization := blockOf(&faults, "authorization", top["authorization"], "users", "auth_callout", "timeout")
+	declared := objectOf(&faults, "accounts", top["accounts"])
+	accounts := map[string]map[string]any{}
+	for _, name := range slices.Sorted(maps.Keys(declared)) {
+		accounts[name] = blockOf(&faults, "accounts."+name, declared[name], "jetstream", "users", "exports", "imports")
+	}
 	paths := importPathsOf(&faults, accounts)
+	lines := strings.Split(text, "\n")
 	var users []staticUser
 	collect := func(where, account string, block map[string]any) {
-		var defaults publishRules
-		if permissions := read[map[string]any](&faults, where, block, "default_permissions", "default_permission", "permissions"); permissions != nil {
-			defaults = publishRulesOf(&faults, where+" default permissions", permissions)
-		}
-		for i, entry := range read[[]any](&faults, where, block, "users") {
-			at := fmt.Sprintf("%s users[%d]", where, i)
-			fields, ok := entry.(map[string]any)
-			if !ok {
-				faults = append(faults, fmt.Errorf("%s is no object", at))
-				continue
-			}
-			user := staticUser{publishRules: defaults}
-			user.nkey = read[string](&faults, at, fields, "nkey")
-			user.name = cmp.Or(read[string](&faults, at, fields, "user", "username"), names[user.nkey])
-			if permissions := read[map[string]any](&faults, at, fields, "permissions", "permission", "authorization"); permissions != nil {
-				user.publishRules = publishRulesOf(&faults, at+" permissions", permissions)
+		for i, entry := range listOf(&faults, where+".users", block["users"]) {
+			at := fmt.Sprintf("%s.users[%d]", where, i)
+			fields := blockOf(&faults, at, entry, "nkey", "permissions", "allowed_connection_types")
+			permissions := blockOf(&faults, at+".permissions", fields["permissions"], "publish", "subscribe")
+			publish := blockOf(&faults, at+".permissions.publish", permissions["publish"], "allow", "deny")
+			user := staticUser{
+				name:  nameAbove(lines, fields["nkey"]),
+				nkey:  textOf(&faults, at+".nkey", fields["nkey"]),
+				allow: subjectsOf(&faults, at+".permissions.publish.allow", publish["allow"]),
+				deny:  subjectsOf(&faults, at+".permissions.publish.deny", publish["deny"]),
 			}
 			user.carried = carriedOf(user, account, paths)
 			users = append(users, user)
 		}
 	}
-	authorization := read[map[string]any](&faults, "auth.conf", parsed, "authorization")
-	for _, key := range slices.Sorted(maps.Keys(authorization)) {
-		if slices.Contains([]string{"user", "username", "pass", "password", "token"}, strings.ToLower(key)) {
-			faults = append(faults, fmt.Errorf("authorization %s is a credential outside users, whose user the census does not judge", key))
-		}
-	}
 	collect("authorization", globalAccount, authorization)
 	for _, name := range slices.Sorted(maps.Keys(accounts)) {
-		if block, ok := accounts[name].(map[string]any); ok {
-			collect("accounts."+name, name, block)
-		}
+		collect("accounts."+name, name, accounts[name])
 	}
 	if len(faults) == 0 && len(users) == 0 {
 		faults = append(faults, errors.New("auth.conf declares no user, in its authorization block or in any account"))
@@ -96,89 +85,60 @@ func staticUsersOf(text string) ([]staticUser, error) {
 	return users, nil
 }
 
-func nkeyNamesOf(text string) map[string]string {
-	names := map[string]string{}
-	lines := strings.Split(text, "\n")
-	for i := 1; i < len(lines); i++ {
-		comment, isComment := strings.CutPrefix(strings.TrimSpace(lines[i-1]), "#")
-		match := userLine.FindStringSubmatch(lines[i])
-		if fields := strings.Fields(comment); isComment && match != nil && len(fields) == 1 && strings.Count(lines[i], "nkey") == 1 {
-			names[match[1]] = fields[0]
-		}
+func nameAbove(lines []string, nkey any) string {
+	token, ok := nkey.(interface {
+		Line() int
+		SourceFile() string
+	})
+	if !ok || token.SourceFile() != "" || token.Line() < 2 || token.Line() > len(lines) {
+		return ""
 	}
-	return names
+	comment, isComment := strings.CutPrefix(strings.TrimSpace(lines[token.Line()-2]), "#")
+	words := strings.Fields(comment)
+	var user map[string]any
+	if !isComment || len(words) != 1 || json.Unmarshal([]byte(lines[token.Line()-1]), &user) != nil {
+		return ""
+	}
+	return words[0]
 }
 
 type importPath struct{ from, on, into, onto string }
 
-func importPathsOf(faults *[]error, accounts map[string]any) []importPath {
+func importPathsOf(faults *[]error, accounts map[string]map[string]any) []importPath {
 	var paths []importPath
 	for _, name := range slices.Sorted(maps.Keys(accounts)) {
-		block, _ := accounts[name].(map[string]any)
-		for i, entry := range read[[]any](faults, "accounts."+name, block, "imports") {
-			at := fmt.Sprintf("accounts.%s imports[%d]", name, i)
-			fields, _ := entry.(map[string]any)
-			service := read[map[string]any](faults, at, fields, "service")
-			stream := read[map[string]any](faults, at, fields, "stream")
-			source, isStream := service, stream != nil
-			if isStream {
-				source = stream
+		where := "accounts." + name + ".imports"
+		for i, entry := range listOf(faults, where, accounts[name]["imports"]) {
+			at := fmt.Sprintf("%s[%d]", where, i)
+			fields := blockOf(faults, at, entry, "service", "stream", "to", "prefix")
+			kind := "service"
+			if fields["stream"] != nil {
+				kind = "stream"
 			}
-			exporter := read[string](faults, at, source, "account")
-			subject := read[string](faults, at, source, "subject")
-			if isStream == (service != nil) || exporter == "" || subject == "" {
-				*faults = append(*faults, fmt.Errorf("%s is no import of one service or one stream that names its account and subject", at))
+			source := blockOf(faults, at+"."+kind, fields[kind], "account", "subject")
+			exporter := textOf(faults, at+"."+kind+".account", source["account"])
+			subject := textOf(faults, at+"."+kind+".subject", source["subject"])
+			if kind == "stream" && fields["service"] != nil {
+				*faults = append(*faults, fmt.Errorf("%s imports both a service and a stream", at))
+			}
+			onto := subject
+			if fields["to"] != nil {
+				onto = textOf(faults, at+".to", fields["to"])
+			}
+			if kind == "service" {
+				paths = append(paths, importPath{from: name, on: widened(onto), into: exporter, onto: widened(subject)})
 				continue
 			}
-			to := read[string](faults, at, fields, "to")
-			if isStream {
-				onto := cmp.Or(to, subject)
-				if prefix := read[string](faults, at, fields, "prefix"); prefix != "" {
-					onto = strings.TrimSuffix(prefix, ".") + "." + subject
-				}
-				paths = append(paths, importPath{from: exporter, on: widened(subject), into: name, onto: widened(onto)})
-				continue
+			if fields["prefix"] != nil {
+				onto = strings.TrimSuffix(textOf(faults, at+".prefix", fields["prefix"]), ".") + "." + subject
 			}
-			for _, onto := range mappedFrom(faults, "accounts."+exporter, accounts[exporter], subject) {
-				paths = append(paths, importPath{from: name, on: widened(cmp.Or(to, subject)), into: exporter, onto: widened(onto)})
-			}
+			paths = append(paths, importPath{from: exporter, on: widened(subject), into: name, onto: widened(onto)})
 		}
 	}
 	return paths
 }
 
-func mappedFrom(faults *[]error, where string, account any, subject string) []string {
-	block, _ := account.(map[string]any)
-	mappings := read[map[string]any](faults, where, block, "mappings", "maps")
-	landings := []string{subject}
-	for _, source := range slices.Sorted(maps.Keys(mappings)) {
-		if natsgrant.SubjectsOverlap(widened(source), widened(subject)) {
-			landings = append(landings, destinationsOf(faults, where+" mappings "+source, mappings[source])...)
-		}
-	}
-	return landings
-}
-
-func destinationsOf(faults *[]error, where string, raw any) []string {
-	switch value := raw.(type) {
-	case string:
-		return []string{value}
-	case map[string]any:
-		if destination := read[string](faults, where, value, "dest", "destination"); destination != "" {
-			return []string{destination}
-		}
-	case []any:
-		var destinations []string
-		for _, each := range value {
-			destinations = append(destinations, destinationsOf(faults, where, each)...)
-		}
-		return destinations
-	}
-	*faults = append(*faults, fmt.Errorf("%s names no destination", where))
-	return nil
-}
-
-var placeholder = regexp.MustCompile(`^\$\d+$|\{\{`)
+var placeholder = regexp.MustCompile(`^\$[+-]?\d+$|\{\{`)
 
 func widened(subject string) string {
 	tokens := strings.Split(subject, ".")
@@ -220,62 +180,51 @@ func carriedOf(user staticUser, account string, paths []importPath) []string {
 	return carried
 }
 
-type publishRules struct{ allow, deny []string }
-
-func publishRulesOf(faults *[]error, where string, permissions map[string]any) publishRules {
-	publish := read[any](faults, where, permissions, "publish", "pub", "import")
-	if rules, ok := publish.(map[string]any); ok {
-		return publishRules{
-			allow: subjectsOf(faults, where+" publish allow", read[any](faults, where+" publish", rules, "allow")),
-			deny:  subjectsOf(faults, where+" publish deny", read[any](faults, where+" publish", rules, "deny")),
+func blockOf(faults *[]error, where string, raw any, known ...string) map[string]any {
+	block := objectOf(faults, where, raw)
+	for _, key := range slices.Sorted(maps.Keys(block)) {
+		if !slices.Contains(known, key) {
+			*faults = append(*faults, fmt.Errorf("%s holds the key %s, which the census does not know", where, key))
 		}
 	}
-	return publishRules{allow: subjectsOf(faults, where+" publish", publish)}
+	return block
+}
+
+func objectOf(faults *[]error, where string, raw any) map[string]any {
+	object, ok := plain(raw).(map[string]any)
+	if raw != nil && !ok {
+		*faults = append(*faults, fmt.Errorf("%s is no object", where))
+	}
+	return object
+}
+
+func listOf(faults *[]error, where string, raw any) []any {
+	list, ok := plain(raw).([]any)
+	if raw != nil && !ok {
+		*faults = append(*faults, fmt.Errorf("%s is no list", where))
+	}
+	return list
+}
+
+func textOf(faults *[]error, where string, raw any) string {
+	text, _ := plain(raw).(string)
+	if text == "" {
+		*faults = append(*faults, fmt.Errorf("%s is no text", where))
+	}
+	return text
 }
 
 func subjectsOf(faults *[]error, where string, raw any) []string {
-	switch value := raw.(type) {
-	case nil:
-		return nil
-	case string:
-		return []string{value}
-	case []any:
-		subjects := make([]string, 0, len(value))
-		for _, each := range value {
-			if subject, ok := each.(string); ok {
-				subjects = append(subjects, subject)
-				continue
-			}
-			*faults = append(*faults, fmt.Errorf("%s holds an entry that is no subject", where))
-		}
-		return subjects
+	var subjects []string
+	for i, subject := range listOf(faults, where, raw) {
+		subjects = append(subjects, textOf(faults, fmt.Sprintf("%s[%d]", where, i), subject))
 	}
-	*faults = append(*faults, fmt.Errorf("%s is no subject or list of subjects", where))
-	return nil
+	return subjects
 }
 
-func read[T any](faults *[]error, where string, block map[string]any, names ...string) T {
-	var value T
-	var held []string
-	for _, key := range slices.Sorted(maps.Keys(block)) {
-		if !slices.Contains(names, strings.ToLower(key)) {
-			continue
-		}
-		held = append(held, key)
-		var ok bool
-		if value, ok = block[key].(T); !ok {
-			form := "string"
-			switch any(value).(type) {
-			case []any:
-				form = "list"
-			case map[string]any:
-				form = "object"
-			}
-			*faults = append(*faults, fmt.Errorf("%s %s is no %s", where, key, form))
-		}
-	}
-	if len(held) > 1 {
-		*faults = append(*faults, fmt.Errorf("%s sets one field twice, as %s", where, strings.Join(held, " and ")))
+func plain(value any) any {
+	if token, ok := value.(interface{ Value() any }); ok {
+		return token.Value()
 	}
 	return value
 }
