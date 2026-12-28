@@ -17,7 +17,8 @@ import (
 // (walkKeptCopies) to the role copies alone. The stored notices to a project's daemon
 // (bus.KeptDaemonSubject) lie under the kept prefix that the walk reads, and the stream holds them
 // beside the copies of two roles, on a default lane and on a keep-time lane: before the first copy,
-// between the copies, and after the newest one. The walk reads past each notice to the next copy,
+// between the copies, and after the newest one, where a notice is the newest kept message and so the
+// end of the walk, as the sweep reads it. The walk reads past each notice to the next copy,
 // and its result names no notice: each role's lanes hold their copies in stream order, and the count
 // and the newest copy, which the sweep's next pass starts after, are the role copies' own.
 //
@@ -70,16 +71,26 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 			first, through, defaultCopy, keepTimeCopy, otherCopy)
 	}
 
-	walk, err := walkKeptCopies(ctx, client, first, through)
+	end, _, err := client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	if end.Sequence != through {
+		t.Fatalf("the newest kept message is at %d, want the last notice at %d", end.Sequence, through)
+	}
+	walk, err := walkKeptCopies(ctx, client, first, end)
 	if err != nil {
 		t.Fatalf("walk the kept copies from %d through %d: %v", first, through, err)
+	}
+	if walk.end != end {
+		t.Errorf("the walk ended at %+v, want the last notice at %+v", walk.end, end)
 	}
 	lanes := map[string]map[time.Duration][]uint64{}
 	for laneRole, byKeep := range walk.lanes {
 		lanes[laneRole] = map[time.Duration][]uint64{}
 		for keepFor, copies := range byKeep {
 			for _, copied := range copies {
-				lanes[laneRole][keepFor] = append(lanes[laneRole][keepFor], copied.seq)
+				lanes[laneRole][keepFor] = append(lanes[laneRole][keepFor], copied.Sequence)
 			}
 		}
 	}
@@ -87,8 +98,8 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 		role:  {0: {defaultCopy}, 30 * time.Minute: {keepTimeCopy}},
 		other: {0: {otherCopy}},
 	}
-	if walk.copies != 3 || walk.last.seq != otherCopy || walk.last.window != roleKeepWindow || !reflect.DeepEqual(lanes, want) {
+	if walk.copies != 3 || walk.last.Sequence != otherCopy || walk.last.window != roleKeepWindow || !reflect.DeepEqual(lanes, want) {
 		t.Errorf("the walk read %d copies, the newest at %d with window %s, on the lanes %v; want the three role copies, the newest at %d with window %s, on the lanes %v, and no notice of %v",
-			walk.copies, walk.last.seq, walk.last.window, lanes, otherCopy, roleKeepWindow, want, notices)
+			walk.copies, walk.last.Sequence, walk.last.window, lanes, otherCopy, roleKeepWindow, want, notices)
 	}
 }

@@ -21,6 +21,7 @@ import (
 // copy holds it. Every wait ends on its fact, bounded by the test binary's deadline alone
 // (testwait).
 func TestACIRecordAnotherWriterStoredAsTheReadStartsIsHeldOnceTheReadCompletes(t *testing.T) {
+	t.Parallel()
 	const owner, repo, number, sha = "example-org", "example-repo", "84", "abc0000000000000000000000000000000008444"
 	conn, closeConn := connectNATS(t)
 	t.Cleanup(closeConn)

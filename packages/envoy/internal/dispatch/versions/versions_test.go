@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -1112,6 +1113,30 @@ func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t 
 	const want = `{"128": 1, "129": 1, "130": 129, "256": 1, "257": 129}`
 	if starts != want {
 		t.Errorf("starts after a prefilled unreadable version = %s, want %s", starts, want)
+	}
+}
+
+func TestReadableTaskRunStartsFillNamesAnUnreadableVersionWithoutQuotingIt(t *testing.T) {
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	const quoted = "PRIVATE-LINE-CANARY"
+	insertWholeVersion(t, db, document, 1, task, 1)
+	insertWholeVersion(t, db, document, 2, "<div\tclass=\"note\">"+quoted+"</div>\n\n:::unknown\nHistorical content.\n:::\n", 1)
+
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
+		t.Fatalf("the fill wrote %d versions, want the readable one alone: %v", filled, err)
+	}
+	if !strings.Contains(logged.String(), "artifact="+document+" version=2") {
+		t.Errorf("no log line names version 2 of document %s:\n%s", document, logged.String())
+	}
+	if strings.Contains(logged.String(), quoted) {
+		t.Errorf("a log line quotes the unreadable version:\n%s", logged.String())
 	}
 }
 
