@@ -27,7 +27,7 @@ import (
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 4
+const Form = 5
 
 // The flags and tests of package api's test binary.
 const (
@@ -273,6 +273,8 @@ type World struct {
 	Armed []string `json:"armed,omitempty"`
 	// TagKey is the key the world's servers seal a question map's ETag with.
 	TagKey []byte `json:"tag_key,omitempty"`
+	// GitHubTokenKey is the key the world's servers seal a person's GitHub tokens with.
+	GitHubTokenKey []byte `json:"github_token_key,omitempty"`
 }
 
 // Record is RecordFile.

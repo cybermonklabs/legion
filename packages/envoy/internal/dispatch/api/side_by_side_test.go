@@ -271,6 +271,8 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	return world
 }
 
+func sideBySideTokenKey() []byte { return testSigningKey.Derive(store.GitHubTokenKeyInfo)[0] }
+
 func sideBySideListen(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

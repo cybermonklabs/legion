@@ -260,7 +260,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 		world: sidebyside.World{
 			Name: name, Writes: !building.reads, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
 			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: testServerURL, Armed: w.armed,
-			TagKey: testSigningKey.Derive(QuestionMapETagKeyInfo)[0],
+			TagKey: testSigningKey.Derive(QuestionMapETagKeyInfo)[0], GitHubTokenKey: sideBySideTokenKey(),
 		},
 		lines: json.NewEncoder(written),
 	}

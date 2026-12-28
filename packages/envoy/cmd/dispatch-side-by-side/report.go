@@ -353,6 +353,11 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 	for _, member := range slices.Sorted(maps.Keys(ages)) {
 		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: ages[member] + agesMatch})
 	}
+	for _, column := range slices.Sorted(maps.Keys(sealedTokens)) {
+		if name := connectionsTable + "." + column; of.table(name) {
+			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sealedMatch})
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(timesLeft)) {
 		r.Matched = append(r.Matched, notCovered{What: "header " + name, Why: timesLeft[name] + timesLeftMatch})
 	}

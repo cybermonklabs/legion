@@ -336,7 +336,7 @@ func (b *both) cloneWorld(ctx context.Context, world sidebyside.World) error {
 // serve starts each side's server on its clone, waits for both to boot and settle, adds the change
 // log to each clone and compares the two clones whole, as their boots left them.
 func (b *both) serve(ctx context.Context, opts worldOptions, world sidebyside.World, log *runLog) error {
-	b.cmp.tagKey = world.TagKey
+	b.cmp.tagKey, b.cmp.gitHubTokenKey = world.TagKey, world.GitHubTokenKey
 	var started [2]time.Time
 	for which, root := range [2]string{opts.base, opts.head} {
 		name := side(which).String()

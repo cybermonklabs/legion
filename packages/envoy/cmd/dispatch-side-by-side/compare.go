@@ -116,6 +116,8 @@ type comparer struct {
 	tokens map[string]string
 	// tagKey is the key the world's servers seal a question map's ETag with.
 	tagKey []byte
+	// gitHubTokenKey is the key they seal a person's GitHub tokens with.
+	gitHubTokenKey []byte
 	// readAt is, for each side, the span that holds the moment the answer being compared counts its ages
 	// from, and slack how far apart that moment's clock and the run's may be.
 	readAt [2]window

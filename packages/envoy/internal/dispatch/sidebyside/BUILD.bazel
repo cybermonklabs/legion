@@ -4,6 +4,7 @@ go_library(
     name = "sidebyside",
     srcs = [
         "names.go",
+        "seal.go",
         "search.go",
         "sidebyside.go",
     ],
