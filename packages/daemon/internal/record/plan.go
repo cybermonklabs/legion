@@ -1451,6 +1451,11 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
+	if state == TaskDone {
+		if err := s.QueueTaskFinished(ctx, tx, task, "done", fmt.Sprintf("Task %s of %s is done.", task.id, task.issue)); err != nil {
+			return err
+		}
+	}
 	noteRecordWrite(ctx)
 	return nil
 }
@@ -1476,11 +1481,9 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if prior != TaskStopped {
-		told := fmt.Sprintf("Task %s of %s was cancelled: stopped (%s).", task.id, task.issue, reason)
-		if err := s.QueueTaskFinished(ctx, tx, task, "cancelled", told); err != nil {
-			return err
-		}
+	told := fmt.Sprintf("Task %s of %s was cancelled: stopped (%s).", task.id, task.issue, reason)
+	if err := s.QueueTaskFinished(ctx, tx, task, "cancelled", told); err != nil {
+		return err
 	}
 	noteRecordWrite(ctx)
 	return nil
