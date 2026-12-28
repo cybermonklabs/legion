@@ -68,6 +68,7 @@ func holdInflightGuardedRefusal(t *testing.T, f guardedHistory, frame []byte) in
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(ctx); err != nil {
 			t.Errorf("shutdown the append/refusal service: %v", err)
 		}
@@ -175,6 +176,7 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	if err := service.srv.CloseRoom(room, true); err != nil {
 		t.Fatal(err)
 	}
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
