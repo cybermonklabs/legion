@@ -59,7 +59,7 @@ var listPagesTests = []string{
 	"TestTheV2MarksPageReadsAtMostItsPageOfRows",
 }
 
-const templateVacuums = 10
+const mostVacuums = 10
 
 const listPagesTemplateBeforeTests = "DISPATCH_TEST_LIST_PAGES_TEMPLATE_BEFORE_TESTS"
 
@@ -115,41 +115,44 @@ func (s *seededTemplate) fill(ctx context.Context, database *store.Store) error 
 	}
 	s.seeded = time.Since(began)
 	began = time.Now()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the template's log flush: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("flush the template's log (%s): %w", statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the template's log flush: %w", err)
-	}
-	for {
-		s.vacuums++
-		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
-			return fmt.Errorf("vacuum the template: %w", err)
-		}
-		var unmarked string
-		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(string_agg(relname || ' ' || relallvisible || '/' || relpages, ', ' order by relname), '')
-			from pg_class
-			where relnamespace = 'public'::regnamespace and relkind = 'r' and relallvisible < relpages`).Scan(&unmarked); err != nil {
-			return fmt.Errorf("read the template's pages that are not all-visible: %w", err)
-		}
-		if unmarked == "" {
-			break
-		}
-		if s.vacuums == templateVacuums {
-			return fmt.Errorf("after %d vacuums the template's tables still hold pages that are not all-visible: %s", s.vacuums, unmarked)
-		}
+	if s.vacuums, err = vacuumUntilAllVisible(ctx, database.Pool); err != nil {
+		return fmt.Errorf("vacuum the template: %w", err)
 	}
 	s.vacuumed = time.Since(began)
 	s.corpus = corpus
 	return nil
+}
+
+func vacuumUntilAllVisible(ctx context.Context, pool *store.Pool, tables ...string) (int, error) {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("flush the log: %w", err)
+	}
+	for vacuums := 1; ; vacuums++ {
+		if err := testdb.ExecSetupMaintenance(ctx, pool, `vacuum (analyze, index_cleanup on)`); err != nil {
+			return vacuums, err
+		}
+		var unmarked string
+		if err := pool.QueryRow(ctx, `
+			select coalesce(string_agg(relname || ' ' || relallvisible || '/' || relpages, ', ' order by relname), '')
+			from pg_class
+			where relnamespace = 'public'::regnamespace and relkind = 'r' and relallvisible < relpages
+			  and (cardinality($1::text[]) = 0 or relname = any($1))`, append([]string{}, tables...)).Scan(&unmarked); err != nil {
+			return vacuums, fmt.Errorf("read the pages that are not all-visible: %w", err)
+		}
+		if unmarked == "" {
+			return vacuums, nil
+		}
+		if vacuums == mostVacuums {
+			return vacuums, fmt.Errorf("after %d vacuums tables still hold pages that are not all-visible: %s", vacuums, unmarked)
+		}
+	}
 }
 
 func newRecordedRig(t *testing.T, database *store.Store, options testServerOptions, roster []envoy.Session) recordedRig {
@@ -2047,7 +2050,7 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 		insert into comments (issue_key, author, body) select 'SHORT-' || n, '{"kind":"user","id":"alice"}', 'Beside the lists.'
 		from generate_series(1001, 1200) n, generate_series(1, 20)`)
 	commitTx(t, small, "the small issues")
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
+	if _, err := vacuumUntilAllVisible(ctx, database.Pool, "comments", "comment_blocks"); err != nil {
 		t.Fatal(err)
 	}
 

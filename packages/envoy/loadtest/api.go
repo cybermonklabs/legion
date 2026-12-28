@@ -296,7 +296,6 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 	}
 	if headers.trees {
 		req.Header.Set(dispatchTreesHeader, "1")
-		// An agent carries one tag, so a references or conditional request keeps its own.
 		if _, _, tag, scheduled := requestAgentParts(req.UserAgent()); scheduled && tag == "" {
 			req.Header.Set("User-Agent", taggedAgent(req.UserAgent(), treesAgent))
 		}
