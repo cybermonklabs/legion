@@ -660,7 +660,6 @@
 //packages/envoy/hosttool:hosttool_test	medium	moderate	-
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	medium	moderate	180
 //packages/envoy/infra/eventstore:eventstore_test	medium	moderate	-
-//packages/envoy/infra/host:host_pulumilive_test	large	long	900
 //packages/envoy/infra/scripts:operator_token_minters_test	small	short	60
 //packages/envoy/internal/cipher/api:api_test	medium	moderate	-
 //packages/envoy/internal/cistore:cistore_memory_test	medium	moderate	300
@@ -843,7 +842,7 @@
 //packages/envoy/internal/dispatch/graphstore:graphstore_test	medium	moderate	-
 //packages/envoy/internal/dispatch/hnswfreeze:hnswfreeze_test	medium	moderate	-
 //packages/envoy/internal/dispatch/identity:identity_test	medium	moderate	-
-//packages/envoy/internal/dispatch/inbox:inbox_test	medium	moderate	-
+//packages/envoy/internal/dispatch/inbox/integration:integration_test	medium	moderate	-	//packages/envoy/internal/dispatch/inbox:inbox_test
 //packages/envoy/internal/dispatch/issuelist:issuelist_test	medium	moderate	-
 //packages/envoy/internal/dispatch/issuerecords:issuerecords_test	medium	moderate	-
 //packages/envoy/internal/dispatch/itemblocks:itemblocks_test	medium	moderate	-
