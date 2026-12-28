@@ -712,8 +712,8 @@ func beforeArmsShape(t *testing.T, database *store.Store, body string) string {
 	return oneSearchRecord(t, database, "id = $1::uuid", recorded.SearchID).Shape
 }
 
-// TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what the arms on their old graphs still
-// owe a reader. Windows of the hidden project are nearer the query than every readable one and lie
+// TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what a search by meaning
+// owes a reader. Windows of the hidden project are nearer the query than every readable one and lie
 // in the same graphs, so a walk passes over them, and which readable items it finds can depend on
 // them; none of them is returned, offered or counted.
 //

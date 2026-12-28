@@ -366,8 +366,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // owner and title, in the results and as an opened hit, and each of the other three by its rank
 // alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private comment,
 // reads those two with all four, and the deleted comment by its rank alone, as everyone does: it
-// is gone. The record's step that counts the graphs the search left out names, in its sample, only
-// the projects its reader sees, and its count stays whole. Carol, a restricted member whom SEEN's access list names, does not read the record at
+// is gone. Carol, a restricted member whom SEEN's access list names, does not read the record at
 // all, since it names no project, and the page's total does not count it.
 func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()

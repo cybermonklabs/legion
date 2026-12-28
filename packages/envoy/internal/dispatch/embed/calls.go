@@ -34,7 +34,7 @@ const CallHeaderMax = 40
 
 // CallOtherHeadersMax and CallOtherHeaderBytes bound the names of the answer's other headers a Call
 // keeps (Call.OtherHeaders), so the worst search record, with both calls of its embedding at these
-// bounds beside its cold-drop sample and filtered-pass steps, stays within its 9,000 bytes.
+// bounds, stays within its 9,000 bytes.
 const (
 	CallOtherHeadersMax  = 16
 	CallOtherHeaderBytes = 192
