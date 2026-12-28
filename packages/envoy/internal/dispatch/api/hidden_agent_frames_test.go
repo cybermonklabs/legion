@@ -126,10 +126,11 @@ var excusedFrameFields = []struct {
 		[]string{"comment.delivery", "message.delivery", "message.accepted", "message.withdrawn"}, "", []string{"session_id", "title", "error"}},
 	{"the receivers of a post", "INFRA-10021 hides the receiver of a delivery: remove this once that is in",
 		nil, "deliveries", []string{"session_id", "error", "resolve_error"}},
+	{"control: a field that names nobody", "the control", nil, "", []string{"no_such_field"}},
 	{"the agents that a comment mentions", "INFRA-10021 hides the receiver of a delivery: remove this once that is in",
 		nil, "mentions", []string{"session_id"}},
 	{"the subscriber in the event of a removed subscription", "INFRA-10021 leaves a hidden subscriber out: remove this once that is in",
-		[]string{"subscription.remove_requested", "subscription.removed"}, "", []string{"session_id"}},
+		[]string{"subscription.remove_requested"}, "", []string{"session_id"}},
 }
 
 // withoutExcused takes the excused fields that name agent out of a frame, notes in used which excuses they needed, and leaves every
