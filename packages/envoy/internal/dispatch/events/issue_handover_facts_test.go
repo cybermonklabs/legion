@@ -230,3 +230,41 @@ func TestAPersonsLabelAfterAnEventThatDoesNotSayTheLabelsIsThePersonsAndOwedOnce
 		t.Fatalf("after a person's legion label set again at %d, PP-1's facts = %+v, want %+v", again.Seq, got, want)
 	}
 }
+
+// An issue.updated whose changed does not name labels leaves the label facts alone, labels member
+// or not: an event that leaves the labels out because they did not change says nothing about them.
+// So a person's label followed by such an event, from any writer, stays the person's and owed; a
+// status move answers it by moving status_seq past it, and the label facts stay the person's,
+// never unknown. Only an event that changes labels, or creates the issue, without saying them
+// makes the label facts unknown.
+func TestAnEventThatLeavesTheLabelsOutBecauseTheyDidNotChangeKeepsAPersonsLabelOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	broker := NewBroker()
+
+	created := committedWrite(t, database, broker, issueWrite{typ: "issue.created", by: "user", status: "triage", labels: []string{}, changed: []string{"status", "title"}})
+	added := committedWrite(t, database, broker, issueWrite{typ: "issue.updated", by: "user", status: "triage", labels: []string{"legion"}, changed: []string{"labels"}})
+	owed := handoverFacts{statusSeq: created.Seq, labelSeq: added.Seq, labelBy: "user"}
+	if got := handoverFactsOf(t, ctx, database.Pool, "PP-1"); got != owed {
+		t.Fatalf("after a person's legion label at %d, PP-1's facts = %+v, want %+v", added.Seq, got, owed)
+	}
+	for _, unsaid := range []issueWrite{
+		{typ: "issue.updated", by: "system", status: "triage", labels: []string{"legion"}, changed: []string{"priority"}, labelsMember: "absent"},
+		{typ: "issue.updated", by: "session", status: "triage", labels: []string{"legion"}, changed: []string{"title"}, labelsMember: "absent"},
+	} {
+		committedWrite(t, database, broker, unsaid)
+		if got := handoverFactsOf(t, ctx, database.Pool, "PP-1"); got != owed {
+			t.Fatalf("after a %s's event naming %v with no labels member, PP-1's facts = %+v, want them unchanged, %+v: the person's label still owed, not unknown",
+				unsaid.by, unsaid.changed, got, owed)
+		}
+	}
+
+	moved := committedWrite(t, database, broker, issueWrite{typ: "issue.updated", by: "session", status: "todo", labels: []string{"legion"}, changed: []string{"status"}, labelsMember: "absent"})
+	answered := handoverFacts{statusSeq: moved.Seq, labelSeq: added.Seq, labelBy: "user"}
+	if got := handoverFactsOf(t, ctx, database.Pool, "PP-1"); got != answered {
+		t.Fatalf("after a status move at %d with no labels member, PP-1's facts = %+v, want %+v: status_seq past the label, which answers it, and the label facts still the person's",
+			moved.Seq, got, answered)
+	}
+}
