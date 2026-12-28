@@ -1,4 +1,4 @@
--- 20261225054513_ci_lane_gap_cover.up.sql
+-- 20261228151437_ci_lane_gap_cover.up.sql
 --
 -- The listener now stores each CI receipt before its copy, so a loss range whose receipt coverage
 -- is proved holds a receipt for every copy it lost, and the lane gap it holds stops marking statuses
