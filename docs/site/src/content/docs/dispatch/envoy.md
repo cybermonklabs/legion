@@ -442,6 +442,11 @@ Dispatch appends one `check.state_changed` on an issue each time the state of on
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
 results that determine the check's standing. The daemon uses the failed run IDs, not the results,
 to avoid sending the same failure to the same worker twice for one task and head.
+The `state` is the same for every reader. A reader who may not see the issue that recorded a result
+gets the event without that result, and without each role that none of its other results counts for.
+While a project is private, the stream's copy also has `result_sources`: the `project` and the `role`
+of each of the `results`, in their order. The listener takes it out of a frame for a session that a
+token holds to projects, and no answer of Dispatch has it.
 
 A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of

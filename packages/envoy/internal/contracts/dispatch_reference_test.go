@@ -32,6 +32,10 @@ func TestWithoutReferenceProjectsLeavesOutTheProjectAlone(t *testing.T) {
 			`{"references_changed_truncated_projects": {"ask": {"CORE": 101}}, "references_changed": [{"id": "CORE-1", "project": "CORE"}]}`,
 			`{"references_changed": [{"id": "CORE-1"}]}`,
 		},
+		"where the results of a check's state were recorded": {
+			`{"roles": ["tester"], "results": ["r1"], "result_sources": [{"role": "tester", "project": "CORE"}], "serial": 4}`,
+			`{"roles": ["tester"], "results": ["r1"], "serial": 4}`,
+		},
 		"a payload without references": {`{"project": "CORE"}`, `{"project": "CORE"}`},
 	} {
 		t.Run(name, func(t *testing.T) {

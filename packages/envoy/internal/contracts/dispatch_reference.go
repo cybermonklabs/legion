@@ -77,11 +77,12 @@ const (
 )
 
 // WithoutReferenceProjects returns an event's payload without what it stores for the servers that
-// decide who reads its references: the project of each references_changed entry, and the count of
-// each project's items of a kind past the cap. Every other byte stays.
+// decide who reads its references and results: the project of each references_changed entry, the
+// count of each project's items of a kind past the cap, and where the results of a check's state
+// were recorded. Every other byte stays.
 func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) {
-	if !bytes.Contains(payload, []byte(`"`+referencesChanged+`"`)) && !bytes.Contains(payload, []byte(`"`+referencesChangedTruncatedProjects+`"`)) ||
-		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
+	if !bytes.Contains(payload, []byte(`"`+referencesChanged+`"`)) && !bytes.Contains(payload, []byte(`"`+referencesChangedTruncatedProjects+`"`)) &&
+		!bytes.Contains(payload, []byte(`"`+CheckResultSourcesField+`"`)) || !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return payload, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -118,7 +119,7 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 	err := eachMember(func(name string, start int64, first bool) error {
 		if name != referencesChanged {
 			err := decoder.Decode(&value)
-			if err == nil && name == referencesChangedTruncatedProjects {
+			if err == nil && (name == referencesChangedTruncatedProjects || name == CheckResultSourcesField) {
 				leaveOut(start, first)
 			}
 			return err

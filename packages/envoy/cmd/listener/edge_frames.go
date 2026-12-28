@@ -282,7 +282,13 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	if followersChanged {
+	resultsChanged := false
+	if kind == "check.state_changed" {
+		if resultsChanged, err = contracts.HideDispatchCheckResults(payload, sees, seesUnknownQuote); err != nil {
+			return frameDrops(withheldDispatchProjectUnread)
+		}
+	}
+	if followersChanged || resultsChanged {
 		projected, err = contracts.EncodeInStoredOrder(frame.event["payload"], payload)
 		if err != nil {
 			return frameDrops(withheldDispatchProjectUnread)

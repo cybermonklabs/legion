@@ -1,0 +1,7 @@
+component: Dispatch
+kind: Fixed
+body: >-
+  The event `check.state_changed` names no result that an issue of a private project recorded, and no role that only such a result counts for, to a reader who may not see that issue. The state itself is the same for every reader. While a project is private, the copy of the event on the message stream has a new optional field, `result_sources`, which the listener reads. With no private project the event is unchanged.
+time: 2026-12-28T08:00:00.000000Z
+custom:
+  Issue: INFRA-10019

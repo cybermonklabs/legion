@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -124,6 +125,53 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		got := relays(row.copied).privateWithholds(row.session, bus.SessionMessage{Subject: row.subject, Data: row.data})
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
+		}
+	}
+
+	public := newPrivateProjects(nil, nil)
+	public.view.Store(&privateProjectsView{readAt: public.now(), known: true})
+	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
+		return func(subject string, data []byte) frameVerdict {
+			return relays(copied).privateWithholds(session, bus.SessionMessage{Subject: subject, Data: data})
+		}
+	}
+	edge := func(subject string, data []byte) frameVerdict {
+		return edgeFrameVerdict(nil, payloadSession, []string{"INFRA"}, subject, data)
+	}
+	sources := []contracts.DispatchCheckResultSource{{Project: "INFRA", Role: "tester"}, {Project: "PRIV", Role: "reviewer"}}
+	const whole, seen, none = "[tester reviewer] [r-seen r-hidden]", "[tester] [r-seen]", "[] []"
+	for _, row := range []struct {
+		name    string
+		judge   func(string, []byte) frameVerdict
+		sources []contracts.DispatchCheckResultSource
+		want    string
+	}{
+		{"a broker session, a state that a result of PRIV decides", private(known, "ses_infra"), sources, seen},
+		{"a broker session, a state that does not say where its results were recorded", private(known, "ses_infra"), nil, none},
+		{"a broker session, nothing private", private(public, "ses_infra"), nil, whole},
+		{"a service session", private(known, "ses_service"), nil, whole},
+		{"an edge session of INFRA, a state that a result of PRIV decides", edge, sources, seen},
+		{"an edge session of INFRA, a state that does not say where its results were recorded", edge, nil, whole},
+	} {
+		subject, state := contracts.DispatchIssueSubject("INFRA", "INFRA-1", model.CheckStateChangedEventType), model.PassStandsYes
+		data := routed(t, issueEvent("INFRA", model.CheckStateChangedEventType, model.CheckStateChangedEventPayload{
+			Issue: "INFRA-1", State: &state, Roles: []string{"tester", "reviewer"}, Results: []string{"r-seen", "r-hidden"}, ResultSources: row.sources,
+		}), subject, "")
+		verdict := row.judge(subject, data)
+		if verdict.action != framePass {
+			t.Errorf("%s: action %d (%q), want the frame", row.name, verdict.action, verdict.reason)
+			continue
+		}
+		event, _, err := dispatchFrameEvent(verdict.data(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var shown model.CheckStateChangedEventPayload
+		if err := json.Unmarshal(event["payload"], &shown); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(shown.Roles, shown.Results); got != row.want || shown.State == nil || *shown.State != state || shown.ResultSources != nil {
+			t.Errorf("%s: the frame shows %s, want the state %s with %s alone", row.name, event["payload"], state, row.want)
 		}
 	}
 }

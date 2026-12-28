@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -513,8 +514,6 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 	return rows.Err()
 }
 
-// countP0Holders takes the daemon's own number for a reader who sees every project. The number counts holders that another
-// reader may not see, so for them it is the number of P0 issues among the holders that they do see.
 func (p *legionBoardPopulation) countP0Holders(ctx context.Context, pool *store.Pool) error {
 	if p.admission == nil || p.admission.P0Holders == nil || !viewerHidesRows(ctx) {
 		if p.admission != nil {
@@ -522,14 +521,34 @@ func (p *legionBoardPopulation) countP0Holders(ctx context.Context, pool *store.
 		}
 		return nil
 	}
-	p.p0Holders = new(int)
-	return pool.QueryRow(ctx, priorityStatement(ctx, `
+	held, err := p0Among(ctx, pool, p.slotHolders())
+	if err != nil {
+		return err
+	}
+	p.p0Holders = new(len(held))
+	return nil
+}
+
+func p0Among(ctx context.Context, q queryer, keys []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, priorityStatement(ctx, `
 		with recursive subjects as (select unnest($1::text[]) as key), `+refs.IssuePriorityTerms+`
-		select count(*)
+		select i.key
 		from issues i
 		`+refs.IssuePriorityJoin+`
 		where i.key = any($1) and `+refs.IssuePriorityResolved+` = 0
-	`), p.slotHolders()).Scan(p.p0Holders)
+	`), keys)
+	if err != nil {
+		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
+	}
+	p0 := make(map[string]bool, len(found))
+	for _, key := range found {
+		p0[key] = true
+	}
+	return p0, nil
 }
 
 func (p *legionBoardPopulation) slotHolders() []string {
