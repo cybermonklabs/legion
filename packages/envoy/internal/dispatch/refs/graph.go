@@ -217,7 +217,6 @@ func blockRefListed(alias, target string) string {
 		else ` + alias + `.kind = 'mentions' or block_ref_listed(block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind), ` + target + `) end)`
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 // deciderListed is whether the reader may be told which agent made the decision of the block_refs row alias. The row holds the
 // agent alone, and its tuple the project of the credential that the agent decided with, so the row is listed where the tuple is.
 func deciderListed(alias string) string {
@@ -226,10 +225,10 @@ func deciderListed(alias string) string {
 		graphstore.CurrentTupleRead(`t.from_id`, `t.asserted`, `t.from_kind = `+alias+`.node_kind and t.from_id = `+alias+`.node_address
 			and t.kind = '`+graphstore.TupleDecidedBy+`' and t.to_kind = '`+graphstore.KindSession+`' and t.to_id = `+alias+`.to_id`) +
 		`) tie where tie.asserted))`
-=======
+}
+
 func textLink(alias, linkKinds string) string {
 	return `(` + alias + `.kind = 'mentions' or ` + alias + `.kind = any(` + linkKinds + `::text[]))`
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 }
 
 // documentBlockIDs is the node id of every current block of the document whose ref_key is the
@@ -892,11 +891,8 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	}
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where ` +
 		VisibleEnd(KindsOf(query.Kind), kind, id, query.Direction == "in", seen))
-=======
-		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)
 	if argument != nil {
 		viewer := boundOnce(binder(&args), argument)
 		if query.Direction == "out" {
@@ -906,7 +902,6 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", false, viewer))
 		}
 	}
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
 		sql.WriteString(" and kind = any($" + strconv.Itoa(len(args)) + ")")
@@ -1415,7 +1410,6 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 	return nodes, nil
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 func projectNodeParent(node *model.GraphNode, parentSeen, issueSeen bool) {
 	if !parentSeen {
 		node.Parent, node.ParentVersion = nil, nil
@@ -1434,16 +1428,10 @@ func replyBlockVisible(column, param string) string {
 	return `(case ` + strings.Join(arms, " ") + ` else false end)`
 }
 
-var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes))
-var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes))
-var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes))
-var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes))
-=======
 var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes).withAccess(personSourceReadable))
 var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes).withAccess(sessionSourceReadable))
 var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes).withAccess(roleSourceReadable))
 var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes).withAccess(pageSourceReadable))
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 
 // loadStoreNodes resolves the kinds the node and tuple store holds itself: a person, a session,
 // a role and a role's or a session's page (graphstore). Each is read from graph_nodes, and one
@@ -1454,25 +1442,18 @@ var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes).withAc
 // dispatch:// address or belongs to a node here: what a session is part of is a tuple, which the
 // reads that show one follow for themselves.
 func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	visibility := VisibleRow("graph_nodes", "$4")
-	if kind == graphstore.KindSession {
-		visibility += ` and ` + sessionSourceVisibility("graph_nodes.id")
-	}
-	rows, err := q.Query(ctx, `
-		select id, made_by, made_at, state, visibility from graph_nodes
-		where kind = $1 and id = any($2) and state <> $3 and `+visibility,
-		kind, ids, graphstore.StateGone, VisibilityArg(who))
-=======
 	args := []any{kind, ids, graphstore.StateGone, VisibilityArg(who)}
 	readable, err := heldAccess(&args, who, kind, "graph_nodes.id", false)
 	if err != nil {
 		return err
 	}
+	visibility := VisibleRow("graph_nodes", "$4") + readable
+	if kind == graphstore.KindSession {
+		visibility += ` and ` + sessionSourceVisibility("graph_nodes.id")
+	}
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility from graph_nodes
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleRow("graph_nodes", "$4")+readable, args...)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+		where kind = $1 and id = any($2) and state <> $3 and `+visibility, args...)
 	if err != nil {
 		return fmt.Errorf("load %s nodes: %w", kind, err)
 	}
@@ -1511,12 +1492,8 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	}
 	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at,
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-		       case when `+VisibleKind("issue", "i.parent_key", "$2")+` then i.parent_key end,
+		       (select p.key from issues p where p.key = i.parent_key and `+VisibleKind("issue", "p.key", "$2")+parentReadable+`),
 		       change.actor, change.created_at,
-=======
-		       (select p.key from issues p where p.key = i.parent_key`+parentReadable+`), change.actor, change.created_at,
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 		       `+storedColumns+`
 		from issues i
 		left join lateral (
@@ -1903,15 +1880,12 @@ var _ = declareNodeKind("ask", resolvedKind(loadAskNodes).withAccess(itemSourceR
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	// The type beside the search proves the asks' partial index, which Postgres then reads whole.
-=======
 	args := []any{ids, VisibilityArg(who)}
 	readable, err := heldAccess(&args, who, "ask", "k.id::text", false)
 	if err != nil {
 		return err
 	}
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	// The type beside the search proves the asks' partial index, which Postgres then reads whole.
 	rows, err := q.Query(ctx, `
 		with edits as materialized (
 			select distinct on (e.payload->>'id') e.payload->>'id' as ask_id, e.payload->'edited_by' as edited_by
@@ -1951,13 +1925,8 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		left join edits edit on edit.ask_id = k.id::text and k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-		where k.id = any(`+canonicalUUIDArray("$1")+`)
-		  and `+VisibleKind("ask", "k.id::text", "$2"), ids, VisibilityArg(who))
-=======
 		where k.id = any(`+canonicalUUIDArray("$1")+`) and (k.issue_key is null or i.project_key is not null)
 		  and `+VisibleKind("ask", "k.id::text", "$2")+readable, args...)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
 	}
@@ -2020,13 +1989,8 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			limit 1
 		) doc on true
 		`+storedJoin+`
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-		where c.id = any(`+canonicalUUIDArray("$1")+`)
-		  and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
-=======
 		where c.id = any(`+canonicalUUIDArray("$1")+`) and (c.issue_key is null or i.project_key is not null)
 		  and `+VisibleKind("comment", "c.id::text", "$2")+readable, args...)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
@@ -2093,13 +2057,8 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-		where m.id = any(`+canonicalUUIDArray("$1")+`)
-		  and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
-=======
 		where m.id = any(`+canonicalUUIDArray("$1")+`) and (m.issue_key is null or i.project_key is not null)
 		  and `+VisibleKind("message", "m.id::text", "$2")+readable, args...)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
 	}

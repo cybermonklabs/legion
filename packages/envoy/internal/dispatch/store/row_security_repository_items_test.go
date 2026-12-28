@@ -333,43 +333,29 @@ func TestAnUnfilledItemLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *test
 
 func TestTreeCheckMembersOfAnyShapeKeepTheirPullRequests(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []struct {
-		name     string
-		version  int
-		retained bool
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	seedItemHead(t, database, 8, "member", "KEYCASE-1", "branch")
+	changeRow(t, database, `delete from pull_request_heads where number = 8`)
+	settleItems(t, database)
+	for index, check := range []struct {
+		members string
+		want    []string
 	}{
-		{"graph stage with its head", 20261225204641, false},
-		{"newest schema without its head", latestVersion, true},
+		{`[{"number": 8}]`, []string{"SEEDA"}},
+		{`[{"number": "8"}, {"number": "none"}, {"number": 8.5}]`, []string{"SEEDA"}},
+		{`[{"number": 99999999999999999999}, 8, "8", null, [8]]`, []string{}},
+		{`{"number": 8}`, []string{}},
+		{`"8"`, []string{}},
+		{`null`, []string{}},
 	} {
-		t.Run(stage.name, func(t *testing.T) {
-			t.Parallel()
-			database := openMigratedTestStore(t, stage.version)
-			seedContentProjects(t, database)
-			seedItemHead(t, database, 8, "member", "KEYCASE-1", "branch")
-			if stage.retained {
-				changeRow(t, database, `delete from pull_request_heads where number = 8`)
-				settleItems(t, database)
-			}
-			for index, check := range []struct {
-				members string
-				want    []string
-			}{
-				{`[{"number": 8}]`, []string{"SEEDA"}},
-				{`[{"number": "8"}, {"number": "none"}, {"number": 8.5}]`, []string{"SEEDA"}},
-				{`[{"number": 99999999999999999999}, 8, "8", null, [8]]`, []string{}},
-				{`{"number": 8}`, []string{}},
-				{`"8"`, []string{}},
-				{`null`, []string{}},
-			} {
-				id := fmt.Sprintf("96000000-0000-4000-8000-%012d", index+1)
-				changeRow(t, database, `insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, state)
-					values ('acme/widgets', $1::text::uuid, 'merge_group', $1::text, 'refs/heads/queue', 'base', $2::jsonb, 'binding')`, id, check.members)
-				held := itemTargetsOf(t, database.Pool, `select 'check' as place, to_jsonb(t) as held from merge_bot_tree_checks t where t.id = $1::uuid`, id)["check"]
-				if len(held) != 1 || held[0] == nil || !slices.Equal(held[0], check.want) {
-					t.Errorf("a check of the members %s targets %#v, want %v", check.members, held, check.want)
-				}
-			}
-		})
+		id := fmt.Sprintf("96000000-0000-4000-8000-%012d", index+1)
+		changeRow(t, database, `insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, state)
+			values ('acme/widgets', $1::text::uuid, 'merge_group', $1::text, 'refs/heads/queue', 'base', $2::jsonb, 'binding')`, id, check.members)
+		held := itemTargetsOf(t, database.Pool, `select 'check' as place, to_jsonb(t) as held from merge_bot_tree_checks t where t.id = $1::uuid`, id)["check"]
+		if len(held) != 1 || held[0] == nil || !slices.Equal(held[0], check.want) {
+			t.Errorf("a check of the members %s targets %#v, want %v", check.members, held, check.want)
+		}
 	}
 }
 
@@ -432,109 +418,6 @@ func targetOnlyRelations(classes RowSecurityList) []string {
 	return slices.DeleteFunc(stampedRelations(classes), func(name string) bool { return !classes[name].TargetOnly })
 }
 
-func changedDefinitions(t *testing.T, tx pgx.Tx, sql string) []string {
-	t.Helper()
-	read := func() map[string]string {
-		t.Helper()
-		rows, err := tx.Query(t.Context(), `
-			select 'function public.' || p.proname || '()', pg_get_functiondef(p.oid) from pg_proc p
-			where p.pronamespace = 'public'::regnamespace and p.proname ~ '_row_security_(stamp|propagate)$'
-			union all
-			select 'trigger ' || g.tgname || ' on public.' || c.relname, pg_get_triggerdef(g.oid) from pg_trigger g join pg_class c on c.oid = g.tgrelid
-			where c.relnamespace = 'public'::regnamespace and g.tgname ~ '^zz_row_security_'`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		definitions := map[string]string{}
-		var object, definition string
-		if _, err := pgx.ForEachRow(rows, []any{&object, &definition}, func() error {
-			definitions[object] = definition
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return definitions
-	}
-	before := read()
-	if _, err := tx.Exec(t.Context(), sql); err != nil {
-		t.Fatal(err)
-	}
-	after := read()
-	changed := map[string]bool{}
-	for _, object := range slices.Concat(slices.Collect(maps.Keys(before)), slices.Collect(maps.Keys(after))) {
-		if before[object] != after[object] {
-			changed[object] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(changed))
-}
-
-func TestTheItemStageInstallsEveryFunctionThatItsClaimsChange(t *testing.T) {
-	t.Parallel()
-	database := openMigratedTestStore(t, repositoryRowsVersion-1)
-	installed, err := rowSecuritySQL(joinedMigrationRegistry, targetOnlyRelations(joinedMigrationRegistry))
-	if err != nil {
-		t.Fatal(err)
-	}
-	shared, err := rowSecuritySQL(repositoryItemBaseRegistry, targetOnlyRelations(repositoryItemBaseRegistry))
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements, err := RowSecurityRepositoryItemStatements()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reverse strings.Builder
-	for _, statement := range slices.Backward(statements) {
-		reverse.WriteString(statement.Down)
-	}
-	down := reverse.String()
-	reverted := func(use func(tx pgx.Tx)) {
-		t.Helper()
-		tx, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(t.Context())
-		use(tx)
-	}
-	reverted(func(tx pgx.Tx) {
-		if changed := changedDefinitions(t, tx, installed.Stamps); len(changed) != 0 {
-			t.Errorf("the migrations leave %v other than the registry renders them", changed)
-		}
-	})
-
-	const omitted = "function public.delivery_run_jobs_row_security_stamp()"
-	at := slices.IndexFunc(statements, func(statement RowSecurityStatement) bool { return statement.Object == omitted })
-	if at < 0 {
-		t.Fatalf("the item stage does not change %s, which takes a run's targets", omitted)
-	}
-	reverted(func(tx pgx.Tx) {
-		if _, err := tx.Exec(t.Context(), statements[at].Down); err != nil {
-			t.Fatal(err)
-		}
-		if changed := changedDefinitions(t, tx, installed.Stamps); !slices.Equal(changed, []string{omitted}) {
-			t.Errorf("without one recipient the comparison finds %v, want it alone", changed)
-		}
-	})
-
-	var want []string
-	for _, statement := range statements {
-		if !strings.HasPrefix(statement.Object, "columns of ") {
-			want = append(want, statement.Object)
-		}
-	}
-	slices.Sort(want)
-	reverted(func(tx pgx.Tx) {
-		if reversed := changedDefinitions(t, tx, down); !slices.Equal(reversed, want) {
-			t.Errorf("the reverse changes %v, want each changed function and trigger %v", reversed, want)
-		}
-		if changed := changedDefinitions(t, tx, shared.Stamps); len(changed) != 0 {
-			t.Errorf("the reverse leaves %v other than the shared stages install them", changed)
-		}
-	})
-}
-
 func TestTheSharedStagesRenderTheSameWithTheItemClaims(t *testing.T) {
 	original := cloneRowSecurityClasses(RowSecurityClasses)
 	t.Cleanup(func() {
@@ -566,7 +449,7 @@ func TestTheSharedStagesRenderTheSameWithTheItemClaims(t *testing.T) {
 	}
 	configured := render()
 	clear(RowSecurityClasses)
-	maps.Copy(RowSecurityClasses, cloneRowSecurityClasses(repositoryItemBaseRegistry))
+	maps.Copy(RowSecurityClasses, cloneRowSecurityClasses(repositoryMappingMigrationRegistry))
 	for name, sql := range render() {
 		if configured[name] != sql {
 			t.Errorf("the item claims change the fixed %s stage", name)

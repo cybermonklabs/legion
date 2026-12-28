@@ -60,20 +60,6 @@ func viewerFrom(ctx context.Context) model.Viewer {
 	return viewerOrNobody(ctx, true)
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
-	if viewer, resolved := resolvedViewer(ctx, includeWriteScope); resolved {
-		return viewer, true
-	}
-	if resolve, ok := ctx.Value(viewerResolverKey{}).(func(context.Context)); ok && !poolguard.HoldsPooledConnection(ctx) {
-		resolve(ctx)
-		if viewer, resolved := resolvedViewer(ctx, includeWriteScope); resolved {
-			return viewer, true
-		}
-	}
-	reportLostReader(ctx)
-	return model.Viewer{Restricted: true}, true
-=======
 func viewerOrNobody(ctx context.Context, includeWriteScope bool) model.Viewer {
 	viewer, carried := carriedViewer(ctx, includeWriteScope)
 	if !carried {
@@ -93,7 +79,6 @@ func carriedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, b
 	}
 	resolve(ctx)
 	return resolvedViewer(ctx, includeWriteScope)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 }
 
 func resolvedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
@@ -136,10 +121,10 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
-// seesEveryProject reports whether the viewer sees every project that exists. viewerSeesEveryRow answers
+// seesEveryProject reports whether the viewer sees every project that exists. access.SeesEveryRow answers
 // another question: it is false for everybody while any project is private.
 func seesEveryProject(ctx context.Context, q store.Queryer, viewer model.Viewer) (bool, error) {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	var every bool
@@ -279,13 +264,9 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	if len(ids) == 0 {
 		return root, findings, list, nil
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	viewer, _ := viewerFrom(ctx)
+	viewer := viewerFrom(ctx)
 	// The statement names its viewer itself: heldToAskReaders judges for the readers of a question in the transaction of
 	// the caller who writes it, whose own view the row policy applies.
-=======
-	viewer := viewerFrom(ctx)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = `+canonicalIDs("$1")+` and `+access.ProjectClause("a.project_key", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {

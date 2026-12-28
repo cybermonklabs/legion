@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 )
@@ -110,7 +111,7 @@ func (s *server) hearAccessChange(string) {
 // it, its person was not limited, and no restriction has been found since.
 func (s *server) keepsSocketAccess(viewer *model.Viewer) bool {
 	answer := s.deps.PrivacyAnswer
-	if answer == nil || viewer == nil || !viewerSeesEveryRow(*viewer) {
+	if answer == nil || viewer == nil || !access.SeesEveryRow(*viewer) {
 		return false
 	}
 	if answer.HeldOpen() {

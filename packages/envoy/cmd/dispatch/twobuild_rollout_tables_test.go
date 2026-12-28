@@ -190,7 +190,7 @@ var rolloutBotTables = strings.Fields(`ci_check_runs ci_check_suites ci_commit_s
 	merge_bot_staging_cancels merge_bot_staging_claims merge_bot_staging_pushes
 	merge_window_code_owners merge_window_merge_groups merge_window_passes merge_window_repositories
 	pull_request_event_window_checks pull_request_link_reads pull_request_reviews pull_request_window_checks pull_request_window_facts pull_request_window_files
-	ci_lane_covers ci_receipt_debts merge_window_base_force_pushes merge_window_queues`)
+	ci_head_evidence ci_lane_covers ci_receipt_debts merge_window_base_force_pushes merge_window_queues`)
 
 // rolloutReasons say why no request of the release before names a table.
 var rolloutReasons = map[string]string{

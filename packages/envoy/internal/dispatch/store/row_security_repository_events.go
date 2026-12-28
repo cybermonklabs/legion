@@ -1,7 +1,6 @@
 package store
 
 import (
-	"io/fs"
 	"slices"
 	"strings"
 
@@ -9,14 +8,11 @@ import (
 )
 
 const (
-	repositoryEventColumns   = "20261227143600_repository_event_columns"
-	repositoryEventFunctions = "20261227143659_repository_event_security_functions"
-	repositoryEventSecurity  = "20261227143700_repository_event_security"
-	repositoryEventPolicy    = "20261227143701_repository_event_policy"
+	repositoryEventColumns = "20261227143600_repository_event_columns"
+	repositoryEventPolicy  = "20261227143701_repository_event_policy"
 )
 
-// repositoryRowRegistry is the registry that the stage of the repositories' rows installs, before the events that copy
-// such a row follow it.
+// repositoryRowRegistry is the registry of the repositories' rows, before the events that copy such a row follow it.
 var repositoryRowRegistry RowSecurityList
 
 func eventOfType(types ...string) string {
@@ -77,7 +73,7 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	events.EveryProjectWhen = "(" + events.EveryProjectWhen + ") or " + groupRecorded
 	events.PullRequests = "case when " + eventOfType(pullRequestEventTypes...) + " then jsonb_build_array(t.payload -> 'number') when " +
 		lendingChanged + " then " + lendingPullRequests + " else '[]'::jsonb end"
-	events.EveryProjectStops = "the expiry of a role's copy takes its targets from its event alone, and the note of an undelivered event has " +
+	events.EveryProjectStops = "the expiry of a role's copy and a person's question about a word take their targets from their event alone, and the note of an undelivered event has " +
 		"one other source, a document, which is filled before a project can turn private"
 	classes["events"] = events
 }
@@ -101,32 +97,14 @@ const repositoryEventColumnsHeader = `-- An event that copies a row about a GitH
 set local lock_timeout = '3s';
 `
 
-const repositoryEventSecurityHeader = `-- The stamp of an event that copies a row about a GitHub repository takes that row's targets and source rule, and the
--- propagation of the row keeps them current. The key fill events_source_rule gives the stored events theirs.
-set local lock_timeout = '500ms';
-`
-
 const repositoryEventPolicyHeader = `-- A request reads an event that copies a row about a GitHub repository where it sees the event's own project and may read
 -- that row. The rule of every other event is what it was, and runs neither of the two repository functions.
 set local lock_timeout = '3s';
 `
 
-// RowSecurityRepositoryEventMigrations renders, above the stage of the repositories' rows and in installation order, how
-// the events that copy such a row follow it. Each Down restores what its Up replaced.
+// RowSecurityRepositoryEventMigrations renders, in installation order, the columns, the indexes and the policy of the events
+// that copy a row about a repository. The joined stage installs their stamps. Each Down restores what its Up replaced.
 func RowSecurityRepositoryEventMigrations() ([]RowSecurityMigration, error) {
-	return rowSecurityRepositoryEventMigrations(migrationFiles)
-}
-
-func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, error) {
-	installed, _, err := installedObjects(files, repositoryEventColumns)
-	if err != nil {
-		return nil, err
-	}
-	names, texts, err := joinedObjects(repositoryEventRegistry, RowSecurityKeyLookupSQL)
-	if err != nil {
-		return nil, err
-	}
-	changed, restored := changedObjects(names, texts, installed)
 	policy := func(classes RowSecurityList) (string, error) {
 		predicate, err := RowSecurityPredicate(classes, "events", "", requestRowViewer)
 		return "alter policy " + RowSecurityPolicyName + " on public.events using (" + predicate + ") with check (" + predicate + ");\n", err
@@ -164,7 +142,6 @@ func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, 
 			Down: "drop index concurrently if exists public." + index.name + ";\n",
 		})
 	}
-	migrations = append(migrations, stampMigrations(repositoryEventFunctions, repositoryEventSecurity, repositoryEventSecurityHeader, changed, restored)...)
 	return append(migrations, RowSecurityMigration{
 		Name: repositoryEventPolicy,
 		Up:   repositoryEventPolicyHeader + after,

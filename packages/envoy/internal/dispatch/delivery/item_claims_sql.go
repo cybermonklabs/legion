@@ -185,26 +185,6 @@ $$;
 
 ` + itemClaimMarksTriggersSQL() + `
 
--- Exclude raw item-claim protection columns from delivery change logging to prevent event churn.
-create or replace function public.delivery_pull_requests_changed() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
-        'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
-        'copied_project_keys', 'copied_owner_required', 'copied_parties',
-        'item_claim_issue_keys', 'item_claims_unread', 'item_own_claimed', 'item_words_unread', 'source_rule_required', 'words_unread'];
-begin
-    if tg_op = 'INSERT' then
-        perform delivery_change_log('pull_request', null, new.repo, new.number::text, null, new.merged_at);
-    elsif tg_op = 'DELETE' then
-        perform delivery_change_log('pull_request', null, old.repo, old.number::text, old.merged_at, null);
-    elsif (to_jsonb(old) - ignored) is distinct from (to_jsonb(new) - ignored) then
-        perform delivery_change_log('pull_request', null, new.repo, new.number::text, old.merged_at, new.merged_at);
-    end if;
-    return null;
-end $$;
-
 ` + itemClaimMarksTriggerDDL() + `
 
 revoke all on function
@@ -222,8 +202,7 @@ revoke all on function
     public.issue_external_links_item_claims(),
     public.refresh_issue_pull_request_item_claims(text[]),
     public.issues_item_claims(),
-    public.projects_item_claims(),
-    public.delivery_pull_requests_changed()
+    public.projects_item_claims()
 from public, dispatch_app, dispatch_row_limited;
 `)
 	b.WriteString(pullRequestItemAdmissionSQL())
@@ -254,25 +233,6 @@ drop function if exists public.settled_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_cited_keys(text, text[]);
 drop function if exists public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]);
-
-create or replace function public.delivery_pull_requests_changed() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
-        'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
-        'copied_project_keys', 'copied_owner_required', 'copied_parties'];
-begin
-    if tg_op = 'INSERT' then
-        perform delivery_change_log('pull_request', null, new.repo, new.number::text, null, new.merged_at);
-    elsif tg_op = 'DELETE' then
-        perform delivery_change_log('pull_request', null, old.repo, old.number::text, old.merged_at, null);
-    elsif (to_jsonb(old) - ignored) is distinct from (to_jsonb(new) - ignored) then
-        perform delivery_change_log('pull_request', null, new.repo, new.number::text, old.merged_at, new.merged_at);
-    end if;
-    return null;
-end $$;
-revoke all on function public.delivery_pull_requests_changed() from public;
 
 drop table if exists public.pull_request_item_heads;
 drop table if exists public.pull_request_items;

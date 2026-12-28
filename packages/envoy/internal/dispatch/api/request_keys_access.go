@@ -428,7 +428,7 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 // judged again: for everybody else the kept answer stands, whatever became of the rows that it names.
 func (s *server) callerMissesRows(r *http.Request) bool {
 	_, viewer, resolved, err := s.requestViewerOf(r)
-	return err != nil || resolved && !viewerSeesEveryRow(viewer)
+	return err != nil || resolved && !access.SeesEveryRow(viewer)
 }
 
 // withholdStoredAnswer answers a repeat whose first answer, a success of status, names a row that its caller

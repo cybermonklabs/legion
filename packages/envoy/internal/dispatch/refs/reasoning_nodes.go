@@ -120,15 +120,6 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 				limit 1`
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
-	uuidIssue := func(table, column, address string) string {
-		return `(select owner_item.` + column + ` from (
-			select ` + store.CanonicalUUID("raw.address") + ` as id
-			from (select (` + address + `)::text as address offset 0) raw offset 0
-		) owner_key
-			join ` + table + ` owner_item on owner_item.id = owner_key.id)`
-=======
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string, viewer func() string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	ownerOf := func(issue, table, id, readable string) string {
@@ -138,30 +129,18 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 	resultRead := ""
 	if viewer != nil {
 		resultRead = ` and ` + access.ResultClause("owner_item", viewer())
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	}
-	owner := `split_part(` + idExpr + `, '#', 1)`
 	var items, blocks strings.Builder
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-		items.WriteString(` when '` + string(item) + `' then ` + uuidIssue(tables.items, "issue_key", idExpr))
-		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then ` +
-			uuidIssue(tables.items, "issue_key", `split_part(`+owner+`, '/', 2)`))
-=======
 		items.WriteString(` when '` + string(item) + `' then ` + ownerOf(`issue_key`, tables.items, idExpr, ""))
 		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then ` +
 			ownerOf(`issue_key`, tables.items, `split_part(`+owner+`, '/', 2)`, ""))
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	}
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
 			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-			when '` + ResultNodeKind + `' then ` + uuidIssue("check_results", "check_issue_key", idExpr) +
-=======
 			when '` + ResultNodeKind + `' then ` + ownerOf(`check_issue_key`, `check_results`, idExpr, resultRead) +
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 		items.String() + `
 			else case when ` + kindExpr + ` in ` + blockNodeKinds + ` then case` + blocks.String() + `
 				else ` + documentIssue(owner) + ` end end
@@ -389,13 +368,9 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_id end,
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		       placement_issue.issue_key, `+pinnedParentColumns("pinned")+`,
 		       coalesce(`+VisibleNode("placed.to_kind", "placed.to_id", "$4")+`, false),
 		       placement_issue.issue_key is null or `+VisibleKind("issue", "placement_issue.issue_key", "$4")+`
-=======
-		       `+issue+`, `+pinnedParentColumns("pinned")+`
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 		from graph_nodes held
 		left join lateral (
 			`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`
@@ -409,15 +384,10 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 		left join lateral (
 			`+pinnedParentSQL(`placed.to_kind`, `placed.to_id`)+`
 		) pinned on true
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		left join lateral (
-			select `+StandingIssueSQL(`placed.to_kind`, `placed.to_id`)+` as issue_key offset 0
+			select `+issue+` as issue_key offset 0
 		) placement_issue on true
-		where `+heldNodesWhere(kind),
-		StoredKindOf(kind), ids, graphstore.StateGone, VisibilityArg(who))
-=======
 		where `+heldNodesWhere(kind)+readable, args...)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if err != nil {
 		return fmt.Errorf("load %s nodes: %w", kind, err)
 	}

@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
@@ -10,14 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	repositoryRowFunctions = "20261227134659_repository_row_security_functions"
-	repositoryRowSecurity  = "20261227134700_repository_row_security"
-)
-
-// joinedMigrationRegistry is the registry that the joined stage installs, before the rows of repositories take the
-// source rule.
-var joinedMigrationRegistry RowSecurityList
+const repositoryViewerFunctions = "20261227134659_repository_viewer_functions"
 
 // namedPullRequest finds the column by which a row names one pull request.
 var namedPullRequest = regexp.MustCompile(`^p\.number = (t\.\w+) and `)
@@ -225,92 +217,15 @@ var repositoryRowIndexes = []struct{ table, name, on string }{
 	{"merge_window_merge_groups", "merge_window_merge_groups_pull_request", "((" + strings.ReplaceAll(queueBranchPullRequest("t.head_ref"), "t.", "") + "))"},
 }
 
-const repositoryRowColumnsHeader = `-- Each row about a GitHub repository stores the projects of the pull requests that it is about, whether the source rule
--- of its repository protects it, and whether some of those pull requests have own words that are not read.
--- The columns are nullable and have no default: an earlier build writes these tables without them.
-set local lock_timeout = '500ms';
-`
-
-const repositoryRowSecurityHeader = `-- The stamps and the propagation keep the stored source rule of each row about a GitHub repository, and two owner-run
--- functions answer which repositories the rule closes to a viewer. The key fills whose progress ends in _source_rule give
--- the rows that are stored already their keys.
-set local lock_timeout = '500ms';
-`
-
-const repositoryRowPoliciesHeader = `-- A request reads a row about a GitHub repository where it sees each project that the row's pull requests claim, and
--- where the source rule of the repository admits it. Every other role reads what it read before.
-set local lock_timeout = '500ms';
-`
-
-// deliveryRunChangesSQL renders the change logs of delivery runs and their jobs, which leave out a write that changes
-// protection alone. protection names further such columns.
-func deliveryRunChangesSQL(protection ...string) string {
-	var ignored strings.Builder
-	for _, column := range protection {
-		ignored.WriteString(", '" + column + "'")
-	}
-	return strings.ReplaceAll(deliveryRunChangesText, "<protection>", ignored.String())
-}
-
-const deliveryRunChangesText = `create or replace function public.delivery_runs_changed() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    ignored constant text[] := array['jobs_complete', 'jobs_final_attempt', 'jobs_final_digest',
-        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
-        'copied_project_keys', 'copied_owner_required', 'copied_parties'<protection>];
-begin
-    if tg_op = 'INSERT' then
-        perform delivery_change_log('run', new.kind, new.repo, new.run_id::text, null, greatest(new.head_commit_at, new.started_at));
-    elsif tg_op = 'DELETE' then
-        perform delivery_change_log('run', old.kind, old.repo, old.run_id::text, greatest(old.head_commit_at, old.started_at), null);
-    elsif (to_jsonb(old) - ignored) is distinct from (to_jsonb(new) - ignored) then
-        perform delivery_change_log('run', new.kind, new.repo, new.run_id::text,
-            greatest(old.head_commit_at, old.started_at), greatest(new.head_commit_at, new.started_at));
-    end if;
-    return null;
-end $$;
-
-create or replace function public.delivery_run_jobs_changed() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    ignored constant text[] := array['project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
-        'copied_project_keys', 'copied_owner_required', 'copied_parties'<protection>];
-    r record;
-    v_kind text;
-    v_t timestamptz;
-begin
-    if tg_op = 'DELETE' then r := old; else r := new; end if;
-    if tg_op = 'UPDATE' and (to_jsonb(old) - ignored) is not distinct from (to_jsonb(new) - ignored) then
-        return null;
-    end if;
-    select kind, greatest(head_commit_at, started_at) into v_kind, v_t
-    from delivery_runs where repo = r.repo and run_id = r.run_id;
-    perform delivery_change_log('run_job', v_kind, r.repo, r.run_id::text, v_t, v_t);
-    return null;
-end $$;
-`
-
-// RowSecurityRepositoryRowMigrations renders the source rule of every relation of a repository's rows above the joined
-// stage, in installation order. Each Down restores what its Up replaced.
+// RowSecurityRepositoryRowMigrations renders the indexes and the policies of every relation of a repository's rows, and the
+// two functions that those policies ask, in installation order. Each Down restores what its Up replaced.
 func RowSecurityRepositoryRowMigrations() ([]RowSecurityMigration, error) {
-	return rowSecurityRepositoryRowMigrations(migrationFiles)
-}
-
-func rowSecurityRepositoryRowMigrations(files fs.FS) ([]RowSecurityMigration, error) {
-	installed, _, err := installedObjects(files, repositoryRowFunctions)
-	if err != nil {
-		return nil, err
-	}
-	names, texts, err := joinedObjects(repositoryRowRegistry)
-	if err != nil {
-		return nil, err
-	}
-	changed, restored := changedObjects(names, texts, installed)
 	policies, opens := map[string]string{}, map[string]string{}
 	for name, table := range repositoryRowRegistry {
 		if !table.SourceRule || !table.sourceRuled() {
 			continue
 		}
+		var err error
 		if policies[name], err = rowSecurityPolicySQL(repositoryRowRegistry, name); err != nil {
 			return nil, err
 		}
@@ -322,10 +237,11 @@ func rowSecurityRepositoryRowMigrations(files fs.FS) ([]RowSecurityMigration, er
 	if err != nil {
 		return nil, err
 	}
-	migrations = slices.Concat(migrations, SmallTableIndexMigrations(), RepositoryLinkIndexMigrations(),
-		stampMigrations(repositoryRowFunctions, repositoryRowSecurity, repositoryRowSecurityHeader,
-			viewerRepositoriesSQL()+deliveryRunChangesSQL("source_rule_required", "words_unread")+changed,
-			restored+deliveryRunChangesSQL()+viewerRepositoriesDownSQL()))
+	migrations = slices.Concat(migrations, SmallTableIndexMigrations(), RepositoryLinkIndexMigrations(), []RowSecurityMigration{{
+		Name: repositoryViewerFunctions,
+		Up:   "-- Two owner-run functions answer which repositories the source rule closes to a viewer.\n" + viewerRepositoriesSQL(),
+		Down: viewerRepositoriesDownSQL(),
+	}})
 	slices.SortFunc(migrations, func(a, b RowSecurityMigration) int { return strings.Compare(a.Name, b.Name) })
 	return migrations, nil
 }

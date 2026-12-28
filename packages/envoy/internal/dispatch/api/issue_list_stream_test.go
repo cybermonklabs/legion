@@ -2795,7 +2795,7 @@ func unsetFields(of reflect.Type, at string, set map[string]bool) []string {
 		return []string{at}
 	}
 	var unset []string
-	collectDeclaredMembers(of, func(name string, field reflect.Type) {
+	collectDeclaredMembers(of, func(_ reflect.Type, name string, field reflect.Type) {
 		unset = append(unset, unsetFields(field, at+"."+name, set)...)
 	})
 	return unset

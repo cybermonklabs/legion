@@ -43,10 +43,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
 	}
-	// A row keeps the home that it copied, so without this it would also keep the owner that it took while its source was missing.
-	if markers := l.reachableMarkers()[name]; len(markers) != 0 && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
-		wasUnfilled += " or " + table.holdsMarker("old."+table.TargetColumn(), markers)
-	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
 		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
@@ -87,9 +83,9 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nif tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then\n  select * into recorded_writer from %s;\nend if;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, recipient)
 	}
 	body.WriteString("t := new;\n")
-	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
+	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	capture := ""
 	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
@@ -151,10 +147,20 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	plain, err := cache.plainStampSQL()
+	if err != nil {
+		return "", err
+	}
+	// The full way sets up some hundred variables, so it is a block of its own, which a row of the short way never enters.
+	opened, closed := "", ""
+	if plain != "" {
+		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
+	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name)
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name, opened)
 	renderedBody.WriteString(cache.declarations())
 	renderedBody.WriteString("\nbegin\n")
+	fullWay := renderedBody.Len()
 	written := body.String()
 	renderedBody.WriteString(written[:scalarAt])
 	renderedBody.WriteString("t := new;\n")
@@ -165,11 +171,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	rendered := renderedBody.String()
 	body.Reset()
 	body.WriteString(rendered)
-	columns, err := columnsRead(rendered[strings.Index(rendered, "\nbegin\n"):], "t", "new", "old")
+	columns, err := columnsRead(plain+rendered[fullWay:], "t", "new", "old")
 	if err != nil {
 		return "", fmt.Errorf("stamp %s: %w", name, err)
 	}
-	body.WriteString("end\n$$;\n")
+	body.WriteString("end" + closed + "\n$$;\n")
 	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name)
 	if table.TargetOnly {
 		for _, source := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {

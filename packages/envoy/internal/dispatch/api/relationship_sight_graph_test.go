@@ -58,6 +58,9 @@ func seedRelationshipSightGraph(t *testing.T, tour *routeTour, f *sightFixture) 
 		}
 		block := refs.BlockRef("dispatch://"+of.issue+"/spec", "sight-target")
 		otherBlock := refs.BlockRef("dispatch://"+other.issue+"/spec", "sight-target")
+		if of.key == sightSeen {
+			f.seenCites = otherBlock
+		}
 		written := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+of.document+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Read " + block + " and its retained version " + block + "@v" + strconv.Itoa(versions[of.issue]) +
 				". The other endpoint is " + otherBlock + ".\n"}},
@@ -112,7 +115,7 @@ func relationshipSightGraphValues(t *testing.T, f *sightFixture, of projectFixtu
 	if err := f.rig.database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, of.issue).Scan(&spec); err != nil {
 		t.Fatalf("read %s's primary document for graph sight: %v", of.key, err)
 	}
-	document, found, err := refs.Node(t.Context(), f.rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, "artifact", of.document, false)
+	document, found, err := refs.Node(t.Context(), f.rig.database.Pool, recordedReader(t, f.rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}), "artifact", of.document, false)
 	if err != nil || !found || document.Ref == "" {
 		t.Fatalf("read %s's project document address for graph sight: found=%t %v", of.key, found, err)
 	}

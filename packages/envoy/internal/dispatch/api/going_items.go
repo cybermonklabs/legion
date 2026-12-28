@@ -56,26 +56,12 @@ select 'issue', i.key, null, i.status, i.assignee,
                  filter (where p.place <= 10)
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
           from (select q.number, q.state, row_number() over (order by q.number desc) as place
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
                   from (select distinct candidate.number, candidate.state
                           from (` + goingIssuePullRequests + `) candidate
-                         where $7::boolean or exists (
-                           select from unnest($5::text[], $6::int[]) admitted(repo, number)
+                         where $8::boolean or exists (
+                           select from unnest($6::text[], $7::int[]) admitted(repo, number)
                             where lower(admitted.repo) = lower(candidate.repo) and admitted.number = candidate.number)) q) p),
-       i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], i.key
-=======
-                  from (select h.number, h.state from pull_request_heads h
-                         where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
-                        union
-                        select m.part[3]::int,
-                               (select h.state from pull_request_heads h
-                                 where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
-                                 and ` + delivery.HeadWinsItsSpellings + `)
-                          from issue_external_links l
-                          cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
-                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p),
        i.project_key, null::text, null::text[], children.projects, false, '{}'::text[], i.key
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
   from wanted w
   join issues i on i.key = w.id
   cross join lateral (
@@ -85,14 +71,8 @@ select 'issue', i.key, null, i.status, i.assignee,
   ) children
  where w.kind = 'issue'`
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (map[string]going.Body, goingCopyProtection, error) {
-	texts := map[string]going.Body{}
-	var protection goingCopyProtection
-=======
-func goingItemTextProtected(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (texts map[string]going.Body, counted []string, protection goingCopyProtection, err error) {
+func goingItemTextProtected(ctx context.Context, pool store.Queryer, viewer model.Viewer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (texts map[string]going.Body, counted []string, protection goingCopyProtection, err error) {
 	texts = map[string]going.Body{}
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	var kinds, ids, blocks []string
 	for _, hit := range hits {
 		if strings.TrimSpace(hit.Snippet) != "" {
@@ -105,11 +85,7 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, viewer model.
 	if len(ids) == 0 {
 		return texts, nil, protection, nil
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, admittedRepos, admittedNumbers, everyPull)
-=======
-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer))
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer), admittedRepos, admittedNumbers, everyPull)
 	if err != nil {
 		return nil, nil, goingCopyProtection{}, err
 	}
@@ -176,10 +152,10 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, viewer model.
 	return texts, counted, protection, nil
 }
 
-func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
+func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes int) (map[string]going.Body, []string, goingCopyProtection, error) {
 	ctx, tx, viewer, err := s.beginItemRead(ctx)
 	if err != nil {
-		return nil, goingCopyProtection{}, err
+		return nil, nil, goingCopyProtection{}, err
 	}
 	defer tx.Rollback(ctx)
 	var keys []string
@@ -194,16 +170,16 @@ func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes in
 			from issues i cross join lateral (`+goingIssuePullRequests+`) candidate
 			where i.key = any($1::text[])`, keys)
 		if err != nil {
-			return nil, goingCopyProtection{}, err
+			return nil, nil, goingCopyProtection{}, err
 		}
 		pulls, err = pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.PullRequestKey])
 		if err != nil {
-			return nil, goingCopyProtection{}, err
+			return nil, nil, goingCopyProtection{}, err
 		}
 	}
 	uses, err := s.readPullRequestItemUses(ctx, tx, viewer, pulls)
 	if err != nil {
-		return nil, goingCopyProtection{}, err
+		return nil, nil, goingCopyProtection{}, err
 	}
 	repositories, numbers := []string{}, []int{}
 	var targets []string
@@ -214,12 +190,12 @@ func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes in
 		repositories, numbers = append(repositories, pull.Repo), append(numbers, pull.Number)
 		targets = append(targets, uses[i].TargetProjectKeys...)
 	}
-	texts, protection, err := goingItemTextProtected(ctx, tx, hits, runes, repositories, numbers, false)
+	texts, counted, protection, err := goingItemTextProtected(ctx, tx, viewer, hits, runes, repositories, numbers, false)
 	if err != nil {
-		return nil, goingCopyProtection{}, err
+		return nil, nil, goingCopyProtection{}, err
 	}
 	protection.projects = append(protection.projects, targets...)
-	return texts, protection, nil
+	return texts, counted, protection, nil
 }
 
 func issueFields(status, assignee string, openChildren int, claimed *model.Actor, pulls string) string {

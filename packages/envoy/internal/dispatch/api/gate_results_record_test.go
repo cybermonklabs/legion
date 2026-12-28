@@ -71,7 +71,7 @@ func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer)
 
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	ctx := withHeldViewer(t.Context(), *model.ServerViewer)
+	ctx := asServer(t.Context())
 	body, _, err := r.gate.s.readIssueChecks(ctx, r.issue, head, false, newCIGate(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)

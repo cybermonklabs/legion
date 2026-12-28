@@ -13,6 +13,8 @@ func TestAFillFromBeforeTheMarkersIsFilledAgain(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	// The migrations store the tuples of the catalogue before the stamp, so they wait for the fill.
+	fillTuples(t, database)
 	unmarked := cloneRowSecurityClasses(RowSecurityClasses)
 	for name, table := range unmarked {
 		table.EveryProjectWhen, table.NobodyWhen = "", ""

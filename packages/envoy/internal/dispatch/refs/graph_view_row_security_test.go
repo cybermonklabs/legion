@@ -468,22 +468,5 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 				t.Errorf("%s, which is no request, reads %d edges, and read %d before, want the same rows", role, len(after[role]), len(before))
 			}
 		}
-		asRole(store.RequestRole, func() {
-			if err := store.SetViewer(ctx, tx, store.Viewer{Person: "bob", Open: true, Sees: every}); err != nil {
-				t.Fatal(err)
-			}
-			for _, target := range []struct {
-				kind, id string
-				want     bool
-			}{{"issue", "KNOWN-9", false}, {"lens", lens, true}} {
-				var edge bool
-				if err := tx.QueryRow(ctx, listed, target.kind, target.id).Scan(&edge); err != nil {
-					t.Fatal(err)
-				}
-				if edge != target.want {
-					t.Errorf("the view before this one lists %s %s=%t, want %t", target.kind, target.id, edge, target.want)
-				}
-			}
-		})
 	})
 }

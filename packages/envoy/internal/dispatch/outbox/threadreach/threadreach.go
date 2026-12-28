@@ -91,6 +91,8 @@ const RecipientsQuery = `
 	order by 1, found.rank nulls last, followed.since, 2
 `
 
+// LeavesQuery looks each comment below a root up by its id: under a policy the planner would otherwise read every comment
+// for each session that left.
 const LeavesQuery = `
 	with recursive
 	up as (
@@ -122,7 +124,7 @@ const LeavesQuery = `
 		)
 		select 1
 		from below b
-		join comments c on c.id = b.id
+		cross join lateral (select posted.author, posted.created_at from comments posted where posted.id = b.id offset 0) c
 		where c.author->>'kind' = 'session' and c.author->>'id' = l.session_id
 		  and c.created_at > l.since
 	)

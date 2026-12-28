@@ -368,11 +368,7 @@ func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.T
 			defer ended()
 		}
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	return r.server.readEventsAfterIDOnLog(withHeldViewer(ctx, *model.ServerViewer), after, afterAt, through, maxEventReplay)
-=======
 	return r.server.readEventsAfterIDOnLog(asServer(ctx), after, afterAt, through, maxEventReplay)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 }
 
 func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {

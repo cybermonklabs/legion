@@ -55,11 +55,7 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 		if err != nil {
 			return model.GraphNode{}, storedEnd{}, err
 		}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-		if !found || !nodeSeenBy(ctx, node) {
-=======
-		if !found || (constraint && node.IssueKey != nil && *node.IssueKey != key) {
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+		if !found {
 			return model.GraphNode{}, storedEnd{}, nodeNotFound(key, address)
 		}
 		if constraint {

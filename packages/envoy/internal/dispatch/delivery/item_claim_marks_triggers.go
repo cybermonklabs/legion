@@ -373,10 +373,14 @@ func itemClaimMarksTriggerDownSQL() string {
 	var b strings.Builder
 	b.WriteString("drop trigger if exists pull_request_items_item_heads on public.pull_request_items;\n" +
 		"drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;\n" +
-		"drop function if exists public.issue_external_links_value_lock() cascade;\n" +
-		"drop function if exists public.issues_value_lock() cascade;\n" +
-		"drop function if exists public.pull_request_item_heads_value_lock() cascade;\n" +
-		"drop function if exists public.pull_request_items_value_lock() cascade;\n")
+		"drop trigger if exists issue_external_links_value_lock on public.issue_external_links;\n" +
+		"drop trigger if exists issues_value_lock on public.issues;\n" +
+		"drop trigger if exists pull_request_item_heads_value_lock on public.pull_request_item_heads;\n" +
+		"drop trigger if exists pull_request_items_value_lock on public.pull_request_items;\n" +
+		"drop function if exists public.issue_external_links_value_lock();\n" +
+		"drop function if exists public.issues_value_lock();\n" +
+		"drop function if exists public.pull_request_item_heads_value_lock();\n" +
+		"drop function if exists public.pull_request_items_value_lock();\n")
 	for _, trigger := range slices.Backward(itemClaimTriggers) {
 		for _, operation := range trigger.operations {
 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")

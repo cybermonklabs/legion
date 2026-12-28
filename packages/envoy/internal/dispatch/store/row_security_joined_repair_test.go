@@ -17,16 +17,21 @@ const (
 	joinedPlan    = "a8100000-0000-4000-8000-000000000003"
 )
 
-// joinedRepairRows are rows whose keys the graph stage completes, each with the targets that it holds once every source of
-// the joined registry restricts it. MOVED comes from a source that is gone before the upgrade, SOURCE from one that the
-// graph stage's stamps do not know.
-var joinedRepairRows = []struct{ name, table, where, want string }{
-	{"summary", "messages", "t.id = '" + joinedSummary + "'", "HOME,SOURCE"},
-	{"quote", "messages", "t.id = '" + joinedQuote + "'", "HOME,SOURCE"},
-	{"delivery", "message_deliveries", "t.message_id = '" + joinedSummary + "' and t.attempt = 2", "HOME,SOURCE"},
-	{"event", "events", "t.type = 'message.delivery'", "HOME,MOVED,SOURCE"},
-	{"reference", "refs", "t.from_kind = 'message' and t.from_id = '" + joinedSummary + "'", "MOVED"},
-	{"suggestion", "write_suggestions", "t.suggested_id = 'joined-node'", "SOURCE"},
+// joinedRepairRows are rows that a server of the release before writes between the content stages and the joined one, each
+// with the targets that it holds once every source of the joined registry restricts it. MOVED comes from a source that is
+// gone before the upgrade, SOURCE from one that the stamps of the content stages do not know. The table of the reference
+// has columns and no stamp by then: no database has that stage's stamps, so its row waits for the ordinary fill.
+var joinedRepairRows = []struct {
+	name, table, where, want string
+	unfilled                 bool
+}{
+	{"summary", "messages", "t.id = '" + joinedSummary + "'", "HOME,SOURCE", false},
+	{"quote", "messages", "t.id = '" + joinedQuote + "'", "HOME,SOURCE", false},
+	{"delivery", "message_deliveries", "t.message_id = '" + joinedSummary + "' and t.attempt = 2", "HOME,SOURCE", false},
+	{"block", "message_blocks", "t.message_id = '" + joinedSummary + "'", "HOME,MOVED,SOURCE", false},
+	{"event", "events", "t.type = 'message.delivery'", "HOME,MOVED,SOURCE", false},
+	{"reference", "refs", "t.from_kind = 'message' and t.from_id = '" + joinedSummary + "'", "MOVED", true},
+	{"suggestion", "write_suggestions", "t.suggested_id = 'joined-node'", "SOURCE", false},
 }
 
 func openUpgradedJoinedRows(t *testing.T) *Store {
@@ -40,6 +45,11 @@ func openUpgradedJoinedRows(t *testing.T) *Store {
 		values ($1, 'HOME-1', '{"kind":"user","id":"carol"}', 'an answer', $2, 'undelivered')`, joinedQuote, joinedSummary)
 	changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		values ($1, 2, 'btw', 'recipient', 'sent')`, joinedSummary)
+	changeRow(t, database, `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+		values ($1::uuid, 'joined', 'message/' || $1::text || '#joined', 0, 'paragraph', 'joined', 'summary', now(), now())`, joinedSummary)
+	changeRow(t, database, `alter table message_blocks disable trigger user;
+		update message_blocks set target_project_keys = array_append(target_project_keys, 'MOVED');
+		alter table message_blocks enable trigger user`)
 	changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq, copied_project_keys)
 		values ('HOME-1', 'message.delivery', '{"kind":"system","id":"dispatch"}', jsonb_build_object('message_id', $1::text, 'attempt', 2), false, 2, '{MOVED}')`, joinedSummary)
 	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
@@ -50,8 +60,7 @@ func openUpgradedJoinedRows(t *testing.T) *Store {
 		values ('note', 'joined-node', 'note', 'project', 'live', 'SOURCE', now(), '{"kind":"user","id":"carol"}', 0)`)
 	changeRow(t, database, `insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
 		values ('issue', 'HOME-1', 'session', 'writer', 'related', 1, 'note', 'joined-node')`)
-	changeRow(t, database, `delete from artifacts where id = $1`, joinedPlan)
-	first, _ := graphStageRegistry()
+	first := contentSQLRegistry()
 	for _, fill := range RowSecurityClasses.keyFills() {
 		if fill.progress == "" && first[fill.table].installed() {
 			changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) values ($1, now(), now())
@@ -64,8 +73,8 @@ func openUpgradedJoinedRows(t *testing.T) *Store {
 		if err := database.Pool.QueryRow(t.Context(), "select "+RowSecurityClasses.unfilledRow(row.table, "t")+" from "+row.table+" t where "+row.where).Scan(&unfilled); err != nil {
 			t.Fatalf("read the %s after the upgrade: %v", row.name, err)
 		}
-		if unfilled {
-			t.Fatalf("the %s waits for its keys, so the ordinary fill selects it", row.name)
+		if unfilled != row.unfilled {
+			t.Fatalf("the %s waits for its keys = %t, and the ordinary fill selects just such a row, want %t", row.name, unfilled, row.unfilled)
 		}
 	}
 	return database
@@ -77,9 +86,10 @@ func isJoinedFill(fill keyFill) bool {
 
 func TestTheJoinedRepairRestrictsCompleteRowsAndKeepsDeletedSources(t *testing.T) {
 	t.Parallel()
-	var gaining []string
+	var written, gaining []string
 	for _, row := range joinedRepairRows {
-		if row.name != "reference" {
+		written = append(written, row.name)
+		if !row.unfilled {
 			gaining = append(gaining, row.name)
 		}
 	}
@@ -88,7 +98,7 @@ func TestTheJoinedRepairRestrictsCompleteRowsAndKeepsDeletedSources(t *testing.T
 		fill func(context.Context, *Store) error
 		open []string
 	}{
-		{"no repair", func(context.Context, *Store) error { return nil }, gaining},
+		{"no fill", func(context.Context, *Store) error { return nil }, written},
 		{"the ordinary fills in its place", func(ctx context.Context, database *Store) error {
 			fills := RowSecurityClasses.keyFills()
 			for index, fill := range fills {
@@ -98,7 +108,7 @@ func TestTheJoinedRepairRestrictsCompleteRowsAndKeepsDeletedSources(t *testing.T
 		}, gaining},
 		{"every fill but the joined ones", func(ctx context.Context, database *Store) error {
 			return database.fillKeys(ctx, discardLog, RowSecurityClasses, slices.DeleteFunc(rowSecurityKeyFills(), isJoinedFill))
-		}, []string{"reference", "suggestion"}},
+		}, []string{"block", "suggestion"}},
 		{"every fill", func(ctx context.Context, database *Store) error { return database.FillKeys(ctx, discardLog) }, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -110,7 +120,7 @@ func TestTheJoinedRepairRestrictsCompleteRowsAndKeepsDeletedSources(t *testing.T
 			var open []string
 			for _, row := range joinedRepairRows {
 				var held string
-				if err := database.Pool.QueryRow(t.Context(), "select array_to_string(t.target_project_keys, ',') from "+
+				if err := database.Pool.QueryRow(t.Context(), "select coalesce(array_to_string(t.target_project_keys, ','), '') from "+
 					row.table+" t where "+row.where).Scan(&held); err != nil {
 					t.Fatalf("read the %s: %v", row.name, err)
 				}

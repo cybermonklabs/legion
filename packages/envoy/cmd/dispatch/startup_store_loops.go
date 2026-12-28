@@ -28,22 +28,6 @@ func (startup *startupState) startStoreLoops() {
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
 
 	registered := &startup.registered
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	go (&schemanodes.Installer{
-		Store: database.Pool,
-		Wake:  schemaWake,
-		OnSwitch: func() {
-			if registration := registered.Load(); registration != nil {
-				refreshRegistrySchema(ctx, registration)
-			}
-			documentService.CloseDocumentSockets()
-		},
-	}).Run(poolguard.WithTransactionTracking(ctx))
-	go api.RunKeyFill(ctx, database, leases.keyFill, boot.KeyFillPacing)
-	go api.RunSessionTuples(ctx, database, boot.KeyFillPacing)
-	go api.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks)
-	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
-=======
 	runner.startJob(jobSchemaInstaller, func() {
 		(&schemanodes.Installer{
 			Store: database.Pool,
@@ -60,10 +44,10 @@ func (startup *startupState) startStoreLoops() {
 		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.KeyFillPacing, boot.LeaseInterval)
 	})
 	runner.startJob(jobSessionTuples, func() { api.RunSessionTuples(ctx, database, boot.KeyFillPacing) })
+	runner.startJob(jobItemClaimMarks, func() { api.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
 	}

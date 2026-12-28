@@ -173,15 +173,7 @@ func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
 ) (graphReferencesRead, bool) {
 	r = requestWithViewer(r, caller)
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	if _, err := s.requestViewer(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return graphReferencesRead{}, false
-	}
-	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
-=======
 	who, err := s.graphReader(r.Context(), caller)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
@@ -204,14 +196,6 @@ func (s *server) readReferences(
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return graphReferencesRead{}, false
-		}
-		if !nodeSeenBy(r.Context(), node) {
-			if ref.Item != "" {
-				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s %s", ref.Item, ref.ID))
-			} else {
-				s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
-			}
 			return graphReferencesRead{}, false
 		}
 		if node.Pin != nil && node.Pin.State == "removed" {
@@ -268,12 +252,6 @@ func (s *server) readReferences(
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-		}
-		if !found || !nodeSeenBy(r.Context(), node) {
-			s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-			return graphReferencesRead{}, false
-=======
 			if !found {
 				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
 				return graphReferencesRead{}, false
@@ -284,7 +262,6 @@ func (s *server) readReferences(
 					return graphReferencesRead{}, false
 				}
 			}
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 		}
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)

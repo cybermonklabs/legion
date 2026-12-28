@@ -210,6 +210,7 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
 	return fmt.Sprintf(`create or replace function `+graphSourceLockSignature+` returns void
 language plpgsql volatile security definer
 set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan
 as $graph_locks$
 %s
 $graph_locks$;

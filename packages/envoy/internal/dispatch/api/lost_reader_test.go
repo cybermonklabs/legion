@@ -33,13 +33,6 @@ func recordLostReader(ctx context.Context, asked, reason string) {
 	lostReaders.asked[asked+": "+reason] = true
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-func asServer(ctx context.Context) context.Context {
-	return withHeldViewer(ctx, *model.ServerViewer)
-}
-
-=======
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 func askedWithNoReader() []string {
 	lostReaders.Lock()
 	defer lostReaders.Unlock()
@@ -98,8 +91,6 @@ func TestAReaderNobodyResolvedIsReadOnceNoConnectionIsHeld(t *testing.T) {
 		t.Fatalf("the reader sees nothing once no connection is held (reported %v), want what alice sees: every public project", reported.Load())
 	}
 }
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-=======
 
 func TestALostReaderIsLoggedOnceForEachPlaceThatAsks(t *testing.T) {
 	// Not parallel: it reads the process's default log, and starts the record of the places logged anew.
@@ -114,4 +105,3 @@ func TestALostReaderIsLoggedOnceForEachPlaceThatAsks(t *testing.T) {
 		t.Errorf("two answers with no reader, asked at one place, log %q, want one error that names the place", line)
 	}
 }
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597

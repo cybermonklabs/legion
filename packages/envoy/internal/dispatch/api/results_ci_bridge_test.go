@@ -367,7 +367,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 			t.Fatalf("durable evidence at the merged head: CI=%+v standing=%+v; want %s/%s from %s",
 				check.CI, check.PassStands, state, answer, result)
 		}
-		ctx := withHeldViewer(t.Context(), *model.ServerViewer)
+		ctx := asServer(t.Context())
 		body, _, err := NewGateReader(served.deps, nil).s.readIssueChecks(ctx, issue.Key, headCommit, false, newCIGate(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.State != state ||
 			body.Checks[0].PassStands.Answer != answer {
@@ -484,7 +484,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
 			t.Errorf("pending run with fallback: %+v (%v); want Read=true, failing [%s], no record_undecided", got, err, block)
 		}
-		ctx := withHeldViewer(t.Context(), *model.ServerViewer)
+		ctx := asServer(t.Context())
 		body, _, err := gate.s.readIssueChecks(ctx, issue.Key, headCommit, false, newCIGate(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.Case != ciCaseNotCompleted {
 			t.Errorf("pending run with fallback lost its CI case: %+v (%v)", body.Checks, err)

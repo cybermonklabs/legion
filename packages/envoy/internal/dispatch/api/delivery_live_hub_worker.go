@@ -9,18 +9,12 @@ import (
 	"strconv"
 	"time"
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-=======
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (h *deliveryHub) work(g *hubGeneration) {
@@ -195,24 +189,17 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	switch {
 	case g.views[spec.key] != view:
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
-		view.takeReaderLocked(checks)
+		// The reader of this read may not stay on the view. The next one is made for a reader who does (runDue).
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
 		checked := checkedSubs(checks)
 		for sub := range view.subs {
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-			if !sub.told {
-				sub.conn.Send(liveRefusal(sub.id, code, message))
-				sub.told, sub.toldUnread, sub.needsSnapshot = true, false, true
-				sent++
-=======
 			if h.joinedUncheckedLocked(g, sub, checked, now) || sub.told {
 				continue
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 			}
 			sub.conn.Send(liveRefusal(sub.id, code, message))
-			sub.told, sub.needsSnapshot = true, true
+			sub.told, sub.toldUnread, sub.needsSnapshot = true, false, true
 			sent++
 		}
 	case err != nil:

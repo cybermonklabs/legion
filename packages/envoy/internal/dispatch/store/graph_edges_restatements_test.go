@@ -27,9 +27,6 @@ const (
 )
 
 const (
-	readerColumnGrants = "20261224052013_dispatch_reader_columns"
-	viewRowSecurity    = "20261225204501_graph_view_row_security"
-	viewLoginAccess    = "20261226131600_graph_view_login_access"
 	viewCatalogue      = "20261227055638_shared_catalogue_graph_edges"
 	viewParallelSafety = "20261227094718_graph_read_parallel_safety"
 )
@@ -65,11 +62,11 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
 	if err := upgraded.migrate(ctx, migrationsWithout(t,
 		storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement,
-		readerColumnGrants, viewRowSecurity, viewLoginAccess, viewCatalogue, viewParallelSafety,
+		viewCatalogue, viewParallelSafety,
 	)); err != nil {
-		t.Fatalf("migrate without %s, %s, %s, %s, %s, %s, %s, %s and %s: %v",
+		t.Fatalf("migrate without %s, %s, %s, %s, %s and %s: %v",
 			storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement,
-			readerColumnGrants, viewRowSecurity, viewLoginAccess, viewCatalogue, viewParallelSafety, err)
+			viewCatalogue, viewParallelSafety, err)
 	}
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)

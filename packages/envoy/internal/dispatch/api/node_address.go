@@ -73,7 +73,7 @@ func nodeOf(ctx context.Context, q store.Queryer, who model.Actor, key, kind, ad
 	default:
 		node, found, err = refs.Node(ctx, q, who, kind, address, true)
 	}
-	if err == nil && found && nodeSeenBy(ctx, node) {
+	if err == nil && found {
 		noteRefusalItem(ctx, refusalItem{Table: "graph_nodes", Kind: refs.StoredKindOf(kind), ID: address})
 		if node.Project != "" {
 			noteRefusalItem(ctx, refusalItem{Table: "projects", ID: node.Project})

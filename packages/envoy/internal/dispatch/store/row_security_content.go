@@ -227,14 +227,24 @@ func init() {
 	})...)
 	event.EveryProjectWhen = "t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "])"
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	contentMigrationRegistry = beforeJoinedStage(RowSecurityClasses)
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	contentInstalledRegistry = beforeJoinedStage(RowSecurityClasses)
+}
+
+// beforeJoinedStage gives the classes without what the joined stage changes in a table of the content stages. The files of
+// those stages belong to a release of their own, so what they render has to stay as it is.
+func beforeJoinedStage(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	components, versions := classes["components"], classes["artifact_versions"]
+	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock = "", false, false
+	classes["components"], classes["artifact_versions"] = components, versions
+	return classes
 }
 
 func contentSQLTables() []string {

@@ -93,19 +93,14 @@ var judgedEdges = []judgedEdge{
 	{
 		children: []string{"graph_nodes"},
 		parents:  []string{"projects"},
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-		on:       "kind = 'artifact'",
-		why:      "a document's address starts with its issue or its project, which is there before the document, and nothing deletes a project",
+		on:       "t.kind = 'artifact'",
+		why:      "the server writes a document's node from the stored document, and a foreign key holds the project of a document",
 	},
 	{
 		children: []string{"graph_tuples"},
 		parents:  []string{"projects"},
 		on:       "t.who",
 		why:      "a token can name a project that Dispatch gets later, and the item that the tuple speaks of shows its writer then too",
-=======
-		on:       "t.kind = 'artifact'",
-		why:      "the server writes a document's node from the stored document, and a foreign key holds the project of a document",
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	},
 	{
 		children: []string{"graph_tuples", "refs"},

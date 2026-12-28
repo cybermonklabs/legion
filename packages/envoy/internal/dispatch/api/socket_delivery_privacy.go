@@ -2,36 +2,32 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"time"
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-=======
 	"github.com/sjawhar/envoy/internal/dispatch/access"
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-func socketViewerKey(viewer model.Viewer) string {
-	if viewerSeesEveryRow(viewer) {
+// liveReaderKey tells the readers of a live view apart: empty for one who sees every row, else what the reader sees and
+// the credential it reads with. Two credentials of one person can see the same now and differ after the next grant.
+func liveReaderKey(reader model.Actor) string {
+	if reader.Viewer == nil || access.SeesEveryRow(*reader.Viewer) {
 		return ""
 	}
-	encoded, _ := json.Marshal(viewer)
-	return string(encoded)
+	viewer, _ := json.Marshal(reader.Viewer)
+	return string(viewer) + access.CallerKey(reader)
 }
 
 // readerContext resolves the view's reader again for each read, and answers the key of what that reader sees. Creating a
 // project ends no access epoch, so the viewer of the subscription would hide a new public project from an open page.
 func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) (context.Context, string, error) {
-=======
-func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) (context.Context, error) {
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	reader := *spec.reader
 	if reader.Credential != nil {
 		viewer, err := h.server.eventReaderViewer(ctx, reader)
@@ -43,7 +39,7 @@ func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) 
 	if reader.Viewer == nil {
 		return nil, "", errNoRequestViewer
 	}
-	return h.server.requestContext(socketReaderContext(ctx, reader)), socketViewerKey(*reader.Viewer), nil
+	return h.server.requestContext(socketReaderContext(ctx, reader)), liveReaderKey(reader), nil
 }
 
 func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
@@ -147,7 +143,6 @@ func (h *deliveryHub) rereadLater(g *hubGeneration, sub *deliverySub, err error)
 	if g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live could not read what a view's reader sees; retrying", "view", kind, "error", err)
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 }
 
 type queuedDeliveryFrame struct {
@@ -228,7 +223,7 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		if freshness && reader.Viewer.Restricted {
 			return true
 		}
-		if !freshness && (epochEnded(epoch) || socketViewerKey(*reader.Viewer) != frame.viewer) {
+		if !freshness && (epochEnded(epoch) || liveReaderKey(reader) != frame.viewer) {
 			if socket.deliveryDiscard == nil {
 				socket.deliveryDiscard = map[string]bool{}
 			}
@@ -266,23 +261,4 @@ func (s *server) projectDeliveryFrame(ctx context.Context, frame queuedDeliveryF
 	}
 	fresh.Freshness.LastError = &lastError
 	return fresh, nil
-=======
-	spec.forReader(reader)
-	sub.caller, sub.readerEpoch = reader, epoch
-	if spec.key == view.spec.key {
-		view.spec.reader = &reader
-		if withheld && view.body != nil && (!view.dirty || access.SeesEveryRow(viewer)) {
-			h.answerLocked(g, sub)
-		}
-		return
-	}
-	g.leaveLocked(sub)
-	if view = g.views[spec.key]; view == nil {
-		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
-		g.views[spec.key] = view
-	}
-	sub.view = view
-	view.subs[sub] = struct{}{}
-	h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 }

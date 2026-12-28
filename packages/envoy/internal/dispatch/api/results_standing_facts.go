@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -36,7 +37,7 @@ type standingFacts struct {
 
 func (f *standingFacts) hidingViewer(ctx context.Context) (model.Viewer, bool, error) {
 	viewer, err := f.server.requestViewer(ctx)
-	return viewer, err == nil && !viewerSeesEveryRow(viewer), err
+	return viewer, err == nil && !access.SeesEveryRow(viewer), err
 }
 
 var openedRepositoriesQuery = `with ` + store.RepositoryOpeningSQL("$1::text[]") + `

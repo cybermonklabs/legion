@@ -587,8 +587,6 @@ func newHeldLegionIssueOn(t *testing.T, options testServerOptions) heldLegionIss
 	return world
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-=======
 func (world heldLegionIssue) open(t *testing.T, login, issue string) *fakeLiveConn {
 	t.Helper()
 	caller := model.BrowserActor(login)
@@ -671,7 +669,6 @@ func TestALegionIssueViewSharedWhileEverythingWasPublicSplitsOnceAProjectIsPriva
 	}
 }
 
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 func (world heldLegionIssue) subscribe(t *testing.T, caller model.Actor, view DeliveryLiveView) *fakeLiveConn {
 	t.Helper()
 	return world.resume(t, caller, view, nil)
@@ -693,8 +690,6 @@ func (world heldLegionIssue) resume(t *testing.T, caller model.Actor, view Deliv
 	return conn
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-=======
 func (world heldLegionIssue) touch(t *testing.T, minute int) {
 	t.Helper()
 	at := time.Date(2026, 12, 20, 9, minute, 0, 0, time.UTC)
@@ -707,7 +702,6 @@ func (world heldLegionIssue) touch(t *testing.T, minute int) {
 	}
 }
 
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 func TestAPageRefusedALegionViewIsAnsweredWhenItResumesOnceItsReaderIsLetInAgain(t *testing.T) {
 	t.Parallel()
 	const person = "full@example.com"
@@ -786,8 +780,6 @@ func sentTo(conn *fakeLiveConn) string {
 		}
 	}
 }
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-=======
 
 func TestALiveLegionAnswerReadUnderAGrantTakenAwaySinceIsNotSent(t *testing.T) {
 	t.Parallel()
@@ -942,4 +934,3 @@ func TestALegionBoardOpenedWhileEverythingWasPublicNamesNothingMadePrivateSince(
 		}
 	}
 }
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597

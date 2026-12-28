@@ -34,7 +34,8 @@ $$;
 revoke all on function public.dispatch_window_file_list_current(text, text, timestamptz) from public, dispatch_row_limited;
 grant execute on function public.dispatch_window_file_list_current(text, text, timestamptz) to dispatch_app;
 
--- A policy on ci_check_runs keeps a search by lower(repo) out of its index, so a request would read the runs one by one.
+-- A policy on ci_check_runs keeps a search by lower(repo) out of its index, so a request would read the runs one by one. This
+-- id is no answer for a request: ci_evidence_repository_id gives it to one that can read a run of that name.
 create function public.dispatch_ci_repository_id(p_repo text)
 returns bigint language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
@@ -56,6 +57,25 @@ begin
 end
 $$;
 
+create or replace function public.ci_evidence_repository_id(p_repo text)
+returns bigint language plpgsql stable parallel safe security invoker
+as $$
+begin
+    if row_security_active('public.ci_check_runs')
+        and has_function_privilege(current_user, 'public.dispatch_ci_repository_id(text)', 'execute') then
+        return (
+            select r.repository_id from public.ci_check_runs r
+            where r.repository_id = (select public.dispatch_ci_repository_id(p_repo)) and lower(r.repo) = lower(p_repo)
+            limit 1
+        );
+    end if;
+    return (
+        select r.repository_id from public.ci_check_runs r where lower(r.repo) = lower(p_repo) and r.repository_id <> 0
+        order by lower(r.repo), r.head_sha limit 1
+    );
+end
+$$;
+
 -- Each branch below asks for the right to the owner's function and not for the role. Every role of a request holds that right
 -- and can lose the right to the table. The read login does not hold it, and reads the columns that it was given.
 create or replace function public.ci_window_evidence_stamp(p_repo text, p_head text)
@@ -68,7 +88,7 @@ begin
             select public.dispatch_ci_head_generation(p_repo, p_head, r.id), coalesce(r.id, 0),
                 coalesce((select max(c.generation) from public.ci_lane_controls c), 0),
                 (select max(g.gap_to) from public.ci_event_gaps g)
-            from public.dispatch_ci_repository_id(p_repo) as r(id);
+            from public.ci_evidence_repository_id(p_repo) as r(id);
     else
         return query
             select coalesce(named.generation, 0) + coalesce(aliased.generation, 0), coalesce(r.id, 0),

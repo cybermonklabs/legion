@@ -36,6 +36,11 @@ language sql stable security invoker as $$
     left join ci_head_evidence aliased on aliased.repo = 'id:' || r.id and aliased.head_sha = p_head
 $$;
 
+create or replace function public.ci_evidence_repository_id(p_repo text) returns bigint language sql stable as $$
+    select repository_id from ci_check_runs where lower(repo) = lower(p_repo) and repository_id <> 0
+    order by lower(repo), head_sha limit 1
+$$;
+
 drop function public.dispatch_ci_repository_id(text);
 drop function public.dispatch_window_file_list_current(text, text, timestamptz);
 drop function public.dispatch_ci_receipts_current(text, text);

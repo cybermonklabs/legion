@@ -1,9 +1,3 @@
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-// Package asof reconstructs content at a past-time cut while retaining present access protection.
-// Shadows preserve the physical row's protection and writer provenance, including NULLs.
-// Verified undelivered source identities are read from the present message row because repairs
-// attach them without a dated content event; an unresolved identity is not a known-empty source.
-=======
 // Package asof reads Dispatch as it stood at a past time, the cut. A route that answers as_of
 // runs its present statements under a context that carries the cut (WithCut). The cut decorator
 // over the server's pool (Decorate) binds each statement to the cut (Bind): it puts a definition
@@ -18,6 +12,11 @@
 // The package imports the store and no part of the API: its decorator wraps the store's pool
 // (store.Conn), and the store imports no part of it.
 //
+// A shadow keeps the protection of the row it stands for as that row has it now, and who wrote it, NULLs included: a
+// past-time answer shows a reader no more than the present one. The sources of an undelivered message that were verified
+// later are read from the present message row, because a repair attaches them without a dated event; a source that is not
+// resolved is not the same as no source.
+//
 // # Omission failures
 //
 // The API treats an omission as a programming error if `OmitAbsent` cannot remove the member or the
@@ -31,5 +30,4 @@
 //
 // If the API has sent the status, it stops sending the body and aborts the response. The client
 // receives an incomplete response, not a successful partial answer.
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 package asof

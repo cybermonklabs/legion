@@ -685,8 +685,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		owedRead = owedRead && (codeOwnersRead || !codeOwnersOwed)
 	}
 	stage = "prune checks"
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_window_checks
 		where (repo, number, head_sha) in (
 			select c.repo, c.number, c.head_sha
@@ -697,13 +696,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			order by c.repo, c.number, c.head_sha
 			for update of c skip locked
 		)`,
-=======
-	if _, err := duty.ExecFenced(ctx, r.pool, `
-		delete from pull_request_window_checks c
-		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-			and not exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 		full, queue.started, windowReplayHorizon); err != nil {
 		return whole, err
 	}
@@ -733,8 +725,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	case owedRead && r.caughtUp(ctx, through):
 		readAt = &through.at
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks
 		where (repo, number, head_sha) in (
 			select c.repo, c.number, c.head_sha
@@ -745,13 +736,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			order by c.repo, c.number, c.head_sha
 			for update of c skip locked
 		)`,
-=======
-	if _, err := duty.ExecFenced(ctx, r.pool, `
-		delete from pull_request_event_window_checks c
-		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-			and not exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 		full, queue.started, windowReplayHorizon); err != nil {
 		return whole, err
 	}

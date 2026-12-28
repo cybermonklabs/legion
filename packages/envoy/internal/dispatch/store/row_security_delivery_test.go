@@ -79,11 +79,7 @@ func TestDeliveryRowSecurityRendererActivatesOnlySettledRelations(t *testing.T) 
 	classes := cloneRowSecurityClasses(deliveryMigrationRegistry)
 	activateDeliveryRowSecurity(classes)
 	for name, table := range classes {
-		if table.Surface == "relationships" {
-			settled := slices.Contains(graphRowSecurityRelations, name) || slices.Contains(deliveryRowSecurityRelations, name)
-			if table.Activated != settled {
-				t.Errorf("%s is activated=%t in the fixed delivery registry, want %t", name, table.Activated, settled)
-			}
+		if slices.Contains(deliveryRowSecurityRelations, name) {
 			continue
 		}
 		if before := deliveryMigrationRegistry[name]; table.Activated != before.Activated || table.Unkeyed != before.Unkeyed {

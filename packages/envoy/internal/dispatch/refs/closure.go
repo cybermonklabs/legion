@@ -308,13 +308,7 @@ func linksIn(viewer func() string) string {
 					join artifacts a on a.id = source_key.id where l.from_kind = 'artifact' limit 1
 				) src on true
 			) r (node_kind, node_id, kind, via)
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-			where r.node_id is not null and ` + unhiddenNode(`r.node_kind`, `r.node_id`, closureSeen) + `
-		)` + oneRowPerNode(`not exists (select 1 from targets x where x.kind not in `+blockNodeKinds+` and x.kind = f.node_kind and x.id = f.node_id)
-		  and (f.node_kind not in `+blockNodeKinds+` or not exists (select 1 from targets b where b.kind = f.node_kind and b.id = f.node_id))`, `null::text`)
-})
-=======
-			where r.node_id is not null` + readable + `
+			where r.node_id is not null and ` + unhiddenNode(`r.node_kind`, `r.node_id`, closureSeen) + readable + `
 		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is not null)
 		  and (f.node_kind not in `+blockNodeKinds+` or not `+ownBlock(`f.node_kind`, `f.node_id`)+`)`, `null::text`)
 }
@@ -340,7 +334,6 @@ func ownBlock(kindExpr, idExpr string) string {
 			`) + `
 			else false end`
 }
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 
 func nodeIDRange(prefix string) string {
 	return prefix + ` || '#', ` + prefix + ` || '$'`

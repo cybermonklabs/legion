@@ -98,16 +98,12 @@ var (
 // viewerHidesIssues is viewerHidesRows for the rows of issues alone. Each belongs to a project, so a reader of every
 // project reads them all, private ones among them.
 func viewerHidesIssues(ctx context.Context) bool {
-	viewer, _ := viewerFrom(ctx)
-	return viewerHidesRows(ctx) && !viewer.EveryProject
+	viewer := viewerFrom(ctx)
+	return !access.SeesEveryRow(viewer) && !viewer.EveryProject
 }
 
 func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	if _, known := viewerFrom(ctx); known && !viewerHidesIssues(ctx) {
-=======
-	if access.SeesEveryRow(viewerFrom(ctx)) {
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	if !viewerHidesIssues(ctx) {
 		return everyRow
 	}
 	return limited

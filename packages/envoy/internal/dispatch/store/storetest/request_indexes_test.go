@@ -953,6 +953,8 @@ func TestAnIndexExceptionAdmitsOnlyTheReadThatItNames(t *testing.T) {
 		{table: "small", sizeBound: "20 rows"},
 		{table: "small", reason: "one row for each setting"},
 		{reason: "names nothing", sizeBound: "20 rows"},
+		{table: "small", sender: "read", lost: "repo", reason: "names no column that it keeps", sizeBound: "20 rows"},
+		{table: "small", lost: "repo", kept: "head_sha", reason: "names no sender", sizeBound: "20 rows"},
 	} {
 		if _, err := withoutExceptions(faults, []indexException{exception}); err == nil {
 			t.Errorf("the check took the exception %+v, want it refused", exception)
@@ -960,24 +962,24 @@ func TestAnIndexExceptionAdmitsOnlyTheReadThatItNames(t *testing.T) {
 	}
 }
 
-func TestAnExceptionForALostColumnNeedsASearchByAnother(t *testing.T) {
+func TestAnExceptionForALostColumnNeedsItsSenderAndTheColumnItKeeps(t *testing.T) {
 	t.Parallel()
-	exceptions := []indexException{
-		{table: "heads", lost: "repo", reason: "it still searches by the commit", sizeBound: "one search for each repository"},
-		{table: "heads", statement: "from needs where head_sha = $1", reason: "the view reads the open heads", sizeBound: "the open heads"},
-	}
+	exceptions := []indexException{{
+		table: "heads", sender: "internal/heads.Read", lost: "repo", kept: "head_sha",
+		reason: "it still searches by the commit", sizeBound: "one search for each repository",
+	}}
+	const place = "internal/heads.Read (heads.go:7)"
 	for _, tc := range []struct {
 		name     string
 		fault    IndexFault
 		admitted bool
 	}{
-		{"by the commit", IndexFault{Table: "heads", Without: []string{"repo"}, Kept: []string{"head_sha"}}, true},
-		{"by nothing", IndexFault{Table: "heads", Without: []string{"repo"}}, false},
-		{"without the commit too", IndexFault{Table: "heads", Without: []string{"head_sha", "repo"}, Kept: []string{"state"}}, false},
-		{"whole", IndexFault{Table: "heads", Whole: true}, false},
-		{"in another table", IndexFault{Table: "rows", Without: []string{"repo"}, Kept: []string{"head_sha"}}, false},
-		{"in the named statement", IndexFault{Table: "heads", Without: []string{"head_sha"}, SQL: "select 1\n\tfrom needs where head_sha = $1"}, true},
-		{"whole in the named statement", IndexFault{Table: "heads", Whole: true, SQL: "select 1 from needs where head_sha = $1"}, false},
+		{"by the commit", IndexFault{Table: "heads", Place: place, Without: []string{"repo"}, Kept: []string{"head_sha"}}, true},
+		{"by the commit from another sender", IndexFault{Table: "heads", Place: "internal/heads.ReadAll (heads.go:7)", Without: []string{"repo"}, Kept: []string{"head_sha"}}, false},
+		{"by the state alone", IndexFault{Table: "heads", Place: place, Without: []string{"repo"}, Kept: []string{"state"}}, false},
+		{"without the commit too", IndexFault{Table: "heads", Place: place, Without: []string{"head_sha", "repo"}, Kept: []string{"state"}}, false},
+		{"whole", IndexFault{Table: "heads", Place: place, Whole: true}, false},
+		{"in another table", IndexFault{Table: "rows", Place: place, Without: []string{"repo"}, Kept: []string{"head_sha"}}, false},
 	} {
 		kept, err := withoutExceptions([]IndexFault{tc.fault}, exceptions)
 		if err != nil || (len(kept) == 0) != tc.admitted {

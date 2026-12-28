@@ -396,13 +396,13 @@ func TestATupleTakesTheProjectOfTheAgentThatItNames(t *testing.T) {
 			tuple.kind, cmp.Or(tuple.toKind, "session"), cmp.Or(tuple.toID, "worker"), tuple.who, tuple.name, len(all), !tuple.retracted)
 	}
 	const stored = `select who ->> 'case' || ' ' || jsonb_build_array(project_key, owner, parties, target_project_keys, target_owner_required, target_parties)
-		from graph_tuples order by source_event`
+		from graph_tuples where from_kind = 'issue' order by source_event`
 	stamped := readNames(t, database.Pool, stored)
 	check := func(when string) {
 		t.Helper()
 		for projects, want := range map[string][]string{"VISA": outside, "HIDE,VISA": all} {
 			tx := graphRelationshipViewerOpen(t, database, projects, true)
-			if got := readNames(t, tx, `select who ->> 'case' from graph_tuples order by source_event`); !slices.Equal(got, want) {
+			if got := readNames(t, tx, `select who ->> 'case' from graph_tuples where from_kind = 'issue' order by source_event`); !slices.Equal(got, want) {
 				t.Errorf("%s, a reader of %s reads %q, want %q", when, projects, got, want)
 			}
 		}
@@ -444,7 +444,7 @@ func TestAFillGivesAMarkedValueTheKeysOfItsSource(t *testing.T) {
 			values ('risk', $1, 'status', 'value', 'open', now(), $2, 0)`, id, writer)
 	}
 	const (
-		held   = `select jsonb_agg(distinct to_jsonb(t) - 'seq' - 'from_id' - 'at')::text from graph_tuples t`
+		held   = `select jsonb_agg(distinct to_jsonb(t) - 'seq' - 'from_id' - 'at')::text from graph_tuples t where from_kind = 'risk'`
 		marked = `select from_id from graph_tuples where target_project_keys && '{!,*}'`
 	)
 	node("early")

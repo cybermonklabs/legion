@@ -835,8 +835,16 @@ func TestTheKeptAskCountReadsOnlyRelationsThatMarkItOrLeaveItToTheLiveStatement(
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	view := strings.NewReplacer("$1", "'x'::text", "$2", "'{}'::text[]", "$3", "null::jsonb", "$4", "'{}'::text[]").Replace(statement)
-	relations, called := keptViewReads(t, tx, "kept_count_reads", view)
+	arguments := strings.NewReplacer("$1", "'x'::text", "$2", "'{}'::text[]", "$3", "null::jsonb", "$4", "'{}'::text[]")
+	var relations, called []string
+	// The worker stores what these three answer: the count, what each reader's own keys add to it, and whether a citation
+	// leaves it to the live statement.
+	for name, stored := range map[string]string{"count": statement, "keys": keptCountKeysSQL, "restriction": keptSourceRestrictedSQL} {
+		read, calls := keptViewReads(t, tx, "kept_"+name+"_reads", arguments.Replace(stored))
+		relations, called = append(relations, read...), append(called, calls...)
+	}
+	slices.Sort(called)
+	called = slices.Compact(called)
 	for i := 0; i < len(called); i++ {
 		read, calls := keptViewReads(t, tx, "kept_count_reads_"+strconv.Itoa(i), keptFunctionBody(t, tx, called[i]))
 		relations = append(relations, read...)

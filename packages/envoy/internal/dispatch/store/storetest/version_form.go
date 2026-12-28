@@ -12,9 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// VersionFormMigrations are the migrations of the version form, and 20261224052013, whose grants name the form's table:
-// no database without that table has run it.
-var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750, 20261224052013, 20261224144057}
+var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750, 20261224144057}
 
 const rowSecurityMigrationFirst = 20261225163000
 
