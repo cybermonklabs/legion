@@ -1,0 +1,6 @@
+{
+  "name": "dispatch",
+  "description": "Dispatch for Claude Code: the dispatch command on PATH, open-ask hooks, session title, and a person's turns through Envoy.",
+  "dependencies": ["claude-envoy"],
+  "mcpServers": "./.mcp.json"
+}

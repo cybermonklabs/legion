@@ -72,6 +72,11 @@ import {
 } from "@legion/envoy-client/session-settings"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
+  startHostAbiServer,
+  HOST_ABI_POINTER_FILENAME,
+  type HostAbiServer,
+} from "@legion/host-abi"
+import {
   namedShortRegistryRemovals,
   registrationTopics,
   registrySubscriptionTopics,
@@ -3448,6 +3453,26 @@ export async function runEnvoyChannelServer(): Promise<void> {
   })
   const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
 
+  // Start host-abi server and write pointer file
+  let hostAbiServer: HostAbiServer | undefined
+  try {
+    hostAbiServer = await startHostAbiServer({
+      hostPid: process.ppid,
+      socketDir: stateDirectory,
+      pointerFile: join(stateDirectory, HOST_ABI_POINTER_FILENAME),
+    })
+    hostAbiServer.register({
+      session: identity.id,
+      major: 1,
+      capabilities: ["turn", "stop", "conversation"],
+    })
+  } catch (error) {
+    serverStderr(
+      `envoy-channel: host-abi server failed to start (${messageFor(error)}); ` +
+        `the Dispatch plugin will not be able to discover this session\n`,
+    )
+  }
+
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
     instructions: CHANNEL_INSTRUCTIONS,
@@ -3828,5 +3853,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
       await closeUnstartedConnection(connection)
     }
     await server.close().catch(() => undefined)
+    await hostAbiServer?.stop().catch(() => undefined)
   }
 }
