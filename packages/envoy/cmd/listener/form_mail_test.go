@@ -250,8 +250,10 @@ func TestAPassThatDoesNotReachTheEndSavesNoEnd(t *testing.T) {
 			reads := bustest.StartUnreadableReads(t, url)
 			rig := newFormMailRig(t, url, reads.URL(), "form-mail-short-"+id.New()[:8])
 			ctx, cfg, agent := testwait.Context(t), rig.harness.config, contracts.LegacyAgentSubject(rig.previous)
+			cfg.placeAge = time.Nanosecond
 			stored := rig.dueRecord(t)
 			want := []string{rig.store(t, agent), rig.store(t, agent)}
+			rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
 			place := stored.Record.Next
 			if row.fails {
 				reads.Fail(bustest.NextRead, agent, -1)
@@ -273,6 +275,23 @@ func TestAPassThatDoesNotReachTheEndSavesNoEnd(t *testing.T) {
 			sweepOnce(ctx, rig.harness.config)
 			rig.requireKept(t, "after the next sweep", want...)
 		})
+	}
+}
+
+func TestAPassThatIsNotDueWritesNoRecordForAPlaceAlone(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	rig := newFormMailRig(t, url, url, "form-mail-not-due-"+id.New()[:8])
+	ctx, cfg := testwait.Context(t), rig.harness.config
+	cfg.placeAge = time.Nanosecond
+	stored := rig.dueRecord(t)
+	stored.Written = cfg.now()
+	rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
+	if _, err := runTakeoverPass(ctx, cfg, stored); err != nil {
+		t.Fatalf("run the pass: %v", err)
+	}
+	if got := rig.record(t); got.Sequence != stored.Sequence {
+		t.Errorf("a pass that found nothing wrote the record again, at %d after %d, with the place %d", got.Sequence, stored.Sequence, got.Record.Next)
 	}
 }
 
