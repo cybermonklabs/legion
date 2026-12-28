@@ -201,14 +201,15 @@ sizes alone, `+neighbourSeedSizesRule+`. A held database records why in held: th
 reason and whether it is idle; the profile is never refused for one. The profile records the pair:
 each snapshot's start (started_at) and SHA-256 (sizes.older, sizes.newer), beside the rule.
 With -trial FILE, the `+neighbourCPUFileName+` of a calibration's trial (the first minutes of the whole load on
-this profile made without it), each database's reads take one factor more, the same in every minute
-of the hour, since a call on synthetic data does not cost what production's call costs. Over the
-trial's minutes after the tables were in memory, with T the database's CPU target, C its measured CPU
-and W the part of C that its writes took,
+this profile made without it), each database's reads take one factor more, since a call on synthetic
+data does not cost what production's call costs. Over the trial's minutes after the tables were in
+memory, with T the database's work target, C the work it did and W the part of C that its writes took,
   k = max(0, `+fmt.Sprint(neighbourTrialAim)+` x T - W) / (C - W),
-and each read's calls in each minute are multiplied by k: the reads then run at another number of
-calls than -multiple times production's. The writes keep theirs. `+fmt.Sprint(neighbourTrialAim)+` is the middle of the band the
-hour's CPU is judged by. C is `+neighbourCPUFileName+`'s cpu_s_per_s, and W is C times the share of the server's
+and each minute's reads take k moved to what the minute's writes leave of its own target
+(minute_factors): (`+fmt.Sprint(neighbourTrialAim)+` x the minute's target - its writes' work) over what its reads would do without
+a factor, at least 0, its writes' work following the statements they send. The reads then run at
+another number of calls than -multiple times production's. The writes keep theirs. `+fmt.Sprint(neighbourTrialAim)+` is the middle
+of the band the hour's CPU is judged by. C is `+neighbourCPUFileName+`'s work_us, and W is C times the share of the server's
 time in the database's statements that its writes took (writes_server_ms beside reads_server_ms). The
 minutes are the trial's from the first one from which on every minute's blocks from disk are at most
 `+fmt.Sprintf("%g%%", 100*neighbourInMemoryDiskShare)+` of the block accesses of all the neighbour databases together. A database with no read scheduled
@@ -396,7 +397,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	}
 	cpu, own := neighbourGroupsTotal(p.Groups)
 	logger.Printf("every group: CPU target %s", neighbourTargetLine(cpu))
-	change := neighbourReadsChange(p.Databases)
+	change := neighbourReadsChange(p)
 	logger.Printf("to follow production's CPU, a minute's reads change by %+.1f%% to %+.1f%%", 100*change[0], 100*change[1])
 	logger.Printf("the trial's window: %s", p.TrialWindow)
 	logger.Printf("the CPU target gives %s; the own work target gives %s", neighbourTierOf(cpu, nil).Why, neighbourTierOf(own, nil).Why)

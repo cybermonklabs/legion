@@ -101,13 +101,18 @@ func (d neighbourDatabase) mixDistance(start, n int) float64 {
 	return apart
 }
 
-// neighbourReadsChange is the widest change of a minute's reads, down and up.
-func neighbourReadsChange(databases []neighbourDatabase) (change [2]float64) {
-	for _, d := range databases {
-		if d.ReadsScale != nil {
-			for _, v := range d.ReadsScale {
-				change[0], change[1] = min(change[0], v-1), max(change[1], v-1)
+// neighbourReadsChange is the widest change of a minute's reads, down and up, beside the hour's.
+func neighbourReadsChange(p neighbourProfile) (change [2]float64) {
+	for _, d := range p.Databases {
+		if d.ReadsScale == nil {
+			continue
+		}
+		set := p.Trial.of(d.Name)
+		for m, v := range d.ReadsScale {
+			if set != nil && set.Factor > 0 {
+				v *= set.MinuteFactors[m] / set.Factor
 			}
+			change[0], change[1] = min(change[0], v-1), max(change[1], v-1)
 		}
 	}
 	return change
@@ -135,15 +140,18 @@ type neighbourTrial struct {
 }
 
 type neighbourTrialDatabase struct {
-	Name       string              `json:"name"`
-	Factor     float64             `json:"factor"`
-	WorkShare  float64             `json:"work_share"`
-	WorkTarget float64             `json:"work_target_s_per_s"`
-	Work       float64             `json:"work_s_per_s"`
-	WritesWork float64             `json:"writes_work_s_per_s"`
-	CPU        float64             `json:"cpu_s_per_s"`
-	Blocks     neighbourCallBlocks `json:"call_blocks"`
-	Ruling     string              `json:"ruling,omitempty"`
+	Name   string  `json:"name"`
+	Factor float64 `json:"factor"`
+	// MinuteFactors is Factor moved between the minutes, each minute's reads making up what its writes
+	// leave of the aim.
+	MinuteFactors neighbourMinutes    `json:"minute_factors"`
+	WorkShare     float64             `json:"work_share"`
+	WorkTarget    float64             `json:"work_target_s_per_s"`
+	Work          float64             `json:"work_s_per_s"`
+	WritesWork    float64             `json:"writes_work_s_per_s"`
+	CPU           float64             `json:"cpu_s_per_s"`
+	Blocks        neighbourCallBlocks `json:"call_blocks"`
+	Ruling        string              `json:"ruling,omitempty"`
 }
 
 // neighbourForecast is what the hour's CPU would be of a group's target with every database's work at
@@ -361,6 +369,9 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 	if err := checkNeighbourWindow(f.StartMinute, f.Minutes); err != nil {
 		return refuse("%v", err)
 	}
+	if f.ShareSource == neighbourShareStatements {
+		return refuse("its work is the server's execution time, since Query Insights held none of its instance's, while production's is Query Insights' without I/O and lock waits: read the run again with neighbour-cpu")
+	}
 	readings := map[string]neighbourCPUDatabase{}
 	for _, d := range f.Databases {
 		readings[d.Name] = d
@@ -461,9 +472,41 @@ func (t *neighbourTrial) setFactors(p neighbourProfile) error {
 		}
 		got.WorkShare = ratio(d.Target.workMs().sum(), work)
 		got.Factor = max(0, t.Aim*got.WorkTarget-got.WritesWork) / reads
+		writes := t.writesWork(d)
+		for m := range got.MinuteFactors {
+			got.MinuteFactors[m] = got.Factor
+			if target[m] > 0 {
+				got.MinuteFactors[m] = max(0, t.Aim-writes[m]/target[m]) * got.WorkTarget / reads
+			}
+		}
 	}
 	t.forecast(p)
 	return nil
+}
+
+// writesWork is what a database's writes cost in each minute of the hour, by the statements they send
+// there and what those cost in the factors' minutes; writes scheduled in none of these count evenly.
+func (t *neighbourTrial) writesWork(d neighbourDatabase) neighbourMinutes {
+	var sent neighbourMinutes
+	if d.Writes != nil {
+		for _, op := range d.Writes.Operations {
+			for m := range sent {
+				sent[m] += op.Statements[m] + op.SyntheticStatements[m]
+			}
+		}
+	}
+	var mean float64
+	for m := t.FactorStartMinute; m < t.FactorStartMinute+t.FactorMinutes; m++ {
+		mean += sent[m] / float64(t.FactorMinutes)
+	}
+	for m := range sent {
+		if mean > 0 {
+			sent[m] /= mean
+		} else {
+			sent[m] = 1
+		}
+	}
+	return sent.scaled(t.of(d.Name).WritesWork)
 }
 
 func (t *neighbourTrial) forecast(p neighbourProfile) {
@@ -475,10 +518,20 @@ func (t *neighbourTrial) forecast(p neighbourProfile) {
 	for _, group := range p.Groups {
 		g := neighbourCPUGroup{Name: group.Name, CPUTarget: group.CPUTarget}
 		for _, d := range p.Databases {
-			if slices.Contains(group.Databases, d.Name) {
-				for m, w := range d.workTarget() {
-					g.CPU[m] += t.CPUPerWork * t.Aim * w
+			if !slices.Contains(group.Databases, d.Name) {
+				continue
+			}
+			target := d.workTarget()
+			got := t.of(d.Name)
+			if got == nil {
+				for m, w := range target {
+					g.CPU[m] += t.CPUPerWork * w
 				}
+				continue
+			}
+			writes := t.writesWork(d)
+			for m, w := range target {
+				g.CPU[m] += t.CPUPerWork * (got.MinuteFactors[m]*(got.Work-got.WritesWork)*w/got.WorkTarget + writes[m])
 			}
 		}
 		if g.CPUTarget.sum() == 0 {
@@ -594,10 +647,10 @@ func (p *neighbourProfile) carry(t neighbourTrial) {
 			continue
 		}
 		for j := range d.Statements {
-			d.Statements[j].Calls = roundMinutes(d.Statements[j].Calls.scaled(set.Factor))
+			d.Statements[j].Calls = roundMinutes(d.Statements[j].Calls.times(set.MinuteFactors))
 		}
 		if d.Fitted != nil {
-			d.Fitted.Selects = roundMinutes(d.Fitted.Selects.scaled(set.Factor))
+			d.Fitted.Selects = roundMinutes(d.Fitted.Selects.times(set.MinuteFactors))
 		}
 	}
 }
@@ -635,6 +688,12 @@ func checkNeighbourTrial(stored, recomputed *neighbourTrial) []string {
 		}{{"reads' factor", got.Factor, want.Factor}, {"work target in the trial", got.WorkTarget, want.WorkTarget}, {"share of the neighbours' work", got.WorkShare, want.WorkShare}} {
 			if !neighbourFigureNear(c.got, c.want) {
 				diffs = append(diffs, fmt.Sprintf("%s's %s is %g, recomputed %g", want.Name, c.what, c.got, c.want))
+			}
+		}
+		for m, k := range want.MinuteFactors {
+			if !neighbourFigureNear(got.MinuteFactors[m], k) {
+				diffs = append(diffs, fmt.Sprintf("%s's reads' factor in minute %d is %g, recomputed %g", want.Name, m, got.MinuteFactors[m], k))
+				break
 			}
 		}
 	}

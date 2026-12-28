@@ -209,7 +209,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	}
 	defer admin.Close(context.Background())
 	file := neighbourFile{ProfileSHA256: opt.profileSHA256, Hour: opt.profile.Hour, Multiple: opt.profile.Multiple, Trial: opt.profile.Trial,
-		StartMinute: opt.startMinute, Minutes: opt.minutes, Only: opt.only, ReadsChange: neighbourReadsChange(opt.profile.Databases), Groups: opt.profile.Groups, Sources: opt.profile.Sources}
+		StartMinute: opt.startMinute, Minutes: opt.minutes, Only: opt.only, ReadsChange: neighbourReadsChange(opt.profile), Groups: opt.profile.Groups, Sources: opt.profile.Sources}
 	var ioTiming string
 	if err := admin.QueryRow(ctx, "show track_io_timing").Scan(&ioTiming); err != nil {
 		return neighbourFile{}, err

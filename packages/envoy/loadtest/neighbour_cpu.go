@@ -237,7 +237,13 @@ shape-price prices the neighbours' own instance at tier.`)
 	if err != nil {
 		return err
 	}
+	if !sleepUntil(ctx, run.WindowEnd.Add(campaignMonitoringSettle)) {
+		return ctx.Err()
+	}
 	f, err := readNeighbourCPU(ctx, *api, tokens, *project, *instance, run, earlier)
+	for errors.Is(err, errNeighbourLate) && time.Now().Before(run.WindowEnd.Add(neighbourLateMost)) && sleepUntil(ctx, time.Now().Add(neighbourLatePoll)) {
+		f, err = readNeighbourCPU(ctx, *api, tokens, *project, *instance, run, earlier)
+	}
 	if err != nil {
 		return err
 	}
@@ -270,6 +276,15 @@ shape-price prices the neighbours' own instance at tier.`)
 	logger.Printf("meets %t; wrote %s and %s", f.Meets, *out, post)
 	return nil
 }
+
+// errNeighbourLate is a read of a window whose last minute Query Insights holds in part: its samples
+// end some seconds past the full minute, and Google holds each some minutes later.
+var errNeighbourLate = errors.New("Query Insights holds the window's last minute in part")
+
+const (
+	neighbourLatePoll = 20 * time.Second
+	neighbourLateMost = 10 * time.Minute
+)
 
 func minuteIndex(start, end time.Time) (int, bool) {
 	at := end.Add(-cloudsqlAlignment / 2)
@@ -348,6 +363,16 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 	if total.sum() == 0 {
 		f.ShareSource = neighbourShareStatements
 		statement, total = neighbourServerExec(run)
+	} else {
+		metric := insightsMetricPrefix + "aggregate/execution_time"
+		past, err := readGroupedSeries(ctx, shortClient, api, tokens, project, metric, insightsFilter(metric, project, instance),
+			"ALIGN_DELTA", []string{"resource.label.database"}, cloudsqlAlignment, we, we.Add(cloudsqlAlignment))
+		if err != nil {
+			return f, err
+		}
+		if !slices.ContainsFunc(past, func(s groupedSeriesRead) bool { return len(s.points) > 0 }) {
+			return f, fmt.Errorf("%w: the window ends at %s, and no sample of %s ends after it", errNeighbourLate, we.UTC().Format(time.RFC3339), metric)
+		}
 	}
 
 	blocks, err := readGroupedSeries(ctx, shortClient, api, tokens, project, neighbourBlocksReadMetric, cloudsqlFilter(neighbourBlocksReadMetric, databaseID),

@@ -49,8 +49,8 @@ func renderNeighbourFactors(md *markdown, run neighbourFile) {
 		factors = append(factors, fmt.Sprintf("%s %.3f", d.Name, d.Factor))
 	}
 	md.line("\n## The reads' factors\n")
-	md.line("The reads of the other databases run at another number of calls than %g times production's, each database's by one factor of its own, the same in every minute and in every run of this profile: %s. "+
-		"Within the hour, the reads of a minute change by %+.1f%% to %+.1f%%, the hour's total unchanged, so that the minute costs production's CPU there and not only its work. "+
+	md.line("The reads of the other databases run at another number of calls than %g times production's, each database's by one factor of its own, the same in every run of this profile: %s. "+
+		"Within the hour, the reads of a minute change by %+.1f%% to %+.1f%% beside that, so that the minute, its writes included, costs production's CPU there and not only its work. "+
 		"Their writes run at %g times production's. "+
 		"Each factor aims its database's work, its writes' included, at %g of production's at the multiple, by what its calls took in %s of the trial %s (sha256 %s, of the profile %s), the minutes after the tables were in memory.\n",
 		run.Multiple, strings.Join(factors, ", "), 100*least, 100*most, run.Multiple, t.Aim, neighbourWindowSpan(t.FactorStartMinute, t.FactorMinutes), t.File, t.SHA256, t.ProfileSHA256)

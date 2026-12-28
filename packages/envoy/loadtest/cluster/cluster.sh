@@ -9039,6 +9039,7 @@ cmd_run_job() {
             annotations: {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}},
           spec: {
             serviceAccountName: $sa, automountServiceAccountToken: true, restartPolicy: "Never",
+            terminationGracePeriodSeconds: 600,
             containers: [{
               name: "cluster", image: $image, command: [$clustersh], args: $args,
               env: ([

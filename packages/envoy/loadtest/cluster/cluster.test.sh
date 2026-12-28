@@ -1345,7 +1345,7 @@ case $verb in
       # loadgen neighbour-drive's line once its schedule starts, which the replay waits for, and the
       # time in it that both warm-ups count from.
       "grep -qF neighbour-drive: driving"*) ;;
-      "sed -n s/.*neighbour-drive: driving .*") printf '%s\n' "${FAKE_DRIVING_FROM-$(date -u -d "@$(fake_clock)" +%Y-%m-%dT%H:%M:%S.123456789Z)}" | tee "$FAKE_DIR/driving-from" ;;
+      "sed -n s/.*neighbour-drive: driving .*"*) printf '%s\n' "${FAKE_DRIVING_FROM-$(date -u -d "@$(fake_clock)" +%Y-%m-%dT%H:%M:%S.123456789Z)}" | tee "$FAKE_DIR/driving-from" ;;
       "cat /work/copy/copy.json") jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" '{schema: 1, copy_id: "copy-20261219T030000Z", multiple: $m}' ;;
       "cat /work/copy/hnsw-m10.json") cat -- "$FAKE_DIR/runner/work/copy/hnsw-m10.json" ;;
       # shape's read of the measured replay's search p95 of its request lines, FAKE_SEARCH_P95 or 0.8 s.
@@ -6200,6 +6200,8 @@ jq -e '.metadata.name == "lt-20261203t010101-ab12" and .metadata.namespace == "d
   fail "run-job's metadata is wrong: $(jq -c .metadata <<<"$job")"
 jq -e '.spec.backoffLimit == 0 and .spec.activeDeadlineSeconds == 14400' <<<"$job" >/dev/null ||
   fail "run-job's backoffLimit/activeDeadlineSeconds is wrong: $(jq -c .spec <<<"$job")"
+[ "$(jq .spec.template.spec.terminationGracePeriodSeconds <<<"$job")" = 600 ] ||
+  fail "run-job's pod has no 600 s to delete the scratch instance of a Job that is deleted or past its deadline: $(jq -c .spec.template.spec <<<"$job")"
 jq -e '.spec.template.spec.serviceAccountName == "dispatch-scratch-runner"
   and .spec.template.spec.automountServiceAccountToken == true
   and .spec.template.spec.restartPolicy == "Never"' <<<"$job" >/dev/null ||

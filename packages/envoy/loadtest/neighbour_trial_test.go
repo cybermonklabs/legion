@@ -74,20 +74,35 @@ func trialReading(t *testing.T, f *neighbourCPUFile, name string) *neighbourCPUD
 
 func checkReadsTimes(t *testing.T, given, remade neighbourDatabase, k float64) {
 	t.Helper()
+	checkReadsTimesEach(t, given, remade, func(int) float64 { return k })
+}
+
+// infraTestWrites is legion_infra's part of its writes' mean work over minutes 3 to 9 in minute m: they
+// send 360 statements a minute, and in minute 9, which has no measured insert, 60 and one for each of
+// the insert's two tables.
+func infraTestWrites(m int) float64 {
+	if m == 9 {
+		return 62 / ((6*360 + 62) / 7.0)
+	}
+	return 360 / ((6*360 + 62) / 7.0)
+}
+
+func checkReadsTimesEach(t *testing.T, given, remade neighbourDatabase, times func(m int) float64) {
+	t.Helper()
 	near3 := func(got, want float64) bool { return math.Abs(got-want) <= 0.0005+1e-9 }
 	for _, s := range given.Statements {
 		got := profileStatement(t, remade, s.Hash)
 		for m := range s.Calls {
-			if !near3(got.Calls[m], s.Calls[m]*k) {
-				t.Errorf("%s's %s runs %g calls in minute %d, want the given profile's %g times %g", given.Name, s.Hash, got.Calls[m], m, s.Calls[m], k)
+			if !near3(got.Calls[m], s.Calls[m]*times(m)) {
+				t.Errorf("%s's %s runs %g calls in minute %d, want the given profile's %g times %g", given.Name, s.Hash, got.Calls[m], m, s.Calls[m], times(m))
 				break
 			}
 		}
 	}
 	if given.Fitted != nil {
 		for m := range given.Fitted.Selects {
-			if !near3(remade.Fitted.Selects[m], given.Fitted.Selects[m]*k) {
-				t.Errorf("%s's fitted reads run %g calls in minute %d, want the given profile's %g times %g", given.Name, remade.Fitted.Selects[m], m, given.Fitted.Selects[m], k)
+			if !near3(remade.Fitted.Selects[m], given.Fitted.Selects[m]*times(m)) {
+				t.Errorf("%s's fitted reads run %g calls in minute %d, want the given profile's %g times %g", given.Name, remade.Fitted.Selects[m], m, given.Fitted.Selects[m], times(m))
 				break
 			}
 		}
@@ -106,9 +121,11 @@ func checkReadsTimes(t *testing.T, given, remade neighbourDatabase, k float64) {
 // TestATrialSetsOneFactorForEachDatabasesReads: from the trial's minutes 3 to 9, the first from which
 // on at most 1% of the blocks come from disk, legion_infra's CPU target is (6 x 20 + 40) / 7 s/s, so
 // 1.05 of it is 24; it measured 20, 5 of them its writes, so its reads take (24 - 5) / 15 of their calls
-// in every minute of the hour, and its writes keep theirs. The three cold minutes count in none of
-// it. The others come out the same way: broker 12 / 10, legion_bet_v2 24 / 30, and
-// legion_linux_k8s (12 - 6) / 6. An idle database takes none.
+// over those minutes, and its writes keep theirs. Within the hour each minute's reads make up what its
+// writes leave of its own target, W by the statements they send there: a minute of 20 takes
+// (1.05 x 20 - W) / (15 x 20 / (160 / 7)) of its calls, and minute 7, of 40, (1.05 x 40 - W) /
+// (15 x 40 / (160 / 7)). The three cold minutes count in none of it. The others come out the same way: broker 12 / 10 and legion_bet_v2 24 / 30 in every
+// minute, since they write nothing, and legion_linux_k8s (12 - 6) / 6. An idle database takes none.
 func TestATrialSetsOneFactorForEachDatabasesReads(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	given, _, err := runNeighbourTestProfile(t, dir, storedTestHour)
@@ -144,10 +161,20 @@ func TestATrialSetsOneFactorForEachDatabasesReads(t *testing.T) {
 			!nearRel(got.Work, want.Work/neighbourTestCPUPerWork) || !nearRel(got.WritesWork, want.WritesWork/neighbourTestCPUPerWork) || !nearRel(got.CPU, want.CPU) || got.Blocks.Calls != 100 || got.Ruling != "" {
 			t.Errorf("%s records %+v, want %+v with its blocks for each call and no ruling", name, got, want)
 		}
-		checkReadsTimes(t, profileDatabase(t, given, name), profileDatabase(t, p, name), want.Factor)
+		inMinute := func(m int) float64 {
+			target, writes := want.WorkTarget*7/8, want.WritesWork
+			if m == 7 {
+				target *= 2
+			}
+			if name == "legion_infra" {
+				writes *= infraTestWrites(m)
+			}
+			return (1.05*target - writes) / ((want.Work - want.WritesWork) * target / want.WorkTarget)
+		}
+		checkReadsTimesEach(t, profileDatabase(t, given, name), profileDatabase(t, p, name), inMinute)
 	}
-	if s1 := profileStatement(t, profileDatabase(t, p, "legion_infra"), "s1"); math.Abs(s1.Calls[3]-200*10*2/1.5*60/61*19/15) > 1e-3 {
-		t.Errorf("legion_infra's s1 runs %g calls in minute 3, want 200 at ten times by its minute's 2 / 1.5, its CPU's 60 / 61 and the factor's 19 / 15", s1.Calls[3])
+	if s1 := profileStatement(t, profileDatabase(t, p, "legion_infra"), "s1"); math.Abs(s1.Calls[3]-200*10*2/1.5*60/61*(21-5*infraTestWrites(3))/13.125) > 1e-3 {
+		t.Errorf("legion_infra's s1 runs %g calls in minute 3, want 200 at ten times by its minute's 2 / 1.5, its CPU's 60 / 61 and what its writes leave of 21 over 13.125", s1.Calls[3])
 	}
 	if !nearRel(trial.CPUPerWork, neighbourTestCPUPerWork) || len(trial.Forecast) != 2 || !nearRel(trial.Forecast[0].Hour, 1.05) || !nearRel(trial.Forecast[1].P95, 1.05) || !nearRel(trial.Forecast[1].Peak, 1.05) {
 		t.Errorf("the trial forecasts %+v at %g CPU seconds a second of work, want each group's hour at the aim of its target at production's 61", trial.Forecast, trial.CPUPerWork)
@@ -237,6 +264,34 @@ func TestATrialsOwnReadingsSetTheFactors(t *testing.T) {
 	}
 }
 
+// TestAMinutesReadsMakeUpWhatItsWritesLeave: legion_infra's writes, half its work in the trial, run more
+// often in minute 5 than in the others, so that minute's reads run less and the rest more, each
+// minute's reads and writes together doing 1.05 of its target; where the writes alone do more than
+// that, the minute's reads stop, and the forecast holds what the writes cost.
+func TestAMinutesReadsMakeUpWhatItsWritesLeave(t *testing.T) {
+	for _, burst := range []float64{1.5, 3} {
+		statements, cpu := everyNeighbourMinute(100), everyNeighbourMinute(2)
+		statements[5], cpu[5] = 100*burst, 2.2
+		p := neighbourProfile{Groups: []neighbourGroup{{Name: neighbourGroupDaemons, Databases: []string{"legion_infra"}, CPUTarget: cpu}},
+			Databases: []neighbourDatabase{{Name: "legion_infra", Target: neighbourDatabaseTarget{ExecMs: everyNeighbourMinute(60e3)},
+				Statements: []neighbourStatement{{Hash: "s1", Calls: everyNeighbourMinute(600)}},
+				Writes:     &neighbourWrites{Operations: []neighbourWriteOp{{Operation: "INSERT", Statements: statements}}}}}}
+		trial := neighbourTrial{Aim: 1.05, FactorMinutes: 10, Databases: []neighbourTrialDatabase{{Name: "legion_infra", CPU: 2, Work: 1, WritesWork: 0.5}}}
+		if err := trial.setFactors(p); err != nil {
+			t.Fatal(err)
+		}
+		p.carry(trial)
+		each := 0.5 / ((9 + burst) / 10)
+		calls := p.Databases[0].Statements[0].Calls
+		if at5, at20 := 600*max(0, 1.05-each*burst)/0.5, 600*(1.05-each)/0.5; math.Abs(calls[5]-at5) > 1e-3 || math.Abs(calls[20]-at20) > 1e-3 {
+			t.Errorf("writes %g times as often in minute 5: s1 runs %g calls there and %g in minute 20, want %g and %g", burst, calls[5], calls[20], at5, at20)
+		}
+		if f := trial.Forecast; len(f) != 1 || !nearRel(f[0].Peak, 2*max(1.05, each*burst)/2.2) {
+			t.Errorf("writes %g times as often in minute 5: the forecast is %+v, want the highest minute, 5, at %g CPU seconds a second", burst, f, 2*max(1.05, each*burst))
+		}
+	}
+}
+
 // TestATrialRunsTheTwentyMinutesMostLikeTheHour: a factor set on another mix than the hour's is wrong
 // by what that mix costs. Half of the large database's work is a statement that runs three times as
 // often as its other in minutes 30 to 49 and never else, so the hour's mix takes a third of its window
@@ -262,8 +317,9 @@ func TestATrialRunsTheTwentyMinutesMostLikeTheHour(t *testing.T) {
 
 // TestATrialOfAnotherRunIsRefused: a trial of another hour, multiple or profile than this one's is
 // refused, as one of a profile that carries factors already is, one with a database that schedules
-// reads and read none or that it did not run, named, and one with a minute Cloud Monitoring had not
-// given yet, named; none of them writes a file.
+// reads and read none or that it did not run, named, one with a minute Cloud Monitoring had not
+// given yet, named, and one whose work is not Query Insights', as production's is; none of them writes
+// a file.
 func TestATrialOfAnotherRunIsRefused(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	given, _, err := runNeighbourTestProfile(t, dir, storedTestHour)
@@ -284,6 +340,7 @@ func TestATrialOfAnotherRunIsRefused(t *testing.T) {
 			f.Databases = slices.DeleteFunc(f.Databases, func(d neighbourCPUDatabase) bool { return d.Name == "legion_linux_k8s" })
 		}, []string{"legion_linux_k8s"}},
 		{"a minute with no CPU yet", func(f *neighbourCPUFile) { f.MeasuredCPU[9] = 0 }, []string{"[9]"}},
+		{"work that Query Insights did not give", func(f *neighbourCPUFile) { f.ShareSource = neighbourShareStatements }, []string{"Query Insights"}},
 		{"a minute with no blocks yet", func(f *neighbourCPUFile) {
 			for i := range f.Databases {
 				f.Databases[i].Disk[8], f.Databases[i].BufferCache[8] = 0, 0
@@ -422,7 +479,12 @@ func TestAFactorOutsideItsBoundsWaitsForARuling(t *testing.T) {
 	if got := trialDatabase(t, p.Trial.Databases, "legion_infra"); got.Ruling != ruling || !nearRel(got.Factor, 20.0/12) {
 		t.Errorf("legion_infra records %+v, want its factor of 20/12 on %s", got, ruling)
 	}
-	checkReadsTimes(t, profileDatabase(t, given, "legion_infra"), profileDatabase(t, p, "legion_infra"), 20.0/12)
+	checkReadsTimesEach(t, profileDatabase(t, given, "legion_infra"), profileDatabase(t, p, "legion_infra"), func(m int) float64 {
+		if m == 7 {
+			return (1.05*40 - 4*infraTestWrites(m)) / (12 * 40 / (160.0 / 7))
+		}
+		return (1.05*20 - 4*infraTestWrites(m)) / (12 * 20 / (160.0 / 7))
+	})
 	outside := neighbourTestTrial(t, given, func(f *neighbourCPUFile) {
 		cheap(f)
 		trialReading(t, f, "broker").CallBlocks = &neighbourCallBlocks{Calls: 10, Run: 200, Production: 100, OfProduction: 2}

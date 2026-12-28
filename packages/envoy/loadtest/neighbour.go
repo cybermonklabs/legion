@@ -169,6 +169,13 @@ func (m neighbourMinutes) peak() (float64, int) {
 	return m[at], at
 }
 
+func (m neighbourMinutes) times(by neighbourMinutes) neighbourMinutes {
+	for i := range m {
+		m[i] *= by[i]
+	}
+	return m
+}
+
 func (m neighbourMinutes) scaled(f float64) neighbourMinutes {
 	for i := range m {
 		m[i] *= f

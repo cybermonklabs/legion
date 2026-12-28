@@ -458,6 +458,25 @@ func TestNeighbourCPUPostsTheTierFromEveryTierRun(t *testing.T) {
 	}
 }
 
+// TestNeighbourCPUReadsNoWindowWhoseLastMinuteIsHeldInPart: Query Insights' samples end past the full
+// minute, so the last minute is whole only once a sample ends after the window; before that the read
+// is refused, naming the window's end.
+func TestNeighbourCPUReadsNoWindowWhoseLastMinuteIsHeldInPart(t *testing.T) {
+	end := neighbourCPUTestWindow.Add(time.Hour)
+	fake := neighbourCPUTestFake(true, 32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if from, _ := time.Parse(time.RFC3339, r.URL.Query().Get("interval.startTime")); !from.Before(end) {
+			fmt.Fprint(w, `{}`)
+			return
+		}
+		fake(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := runNeighbourCPUAgainst(t, srv.URL); err == nil || !strings.Contains(err.Error(), end.Format(time.RFC3339)) {
+		t.Errorf("a window with no sample past its end answered %v, want a refusal naming %s", err, end.Format(time.RFC3339))
+	}
+}
+
 // TestNeighbourCPUTakesTheNeighboursOwnStatementsWithoutQueryInsights: on a run's instance Query
 // Insights holds no series of, each group's share is its databases' part of the neighbour
 // databases' execution time in neighbour.json's minutes, and the file says so.
