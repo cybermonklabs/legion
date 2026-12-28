@@ -106,6 +106,7 @@ var (
 	DecisionBlockInBody         = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
 	DecisionChanged             = both("DECISION_CHANGED", http.StatusConflict)
 
+	// DecisionsAreNodes stays for good, because a client can always try to create a decisions document.
 	DecisionsAreNodes      = both("DECISIONS_ARE_NODES", http.StatusConflict)
 	DeleteContended        = both("DELETE_CONTENDED", http.StatusConflict)
 	DeliveryNotConfigured  = both("DELIVERY_NOT_CONFIGURED", http.StatusNotFound)

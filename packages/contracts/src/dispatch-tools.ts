@@ -3468,7 +3468,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Dispatch JSON prints indented. Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
-      "Every response prints in full, under every host. " +
+      "The command never cuts a response. For a session move it prints the status and leaves out the body. " +
       "\n\nThe command sends a session move once. For any other request, it retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
       "For GET, it also retries DATABASE_BUSY and REQUEST_TIMEOUT. " +
       "It uses Retry-After and makes at most three sends for these refusals, within the command deadline. " +

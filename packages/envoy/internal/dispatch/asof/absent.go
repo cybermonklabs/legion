@@ -212,7 +212,6 @@ func eventLogFields() []AbsentField {
 
 func UndatedCommentAttempt() []string { return slices.Clone(undatedCommentAttempt) }
 
-// UndatedMessageAttempt is UndatedCommentAttempt for a message's delivery attempt.
 func UndatedMessageAttempt() []string { return slices.Clone(undatedMessageAttempt) }
 
 var (
