@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,12 +12,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func fileVersionTokenOf(content []byte) string {
@@ -116,7 +119,8 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 					name = file.name + "/" + owner.name + "/in a file store"
 				}
 				t.Run(name, func(t *testing.T) {
-					options := testServerOptions{settle: time.Hour}
+					t.Parallel()
+					options := testServerOptions{documentClock: clocktest.New(time.Now())}
 					var memory *filestest.Memory
 					if withStore {
 						memory = filestest.NewMemory()
@@ -134,19 +138,15 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 func takenAndRefused(t *testing.T, answers <-chan *httptest.ResponseRecorder) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
 	var taken, refused []*httptest.ResponseRecorder
-	for range 2 {
-		select {
-		case answer := <-answers:
-			switch answer.Code {
-			case http.StatusCreated:
-				taken = append(taken, answer)
-			case http.StatusConflict:
-				refused = append(refused, answer)
-			default:
-				t.Fatalf("an upload answered %d, want 201 or 409: %s", answer.Code, answer.Body.String())
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("an upload never answered")
+	for index := range 2 {
+		answer := testwait.Receive(t, fmt.Sprintf("answer %d of the two uploads naming one token", index+1), answers)
+		switch answer.Code {
+		case http.StatusCreated:
+			taken = append(taken, answer)
+		case http.StatusConflict:
+			refused = append(refused, answer)
+		default:
+			t.Fatalf("an upload answered %d, want 201 or 409: %s", answer.Code, answer.Body.String())
 		}
 	}
 	if len(taken) != 1 || len(refused) != 1 {
@@ -288,7 +288,8 @@ func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 
 func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 	t.Parallel()
-	handler, database := uploadBaseHandler(t)
+	// The document service runs on a fake clock nothing moves, so no settlement runs beside the test.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	before := readDocumentPrecondition(t, handler, artifactID)
@@ -308,7 +309,7 @@ func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 
 func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 	t.Parallel()
-	handler, _ := uploadBaseHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	file := uploadedFiles[0]
 	c := fileUpload{handler: handler, file: file, owner: uploadOwners[0], issue: issue}
@@ -341,7 +342,7 @@ func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 
 func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, _ := uploadBaseHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	file := uploadedFiles[0]
 	path := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -362,11 +363,12 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 
 func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	t.Parallel()
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now()), metrics: registry, logger: logger})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
-	_, token := c.create(t)
+	artifactID, token := c.create(t)
 	if sample := counterSampleLine(t, registry, unguardedFileReplacementsMetric); sample != "" {
 		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
 	}
@@ -381,5 +383,9 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	}
 	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
 		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
+	}
+	logged := logs.Lines(unguardedFileReplacementMessage)
+	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "artifact="+artifactID) || !strings.Contains(logged, "file="+issue.Key+"/notes-txt") {
+		t.Fatalf("the lines logging the replacement naming no token = %q, want one naming artifact %s and file %s/notes-txt", logged, artifactID, issue.Key)
 	}
 }
