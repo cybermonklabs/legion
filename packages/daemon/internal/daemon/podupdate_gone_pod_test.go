@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -270,6 +269,7 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 	}
 	r.conns.Register(token, fake.NewConn())
 	r.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
+	r.podAwaited = true
 	return token
 }
 
@@ -351,11 +351,7 @@ func (r *podUpdateRig) holdRelaunch(role claim.Role, displaced bool, pod string)
 	r.sup.post(token, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Detail: "the process ended with its pod", Displaced: displaced,
 	}})
-	select {
-	case <-holding:
-	case <-time.After(10 * time.Second):
-		r.t.Fatalf("the %s's relaunch did not reach Resume", role)
-	}
+	testwait.Receive(r.t, "the "+string(role)+"'s relaunch to reach Resume", holding)
 	return func() {
 		r.t.Helper()
 		let()
@@ -372,11 +368,7 @@ func (r *podUpdateRig) awaitPostedOf(token claim.Token, who string) {
 	r.t.Helper()
 	done := make(chan struct{})
 	r.sup.drained(token, done)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		r.t.Fatalf("%s did not decide what was posted to it", who)
-	}
+	testwait.Receive(r.t, who+" to decide what was posted to it", done)
 }
 
 type podReplacedThen struct {
