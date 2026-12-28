@@ -55,9 +55,9 @@ const legacyWaitCondition = "legacy agent wait at a retro its line holds no plac
 const (
 	censusHoldCondition          = "another project's daemon holds its hold key on this database"
 	censusWriterCondition        = "another project holds this database's writer gate"
-	censusUnreadCondition        = "the store records each project named and no lock shows whether its daemon still runs: stop that project's daemon everywhere it runs, then delete its leader and daemon_boot rows"
+	censusUnreadCondition        = "the store records each project named and no lock shows whether its daemon still runs: stop that project's daemon everywhere it runs and each session another finding names as holding that project's hold key, run the check again, then delete its leader and daemon_boot rows"
 	censusUnnamedWriterCondition = "a session holds this database's writer gate under a key no project the store records owns, so nothing shows which daemon writes: stop the session holding the gate"
-	censusUnnamedHoldCondition   = "a session that names no daemon holds the hold key of each project named, so nothing shows whether that project's daemon runs: stop the session holding that key"
+	censusUnnamedHoldCondition   = "a session that names no daemon holds the hold key of each project named, a project the store names in leader, daemon_boot, issues or claims, so nothing shows whether that project's daemon runs: stop the session holding that key before you delete a row of that project"
 )
 
 //go:embed obsolete_holds_precheck.sql
@@ -479,8 +479,12 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 	if err != nil {
 		return unknownCheck(CheckWriterCensus, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
 	}
+	holders, err := censusHolders(ctx, q, project, columns, candidates)
+	if err != nil {
+		return unknownCheck(CheckWriterCensus, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
+	}
 	named := append(slices.Clone(candidates), project)
-	keys, err := readProjectKeys(ctx, q, named)
+	keys, err := readProjectKeys(ctx, q, append(slices.Clone(holders), project))
 	if err != nil {
 		return unknownCheck(CheckWriterCensus, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
 	}
@@ -515,10 +519,10 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 				unnamedWriters++
 			}
 		case lock.objsubid == 1 && !(lock.parsed && keys[lock.project].hold == lock.key):
-			for _, candidate := range candidates {
-				if keys[candidate].hold == lock.key {
+			for _, holder := range holders {
+				if keys[holder].hold == lock.key {
 					unknown = true
-					unnamedHolds = append(unnamedHolds, candidate)
+					unnamedHolds = append(unnamedHolds, holder)
 				}
 			}
 		}
@@ -607,6 +611,25 @@ func censusCandidates(ctx context.Context, q UpgradePrecheckReader, project stri
 	if columns.holds("leader.project") {
 		read = append(read, "select project::text from leader")
 	}
+	return readCensusProjects(ctx, q, project, candidates, read)
+}
+
+func censusHolders(ctx context.Context, q UpgradePrecheckReader, project string, columns relationColumns, candidates []string) ([]string, error) {
+	holders := map[string]bool{}
+	for _, candidate := range candidates {
+		holders[candidate] = true
+	}
+	var read []string
+	if columns.holds("issues.project") {
+		read = append(read, "select distinct upper(project::text) from issues")
+	}
+	if columns.holds("claims.project") {
+		read = append(read, "select distinct upper(project::text) from claims")
+	}
+	return readCensusProjects(ctx, q, project, holders, read)
+}
+
+func readCensusProjects(ctx context.Context, q UpgradePrecheckReader, project string, projects map[string]bool, read []string) ([]string, error) {
 	for _, sql := range read {
 		rows, err := q.Query(ctx, sql)
 		if err != nil {
@@ -614,17 +637,17 @@ func censusCandidates(ctx context.Context, q UpgradePrecheckReader, project stri
 		}
 		var recorded string
 		if _, err := pgx.ForEachRow(rows, []any{&recorded}, func() error {
-			candidates[recorded] = true
+			projects[recorded] = true
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("read the projects this database records: %w", err)
 		}
 	}
-	delete(candidates, project)
-	delete(candidates, "")
-	named := make([]string, 0, len(candidates))
-	for candidate := range candidates {
-		named = append(named, candidate)
+	delete(projects, project)
+	delete(projects, "")
+	named := make([]string, 0, len(projects))
+	for name := range projects {
+		named = append(named, name)
 	}
 	slices.Sort(named)
 	return named, nil

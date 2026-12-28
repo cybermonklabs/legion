@@ -382,3 +382,28 @@ func TestAnUnknownCensusNamesEachProjectWhoseHoldKeyAnUnnamedSessionHolds(t *tes
 	assertCensusFinding(t, precheck, "while no daemon of "+censusOther+" holds its key", censusUnreadCondition, 1, []string{censusOther})
 	assertNoCensusFinding(t, precheck, "with no writer gate held", censusUnnamedWriterCondition)
 }
+
+// An unknown census names a project whose hold key a session that names no daemon holds, where
+// the store names that project only in its issues: its rows in leader and daemon_boot were deleted
+// while that session still held the key. Before the store names the project anywhere, the same
+// hold is a foreign application's lock to the census, and the census reads clean.
+func TestAnUnknownCensusNamesTheUnnamedHoldOfAProjectOnlyItsIssuesName(t *testing.T) {
+	t.Parallel()
+	st := censusStore(t)
+	recordBoot(t, st, censusOther)
+	execAll(t, st, `insert into leader (project, epoch) values ('`+censusOther+`', 1)`)
+	takeHoldKeyUnnamed(t, st, censusOther)
+	execAll(t, st, `delete from leader where project = '`+censusOther+`'`, `delete from daemon_boot where project = '`+censusOther+`'`)
+	if census := checkStatus(t, precheckRead(t, st, precheckProject), CheckWriterCensus); census.Status != UpgradeClean {
+		t.Fatalf("while the store names %s nowhere, the census is %q; want clean, as for a foreign application's lock", censusOther, census.Status)
+	}
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('`+censusOther+`-1', '`+censusOther+`-1', '`+censusOther+`', 'an issue of another project', 'implementing', 1, 'todo', '`+censusOther+`-1', 1)`)
+
+	precheck := precheckRead(t, st, precheckProject)
+
+	where := "while a session that names no daemon holds the key of " + censusOther + ", which only the issues name"
+	assertUnknownCensus(t, precheck, where)
+	assertCensusFinding(t, precheck, where, censusUnnamedHoldCondition, 1, []string{censusOther})
+	assertNoCensusFinding(t, precheck, "with no boot or leader row of "+censusOther+" and no writer gate held", censusUnreadCondition, censusUnnamedWriterCondition)
+}

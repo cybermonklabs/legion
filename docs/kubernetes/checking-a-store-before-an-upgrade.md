@@ -98,6 +98,8 @@ The checks:
 
 - `writer_census` refuses where another project's daemon writes this database, by its live hold or writer lock, and is `unknown` with `writer_unknown` where nothing shows whether a daemon writes it.
   It names each of three sources it finds, as one finding under migration 0 with `issues` empty: the projects the store records whose daemon holds no lock (`projects`, and `rows` their count), the sessions that hold this database's writer gate under a key no recorded project owns (`rows` their count), and the projects whose hold key a session holds that names no daemon (`projects`, and `rows` their count).
+  A project the store records is one that `leader` or `daemon_boot` names.
+  For the third source the census also reads the projects that `issues` and `claims` name, so a session that still holds a project's hold key is named after that project's `leader` and `daemon_boot` rows are gone.
 
 - `legacy_agent_waits` refuses on each running retro wait that `20261218200127_legacy_agent_waits` stops at.
 
@@ -136,10 +138,14 @@ The checks:
   That needs a superuser for a superuser's session, and otherwise a member of the session's role or of `pg_signal_backend`.
   A process that connects again and takes the lock again shows in the next answer, so run the command again after you end it.
 
-  - For a finding that names the projects the store records and no lock shows: stop that project's daemon everywhere it runs, confirm `select project, epoch from leader` and `select project, max(started_at) from daemon_boot group by project` name no project you still serve from this database, delete the rows of the projects that have left (`delete from leader where project = '<KEY>'`, `delete from daemon_boot where project = '<KEY>'`), and run the command again.
+  Take the findings in this order, and run the command again after each step:
 
   - For a finding of a writer gate no recorded project owns: find the session that holds the gate with the query, stop the process it belongs to (its `usename` and `application_name` say which, or end the session by `pid`), and run the command again.
 
   - For a finding that names the projects whose hold key a session holds that names no daemon: find the session that holds that project's hold key with the query, stop the process it belongs to (its `usename` and `application_name` say which, or end the session by `pid`), and run the command again.
+    Do this before you delete a row of that project: the census names that session only while the store names its project.
+
+  - For a finding that names the projects the store records and no lock shows: stop that project's daemon everywhere it runs and each session the finding above names for that project, and run the command again.
+    Then confirm `select project, epoch from leader` and `select project, max(started_at) from daemon_boot group by project` name no project you still serve from this database, delete the rows of the projects that have left (`delete from leader where project = '<KEY>'`, `delete from daemon_boot where project = '<KEY>'`), and run the command again.
 
   The daemon's boot refuses on the same answer, with the same findings, so the same steps let it migrate.
