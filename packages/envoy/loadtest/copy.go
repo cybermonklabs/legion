@@ -122,6 +122,17 @@ type copyCensus struct {
 	EventsByTypeHour      []copyEventTypeHour      `json:"events_by_type_hour"`
 	SearchWindows         []copyKindCount          `json:"search_windows"`
 	Sizes                 copySizes                `json:"sizes"`
+	EventTypes            copyEventTypes           `json:"event_types"`
+}
+
+type copyEventTypes struct {
+	Clone copyEventTypeCounts `json:"clone"`
+	Copy  copyEventTypeCounts `json:"copy"`
+}
+
+type copyEventTypeCounts struct {
+	ByType map[string]int64 `json:"by_type"`
+	Total  int64            `json:"total"`
 }
 
 type copyProjectStatusCount struct {
@@ -136,6 +147,8 @@ type copyEventTypeHour struct {
 	Hour  time.Time `json:"hour"`
 	Count int64     `json:"count"`
 }
+
+const copyEventCheckStateChanged = "check.state_changed"
 
 type copySizes struct {
 	Clone copySizeDistributions `json:"clone"`

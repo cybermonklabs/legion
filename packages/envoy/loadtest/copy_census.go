@@ -39,6 +39,10 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 	if err != nil {
 		return nil, err
 	}
+	eventTypes, err := countEventTypes(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
 	searchWindows, err := countSearchWindows(ctx, pool)
 	if err != nil {
 		return nil, err
@@ -76,6 +80,7 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 			Sizes: copySizes{
 				Clone: dists,
 			},
+			EventTypes: copyEventTypes{Clone: eventTypes},
 		},
 		WriteTargets: writeTargets,
 		Disk: copyDisk{
@@ -152,6 +157,24 @@ func countEventsByTypeHour(ctx context.Context, pool *store.Pool, from, to time.
 		}
 		r.Hour = r.Hour.UTC()
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func countEventTypes(ctx context.Context, pool *store.Pool) (copyEventTypeCounts, error) {
+	rows, err := pool.Query(ctx, `select type, count(*)::bigint from events group by type`)
+	if err != nil {
+		return copyEventTypeCounts{}, fmt.Errorf("census events by type: %w", err)
+	}
+	defer rows.Close()
+	out := copyEventTypeCounts{ByType: map[string]int64{}}
+	for rows.Next() {
+		var typ string
+		var n int64
+		if err := rows.Scan(&typ, &n); err != nil {
+			return copyEventTypeCounts{}, fmt.Errorf("scan events by type: %w", err)
+		}
+		out.ByType[typ], out.Total = n, out.Total+n
 	}
 	return out, rows.Err()
 }

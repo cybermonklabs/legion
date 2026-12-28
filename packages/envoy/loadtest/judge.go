@@ -182,6 +182,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, hubMeasures(in)...)
 	measures = append(measures, loadMeasures(in)...)
 	measures = append(measures, migrateJobMeasures(in.MigrateJobs)...)
+	if in.Copy != nil {
+		measures = append(measures, checkStateChangedMeasure(in.Copy))
+	}
 	measures = append(measures, artifactsRouteMeasures(in)...)
 
 	all := func(map[string]string) bool { return true }

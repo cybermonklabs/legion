@@ -159,7 +159,7 @@ packages/envoy/loadtest/cluster/cluster.sh all \
   --broker-no-record "$broker_why" --identity-no-record "$identity_why" --profile quick
 ```
 
-`all` seeds the copy, runs the selected series, soak and replay, collects results and tears down. The full profile has longer windows and refinement steps.
+`all` seeds the copy, runs the selected series, soak and replay, collects results and tears down.
 A runner pod drives load; separate pods run Postgres, listener and the three-node NATS hub.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
@@ -370,6 +370,7 @@ Each `replay-mix`/`tenfold --report-note TEXT`, repeatable, is a line under *REP
 | `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, reported; unmeasured without both snapshots of the same process. |
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
 | `copy.migrate_job.<deployment>.duration`, `.task_run_starts_fill` | The copy's migrate and rank Jobs (*migrate-jobs.json*): start to end, and the pass's time and rows from the log; reported. |
+| `copy.events.check_state_changed` | `check.state_changed`'s count and share of all events in *copy.json*'s census at the dump and at the copy's multiple; reported. |
 | `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of offered lines reaches 3,340 requests/s, rounded up to one decimal (`loadgen replay-plan -source mix`'s `tenfold`), gated under `-floors tenfold`. |
 | `load.peak_offered_rps`, `.day_rps`, `.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured if either count is missing. |
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |
@@ -413,7 +414,6 @@ The judge's other lines are reported: the count, p50 and 5xx count of each famil
 Histogram deltas retain boundary observations, with outside-count and collection-time bounds; only the guaranteed in-window population qualifies a sample floor. Request-line diagnostics use `[window_start, window_end)`.
 Sizing joins pool gauges to acquire labels; legacy labels remain readable. `dispatch_db_pool_backend_conns` counts pooled, hijacked and direct backends once; without it, a role's measured peak is unknown, not its boot ceiling.
 `envoy_dispatch_live_delivery_commit_stamps_abandoned_total{reason="backlog_full"|"shutdown"}` records stamps the bounded sender cannot deliver; missing stamps remain missing timing evidence.
-`loadgen judge` writes no `open_docs.*` line; `loadgen open-docs-judge -h` gives that judge's clauses and limits.
 *REPORT.md*'s Disturbed pods section lists each run pod the cluster preempted, evicted or failed, and where in the step; it gates nothing (`cluster.sh --help`).
 
 ## Command help

@@ -337,3 +337,79 @@ func TestNoKeyOrIdIsInTheCopyTwice(t *testing.T) {
 		}
 	}
 }
+
+// TestTheCensusCountsEventsByTypeAtTheDumpAndTheCopy copies a small source holding four
+// check.state_changed events beside the events its writes made, at multiple 3: the census holds
+// each type's count and the total at the dump and, three times each, at the copy's multiple, and
+// the report's check.state_changed line names its count and share at both. A census with no such
+// count leaves the line unmeasured.
+func TestTheCensusCountsEventsByTypeAtTheDumpAndTheCopy(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "EVT", 2)
+	for i, key := range []string{"EVT-1", "EVT-1", "EVT-1", "EVT-2"} {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ($1, $2, 'check.state_changed', '{"kind":"user","id":"alice"}'::jsonb, '{}'::jsonb, false, now())
+		`, key, 900+i); err != nil {
+			t.Fatalf("insert a check.state_changed event: %v", err)
+		}
+	}
+	source := map[string]int64{}
+	rows, err := database.Pool.Query(ctx, `select type, count(*)::bigint from events group by type`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for rows.Next() {
+		var typ string
+		var n int64
+		if err := rows.Scan(&typ, &n); err != nil {
+			t.Fatal(err)
+		}
+		source[typ], total = n, total+n
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), OutDir: out,
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	got := rec.Census.EventTypes
+	if got.Clone.ByType["check.state_changed"] != 4 || got.Copy.ByType["check.state_changed"] != 12 {
+		t.Errorf("the census counts %d check.state_changed events at the dump and %d at the copy, want 4 and 12",
+			got.Clone.ByType["check.state_changed"], got.Copy.ByType["check.state_changed"])
+	}
+	if got.Clone.Total != total || got.Copy.Total != 3*total || len(got.Clone.ByType) != len(source) || len(got.Copy.ByType) != len(source) {
+		t.Errorf("the census's totals are %d and %d over %d and %d types, want %d and %d over the source's %d", got.Clone.Total, got.Copy.Total,
+			len(got.Clone.ByType), len(got.Copy.ByType), total, 3*total, len(source))
+	}
+	for typ, n := range source {
+		if got.Clone.ByType[typ] != n || got.Copy.ByType[typ] != 3*n {
+			t.Errorf("the census counts %d %s events at the dump and %d at the copy, want %d and %d", got.Clone.ByType[typ], typ, got.Copy.ByType[typ], n, 3*n)
+		}
+	}
+	facts, err := readStepCopyFacts(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := checkStateChangedMeasure(facts)
+	share := 12 / float64(3*total)
+	if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != share || m.Unit != unitRatio {
+		t.Errorf("the check.state_changed line is %+v, want a reported pass of the copy's share %g", m, share)
+	}
+	for _, want := range []string{"check.state_changed", "4 of the dump's", "12 of the copy's", "multiple 3"} {
+		if !strings.Contains(m.Reason, want) {
+			t.Errorf("the line's reason %q does not say %q", m.Reason, want)
+		}
+	}
+	facts.EventTypes = nil
+	if m := checkStateChangedMeasure(facts); m.State != measureUnmeasured || m.Value != nil || m.Gated {
+		t.Errorf("with no count of events by type the line is %+v, want reported and unmeasured", m)
+	}
+}

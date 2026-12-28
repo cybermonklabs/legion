@@ -508,6 +508,9 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 		return nil, err
 	}
 	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed}
+	if types := rec.Census.EventTypes; types.Clone.ByType != nil && types.Copy.ByType != nil {
+		facts.EventTypes = &types
+	}
 	if !rec.Source.SnapshotTime.IsZero() {
 		snapshot := rec.Source.SnapshotTime
 		facts.SourceKind, facts.SnapshotTime = rec.Source.Kind, &snapshot

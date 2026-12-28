@@ -258,6 +258,31 @@ func migrateJobMeasures(jobs []migrateJobRecord) []measure {
 	return out
 }
 
+const measureCopyCheckStateChanged = "copy.events.check_state_changed"
+
+func checkStateChangedMeasure(c *copyFacts) measure {
+	m := measure{ID: measureCopyCheckStateChanged, Unit: unitRatio, State: measureUnmeasured}
+	switch {
+	case c == nil:
+		m.Reason = "the step holds no copy.json, so the copy's events by type are unknown"
+		return m
+	case c.EventTypes == nil || c.EventTypes.Clone.ByType == nil || c.EventTypes.Copy.ByType == nil:
+		m.Reason = "copy.json's census counts no events by type at the dump and at the copy's multiple"
+		return m
+	case c.EventTypes.Clone.Total <= 0 || c.EventTypes.Copy.Total <= 0:
+		m.Reason = fmt.Sprintf("copy.json's census counts %d events at the dump and %d at the copy's multiple, so no share is known", c.EventTypes.Clone.Total, c.EventTypes.Copy.Total)
+		return m
+	}
+	clone, cp := c.EventTypes.Clone, c.EventTypes.Copy
+	at := func(n, total int64) float64 { return float64(n) / float64(total) }
+	share := at(cp.ByType[copyEventCheckStateChanged], cp.Total)
+	m.Value, m.State = &share, measurePass
+	m.Reason = fmt.Sprintf("%s is %d of the dump's %d events (%.2f%%) at multiple 1, and %d of the copy's %d (%.2f%%) at multiple %d",
+		copyEventCheckStateChanged, clone.ByType[copyEventCheckStateChanged], clone.Total, 100*at(clone.ByType[copyEventCheckStateChanged], clone.Total),
+		cp.ByType[copyEventCheckStateChanged], cp.Total, 100*share, c.Multiple)
+	return m
+}
+
 func joinReasons(reasons ...string) string {
 	out := ""
 	for _, r := range reasons {

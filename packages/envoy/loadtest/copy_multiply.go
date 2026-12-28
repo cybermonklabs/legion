@@ -1738,6 +1738,9 @@ func countCopySide(ctx context.Context, pool *store.Pool, rec *copyRecord) error
 		return err
 	}
 	rec.Census.Sizes.Copy = sizes
+	if rec.Census.EventTypes.Copy, err = countEventTypes(ctx, pool); err != nil {
+		return err
+	}
 	return nil
 }
 
