@@ -462,6 +462,32 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
+
+	"branch_commit_reads.branch_commit_reads_check":                               rowInvariant,
+	"branch_commit_reads.branch_commit_reads_check1":                              rowInvariant,
+	"branch_commit_reads.branch_commit_reads_refusal_check":                       refusalKinds,
+	"branch_commit_reads.branch_commit_reads_repo_check":                          canonicalText,
+	"branch_commit_reads.branch_commit_reads_unread_reason_check":                 unreadReasons,
+	"branch_tips.branch_tips_repo_check":                                          canonicalText,
+	"commit_hold_attempts.commit_hold_attempts_repo_check":                        canonicalText,
+	"commit_holds_unread.commit_holds_unread_refusal_check":                       refusalKinds,
+	"commit_holds_unread.commit_holds_unread_repo_check":                          canonicalText,
+	"commit_holds_unread.commit_holds_unread_unread_reason_check":                 unreadReasons,
+	"commit_pull_coverage.commit_pull_coverage_check":                             rowInvariant,
+	"commit_pull_coverage.commit_pull_coverage_refusal_check":                     refusalKinds,
+	"commit_pull_coverage.commit_pull_coverage_repo_check":                        canonicalText,
+	"commit_pull_coverage.commit_pull_coverage_source_check":                      onlySQL("delivery.RecordCommitPullCoverage's callers pass the sources read and stored_head as literals; no Go set names them"),
+	"commit_pull_coverage.commit_pull_coverage_unread_reason_check":               unreadReasons,
+	"pull_request_merge_unread.pull_request_merge_unread_refusal_check":           refusalKinds,
+	"pull_request_merge_unread.pull_request_merge_unread_repo_check":              canonicalText,
+	"pull_request_merge_unread.pull_request_merge_unread_unread_reason_check":     unreadReasons,
+	"repository_default_branches.repository_default_branches_check":               rowInvariant,
+	"repository_default_branches.repository_default_branches_check1":              rowInvariant,
+	"repository_default_branches.repository_default_branches_repo_check":          canonicalText,
+	"repository_default_branches.repository_default_branches_source_check":        onlySQL("delivery.RecordDefaultBranch's callers pass the sources as literals, and the unread store writes repository_read; no Go set names them"),
+	"repository_default_branches.repository_default_branches_unread_reason_check": onlySQL("delivery.StoreUnread writes UnreadReadFailed or UnreadReadBound here, and FactReads.Resolve stores no refusal of a default branch; no Go set lists the two"),
+	"results_fill_runs.results_fill_runs_phase_check":                             numericInvariant,
+	"results_fill_runs.results_fill_runs_singleton_check":                         singleton,
 }
 
 var (
@@ -470,6 +496,8 @@ var (
 	numericInvariant = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
 	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
 	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
+	refusalKinds     = words("delivery.RefusalKinds, the kinds delivery.RefusalOf classifies and storeUnansweredFact writes", goWords(&delivery.RefusalKinds), true)
+	unreadReasons    = onlySQL("the check pairs unread_reason with failure and refusal; delivery.storeUnansweredFact writes UnreadReason values and refuses a refusal kind beside any reason but ReadRefused, and no Go predicate rechecks the pairing")
 )
 
 func onlySQL(reason string) checkClass {

@@ -495,10 +495,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"block_grammar_owed.kind": {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
 	"branch_commit_reads": {
-		meets: "branch_commit_reads_check, branch_commit_reads_check1 and branch_commit_reads_check2: a yes compared at a tip, and a fact a writer's bound left unread",
+		meets: "branch_commit_reads_check and branch_commit_reads_check1: a yes compared at a tip, and a fact a writer's bound left unread; " +
+			"branch_commit_reads_unread_reason_check and branch_commit_reads_refusal_check: a refusal with the kind it proves",
 		rows: []map[string]string{
-			{"unread_reason": "null", "failure": "null"},
-			{"unread_reason": "'read_bound'"},
+			{"unread_reason": "null", "failure": "null", "refusal": "null"},
+			{"unread_reason": "'read_bound'", "failure": "null", "refusal": "null"},
+			{"unread_reason": "'read_refused'", "failure": "'seed refusal'", "refusal": "'commit_not_found'"},
 		},
 	},
 	"check_results.commit_sha":       {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
@@ -538,14 +540,21 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"commit_holds_unread": {
-		meets: "commit_holds_unread_unread_reason_check and commit_holds_unread_check: a failed read with its failure, and a pair a writer's bound left unread",
-		rows:  []map[string]string{{"unread_reason": "'read_failed'"}, {"unread_reason": "'read_bound'"}},
+		meets: "commit_holds_unread_unread_reason_check and commit_holds_unread_refusal_check: a failed read with its failure, " +
+			"a pair a writer's bound left unread, and a refusal with the kind it proves",
+		rows: []map[string]string{
+			{"unread_reason": "'read_failed'", "refusal": "null"},
+			{"unread_reason": "'read_bound'", "failure": "null", "refusal": "null"},
+			{"unread_reason": "'read_refused'", "failure": "'seed refusal'", "refusal": "'commit_not_found'"},
+		},
 	},
 	"commit_pull_coverage": {
-		meets: "commit_pull_coverage_source_check, commit_pull_coverage_unread_reason_check and commit_pull_coverage_check: a read, and a failed read with its failure",
+		meets: "commit_pull_coverage_source_check, commit_pull_coverage_unread_reason_check, commit_pull_coverage_refusal_check and " +
+			"commit_pull_coverage_check: a read, a failed read with its failure, and a refusal with the kind it proves",
 		rows: []map[string]string{
-			{"source": "'read'", "unread_reason": "null", "failure": "null", "failed_at": "null"},
-			{"unread_reason": "'read_failed'", "failure": "'seed failure'"},
+			{"source": "'read'", "unread_reason": "null", "failure": "null", "failed_at": "null", "refusal": "null"},
+			{"read_at": "null", "unread_reason": "'read_failed'", "failure": "'seed failure'", "refusal": "null"},
+			{"read_at": "null", "unread_reason": "'read_refused'", "failure": "'seed refusal'", "refusal": "'repository_unreadable'"},
 		},
 	},
 	"component_depends": {
@@ -750,9 +759,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"pull_request_heads.head_sha":                     {meets: "pull_request_heads_commit_keys_check, the row's head the keys' head", literal: seedCommitSHA},
 	"pull_request_heads.state":                        {meets: "pull_request_heads_state_check", literal: "'open'"},
 	"pull_request_merge_unread": {
-		meets: "pull_request_merge_unread_unread_reason_check and pull_request_merge_unread_check: a failed read with its failure, " +
-			"and a merge state a writer's bound left unread",
-		rows: []map[string]string{{"unread_reason": "'read_failed'"}, {"unread_reason": "'read_bound'"}},
+		meets: "pull_request_merge_unread_unread_reason_check and pull_request_merge_unread_refusal_check: a failed read with its failure, " +
+			"a merge state a writer's bound left unread, and a refusal with the kind it proves",
+		rows: []map[string]string{
+			{"unread_reason": "'read_failed'", "refusal": "null"},
+			{"unread_reason": "'read_bound'", "failure": "null", "refusal": "null"},
+			{"unread_reason": "'read_refused'", "failure": "'seed refusal'", "refusal": "'pull_request_or_branch_not_found'"},
+		},
 	},
 	"pull_request_reads_owed.reason": {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
 	"pull_request_reviews.state":     {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
