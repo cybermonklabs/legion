@@ -551,6 +551,7 @@ func answerRetired(answer Answer) bool {
 }
 
 func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
+	t.Parallel()
 	const removed, live = "POST /legion/v1/claims/release-records", "POST /legion/v1/grants"
 	for _, tc := range []struct {
 		name    string
@@ -1185,6 +1186,7 @@ const leakCheckCauseNoLongerWritten = "leak-check-cause-removed (20261226173841)
 	"legionClaimView)"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
+	t.Parallel()
 	records := shapeRecordsOfBuild(t)
 	served := servedShapes(t, callerKinds[0])
 	for exempt := range optionalKeysNoLongerWritten {

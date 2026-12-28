@@ -30,6 +30,7 @@ func codexSandboxOptions(opts *Options) {
 }
 
 func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
+	t.Parallel()
 	opts := testOptions()
 	codexSandboxOptions(&opts)
 	opts.ListenerBroker = true
@@ -140,6 +141,7 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 }
 
 func TestCodexSandboxRefusesUnavailableLaunchPrerequisites(t *testing.T) {
+	t.Parallel()
 	for _, kept := range []bool{false, true} {
 		opts := testOptions()
 		codexSandboxOptions(&opts)
@@ -169,6 +171,7 @@ func TestCodexSandboxRefusesUnavailableLaunchPrerequisites(t *testing.T) {
 }
 
 func TestCodexSandboxRefusesANewLaunchWithoutTheBroker(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withOptions(func(opts *Options) {
 		codexSandboxOptions(opts)
 		opts.DispatchURL, opts.Dispatch = "", DispatchCredential{}
@@ -190,6 +193,7 @@ func TestCodexSandboxRefusesANewLaunchWithoutTheBroker(t *testing.T) {
 }
 
 func TestCodexPhaseGrantWaitsForAKeptPodWithTheConfiguredIdentity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, want string
 		old        func(*Options)
@@ -265,6 +269,7 @@ func TestCodexPhaseGrantWaitsForAKeptPodWithTheConfiguredIdentity(t *testing.T) 
 }
 
 func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testing.T) {
+	t.Parallel()
 	const newIssue = "LEGION-209"
 	g := newRig(t, nil, withOptions(codexSandboxOptions))
 	token, err := claim.NewToken(testProject, testTree, claim.RoleImplementer)
