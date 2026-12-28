@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -35,7 +35,7 @@
+ 	Install string
+ }
+ 
+-const pathReadLimit = time.Second
++const pathReadLimit = 3 * time.Second
+ 
+ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder, actor bool) error {
+ 	if p.paths.Tell == nil {

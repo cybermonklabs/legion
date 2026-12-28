@@ -1,0 +1,14 @@
+# nats-session-path-login-schema-with-capitals: an address can name a schema with a capital, which PostgreSQL folds and the login's reads do not.
+# package: ./internal/cipher/logindb/
+# must fail: TestTheTablesStandInTheOneSchemaOfTheAddress
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -122,7 +122,7 @@
+ 			schema = value
+ 		}
+ 	}
+-	if schema == "" || schema != strings.ToLower(schema) || strings.ContainsAny(schema, `", $`) {
++	if schema == "" || strings.ContainsAny(schema, `", $`) {
+ 		return "", fmt.Errorf("%s: its search_path is not the name of one schema in small letters and without quotes, in which the tables of the NATS login stand", setting)
+ 	}
+ 	pgdsn.SetRuntimeParam(params, "search_path", schema)

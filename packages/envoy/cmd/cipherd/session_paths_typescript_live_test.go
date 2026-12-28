@@ -66,7 +66,7 @@ func (p pathSession) startHost(t *testing.T, broker *brokerProcess, keepsRefused
 		"broker": "http://" + broker.Addr, "hub": p.hub, "session": p.name,
 		"keyFile":       write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
 		"identityFile":  write("identity", []byte(p.podToken(t))),
-		"nativeSubject": "test.native." + p.name + ".x", "keepsRefusedToken": keepsRefusedToken,
+		"nativeSubject": "test.native." + p.name + ".x", "keepsRefusedToken": keepsRefusedToken, "clockRate": max(p.clockRate, 1),
 	})
 	if err != nil {
 		t.Fatal(err)

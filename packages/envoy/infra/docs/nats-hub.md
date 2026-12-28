@@ -527,17 +527,23 @@ key of the connections' labels. `BROKER_NATS_LOGIN_DATABASE_URL` names the Postg
 stand in. Unset, they stand in the broker's own database, and rows that are there stay.
 
 - **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
-  way. The tables stand in the one schema that its `search_path` names, or in `public`. The broker makes
-  them at its start, so its user needs the right to create tables there.
+  way. The tables stand in the one schema that its `search_path` names, or in `public`. Write that name
+  in small letters and without quotes: a start refuses each other name, since Postgres reads `Login` as
+  `login`. The broker makes the tables at its start, so its user needs the right to create tables there.
 - **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
   to be read there is refused. A broker that has not read the database since its start admits the
-  operator alone, `login_database_unread` in `broker_nats_callout_decisions_total`, and tries again
-  every 2 seconds. A start waits 5 seconds for it, so that a rollout does not take logins from the older
-  pods too soon.
+  operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
+  refuses a service as `login_database_unread`. A session's path is read before that, so a session is
+  refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. A start waits 5
+  seconds for the database, so that a rollout does not take logins from the older pods too soon.
+  Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
+  connection. Only where tables have to be made can a try last longer, 10 minutes at most.
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
   `path` or `label_key` is the login's own database, and under `token` the broker's.
-- **A database that records other migrations** than this release has, as one that a later or another
-  build wrote to, stops the start as the broker's own does.
+- **A database that another build wrote to** stops the start, as the broker's own does, where it records
+  another file for a version that this release has. A later version that this release does not have stops
+  nothing, so a stack can go back to an older release. Where the database is reached only after the
+  start's first 5 seconds, such a refusal is only in the log, and the hub admits the operator alone.
 
 Rows do not follow the setting from one database to the other. So set it before the stack has rows to
 keep, in this order:

@@ -1,0 +1,21 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -1752,13 +1752,17 @@
+ func natsIntrospect(provider *oauth.Provider, metrics *natscallout.Metrics) func(context.Context, string) (oauthwire.Introspection, error) {
+ 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+ 		reading := metrics.Reading(ctx, natscallout.ReadToken)
+-		return provider.IntrospectReading(ctx, token, config.NATSAuthReader(), func(err error) {
++		answer, err := provider.IntrospectReading(ctx, token, config.NATSAuthReader(), func(err error) {
+ 			if errors.Is(err, oauth.ErrStoredClaimMalformed) {
+ 				reading(natscallout.BadRow, nil)
+ 				return
+ 			}
+ 			reading(natscallout.ReadOK, err)
+ 		})
++		if err != nil {
++			metrics.CountRead(natscallout.ReadToken, natscallout.NoAnswer)
++		}
++		return answer, err
+ 	}
+ }
+ 
