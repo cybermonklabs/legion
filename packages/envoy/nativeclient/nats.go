@@ -1,0 +1,283 @@
+package nativeclient
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/connend"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsdial"
+)
+
+// NATSConfig is what NATS dials the connections of a session with.
+type NATSConfig struct {
+	// Servers are the URLs of the NATS servers.
+	Servers []string
+	// Session is the session's id, the same as in its Config.
+	Session string
+	// Name is the host's name for the connections. The server lists each one by it, with this program's
+	// build behind it where the program names one.
+	Name string
+	// Plan bounds a dial. The zero Plan makes one try within DefaultTimes().Dial, since a Session dials
+	// again by itself.
+	Plan natsdial.Plan
+	// Resolver, Dialer and Clock are those of natsdial.Options, the real ones where they are nil.
+	Resolver natsdial.Resolver
+	Dialer   natsdial.Dialer
+	Clock    clock.Clock
+	// Drops counts what the connections drop, where it is not nil.
+	Drops *NATSDrops
+}
+
+// NATSDrops counts the messages that the connections of a session took from NATS and dropped.
+type NATSDrops struct{ answers, frames atomic.Uint64 }
+
+// Answers is how many messages came to a reply address of the session and answered no open request.
+func (d *NATSDrops) Answers() uint64 { return d.answers.Load() }
+
+// Frames is how many frames of session mail came on the session's live subject. They are no pushes.
+func (d *NATSDrops) Frames() uint64 { return d.frames.Load() }
+
+// NATS dials the connections of a session to NATS, under the options of each one's Rights.
+//
+// A connection never reconnects. It has ended when it breaks, and also when a holder of the nats.Conn
+// forces a reconnect, since its subscriptions then missed what came meanwhile. Where that happens before
+// the dial has the server's word for the subscriptions, the dial fails, and its error alone says so.
+// Every later end is told by Events.Lost, also one that comes before the dial returns. No error of a
+// dial or of a loss holds a part of a server's URL.
+//
+// A connection that goes silent is given up after a minute, well before the session stops counting as
+// live. Options of the Rights can change that.
+//
+// The two services answer below two prefixes, and nats.go's own requests know one for each connection.
+// So each request names a reply address of its own, and only the first message there is its answer.
+func NATS(c NATSConfig) Dial {
+	name := c.Name
+	if build := buildversion.ConnectionBuild(); build != "" {
+		name += " " + build
+	}
+	once := DefaultTimes().Dial
+	c.Plan = cmp.Or(c.Plan, natsdial.Plan{DialBound: once, PassBudget: once, RedialWait: once})
+	if c.Drops == nil {
+		c.Drops = new(NATSDrops)
+	}
+	return func(ctx context.Context, rights Rights, events Events) (Connection, error) {
+		live, err := native.SessionLiveSubject(c.Session, rights.Context)
+		if err != nil {
+			return nil, fmt.Errorf("nativeclient: %w", err)
+		}
+		replies, err := native.SessionReplyPrefix(c.Session, rights.Context)
+		if err != nil {
+			return nil, fmt.Errorf("nativeclient: %w", err)
+		}
+		conn, err := natsdial.Connect(ctx, c.Servers, c.Plan, natsdial.Options{
+			Clock: c.Clock, Resolver: c.Resolver, Dialer: c.Dialer,
+			NATS: slices.Concat(
+				[]nats.Option{nats.PingInterval(20 * time.Second), nats.MaxPingsOutstanding(2)},
+				rights.NATS,
+				[]nats.Option{nats.Name(name), nats.NoReconnect()},
+			),
+		})
+		if err != nil {
+			return nil, err
+		}
+		n := &natsConnection{
+			conn: conn, roles: replies + "." + native.RoleReplyToken + ".", catchup: replies + "." + native.CatchupReplyToken + ".", push: events.Push, drops: c.Drops,
+			open: map[string]chan<- natsAnswer{}, queued: make(chan struct{}, 1), over: make(chan struct{}),
+		}
+		if err := n.subscribe(ctx, live); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("nativeclient: NATS did not take the session's subscriptions: %w", natsconn.ConnectionError(err))
+		}
+		go n.publish()
+		connend.AtCloseOrReconnect(conn, func() {
+			why := cmp.Or(conn.LastError(), nats.ErrConnectionClosed)
+			if n.end() {
+				events.Lost(natsconn.ConnectionError(why))
+			}
+		})
+		return n, nil
+	}
+}
+
+var errNATSOver = errors.New("nativeclient: the connection has ended")
+
+type natsConnection struct {
+	conn           *nats.Conn
+	roles, catchup string
+	push           func([]byte)
+	drops          *NATSDrops
+	queued         chan struct{}
+	over           chan struct{}
+
+	mu    sync.Mutex
+	open  map[string]chan<- natsAnswer
+	queue []*nats.Msg
+}
+
+type natsAnswer struct {
+	body []byte
+	err  error
+}
+
+func (n *natsConnection) subscribe(ctx context.Context, live string) error {
+	for _, s := range []struct {
+		subject string
+		take    nats.MsgHandler
+	}{{live, n.pushed}, {n.roles + "*", n.answered}, {n.catchup + "*", n.answered}} {
+		if _, err := n.conn.Subscribe(s.subject, s.take); err != nil {
+			return err
+		}
+	}
+	shown, release := clock.WithShownDeadline(ctx)
+	defer release()
+	if err := n.conn.FlushWithContext(shown); err != nil {
+		return cmp.Or(n.conn.LastError(), err)
+	}
+	if err := n.conn.LastError(); errors.Is(err, nats.ErrPermissionViolation) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded) {
+		return err
+	}
+	return nil
+}
+
+func (n *natsConnection) pushed(m *nats.Msg) {
+	if n.ended() {
+		return
+	}
+	if _, frame := m.Header[native.HeaderNatsStream]; frame {
+		n.drops.frames.Add(1)
+		return
+	}
+	n.push(m.Data)
+}
+
+func (n *natsConnection) answered(m *nats.Msg) {
+	answer := natsAnswer{body: m.Data}
+	if len(m.Data) == 0 && m.Header.Get("Status") == "503" {
+		answer.err = ErrNoAnswer
+	}
+	if !n.settle(m.Subject, answer) {
+		n.drops.answers.Add(1)
+	}
+}
+
+func (n *natsConnection) settle(reply string, answer natsAnswer) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	request, open := n.open[reply]
+	if open {
+		delete(n.open, reply)
+		request <- answer
+	}
+	return open
+}
+
+func (n *natsConnection) Send(subject string, header nats.Header, body []byte) (Pending, error) {
+	var replies string
+	switch {
+	case strings.HasPrefix(subject, native.RoleServicePrefix):
+		replies = n.roles
+	case strings.HasPrefix(subject, native.CatchupPrefix):
+		replies = n.catchup
+	default:
+		return nil, fmt.Errorf("nativeclient: %q is a subject of neither the role service nor the read service", subject)
+	}
+	answer := make(chan natsAnswer, 1)
+	r := &natsRequest{n: n, reply: replies + newRequestID(), answer: answer}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.ended() {
+		return nil, errNATSOver
+	}
+	n.open[r.reply] = answer
+	n.queue = append(n.queue, &nats.Msg{Subject: subject, Reply: r.reply, Header: header, Data: body})
+	select {
+	case n.queued <- struct{}{}:
+	default:
+	}
+	return r, nil
+}
+
+func (n *natsConnection) publish() {
+	for {
+		select {
+		case <-n.queued:
+		case <-n.over:
+			return
+		}
+		n.mu.Lock()
+		batch := n.queue
+		n.queue = nil
+		n.mu.Unlock()
+		for _, m := range batch {
+			if err := n.conn.PublishMsg(m); err != nil {
+				n.settle(m.Reply, natsAnswer{err: fmt.Errorf("nativeclient: the request cannot be sent: %w", err)})
+			}
+		}
+	}
+}
+
+func (n *natsConnection) ended() bool {
+	select {
+	case <-n.over:
+		return true
+	default:
+		return false
+	}
+}
+
+func (n *natsConnection) end() (first bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.ended() {
+		return false
+	}
+	close(n.over)
+	clear(n.open)
+	n.queue = nil
+	go n.conn.Close()
+	return true
+}
+
+// Close returns at once. nats.go's own Close, which waits for a write that is stuck, for a minute at
+// most, goes on behind it.
+func (n *natsConnection) Close() { n.end() }
+
+type natsRequest struct {
+	n      *natsConnection
+	reply  string
+	answer <-chan natsAnswer
+}
+
+func (r *natsRequest) Answer(ctx context.Context) ([]byte, error) {
+	var ended error
+	select {
+	case answer := <-r.answer:
+		return answer.body, answer.err
+	case <-ctx.Done():
+		ended = ErrNoAnswer
+	case <-r.n.over:
+		ended = errNATSOver
+	}
+	r.n.mu.Lock()
+	delete(r.n.open, r.reply)
+	r.n.mu.Unlock()
+	select {
+	case answer := <-r.answer:
+		return answer.body, answer.err
+	default:
+		return nil, ended
+	}
+}
