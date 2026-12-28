@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/app/openapi_test.go b/packages/envoy/internal/dispatch/app/openapi_test.go
+index cd5f46d..5e07a1e 100644
+--- a/packages/envoy/internal/dispatch/app/openapi_test.go
++++ b/packages/envoy/internal/dispatch/app/openapi_test.go
+@@ -48,7 +48,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	composition := app.BuildSets(append(app.Modules(), scratchModule()), append(humadoc.Sets(), scratchops.Operations), api.Deps{TestHooksEnabled: true})
++	composition := app.BuildSets(append(app.Modules(), scratchModule()), humadoc.Sets(), api.Deps{TestHooksEnabled: true})
+ 	joined, err := composition.RenderOpenAPI()
+ 	if err != nil {
+ 		t.Fatal(err)

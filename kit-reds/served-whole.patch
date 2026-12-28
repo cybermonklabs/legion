@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/app/compose.go b/packages/envoy/internal/dispatch/app/compose.go
+index 8c9be40..468d3da 100644
+--- a/packages/envoy/internal/dispatch/app/compose.go
++++ b/packages/envoy/internal/dispatch/app/compose.go
+@@ -152,9 +152,6 @@ func BuildSets(modules []Module, sets []*routing.Set, deps api.Deps) Composition
+ 			compose(module.Name, route)
+ 		}
+ 		for _, binding := range composition.built[index].Operations {
+-			if binding.Facts().Policy.TestHook && !deps.TestHooksEnabled {
+-				continue
+-			}
+ 			for _, route := range api.OperationRoutes(binding) {
+ 				compose(module.Name, route)
+ 			}
