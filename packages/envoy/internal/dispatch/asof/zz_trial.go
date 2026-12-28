@@ -27,6 +27,7 @@ const (
 	ZZCountRow
 	ZZIssueRow
 	ZZWindowTests
+	ZZMessageCopy
 )
 
 var zzMask atomic.Int64
@@ -43,7 +44,7 @@ func ZZOn(bit int64) bool { return zzMask.Load()&bit != 0 }
 var zzTemplates sync.Map
 
 func zzTemplatesNow() *[len(shadows)]shadowTemplate {
-	mask := zzMask.Load() & (ZZReceipts | ZZMessages | ZZRewrite | ZZPostOnce | ZZIssueRow)
+	mask := zzMask.Load() & (ZZReceipts | ZZMessages | ZZRewrite | ZZPostOnce | ZZIssueRow | ZZMessageCopy)
 	if held, ok := zzTemplates.Load(mask); ok {
 		return held.(*[len(shadows)]shadowTemplate)
 	}
@@ -182,4 +183,16 @@ func zzIssuesShadow(cut string) string {
 	left join lateral (select * from (select ` + unchanged + ` as unchanged) one
 		cross join lateral (` + strings.Replace(issueStateAt("i", cut), "where e.issue_key", "where not one.unchanged and e.issue_key", 1) + `) st) s on true
 	where ` + unchanged + ` or s.seq is not null`
+}
+
+func zzMessageCopy(cut string) string {
+	return `left join lateral (
+		select e.id, e.payload from (
+			select e.id, e.type, e.created_at, e.payload from public.events e
+			where coalesce(e.payload->>'message_id', e.payload->>'id') = d.message_id::text and e.type like 'message.%'
+			offset 0
+		) e
+		where e.type = 'message.delivery' and e.payload->>'attempt' = d.attempt::text and e.created_at <= ` + cut + `
+		order by e.id desc limit 1
+	) r on true`
 }

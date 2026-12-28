@@ -397,6 +397,9 @@ func messageDeliveriesShadow(cut string) string {
 					and e.artifact_id is null and e.project_key is null))
 		order by e.id desc limit 1
 	) r on true`
+	if ZZOn(ZZMessageCopy) {
+		receipts = zzMessageCopy(cut)
+	}
 	if ZZOn(ZZMessages) {
 		receipts = zzReceipts("message_id", "d.message_id", "message.delivery", `e.payload->>'attempt' = d.attempt::text`, cut)
 	}
