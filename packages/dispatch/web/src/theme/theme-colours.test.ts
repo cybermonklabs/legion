@@ -30,6 +30,88 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "status-connected",
 ]);
 
+const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
+  ASK_BLOCK_PILL_BLOCKING_BG: "badge-danger-raised",
+  BADGE_BLOCKING_BG: "badge-danger",
+  BADGE_BLOCKING_TEXT: "badge-danger-ink",
+  BADGE_HIGH_BG: "badge-warning",
+  BADGE_HIGH_TEXT: "warning-ink",
+  BADGE_LOW_BG: "surface-muted",
+  BADGE_LOW_TEXT: "ink-secondary",
+  BADGE_MED_BG: "badge-info",
+  BADGE_MED_TEXT: "badge-info-ink",
+  BADGE_PRIMARY_BG: "badge-info",
+  BADGE_PRIMARY_TEXT: "badge-info-ink",
+  BORDER_DEFAULT: "line",
+  BORDER_STRONG: "line-strong",
+  CALLOUT_DANGER_BG: "callout-danger",
+  CALLOUT_DANGER_BORDER: "callout-danger-line",
+  CALLOUT_DANGER_TEXT: "callout-danger-title",
+  CALLOUT_INFO_BG: "callout-info",
+  CALLOUT_INFO_BORDER: "callout-info-line",
+  CALLOUT_INFO_TITLE_TEXT: "callout-info-title",
+  CALLOUT_SUCCESS_BG: "callout-success",
+  CALLOUT_SUCCESS_BODY_TEXT: "callout-success-body",
+  CALLOUT_SUCCESS_BORDER: "callout-success-line",
+  CALLOUT_SUCCESS_TEXT: "success-hover",
+  CALLOUT_SUCCESS_TIMESTAMP_TEXT: "success",
+  CALLOUT_WARNING_BG: "callout-warning",
+  CALLOUT_WARNING_BORDER: "callout-warning-line",
+  CALLOUT_WARNING_TEXT: "callout-warning-title",
+  CANVAS: "canvas",
+  CARD_HOVER_ACCENT: "accent-soft",
+  CHANGED_SINCE_READ_BG: "callout-info",
+  CONTROL_HOVER_ACCENT: "accent",
+  DANGER_HOVER_BORDER: "danger-hover-line",
+  DANGER_HOVER_TEXT: "danger-hover",
+  DANGER_TEXT: "danger",
+  DECISION_UNSURE_BORDER: "warning-line",
+  DECISION_UNSURE_TEXT: "warning-ink",
+  DIFF_ADDED_BG: "diff-added",
+  DIFF_ADDED_TEXT: "diff-added-ink",
+  DIFF_REMOVED_BG: "badge-danger-raised",
+  DIFF_REMOVED_TEXT: "diff-removed-ink",
+  FOCUS_ACCENT: "focus",
+  INLINE_WARNING_TEXT: "warning-ink",
+  LINK: "link",
+  LINK_HOVER: "link-hover",
+  PRIMARY_BUTTON_DISABLED_BG: "line-strong",
+  PROGRESS_FILL: "success",
+  PROGRESS_FILL_DONE: "success-strong",
+  PROGRESS_TRACK: "surface-muted-strong",
+  QUOTE_BODY_TEXT: "ink-muted-strong",
+  SEARCH_HIT_BG: "badge-warning",
+  SEARCH_HIT_TEXT: "search-hit-ink",
+  SELECTED_CARD_BG: "callout-info",
+  SELECTED_CARD_BORDER: "accent",
+  STALE_BLOCK_BORDER: "warning-line",
+  STATUS_CONNECTED_BG: "status-connected",
+  STATUS_CONNECTED_TEXT: "callout-success-body",
+  STATUS_CONNECTING_BG: "badge-warning",
+  STATUS_CONNECTING_TEXT: "warning-ink",
+  STATUS_OFFLINE_BG: "surface-muted-strong",
+  STATUS_OFFLINE_TEXT: "ink-secondary",
+  STATUS_PILL_BG: "surface-muted",
+  STATUS_PILL_TEXT: "status-pill-ink",
+  SUCCESS_HOVER_TEXT: "success-hover",
+  SUCCESS_TEXT: "success",
+  SUGGESTION_ADDED_BG: "callout-success",
+  SUGGESTION_ADDED_TEXT: "callout-success-body",
+  SUGGESTION_REMOVED_BG: "callout-danger",
+  SUGGESTION_REMOVED_TEXT: "badge-danger-ink",
+  SURFACE: "surface",
+  SURFACE_MUTED: "surface-muted",
+  SURFACE_MUTED_STRONG: "surface-muted-strong",
+  SURFACE_RECESSED: "surface-recessed",
+  TEXT_DISABLED: "ink-disabled",
+  TEXT_MUTED: "ink-muted",
+  TEXT_MUTED_ON_SURFACE_MUTED: "ink-muted-strong",
+  TEXT_OPTION_DESCRIPTION: "ink-muted-strong",
+  TEXT_PRIMARY: "ink-primary",
+  TEXT_SECONDARY: "ink-secondary",
+  TRUST_WARNING_BORDER: "warning-line",
+};
+
 const SCRIPT_READ_TOKENS: readonly TokenRow[] = [
   ["presence-1", "#0284c7"],
   ["presence-2", "#7c3aed"],
@@ -972,11 +1054,15 @@ describe("the colour tokens of the web app's classes", () => {
     expect(problems).toEqual([]);
   });
 
-  test("exported colour pairs reuse the role objects from THEME_COLORS", () => {
-    const roles = new Set<unknown>(Object.values(classes.THEME_COLORS));
-    const exports = Object.entries(classes).filter(([, value]) => swatchNames(value) !== undefined);
-    expect(exports.length).toBeGreaterThan(0);
-    const problems = exports.filter(([, value]) => !roles.has(value)).map(([name]) => name);
+  test("each exported colour pair is the THEME_COLORS role it is pinned to", () => {
+    const pairs = Object.entries(classes).filter(([, value]) => swatchNames(value) !== undefined);
+    expect(pairs.map(([name]) => name).sort()).toEqual(Object.keys(COLOR_PAIR_TOKENS).sort());
+    const problems = pairs
+      .filter(([name, value]) => {
+        const role = COLOR_PAIR_TOKENS[name];
+        return role === undefined || value !== Reflect.get(classes.THEME_COLORS, role);
+      })
+      .map(([name]) => `${name}: not THEME_COLORS["${COLOR_PAIR_TOKENS[name]}"]`);
     expect(problems).toEqual([]);
   });
 
@@ -1017,7 +1103,6 @@ describe("the colour tokens of the web app's classes", () => {
       const key = `${name} (${scheme})`;
       seen.set(key, (seen.get(key) ?? 0) + 1);
       const row = expected.get(name);
-      // The built stylesheet check covers previously shipped roles without prescribing their aliases.
       if (row === undefined && Object.hasOwn(baseline.values, name)) continue;
       if (row === undefined) {
         problems.push(`${name}: ${value} in ${block}, which no table maps`);

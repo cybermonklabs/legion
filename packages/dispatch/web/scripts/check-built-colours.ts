@@ -35,6 +35,34 @@ function declarations(
   return [light, new Map([...light, ...overrides])];
 }
 
+const ROOT = /^(:root|:root,:host)$/;
+
+function readsAsTheme(path: readonly string[]): boolean {
+  const [outer, ...inner] = path.map((prelude) => prelude.replace(/\s/g, ""));
+  if (outer === "@media(prefers-color-scheme:dark)") {
+    return inner.length === 1 && inner[0] === ":root";
+  }
+  if (outer !== "@layertheme") return false;
+  const rules = inner[0]?.startsWith("@supports(color:color-mix(") ? inner.slice(1) : inner;
+  return rules.length === 1 && ROOT.test(rules[0] ?? "");
+}
+
+function strayColours(css: string, path: readonly string[] = []): string[] {
+  return topLevelBlocks(css).flatMap(({ body, prelude }) => {
+    const at = [...path, prelude];
+    const direct = topLevelBlocks(body).reduce(
+      (rest, nested) => rest.replace(`{${nested.body}}`, ";"),
+      body
+    );
+    const own = readsAsTheme(at)
+      ? []
+      : ruleDeclarations(direct)
+          .filter(({ property }) => property.startsWith("--color-"))
+          .map(({ property }) => `${property}: declared in ${at.join(" > ")}, outside the theme`);
+    return [...own, ...strayColours(body, at)];
+  });
+}
+
 function resolve(
   values: ReadonlyMap<string, string>,
   name: string,
@@ -70,9 +98,9 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 265)
-  throw new Error(`Expected 265 preserved colour roles, got ${names.length}`);
-const differences: string[] = [];
+if (names.length !== 200)
+  throw new Error(`Expected 200 preserved colour roles, got ${names.length}`);
+const differences = strayColours(withoutComments(css));
 for (const [index, scheme] of (["light", "dark"] as const).entries()) {
   for (const [mode, values, expectedOverrides] of [
     ["modern", modernValues, {}],

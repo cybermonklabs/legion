@@ -50,7 +50,7 @@ Under Bazel, `:bun_test` and `:typecheck` run those, and the `:consumer_browser_
 
 - `src/ui/index.ts`: the controls a user may import.
 
-- `src/theme.css`: the colour roles and the layers.
+- `src/theme.css`: the colour roles, the Inter font and its fallbacks, the type sizes, the focus and touch-target rules, and the layers.
 
 - `checks/index.ts`: the checks a user's tests run.
 

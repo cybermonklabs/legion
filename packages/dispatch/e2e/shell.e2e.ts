@@ -1,5 +1,6 @@
 /** @stack real the server must revoke the session */
 import { setTimeout as sleep } from "node:timers/promises";
+
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { ROUTES } from "../web/src/route-data";
 import { baseUrl, createIssue, createProject, sessionCookieName, uploadAgentPicture } from "./api";
@@ -411,6 +412,7 @@ test("the document editor renders headings and ordered lists with real typograph
   await context.close();
 });
 
+// SLOW(>=2s): open every registered route and read the font of each visible text.
 test("shared Inter, monospace and notices on each registered route", async ({ browser }) => {
   test.setTimeout(240_000);
   const seed = await seedReviewRoutes({ boundMs: 60000 });
@@ -594,11 +596,9 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
             /^[^,]*mono/i
           );
         }
-        console.log("W9_AGENTS_FONTS", "Inter labels", "monospace values");
       }
       expect(actual.wrong, route.id).toEqual([]);
       await expect.poll(() => typefaceStatuses(page), { message: route.id }).toContain("loaded");
-      console.log("W9_TYPEFACE", route.id, JSON.stringify(actual));
       covered.add(route.id);
     }
   });
