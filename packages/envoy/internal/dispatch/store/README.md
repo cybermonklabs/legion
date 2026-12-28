@@ -1102,6 +1102,8 @@ The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/b
 The fill `events_source_rule` gives the events that copy a row about a GitHub repository their source rule, in a walk of its own over `events`: an earlier release can have ended the walk that gives the events their other keys.
 An update leaves a row without keys as it is while its table still has a walk to come, if the row can name a pull request or a commit (`leftToFill`).
 The update could miss an item that another transaction is storing, and that item's insert passes over a row without keys until the fill begins, so keys written then could lack its projects for good.
+A new link keeps no keys while the fill of its table has not begun, if it names a row that has none (`withoutKeysSQL`).
+That row's first keys wait for the link, so they or the fill reach it.
 
 `key_fill_control` holds one row, whose `paused` says whether that job may run.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.

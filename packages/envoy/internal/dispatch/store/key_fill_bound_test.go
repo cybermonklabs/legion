@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -144,6 +145,70 @@ func TestAKeyFillPlansItsStatementBeforeItsBound(t *testing.T) {
 	// 25P04 here would mean that no statement has a limit of its own, so that each overrun closes the connection.
 	if err := walk("", statement); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Errorf("a walk that plans inside its bound returned %v, want its statement cancelled at the bound, or this case would not find the loss", err)
+	}
+}
+
+// TestAKeyFillPlansOnceForAConnection: PostgreSQL runs an immutable function of constants once for each plan, so
+// counts_plans counts them. The walk has several batches, all on the one connection that the pool hands out again.
+func TestAKeyFillPlansOnceForAConnection(t *testing.T) {
+	database := openTestStore(t)
+	ctx := testwait.Context(t)
+	clock := clocktest.New(time.Unix(0, 0))
+	clock.MoveAtEachArm(t)
+	database.locking.Clock = clock
+	changeRow(t, database, `create table planned_fill(id int); insert into planned_fill select generate_series(1, 60000); create sequence plans;
+		create function counts_plans() returns bigint language plpgsql immutable as $$ begin perform nextval('plans'); return 0; end $$`)
+	const statement = `select count(*) * counts_plans() from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`
+	outOfTime := &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled, Message: "the test ends this try"}
+	for _, walk := range []struct {
+		name    string
+		between func(batch int) error
+		plans   int64
+	}{
+		{"nothing between the batches", func(int) error { return nil }, 1},
+		{"a batch that runs out of time", func(batch int) error {
+			if batch == 2 {
+				return outOfTime
+			}
+			return nil
+		}, 2},
+		{"an analyze between two batches", func(batch int) error {
+			if batch == 2 {
+				changeRow(t, database, `analyze planned_fill`)
+			}
+			return nil
+		}, 2},
+	} {
+		changeRow(t, database, `select setval('plans', 1, false)`)
+		var place blockPlace
+		batches, connections := 0, map[uint32]bool{}
+		if err := database.walkBlocks(ctx, blockWalk{
+			over: "planned_fill", statement: statement,
+			load: func(_ context.Context, tx pgx.Tx) (blockPlace, error) {
+				connections[tx.Conn().PgConn().PID()] = true
+				return place, nil
+			},
+			run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
+				if past != "(0,0)" {
+					batches++
+					if err := walk.between(batches); err != nil {
+						return 0, err
+					}
+				}
+				err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&stale)
+				return stale, err
+			},
+			committed: func(reached blockPlace) { place = reached },
+		}); err != nil {
+			t.Fatalf("%s: %v", walk.name, err)
+		}
+		var plans int64
+		if err := database.Pool.QueryRow(ctx, `select last_value from plans where is_called`).Scan(&plans); err != nil {
+			t.Fatalf("%s: %v", walk.name, err)
+		}
+		if batches < 3 || len(connections) != 1 || plans != walk.plans {
+			t.Errorf("%s: %d batches on %d connections made %d plans, want three or more on one connection and %d plans", walk.name, batches, len(connections), plans, walk.plans)
+		}
 	}
 }
 

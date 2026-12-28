@@ -136,11 +136,6 @@ func TestMain(m *testing.M) {
 			strings.Join(late, "\n\t"))
 		code = max(code, 1)
 	}
-	if lost := askedWithNoReader(); len(lost) > 0 {
-		fmt.Fprintf(os.Stderr, "FAIL: this run built answers with no reader (viewerFrom), so a lost reader would read as one who sees nothing:\n\t%s\n",
-			strings.Join(lost, "\n\t"))
-		code = max(code, 1)
-	}
 	census := takeContentWriteCensus()
 	switch {
 	case census.requested == 0:

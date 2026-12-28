@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -39,6 +40,10 @@ const (
 	passStatementLimit = 40
 	inputsOfAPush      = 3
 )
+
+// lockWaitSettings are what a lock wait sends around its statement. They read no table, and the last one fails in a
+// transaction without the first.
+var lockWaitSettings = []string{store.SaveStatementTimeout, store.LiftDefaultStatementTimeout, store.RestoreStatementTimeout}
 
 type pacedWorker struct {
 	mu        sync.Mutex
@@ -279,6 +284,9 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 	for _, statement := range sent[:len(sent)-1] {
 		words := strings.Fields(statement.SQL)
 		sql := strings.Join(words, " ")
+		if slices.Contains(lockWaitSettings, sql) {
+			continue
+		}
 		switch strings.ToLower(words[0]) {
 		case "select", "with":
 		case "begin", "commit", "rollback", "insert", "update", "delete":

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markRead is a comment's mark as an open document holds it: who wrote it in the text, and who wrote it and its replies in
-// the record beside the text.
 type markRead struct {
 	found          bool
 	mark, recorded string
@@ -76,7 +74,6 @@ func TestThePreviousBuildReadsAnAgentsMarkAsOneOfAnUnknownWriter(t *testing.T) {
 		t.Helper()
 		for _, process := range []*dispatchProcess{previous, current} {
 			where := when + ", the " + builds.buildName(process)
-			// An edit through one server reaches the other a moment later.
 			testwait.Eventually(t, where+" to read "+text, func() bool { return strings.Contains(process.documentText(t, spec), text) })
 			document := checkedPageRoomDoc(t, checkedPageRoom(t, process, spec))
 			for _, mark := range []struct {

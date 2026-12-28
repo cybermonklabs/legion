@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -599,19 +598,50 @@ type blockWalk struct {
 	settings  string
 }
 
-// plan makes the plan that each run of the transaction uses, by a run over no row.
+// plan makes the plan that each run on the connection uses, by a run over no row. PostgreSQL drops a kept plan where
+// ANALYZE or a change of the schema has made it old, and this run then makes the new one. A source that grows without an
+// ANALYZE leaves the old one, so a batch that runs out of time drops the statement.
 func (walk blockWalk) plan(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
 		return err
 	}
+	kept := tx.Conn().PgConn().CustomData()
+	if kept[keyFillStatement] != walk.statement {
+		if err := dropFillStatement(ctx, tx.Conn()); err != nil {
+			return err
+		}
+	}
+	// The connection answers for a statement that it holds already without asking the server.
 	if _, err := tx.Prepare(ctx, keyFillStatement, walk.statement); err != nil {
 		return err
 	}
+	kept[keyFillStatement] = walk.statement
 	_, err := walk.run(ctx, tx, "(0,0)", "(0,0)")
 	return err
 }
 
+func dropFillStatement(ctx context.Context, conn *pgx.Conn) error {
+	kept := conn.PgConn().CustomData()
+	if kept[keyFillStatement] == nil {
+		return nil
+	}
+	delete(kept, keyFillStatement)
+	return conn.Deallocate(ctx, keyFillStatement)
+}
+
+// dropFillStatements drops what a walk leaves on the connections of the pool. The batches of one walk can run on several.
+func (s *Store) dropFillStatements(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	for _, conn := range s.Pool.AcquireAllIdle(ctx) {
+		_ = dropFillStatement(ctx, conn.Conn())
+		conn.Release()
+	}
+}
+
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
+	defer s.dropFillStatements(ctx)
 	step, tries := blockStep{blocks: keyFillBlocks}, rowTries{}
 	for {
 		done, err := s.walkAttempt(ctx, walk, &step)
@@ -644,7 +674,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	}
 }
 
-func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) (bool, error) {
+func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) (_ bool, err error) {
 	began := time.Now()
 	defer func() { step.ran = time.Since(began) }()
 	ctx = poolguard.WithTransactionTracking(ctx)
@@ -653,6 +683,11 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	defer func() {
+		if ranOutOfTime(ctx, err) {
+			_ = dropFillStatement(ctx, tx.Conn())
+		}
+	}()
 	if _, err := tx.Exec(ctx, keyFillSettings+walk.settings); err != nil {
 		return false, err
 	}
@@ -669,10 +704,7 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		from pg_class c where c.oid = ('public.' || $1)::regclass`, walk.over).Scan(&blocks, &leaf); err != nil {
 		return false, err
 	}
-	drop := func() error { return nil }
 	if walk.statement != "" && (blocks > 0 || !leaf) {
-		drop = sync.OnceValue(func() error { return tx.Conn().Deallocate(ctx, keyFillStatement) })
-		defer drop()
 		// To plan the statement of a table with many sources can take longer than the bound allows for a batch of any
 		// size. It locks no row, and the bound is there for the locks.
 		if err := walk.plan(ctx, tx); err != nil {
@@ -754,9 +786,6 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		if err := tx.QueryRow(ctx, keyFillRoomToGrow).Scan(&quick); err != nil {
 			return false, err
 		}
-	}
-	if err := drop(); err != nil {
-		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err

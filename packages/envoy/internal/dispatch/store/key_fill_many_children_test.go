@@ -323,7 +323,9 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"handoffs", "comments"})
 }
 
-var oneRowAtMost = map[string]string{
+var fewRowsAtMost = map[string]string{
+	"agent_sessions to graph_tuples":        "a session with more than 200 leaves them to session_tuple_marks",
+	"workflow_tuples to workflow_nodes":     "a tuple belongs to one node",
 	"artifact_versions to artifacts":        "a version belongs to one document",
 	"messages to broadcasts":                "a message belongs to one broadcast",
 	"going_request_posts to going_requests": "a post belongs to one request",
@@ -352,7 +354,7 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 		_, follows := classes.ownSources(parent)
 		for _, step := range classes.propagationSteps(parent, installed) {
 			link := parent + " to " + step.table
-			reason := oneRowAtMost[link]
+			reason := fewRowsAtMost[link]
 			switch {
 			case step.table == parent && len(follows) != 0:
 				reason = "the fill carries them itself, page by page"
@@ -361,10 +363,12 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 				}
 			case reason != "":
 				used[link] = true
+			case classes.readsNoKeys(parent, step):
+				reason = "the fill writes no column that they read"
 			case !step.above && place[step.table] > place[parent]:
 				reason = "their own fill begins later"
 			}
-			if step.inserted != "" && parent == "agent_sessions" && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
+			if step.inserted != "" && parent == "agent_sessions" && !used[link] && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
 				reason = ""
 			}
 			if reason == "" {
@@ -374,7 +378,7 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 			t.Logf("%s: %s", link, reason)
 		}
 	}
-	for link := range oneRowAtMost {
+	for link := range fewRowsAtMost {
 		if !used[link] {
 			t.Errorf("%s: no such link needs its reason", link)
 		}

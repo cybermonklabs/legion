@@ -125,11 +125,15 @@ func armsOf(links []repositoryLink, arm func(repositoryLink) string) string {
 // pairs are the projects beside the repositories that they name by the link, those of repositories alone where it is
 // not "". repositories is a SQL text[] expression.
 func (l repositoryLink) pairs(repositories string) string {
-	among := l.repository + " is not null"
-	if repositories != "" {
-		among = l.repository + " = any((" + repositories + ")::text[])"
+	named := l.repository + " is not null"
+	where := l.where(named)
+	switch {
+	case repositories != "":
+		where = l.where(l.repository + " = any((" + repositories + ")::text[])")
+	case l.held == named:
+		where = l.where()
 	}
-	return "\n\t\tselect " + l.project + ", " + l.repository + " from " + l.rows + "\n\t\t" + l.where(among)
+	return "\n\t\tselect " + l.project + ", " + l.repository + " from " + l.rows + "\n\t\t" + where
 }
 
 // RepositoryOpeningSQL returns the CTE opening (project, repository): each project beside a repository that it holds as

@@ -10,7 +10,9 @@ On a database that already held rows when the job's control row was made, the jo
 It keeps to a share of the time and a write-ahead log rate, which `DISPATCH_KEY_FILL_DUTY` and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` set.
 The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
 It starts each table with batches of 64 blocks.
-A batch first plans its statement, which locks no row and can take longer than the rows themselves for a table with many sources.
+A connection keeps the statement of the walk until the walk ends or a batch runs out of time.
+A batch first runs that statement over no row.
+Where the connection holds no plan for it, or an old one, this run makes the plan, which locks no row and can take longer than the rows themselves for a table with many sources.
 From then on it has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
 The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
 Before it prepares a statement that fills rows, and again before it runs the statement, the batch sets `statement_timeout` to nine tenths of the time that its transaction has left, so an overrun cancels the statement and keeps the connection.
@@ -29,7 +31,7 @@ The log line lists the tables left out, and the leased job tries them again late
 The items of the stored pull requests are made before the first table that takes keys from them, and `events` comes after `deploys`, because the first keys of an item or a deploy would otherwise stamp every event that names it in one transaction.
 `graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
-The fills whose names end in `_source_rule` run before it, and those in `_joined_retained`, `_undelivered_copies` and `_joined_sources` after all of these, and wait while any table is left out, because a source that is widened before a row has copied its restriction loses that restriction for good.
+The fills whose names end in `_source_rule` run before `graph_tuples`, and those that end in `_joined_retained`, `_undelivered_copies` and `_joined_sources` after all of these, and wait while any table is left out, because a source that is widened before a row has copied its restriction loses that restriction for good.
 The fill `events_source_rule` walks `events` once more, for the source rule of the events that copy a row about a GitHub repository, because an earlier release can have ended the walk that gives the events their other keys.
 Between those two walks the first keys of an item or a deploy pass over the events that name it.
 Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.

@@ -49,10 +49,9 @@ func TestAnOpenDocumentNamesNoAgentWhoWroteBesideIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mark := range []struct {
-		name   string
-		kind   docs.MarkKind
-		id, by string
-		// replies is nil where no record stands beside the mark.
+		name    string
+		kind    docs.MarkKind
+		id, by  string
 		replies []string
 	}{
 		{"an agent's comment", docs.MarkComment, agentsComment, agent, []string{person}},
@@ -81,7 +80,6 @@ func TestAnOpenDocumentNamesNoAgentWhoWroteBesideIt(t *testing.T) {
 		}
 	}
 
-	// The page of an old version marks one comment itself and takes its writer from this answer.
 	listed := dispatchRequest(t, handler, http.MethodGet, path+"/comments?artifact="+issue.PrimaryArtifactID, nil, "alice")
 	requireTaken(t, "list the document's comments", listed, http.StatusOK)
 	comments := decodeBody[[]model.Comment](t, listed)

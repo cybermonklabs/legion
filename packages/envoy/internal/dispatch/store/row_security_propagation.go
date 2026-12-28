@@ -266,7 +266,16 @@ func (l RowSecurityList) holdsOtherKeys(name, expected string) string {
 	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(given, ", ") + ") from (" + expected + ") expected)"
 }
 
+// readsNoKeys is whether the rows above a row of parent find their sources through its other columns, and take no keys
+// from it.
+func (l RowSecurityList) readsNoKeys(parent string, step propagationStep) bool {
+	return step.above && !slices.ContainsFunc(l[step.table].edges(), func(edge RowSecurityParent) bool { return edge.Table == parent })
+}
+
 func (l RowSecurityList) keysRead(parent string, step propagationStep) []string {
+	if l.readsNoKeys(parent, step) {
+		return nil
+	}
 	columns := l.KeyColumns(parent)
 	above, below := l[parent], l[step.table]
 	takes := func(edge RowSecurityParent) bool { return edge.Table == parent && !edge.Copy }

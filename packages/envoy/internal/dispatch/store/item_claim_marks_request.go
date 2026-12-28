@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -66,7 +68,9 @@ func settleCommittedItemClaimMarks(ctx context.Context, system *Pool, writer str
 	if writer == "" {
 		return
 	}
-	settle, cancel := context.WithTimeout(WithoutBeforeCommit(context.WithoutCancel(ctx)), itemClaimRequestSettleBound)
+	// The commit gave its connection back, but the guard counts it until the caller's statement has ended.
+	free := poolguard.ForConcurrentWorker(WithoutBeforeCommit(context.WithoutCancel(ctx)))
+	settle, cancel := context.WithTimeout(free, itemClaimRequestSettleBound)
 	defer cancel()
 	var hides bool
 	err := system.QueryRow(settle, `select public.dispatch_privacy_active()

@@ -84,12 +84,12 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 	if err := prs.Err(); err != nil {
 		return Shipping{}, fmt.Errorf("read the pull requests of %s: %w", repo, err)
 	}
+	// The columns are there a release before the triggers that keep them equal to pull_request_deploys.
 	var inlineAttribution bool
 	if err := pool.QueryRow(ctx, `
 		select exists (
-			select from pg_catalog.pg_attribute
-			where attrelid = 'public.delivery_pull_requests'::regclass
-				and attname = 'deploy_id' and not attisdropped
+			select from pg_catalog.pg_trigger
+			where tgrelid = 'public.delivery_pull_requests'::regclass and tgname = 'delivery_pull_requests_mirror'
 		)`).Scan(&inlineAttribution); err != nil {
 		return Shipping{}, fmt.Errorf("read the deploy attribution storage of %s: %w", repo, err)
 	}

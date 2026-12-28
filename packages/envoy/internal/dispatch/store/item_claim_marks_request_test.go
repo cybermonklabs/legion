@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // itemMarkTrace keeps every statement that the system pool and its request pool send, each one of a batch included.
@@ -83,7 +84,8 @@ func newItemMarkBoundary(t *testing.T) itemMarkBoundary {
 		t.Fatal(err)
 	}
 	t.Cleanup(requests.Close)
-	ctx := WithViewer(t.Context(), Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}, Open: true, EveryProject: true})
+	ctx := WithViewer(poolguard.WithTransactionTracking(t.Context()),
+		Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}, Open: true, EveryProject: true})
 	return itemMarkBoundary{database: database, requests: requests, trace: trace, ctx: ctx}
 }
 
@@ -129,6 +131,14 @@ func TestItemClaimMarksRequestBoundariesSettleOnlyTheirCommittedWrites(t *testin
 		{"statement with an argument", 1, func(b itemMarkBoundary) error {
 			_, err := b.requests.Exec(b.ctx, `update issues set title = $1 where key = 'KEYCASE-1'`, "changed")
 			return err
+		}},
+		{"statement that answers rows", 1, func(b itemMarkBoundary) error {
+			rows, err := b.requests.Query(b.ctx, marksFirstItem+` returning key`)
+			if err != nil {
+				return err
+			}
+			rows.Close()
+			return rows.Err()
 		}},
 		{"batch", 1, func(b itemMarkBoundary) error { return b.batch(marksFirstItem) }},
 		{"batch with two notices", 2, func(b itemMarkBoundary) error { return b.batch(marksFirstItem, marksNothing, marksSecondItem) }},
