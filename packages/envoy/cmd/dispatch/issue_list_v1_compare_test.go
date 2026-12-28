@@ -962,10 +962,16 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
 // the row in the first block of the unpaged listing and once after it (v1RefusedRows): in the
-// first block, and anywhere in a listing of one block, the head answers the base's 500 with the same
-// bytes; after it, the one difference the run allows, the head's 200 body ends early and its request
-// line reads aborted=true and stream_end=database, while the base answers 500 or, where it streams
-// the listing too, cuts its own body in the same way.
+// first block the head answers the base's 500 with the same bytes; after it, the one difference the
+// run allows, the head's 200 body ends early and its request line reads aborted=true and
+// stream_end=database, while the base answers 500 or, where it streams the listing too, cuts its own
+// body in the same way. A listing that is one block of the head's has no write before that row, so the
+// head answers 500 there too.
+//
+// Such a claim on an issue with a live route is refused by the list and the page of
+// route_status=live. The list and the page of route_status=no_holder leave the issue out: they answer
+// what the base does once the claim is repaired, where the base, which resolves every row before it
+// filters, may refuse.
 //
 // A reader who does not see one project reads the lists and a page of each beside the base, and no
 // answer names an issue of that project as a parent or as the source of a priority.
@@ -1058,6 +1064,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	before := v1StreamedAnswers(pair.head)
 	t.Run("listings that fill the stream's blocks", func(t *testing.T) { compareV1Blocks(t, pair, database, corpus.LargestProject, &tally) })
 	t.Run("route_status with a listener that answers", func(t *testing.T) { compareV1RosterNeeds(t, pair, nil, &tally) })
+	t.Run("a claim that does not decode as an actor, beside a route_status", func(t *testing.T) { compareV1RefusedByRouteStatus(t, pair, database) })
 	for _, listener := range v1SilentListeners {
 		t.Run("route_status while the listener is "+listener.name, func(t *testing.T) {
 			listener.silence(roster)
@@ -1548,11 +1555,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	}
 
 	reads := every.readsAt("")
-	if inOneBlock := len(listed) < blocks.largest; first || inOneBlock {
-		where := fmt.Sprintf("in the first block of %d rows", blocks.first)
-		if !first {
-			where = fmt.Sprintf("at the end of a list of one block, %d rows", len(listed))
-		}
+	if first {
 		var tally v1Tally
 		tally.expected = len(reads)
 		for _, read := range reads {
@@ -1562,7 +1565,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 				t.Errorf("%s: the base answered %d, want its 500 for the row %s", read.name, c.base.status, refused)
 			}
 		}
-		tally.report(t, fmt.Sprintf("%s at %s, %s", row.name, refused, where))
+		tally.report(t, fmt.Sprintf("%s at %s, in the first block of %d rows", row.name, refused, blocks.first))
 		return
 	}
 
@@ -1570,12 +1573,19 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 		line := v1RequestLine(t, p, answer.agent)
 		return answer.status == http.StatusOK && answer.cut != nil && strings.Contains(line, " aborted=true") && strings.Contains(line, " stream_end=database")
 	}
+	inOneBlock := len(listed) < blocks.largest
 	var cuts []v1Comparison
 	for _, read := range reads {
 		c := pair.compareList(t, read, nil)
 		if refuses := c.base.status == http.StatusInternalServerError && c.base.cut == nil; !refuses && !cutInStream(pair.base, c.base) {
 			t.Errorf("%s: the base answered %d (%v), want its 500 for the row %s or, from a base that streams the listing, a 200 cut early: %s",
 				read.name, c.base.status, c.base.cut, refused, v1RequestLine(t, pair.base, c.base.agent))
+		}
+		if inOneBlock {
+			if c.head.status != http.StatusInternalServerError || c.head.cut != nil {
+				t.Errorf("%s: the head answered %d (%v), want a whole 500 for the row %s of a listing of one block, %d rows", read.name, c.head.status, c.head.cut, refused, len(listed))
+			}
+			continue
 		}
 		if !cutInStream(pair.head, c.head) {
 			t.Errorf("%s: the head answered %d with a body that ended %v, want a 200 whose body ends early at the row %s after its first write and whose request line reads aborted=true and stream_end=database: %s",
@@ -1602,6 +1612,49 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 		}
 		t.Logf("the one difference the run allows, %s at %s after the first block: %s: the head's 200 body ends after %d bytes and %d whole issues (%v), its request line reads aborted=true and stream_end=database, and the base answers %d (%v) after %d bytes",
 			row.name, refused, c.read.name, len(c.head.body), rows, c.head.cut, c.base.status, c.base.cut, len(c.base.body))
+	}
+}
+
+func compareV1RefusedByRouteStatus(t *testing.T, pair *v1Pair, database *store.Store) {
+	reads := func(status string) []v1CompareRead {
+		path := "/api/v1/issues?route_status=" + status
+		return []v1CompareRead{{name: "route_status=" + status, path: path}, {name: "a page of route_status=" + status, path: path + "&limit=50"}}
+	}
+	matches := func(status string) []struct{ Key, Title string } {
+		t.Helper()
+		read := reads(status)[0]
+		answer := pair.reader.read(t, pair.head, read)
+		if answer.status != http.StatusOK || answer.cut != nil {
+			t.Fatalf("%s: the head answered %d (%v): %.300s", read.name, answer.status, answer.cut, answer.body)
+		}
+		listed := v1Listed(t, read.name, answer.body)
+		if len(listed) == 0 {
+			t.Fatalf("%s lists no issue, so it shows nothing of a refused one", read.name)
+		}
+		return listed
+	}
+	routed := matches("live")[0].Key
+	matches("no_holder")
+	refused, repair := writeV1BrokenClaim(t, database, routed, true)
+	var repairOnce sync.Once
+	defer repairOnce.Do(repair)
+
+	for _, read := range reads("live") {
+		if answer := pair.reader.read(t, pair.head, read); answer.status != http.StatusInternalServerError || answer.cut != nil {
+			t.Errorf("%s: the head answered %d (%v), want 500: the filter keeps %s, whose claim does not decode", read.name, answer.status, answer.cut, refused)
+		}
+	}
+	var leavesOut []v1Comparison
+	for _, read := range reads("no_holder") {
+		leavesOut = append(leavesOut, v1Comparison{read: read, head: pair.reader.read(t, pair.head, read)})
+		t.Logf("%s, beside %s whose claim does not decode: the base answered %d", read.name, refused, pair.reader.read(t, pair.base, read).status)
+	}
+	repairOnce.Do(repair)
+	for _, c := range leavesOut {
+		c.base = pair.reader.read(t, pair.base, c.read)
+		if difference := c.difference(); difference != "" || c.head.status != http.StatusOK {
+			t.Errorf("the filter leaves %s out, and the head's %d is not the base's answer once its claim is repaired: %s", refused, c.head.status, difference)
+		}
 	}
 }
 
