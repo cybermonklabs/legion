@@ -45,6 +45,7 @@ A client must require `Dispatch-As-Of` when it asks for a cut, because a build w
 
 The meaning statement must leave time for the keyword fallback: giving meaning the whole search bound produced `503 SEARCH_TIMEOUT` on production, while the keyword statement alone took 2.9 s.
 The present-time fallback's one-second allowance cannot cover that measured keyword read.
+The reads that complete a page at a cut have at least `searchAfterPageBound` of their own, so that a fallback page found at the end of the bound is still answered.
 The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees the cursor-row lock if a batch stalls inside its transaction.
 
 Dispatch disables PostgreSQL JIT compilation: compiling a meaning search at a cut took 7.5 s of an 8.3 s read.
