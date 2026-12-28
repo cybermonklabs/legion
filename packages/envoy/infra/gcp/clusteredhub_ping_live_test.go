@@ -105,6 +105,7 @@ func (p *routedPair) publish(t *testing.T, subject string, burst int) {
 		require.NoError(t, p.pub.Publish(subject, payload))
 	}
 	require.NoError(t, p.pub.FlushWithContext(testwait.Context(t)))
+	row167Stop(t, p.a, p.b)
 }
 
 func (p *routedPair) drained(t *testing.T, burst int64) bool {
