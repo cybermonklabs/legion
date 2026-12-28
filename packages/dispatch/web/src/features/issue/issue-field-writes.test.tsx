@@ -4387,7 +4387,7 @@ test("a filtered list that drops a row cannot undo its committed P0 when P1 is r
     await waitFor(() => expect(writesOf(client).rows()).toHaveLength(0));
     expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(0);
     await client.fetchQuery({ queryKey: filtered, queryFn: async () => [], staleTime: 0 });
-    expect(client.getQueryData(filtered)).toEqual([]);
+    expect(client.getQueryData<IssueSummary[]>(filtered)).toEqual([]);
     // Keep the picker on the committed answer until the refusal starts recovery.
     client.setQueryDefaults(detailKey, { refetchOnMount: false });
     await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
