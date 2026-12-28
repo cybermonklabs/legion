@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"testing"
@@ -608,9 +609,10 @@ func TestAVerifyAnswerWhoseSuiteWriteWasLostIsWrittenWholeByTheNextPass(t *testi
 	asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "57", SHA: pull.sha}
 	for _, row := range []struct {
 		name, repository string
-		via              bool
+		via, refused     bool
 	}{
 		{name: "a head of its own repository", repository: gitHubRepository},
+		{name: "a head of its own repository that a pass gave up", repository: gitHubRepository, refused: true},
 		{name: "a head whose row is read through a fork", repository: parent, via: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -624,10 +626,15 @@ func TestAVerifyAnswerWhoseSuiteWriteWasLostIsWrittenWholeByTheNextPass(t *testi
 				h.exec(`update pull_request_heads set read_via = $3 where repo = $1 and number = $2`, row.repository, pull.number, gitHubRepository)
 			}
 			lint := runAt(pull, 2, "lint", "completed", "success", "2026-11-05T02:50:00Z")
+			if row.refused {
+				h.github.answerStatus(runsOf(pull), http.StatusNotFound)
+				h.pass()
+				h.github.answerStatus(runsOf(pull), 0)
+			}
 			h.post("check_run", webhookFor("check_run", lint, pull.number), "d1")
 			h.pass()
-			if before := h.ciRow(row.repository, pull.number); before.read != pull.sha {
-				t.Fatalf("the pass before the verify request left the row %+v, want it stamped at the head, so no pass takes it up by itself", before)
+			if before := h.ciRow(row.repository, pull.number); before.read != pull.sha || (before.gaveUp == pull.sha) != (row.refused || row.via) {
+				t.Fatalf("the pass before the verify request left the row %+v, want it stamped at the head, so no pass takes it up by itself, and given up %t", before, row.refused || row.via)
 			}
 			h.answersTwoSuites(pull)
 			h.github.setCheckRuns(gitHubRepository, pull.sha, lint, actionsRun(pull, 1, "ci-ok"))
@@ -655,6 +662,9 @@ func TestAVerifyAnswerWhoseSuiteWriteWasLostIsWrittenWholeByTheNextPass(t *testi
 			}
 			if request := h.wholeReadAskedOf(row.repository, pull); request != "" {
 				t.Fatalf("after the pass that wrote the head whole a whole read is asked of %q, want none", request)
+			}
+			if after := h.ciRow(row.repository, pull.number); (after.gaveUp == pull.sha) != row.via {
+				t.Fatalf("after the pass that wrote the head whole its row is %+v, want it given up %t: only a row read through a fork keeps its give-up", after, row.via)
 			}
 		})
 	}

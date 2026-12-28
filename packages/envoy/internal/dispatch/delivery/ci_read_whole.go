@@ -45,12 +45,15 @@ func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) e
 // deadline of the head's CI record passed for good ('-infinity') and raises the head's version. So
 // the CI reconcile's next read of the head is whole even where its record carries it, and only a
 // read that began after this moves the row: no settle clears the request (ClearCIWholeRead), and a
-// read that found an earlier version neither stamps the head nor ends the request.
+// read that found an earlier version neither stamps the head nor ends the request. A give-up of the
+// head goes too, since the read it comes from was answered; a row read through another repository
+// keeps its own.
 func OweCIWholeRead(ctx context.Context, q dbWriter, read CIWholeRead) error {
 	if _, err := q.Exec(ctx, `
 		update pull_request_heads h
 		set ci_read_whole_sha = $3, ci_read_sha = null, ci_read_version = null, ci_record_expires_at = '-infinity',
-		    ci_head_version = coalesce(h.ci_head_version, 0) + 1
+		    ci_head_version = coalesce(h.ci_head_version, 0) + 1,
+		    ci_gave_up_sha = case when lower(h.read_via) <> lower(h.repo) then h.ci_gave_up_sha end
 		where (lower(h.repo) = lower($1) or lower(h.read_via) = lower($1)) and h.number = $2 and h.state = 'open' and h.head_sha = $3
 		  and `+HeadWinsItsSpellings, read.Repo, read.Number, read.SHA); err != nil {
 		return fmt.Errorf("owe %s#%d a whole CI read at %s: %w", read.Repo, read.Number, read.SHA, err)
