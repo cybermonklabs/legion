@@ -135,6 +135,10 @@ export class ClaudeWork {
     this.#deps.publish(this.#plan(), this.#subagents.list())
   }
 
+  stop(at: number): void {
+    if (this.#subagents.stop(at)) this.publish()
+  }
+
   reset(): void {
     this.#calls.clear()
     this.#agents.clear()
@@ -200,7 +204,9 @@ export class ClaudeWork {
     if (row["isMeta"] === true || row["isCompactSummary"] === true) return
     const prompt = promptText(content)
     if (prompt === undefined) return
+    this.#subagents.turnEnded()
     this.#notified(prompt, at)
+    this.#mark(this.#subagents.turnStarted())
     if (!planFinished(this.#plan())) return
     if (this.#family === "todos") this.#todos = []
     else this.#tasks = new Map()

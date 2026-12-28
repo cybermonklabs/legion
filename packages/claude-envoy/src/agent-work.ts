@@ -59,6 +59,9 @@ export interface SubagentEnd {
 export class Subagents {
   readonly #startedAt: number
   readonly #rows = new Map<string, AgentStreamSubagent>()
+  readonly #endedIn = new Map<string, number>()
+  #turn = 0
+  #turnRunning = false
 
   constructor(startedAt: number) {
     this.#startedAt = startedAt
@@ -74,22 +77,44 @@ export class Subagents {
 
   ended(id: string): boolean {
     const row = this.#rows.get(id)
-    return row !== undefined && agentStreamSubagentEnded(row)
+    return row !== undefined && agentStreamSubagentEnded(row) && row.endedAt !== undefined
   }
 
   clear(): void {
     this.#rows.clear()
+    this.#endedIn.clear()
+    this.#turn = 0
+    this.#turnRunning = false
+  }
+
+  turnStarted(): boolean {
+    this.#turn += 1
+    this.#turnRunning = true
+    let removed = false
+    for (const [id, turn] of this.#endedIn) {
+      if (turn >= this.#turn) continue
+      this.#rows.delete(id)
+      this.#endedIn.delete(id)
+      removed = true
+    }
+    return removed
+  }
+
+  turnEnded(): void {
+    this.#turnRunning = false
   }
 
   start(id: string, { agent, at, title }: SubagentStart): boolean {
     if (this.#rows.has(id)) return false
+    const live = this.#live(at)
     this.#rows.set(id, {
       id,
       title,
-      state: this.#live(at) ? "running" : "incomplete",
+      state: live ? "running" : "incomplete",
       ...(agent !== undefined && { agent }),
       ...(at !== undefined && { startedAt: at }),
     })
+    if (!live) this.#endedNow(id)
     this.#bound()
     return true
   }
@@ -99,6 +124,7 @@ export class Subagents {
     if (row === undefined || row.state === "running" || !this.#live(at)) return false
     const { endedAt: _endedAt, ...rest } = row
     this.#rows.set(id, { ...rest, state: "running" })
+    this.#endedIn.delete(id)
     return true
   }
 
@@ -110,7 +136,8 @@ export class Subagents {
   ): boolean {
     const row = this.#rows.get(id)
     if (row === undefined) return false
-    const kept = agentStreamSubagentEnded(row) && row.state === state ? row.endedAt : at
+    const repeated = this.ended(id) && row.state === state
+    const kept = repeated ? row.endedAt : at
     const { endedAt: _endedAt, ...rest } = row
     const next: AgentStreamSubagent = {
       ...rest,
@@ -121,7 +148,23 @@ export class Subagents {
     }
     if (JSON.stringify(next) === JSON.stringify(row)) return false
     this.#rows.set(id, next)
+    if (!repeated) this.#endedNow(id)
     return true
+  }
+
+  stop(at: number): boolean {
+    let stopped = false
+    for (const row of this.#rows.values()) {
+      if (agentStreamSubagentEnded(row)) continue
+      this.#rows.set(row.id, { ...row, state: "incomplete", endedAt: at })
+      this.#endedNow(row.id)
+      stopped = true
+    }
+    return stopped
+  }
+
+  #endedNow(id: string): void {
+    this.#endedIn.set(id, this.#turnRunning ? this.#turn : this.#turn + 1)
   }
 
   #live(at: number | undefined): boolean {
@@ -134,6 +177,7 @@ export class Subagents {
         [...this.#rows.values()].find(agentStreamSubagentEnded) ?? this.#rows.values().next().value
       if (oldest === undefined) return
       this.#rows.delete(oldest.id)
+      this.#endedIn.delete(oldest.id)
     }
   }
 }

@@ -15,6 +15,8 @@ import { rememberBoundedEntry } from "../bounded-set"
 const MARKERS = [
   '"update_plan"',
   '"task_started"',
+  '"task_complete"',
+  '"turn_aborted"',
   '"CollabAgentToolCall"',
   '"SubAgentActivity"',
   "<subagent_notification>",
@@ -106,6 +108,10 @@ export class CodexWork {
     this.#deps.publish(this.#plan, this.#subagents.list())
   }
 
+  stop(at: number): void {
+    if (this.#subagents.stop(at)) this.publish()
+  }
+
   reset(): void {
     this.#paths.clear()
     this.#plan = []
@@ -120,9 +126,14 @@ export class CodexWork {
 
   #event(payload: Fields, at: number | undefined): void {
     if (payload["type"] === "task_started") {
+      this.#mark(this.#subagents.turnStarted())
       if (!planFinished(this.#plan)) return
       this.#plan = []
       this.#changed = true
+      return
+    }
+    if (payload["type"] === "task_complete" || payload["type"] === "turn_aborted") {
+      this.#subagents.turnEnded()
       return
     }
     if (payload["type"] !== "item_completed") return

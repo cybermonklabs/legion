@@ -245,53 +245,75 @@ const MISSING = {
   title: "Use a missing agent",
 } as const
 
+const NOTIFIED = tasks.findIndex(
+  (row) => typeof fields(row["message"])?.["content"] === "string" && row["promptSource"] === "system",
+)
+const CHECK = {
+  agent: "general-purpose",
+  id: "toolu_msg_007_1",
+  startedAt: at("21:24:14.169"),
+  title: "Check the summary",
+} as const
+const LONG = {
+  agent: "general-purpose",
+  id: "toolu_msg_011_1",
+  startedAt: at("21:24:14.289"),
+  state: "incomplete",
+  title: "Long check",
+} as const
+
 test("each Agent call is a subagent that its result, a notification or TaskStop ends", () => {
   const view = watching(BEFORE_ROWS)
   view.feed(resultOf(tasks, "toolu_msg_007_1"))
-  expect(view.last().subagents).toContainEqual({
-    agent: "general-purpose",
-    id: "toolu_msg_007_1",
-    startedAt: at("21:24:14.169"),
-    state: "running",
-    title: "Check the summary",
-  })
-  view.feed(tasks.slice(resultOf(tasks, "toolu_msg_007_1").length))
+  expect(view.last().subagents).toContainEqual({ ...CHECK, state: "running" })
+  view.feed(tasks.slice(resultOf(tasks, "toolu_msg_007_1").length, NOTIFIED))
   expect(view.last().subagents).toEqual([
     COUNT,
-    {
-      agent: "general-purpose",
-      endedAt: at("21:24:18.436"),
-      id: "toolu_msg_007_1",
-      startedAt: at("21:24:14.169"),
-      state: "completed",
-      title: "Check the summary",
-      toolCount: 2,
-    },
+    { ...CHECK, state: "running" },
     MISSING,
-    {
-      agent: "general-purpose",
-      endedAt: at("21:24:14.383"),
-      id: "toolu_msg_011_1",
-      startedAt: at("21:24:14.289"),
-      state: "incomplete",
-      title: "Long check",
-    },
+    { ...LONG, endedAt: at("21:24:14.383") },
   ])
+})
+
+test("a subagent that ended in an earlier turn leaves when a turn starts, and one whose end starts the turn stays", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(tasks)
+  expect(view.last().subagents).toEqual([
+    { ...CHECK, endedAt: at("21:24:18.436"), state: "completed", toolCount: 2 },
+  ])
+  view.work.row(prompt("next", "21:25:00.000"))
+  expect(view.last().subagents).toEqual([])
+})
+
+test("a subagent still running when a turn starts stays", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(tasks, "toolu_msg_007_1"))
+  view.work.row(prompt("next", "21:24:15.000"))
+  expect(view.last().subagents).toEqual([{ ...CHECK, state: "running" }])
 })
 
 test("a killed notification ends a background agent that no TaskStop answer named", () => {
   const view = watching(BEFORE_ROWS)
   const stop = tasks.findIndex((row) => says(row, '"TaskStop"'))
   const answered = resultOf(tasks, "toolu_msg_014_0").length
-  view.feed([...tasks.slice(0, stop), ...tasks.slice(answered)])
-  expect(view.last().subagents.find(({ id }) => id === "toolu_msg_011_1")).toEqual({
-    agent: "general-purpose",
+  view.feed([...tasks.slice(0, stop), ...tasks.slice(answered, NOTIFIED)])
+  expect(view.last().subagents.find(({ id }) => id === LONG.id)).toEqual({
+    ...LONG,
     endedAt: at("21:24:14.401"),
-    id: "toolu_msg_011_1",
-    startedAt: at("21:24:14.289"),
-    state: "incomplete",
-    title: "Long check",
   })
+})
+
+test("a stopping host ends each subagent still running as incomplete, once", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(tasks, "toolu_msg_007_1"))
+  const before = view.shown.length
+  view.work.stop(at("21:24:16.000"))
+  view.work.stop(at("21:24:17.000"))
+  expect(view.shown.length).toBe(before + 1)
+  expect(view.last().subagents).toEqual([
+    COUNT,
+    { ...CHECK, endedAt: at("21:24:16.000"), state: "incomplete" },
+  ])
 })
 
 test("a host that starts after a subagent started shows it incomplete until its end is recorded", () => {
@@ -398,19 +420,21 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
     },
   ]
   const half = Math.floor(tasks.length / 2)
+  let afterJunk: Shown | undefined
   expect(() => {
     noisy.feed(tasks.slice(0, half))
     for (const row of junk) noisy.work.row(row as Row)
+    afterJunk = noisy.last()
     noisy.feed([...sidechain, ...ofAgent])
     noisy.feed(tasks.slice(half))
   }).not.toThrow()
-  const subagents = (shown: Shown) => shown.subagents.filter(({ id }) => id !== "toolu_bad_agent")
-  expect(plans(noisy.shown)).toEqual(plans(clean.shown))
-  expect(subagents(noisy.last())).toEqual([...clean.last().subagents])
-  expect(noisy.last().subagents.find(({ id }) => id === "toolu_bad_agent")).toMatchObject({
+  expect(afterJunk?.subagents.find(({ id }) => id === "toolu_bad_agent")).toEqual({
+    id: "toolu_bad_agent",
     state: "incomplete",
     title: "toolu_bad_agent",
   })
+  expect(plans(noisy.shown)).toEqual(plans(clean.shown))
+  expect(noisy.last()).toEqual(clean.last())
 })
 
 test("publish sends the current lists, and reset empties both", () => {
