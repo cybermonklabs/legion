@@ -1,5 +1,5 @@
 -- A transaction that was open when dispatch_role_for_build was replaced keeps the role that it began with, so it would
--- meet the next files' rights and policies as dispatch_app. No connection says whether it serves a request, so this
+-- meet the rights and policies of later files as dispatch_app. No connection says whether it serves a request, so this
 -- waits for each open transaction of the login. It goes on after 30 s, the server's bound on one statement: a few
 -- requests that fail cost less than a release that stops. The warning then says how many it went past, and names no
 -- query, whose text can hold private words.

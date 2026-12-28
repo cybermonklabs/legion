@@ -1,4 +1,5 @@
--- 20261225163006_open_role.up.sql - the role of a request while nothing can be hidden from anybody.
+-- 20261225163006_open_role.up.sql - the role of a request while nothing can be hidden from anybody, for a build of step 2
+-- (dispatch_role_for_build).
 --
 -- dispatch_open has the rights of dispatch_app, given to it by name, and on each table with row security that requests
 -- use a policy that admits it to every row. It must not be a member of dispatch_app: the policies of a role reach its
@@ -9,8 +10,7 @@
 -- server that works as dispatch_open never meets a table or a function that only dispatch_app may use. The default
 -- rights serve a new table, also one that a server makes between two runs.
 --
--- It is the first file of its release: a login that may not make the role or end its membership stops here, before a
--- table is closed.
+-- It comes before each file that closes a table: a login that may not make the role or end its membership stops here.
 do $$
 declare
   held record;

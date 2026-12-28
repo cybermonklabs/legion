@@ -8,9 +8,10 @@
 -- Both functions compare with the one value that hides nothing, so a value that a later migration allows counts as
 -- something to hide.
 --
--- Step 1 is the release before this one. The files after this one take rights from dispatch_app and put policies on
--- tables that its servers use while this release rolls out, so those servers work as the tables' owner. Step 2 is this
--- release, which works as dispatch_open for a reader with full access.
+-- Step 1 is a build whose handlers may still read tables that later files close to requests. While nothing is hidden it
+-- works as the tables' owner. Step 2 is a build whose handlers read no such table. It works as dispatch_open for a
+-- reader with full access. The server's code raises its step, once, when no build in production has a handler that reads
+-- such a table. No migration raises it.
 create or replace function public.dispatch_role_for_build(build_step integer) returns text
 language plpgsql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp

@@ -8,8 +8,8 @@
 -- dispatch_role_for_build takes a missing row for a fault and lets the policies judge. So the row is made here, and a
 -- trigger refuses to take it away: turning the switch off empties both times.
 --
--- This makes a new table and changes no other, and the release before names it nowhere, so a rollback is an image
--- rollback. It comes before the function that reads it, which servers of the release before ask from then on.
+-- This makes a new table and changes no other, and no earlier build names it, so a rollback is an image rollback. It
+-- comes before the function that reads it, which a server of an earlier build may ask from then on.
 create table public.row_security_switch (
   singleton boolean primary key default true check (singleton),
   turned_on_at timestamptz,

@@ -178,7 +178,8 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
 	`set_config('dispatch.viewer_open', $5, true)`
 
-const buildStep = "2"
+// The closed tables are the reason for step 1: from step 2 on a request works as OpenRole, which has no right on them.
+const buildStep = "1"
 
 // requestRoleSQL asks the database which role this transaction gets, and keeps the answer in the transaction. It stands
 // after the viewer's settings, since the answer depends on them.
