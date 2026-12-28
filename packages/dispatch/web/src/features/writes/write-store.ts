@@ -12,6 +12,7 @@ import {
 } from "../../api/client";
 import { askAfterSignInNews, askSignInAgain } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
+import { noteUnarmed } from "./unarmed-note";
 import type { AuthenticatedUser } from "../../api/types";
 import {
   ACTION_BOUND_MS,
@@ -491,6 +492,7 @@ export class Writes {
       this.#holdWritesOf(login);
     }
     const madeUnder = pressAtStart(spec.press);
+    if (spec.press === undefined && madeUnder === null && spec.presentation !== "quiet") noteUnarmed("run", spec.label);
     const entry: Entry = {
       attempt:
         request === undefined
@@ -557,6 +559,7 @@ export class Writes {
   retry(id: number, press?: WritePress): void {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
+    if (press === undefined && pressed === null) noteUnarmed("retry", entry?.write.label ?? "");
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
     if (entry.outdated) {

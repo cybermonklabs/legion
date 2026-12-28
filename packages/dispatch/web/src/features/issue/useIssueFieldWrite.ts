@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { ApiError, type WriteMethod } from "../../api/client";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { noteUnarmed } from "../writes/unarmed-note";
 import { newSendKey } from "../../lib/send-key";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
@@ -166,6 +167,7 @@ export function useIssueFieldWrite<F extends IssueField>(
   };
   const make = (pick: IssueFieldPick, value: Value): void => {
     const madeUnder = pressOfWrite();
+    if (madeUnder === null) noteUnarmed("field", pick.field);
     const again = reported.current;
     const key =
       again !== undefined &&

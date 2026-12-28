@@ -27,6 +27,7 @@ import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { noteUnarmed } from "../writes/unarmed-note";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
@@ -734,6 +735,7 @@ export class HeldSends {
     focus: WritePress = pressOfWrite()
   ): boolean {
     const held = this.get(mutationKey);
+    if (focus === null) noteUnarmed("send", String(mutationKey));
     if (held !== undefined && held.status !== "refused") return false;
     if (request.edit?.olderBuild === true) return false;
     let wire: WriteRequest | undefined;

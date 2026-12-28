@@ -1,3 +1,4 @@
+import { noteUnarmed } from "../writes/unarmed-note";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -249,6 +250,7 @@ export function useIssueTableActions({
     } = {}
   ) => {
     const endHold = holdHandOff(press);
+    if (press === null) noteUnarmed("table", said);
     actionPress.current = press;
     setBusy(true);
     setNotice(undefined);

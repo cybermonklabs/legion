@@ -32,6 +32,7 @@ import {
   type ReadHold,
 } from "../../api/query-client";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
+import { noteUnarmed } from "./unarmed-note";
 import { newSendKey } from "../../lib/send-key";
 import {
   refusedByDispatch,
@@ -180,6 +181,7 @@ const madeUnder = new WeakMap<object, { readonly press: WritePress; readonly out
 
 function madeNow(made: object): void {
   const press = pressOfWrite();
+  if (press === null) noteUnarmed("mutate", JSON.stringify((made as { variables?: unknown }).variables ?? null)?.slice(0, 60));
   madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
