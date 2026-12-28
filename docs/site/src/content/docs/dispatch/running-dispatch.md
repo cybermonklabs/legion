@@ -751,8 +751,8 @@ back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expi
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-A comment's mention waits until every earlier event of its issue that its recipient may take first
-has been published, so the recipient takes them in order. The recipient is the mentioned session,
+A comment's mention waits until every earlier event of its issue or document that its recipient may
+take first has been published, so the recipient takes them in order. The recipient is the mentioned session,
 or, for a mention of a role, that role: such a mention waits behind an earlier event the outbox
 still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
 mention for a role no live session holds, the first session that holds the role live takes the
