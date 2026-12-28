@@ -399,6 +399,32 @@ mod tests {
     }
 
     #[test]
+    fn calls_that_were_lost_together_are_all_counted() {
+        if !works() {
+            return println!("not tried: this kernel holds no call for somebody else");
+        }
+        let dir = std::env::temp_dir().join(format!("lost-together-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let gate = dir.join("gate");
+        let name = std::ffi::CString::new(gate.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
+        // The shell gets a handler after which the kernel does not make a call again.
+        let command = ["/bin/sh", "-c", "trap : USR1; read x < gate; test -e /none"].map(std::ffi::OsString::from);
+        let settings = crate::Settings { root: dir.clone(), way: crate::Way::Notify, ..crate::Settings::default() };
+        let mut watched = crate::start(&command, &dir, &[], &settings, false).unwrap();
+        let opened = std::fs::File::options().write(true).open(&gate).unwrap();
+        // As if the last three calls had never come.
+        let all = watched.watching.as_ref().unwrap().all.clone();
+        all.numbers.lock().unwrap().next.as_mut().map(|next| *next -= 3).unwrap();
+        drop(opened);
+        watched.wait().unwrap();
+        let gaps = watched.seen("all", &[], &[], &[]).gaps;
+        let lost: Vec<&String> = gaps.iter().filter(|gap| gap.starts_with("signal: ")).collect();
+        assert!(matches!(&lost[..], [gap] if gap.ends_with(" (3 times)")), "{gaps:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn only_a_thread_that_sleeps_in_its_question_or_has_said_what_it_got_can_have_no_other_call() {
         let (server, end) = (Arc::new(Server::default()), Arc::new(AtomicU64::new(0)));
         let thread = std::thread::spawn({
