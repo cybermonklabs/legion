@@ -203,6 +203,20 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	}
 	var resumed bool
 	if snapshot.Project == q.work.dispatchProject {
+		// R45: every successful read of an open issue takes the stops it missed, at their own events,
+		// whichever branch its hint takes below: a lifecycle event, a reload at todo or a delivered
+		// notice can each reach the issue while Dispatch's snapshot already covers a stop it missed.
+		// The events before the hint's own come first, so a move the hint applies follows the stops
+		// before it; the events after it follow the branch.
+		before := snapshot.Revision
+		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
+			before = hint.Revision - 1
+		}
+		if snapshot.Open {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0); err != nil {
+				return err
+			}
+		}
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil {
 			resumed, err = q.recoverTaskChildTodo(ctx, snapshot)
 			if err != nil {
@@ -236,11 +250,18 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			if history != nil {
 				q.work.wakeIssueReconcile(snapshot.Issue)
 			}
-		case !hint.Lifecycle && hint.Kind != intake.StopReachedEventType && snapshot.Open:
-			err = q.recoverMissedTaskStop(ctx, snapshot)
 		}
 		if err != nil {
 			return err
+		}
+		if snapshot.Open && before < snapshot.Revision {
+			var applied int64
+			if hint.Kind == intake.StopReachedEventType {
+				applied = hint.Event
+			}
+			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied); err != nil {
+				return err
+			}
 		}
 	}
 	outside, err := q.rememberOutsideTeams(ctx, snapshot)
@@ -819,16 +840,21 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 }
 
 // recoverMissedTaskStop takes, at their own events, the stops of an issue the issue worker missed
-// when only a later event reached it (a title edit, a reload, a wake): its record runs it and lags
-// what Dispatch shows. It reads the issue's log after the record's cursor (R45: the first successful
-// read after an outage) and applies, in log order:
+// when a later event reached it: its record lags what Dispatch shows. Every successful read of an
+// open issue runs it (R45: the first successful read after an outage), whichever event reached the
+// worker, and whether or not the record runs the issue at that moment: a child a person's todo the
+// read applied has just resumed stands at done until the snapshot apply readmits it, and a stop
+// after that todo must hold it. Each missed event applies as its delivery would have applied it. It
+// reads the issue's log after the record's cursor through `through` and applies, in log order:
 //   - the issue's own stop: the first park or label removal since the last resume that the snapshot
 //     still shows, while no stop holds the issue, through the lifecycle at that event (R36). Its mark,
 //     receipt and walk carry the source's own sequence, so a descendant that took that stop from its
 //     own notice and has resumed since keeps its run (stopNotTakenYet and the receipts);
 //   - each issue.stopped notice another issue's stop wrote on it, as a delivered notice applies, so
 //     a readmission after the stop outdates it at the issue's own sequence (settleStopReached).
-func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+//
+// applied names the notice event the read already applied, which it does not apply again.
+func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64) error {
 	if q.work.records == nil {
 		// A runtime without an issue record (as reconcile's committed-fold read checks) has no cursor
 		// to recover a missed stop from.
@@ -837,10 +863,10 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	local, err := store.ReadOnly(ctx, q.work.pool, "read the issue before recovering a stop it missed", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, snapshot.Issue)
 	})
-	if err != nil || local == nil || !local.Behind(snapshot.Revision) || !record.InWorkflow(*local) && !local.Lingers() {
+	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	stops, notices, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, local.LastDispatchSeq, snapshot.Revision)
+	stops, notices, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, local.LastDispatchSeq, through)
 	if err != nil {
 		return err
 	}
@@ -857,6 +883,9 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 				return err
 			}
 			own = nil
+		}
+		if notice.Event == applied {
+			continue
 		}
 		q.work.log.Info("issue worker: a stop notice the worker missed is applied at its own event", "issue", snapshot.Issue,
 			"event_id", intake.DispatchEventID(notice.Event), "seq", notice.Fact.Seq, "by", notice.Fact.By, "bySeq", notice.Fact.BySeq,

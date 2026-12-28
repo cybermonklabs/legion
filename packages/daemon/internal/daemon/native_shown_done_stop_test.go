@@ -57,8 +57,14 @@ func TestANativeStopNoticeOfAHeldIssueDispatchShowsDoneTakesNoReceipt(t *testing
 			notice := issueEvent(held, 4, intake.StopReachedEventType, person, map[string]any{"by": second, "by_seq": 7, "cause": "backlog"})
 			snapshot := dispatch.WorkflowSnapshot{Issue: held, Project: "LEGION", Open: tc.shown != record.DoneStatus, Labeled: true,
 				Status: tc.shown, Revision: 4}
+			edit := func(seq int64) json.RawMessage {
+				return issueEvent(held, seq, "issue.updated", person, map[string]any{"key": held, "title": held, "status": "backlog", "rank": "U",
+					"labels": []string{dispatch.LegionLabel}, "resolved_repo": "acme/widgets", "changed": []string{"title"}})
+			}
+			// The board's log holds the issue's whole history, as Dispatch's does: every read of an open
+			// issue reads its log after the record's cursor (R45).
 			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1004: notice}},
-				log: map[string][]json.RawMessage{}, snapshot: &snapshot}
+				log: map[string][]json.RawMessage{held: {edit(1), edit(2), edit(3), notice}}, snapshot: &snapshot}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			engine.UseTaskSynchronize()
 			queue := nativeStopQueue(t, pool, records, board, engine)
