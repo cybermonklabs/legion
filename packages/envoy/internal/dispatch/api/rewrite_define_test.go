@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -120,6 +121,13 @@ type rewriteListener struct {
 	lookupsHeld  int
 	sendHold     <-chan struct{}
 	sendArrived  chan<- struct{}
+	credential   *listenerwire.SessionCredential
+}
+
+func (l *rewriteListener) register(credential listenerwire.SessionCredential) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.credential = &credential
 }
 
 func (l *rewriteListener) setState(state string) {
@@ -167,7 +175,7 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 				return
 			}
 			listener.mu.Lock()
-			state, hold := listener.state, listener.lookupHold
+			state, hold, credential := listener.state, listener.lookupHold, listener.credential
 			if hold != nil {
 				listener.lookupsHeld++
 			}
@@ -180,6 +188,12 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 				listener.mu.Lock()
 				listener.lookupsHeld--
 				listener.mu.Unlock()
+			}
+			if credential != nil && r.URL.Query().Get("view") == listenerwire.SessionAccessView {
+				WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+					SessionID: askWriter, Registration: "the-writers-registration", Credential: credential,
+				})
+				return
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{
 				"session_id": askWriter, "state": state, "machine_id": "m1", "host": "m1",

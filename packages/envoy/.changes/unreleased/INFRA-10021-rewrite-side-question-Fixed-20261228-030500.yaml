@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Rewrite asks the session that wrote the question a side question only while that session may read the question. The side question quotes it, so a session whose access has ended no longer gets the text; the rewrite then goes on without its answer.
+time: 2026-12-28T03:05:00Z
+custom:
+  Issue: INFRA-10021

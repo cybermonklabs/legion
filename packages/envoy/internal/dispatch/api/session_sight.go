@@ -157,6 +157,20 @@ func (s *server) prepareRoleHolder(ctx context.Context, target, role string) (mo
 	return actor, nil
 }
 
+// receivingSessionReads reports whether the credential that sessionID is registered under reads the stored row. It
+// is for text that Dispatch itself sends to a session, whose sender has no access of its own to judge by.
+func (s *server) receivingSessionReads(ctx context.Context, sessionID, table, id string) (bool, error) {
+	required, err := access.RecipientAccessRequired(ctx, s.deps.System.Pool)
+	if err != nil || !required {
+		return err == nil, err
+	}
+	actor, err := s.receivingActor(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return access.RecipientMayReadStored(ctx, s.deps.System.Pool, actor, table, id, "")
+}
+
 func (s *server) refuseUnreadRecipient(target, sessionID string, err error, more ...any) error {
 	s.log().Warn("dispatch: could not read a receiving registration before a write",
 		append([]any{"target", target, "session", sessionID, "error", err}, more...)...)

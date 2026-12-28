@@ -402,22 +402,12 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return fmt.Errorf("encode the frame: %w", err)
 	}
 	carried, _ := model.EventBody(frame.body)
-	required, err := access.RecipientAccessRequired(ctx, s.deps.System.Pool)
+	reads, err := s.receivingSessionReads(ctx, frame.writer, "definitions", frame.id)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
 	}
-	if required {
-		actor, err := s.receivingActor(ctx, frame.writer)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
-		}
-		allowed, err := access.RecipientMayReadStored(ctx, s.deps.System.Pool, actor, "definitions", frame.id, "")
-		if err != nil {
-			return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
-		}
-		if !allowed {
-			return errDefinitionRecipient
-		}
+	if !reads {
+		return errDefinitionRecipient
 	}
 	_, err = s.deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,

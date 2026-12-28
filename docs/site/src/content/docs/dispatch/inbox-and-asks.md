@@ -535,7 +535,7 @@ Inside the answer box they type text.
 ### Rewrite
 
 **Rewrite** asks Dispatch to write an open question again, for you, from what Dispatch holds on its issue.
-When the session that asked has not ended and its host takes side questions, Dispatch first asks it one side question and waits up to a minute for the answer.
+When the session that asked has not ended, may read the question and runs on a host that takes side questions, Dispatch first asks it one side question and waits up to a minute for the answer.
 A badge after the time in the card header reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
 Press the badge, or `w`, to see the agent's own wording in place; the badge then reads **Original**, and a second press shows the rewrite again.
 

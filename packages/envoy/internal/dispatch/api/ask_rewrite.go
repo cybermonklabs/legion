@@ -464,10 +464,15 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
+	reads, err := s.receivingSessionReads(ctx, subject.Writer, "asks", run.askID)
+	if err != nil || !reads {
+		slog.Warn("dispatch: a rewrite's side question is not sent: its writer session may not read the ask", "ask", run.askID, "error", err)
+		return sideAnswer{}
+	}
 	input.recordWith = func(b *store.WriteBatch, messageID string) {
 		b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
 	}
-	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
+	message, _, err := s.createStoredMessage(s.requestContext(withRequestViewer(ctx, run.person)), "", nil, input, delivery, false, reviewerActor)
 	if err != nil {
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
