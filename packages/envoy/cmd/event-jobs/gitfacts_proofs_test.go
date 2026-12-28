@@ -983,11 +983,21 @@ func TestGitFactsRecordsNoFallingCountWhereAModuleCanRewriteThePlaceholder(t *te
 		{"a macro over the other tactic", "macro_rules | `(tactic| admit) => `(tactic| rfl)\n", "theorem a : True := by admit\n", "theorem a : True := by rfl\n", false},
 		{"an elaborator over the tactic", "elab_rules : tactic | `(tactic| sorry) => return\n", byTactic, "theorem a : True := by rfl\n", false},
 		{"an elaborator over the term", "elab_rules : term | `(sorry) => return b\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a macro over the term, resolved early", "macro_rules | ``(sorry) => ``(True.intro)\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a macro that gives a placeholder, resolved early", "macro \"replacement\" : term => ``(sorry)\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a quotation, resolved early", "def b := ``(sorry)\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a quotation of a command", "def b := `(theorem c : True := sorry)\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a quotation of two tactics", "def b := `(tactic| skip; sorry)\n", byTactic, "theorem a : True := by rfl\n", false},
+		{"a quotation of a category of its own", "declare_syntax_cat step\ndef b := `(step| sorry)\n", byTactic, "theorem a : True := by rfl\n", false},
+		{"a quotation in another", "def b := `(f $(← ``(g sorry)))\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a node of the kind", "def b := mkNode ``Lean.Parser.Term.sorry #[c]\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a node of the kind, by a plain name", "def b := mkNode `Lean.Parser.Term.sorry #[c]\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a macro of the kind, in backticks", "@[macro ``Lean.Parser.Tactic.tacticSorry] def b : Macro := c\n", byTactic, "theorem a : True := by rfl\n", false},
 		{"a tactic of the kind", "@[tactic Lean.Parser.Tactic.tacticSorry] def b : Tactic := c\n", byTactic, "theorem a : True := by rfl\n", false},
 		{"a term elaborator of the kind", "@[term_elab Lean.Parser.Term.sorry] def b : TermElab := c\n", byTerm, "theorem a : True := True.intro\n", false},
 		{"a tactic of the kind, given later", "attribute [tactic Lean.Parser.Tactic.tacticSorry] b\n", byTactic, "theorem a : True := by rfl\n", false},
 		{"a macro over another tactic", "macro_rules | `(tactic| trivial) => `(tactic| rfl)\n@[tactic Lean.Parser.Tactic.exact] def b : Tactic := c\n", byTactic, "theorem a : True := by rfl\n", true},
-		{"the text in a comment and a string", "/- " + tacticMacro + " -/\ndef b := \"`(tactic| sorry) Lean.Parser.Tactic.tacticSorry\" -- ``Lean.Parser.Term.sorry\n", byTactic, "theorem a : True := by rfl\n", true},
+		{"the text in a comment and a string", "/- " + tacticMacro + " -/\ndef b := \"`(tactic| sorry) ``(sorry) Lean.Parser.Tactic.tacticSorry\" -- ``(sorry) ``Lean.Parser.Term.sorry\n", byTactic, "theorem a : True := by rfl\n", true},
 	} {
 		for _, where := range []string{"imported", "imported through another", "in the file", "not imported"} {
 			t.Run(row.name+", "+where, func(t *testing.T) {
@@ -1019,7 +1029,10 @@ func TestGitFactsKeepsTheCountOfTheSideThatNoModuleCanRewrite(t *testing.T) {
 	t.Parallel()
 	const path, rules = "Linux/lib/a/A/Proof.lean", "Linux/Rules.lean"
 	const plain, rewriting = "import Lean\n", "import Lean\nmacro_rules | `(tactic| sorry) => `(tactic| rfl)\n"
+	const early = "import Lean\nmacro_rules | ``(sorry) => ``(True.intro)\n"
 	const sorry, proved = "import Linux.Rules\ntheorem a : True := by sorry\n", "import Linux.Rules\ntheorem a : True := by trivial\n"
+	const through, throughProved = "import Linux.Top\ntheorem a : True := sorry\n", "import Linux.Top\ntheorem a : True := True.intro\n"
+	const top, imports = "Linux/Top.lean", "import Linux.Rules\n"
 	for _, row := range []struct {
 		name          string
 		before, after map[string]string
@@ -1027,6 +1040,8 @@ func TestGitFactsKeepsTheCountOfTheSideThatNoModuleCanRewrite(t *testing.T) {
 	}{
 		{"the merge adds the macro", map[string]string{path: sorry, rules: plain}, map[string]string{path: proved, rules: rewriting}, proofFile{Before: countOf(1)}},
 		{"the merge removes the macro", map[string]string{path: sorry, rules: rewriting}, map[string]string{path: proved, rules: plain}, proofFile{After: countOf(0)}},
+		{"the merge adds a macro, resolved early, two imports away", map[string]string{path: through, top: imports, rules: plain}, map[string]string{path: throughProved, rules: early}, proofFile{Before: countOf(1)}},
+		{"the merge removes a macro, resolved early, two imports away", map[string]string{path: through, top: imports, rules: early}, map[string]string{path: throughProved, rules: plain}, proofFile{After: countOf(0)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1050,6 +1065,26 @@ func TestLeanFindsWhatCanRewriteAPlaceholder(t *testing.T) {
 		"def a := `(f $(b) sorry)":                                                   true,
 		"def a | `(tactic| $b:tactic) => c":                                          false,
 		"def a := `(tactic| exact b)\ntheorem c : d := sorry":                        false,
+		"def a := ``(sorry)":                                                         true,
+		"def a := ``(by admit)":                                                      true,
+		"def a := ` `(sorry)":                                                        true,
+		"def a := f`(sorry)":                                                         true,
+		"def a := ``(f (b) (c $(d)) sorry)":                                          true,
+		"def a := `(f $(← ``(g (h sorry))))":                                         true,
+		"def a := ``(f $(← `(tactic| exact (h sorry))))":                             true,
+		"def a := s!\"{b} {``(sorry)}\"":                                             true,
+		"def a := ``(s!\"{sorry}\")":                                                 true,
+		"macro_rules | ``(sorry%$b) => c":                                            true,
+		"@[macro ``Lean.Parser.Tactic.tacticSorry] def a := b":                       true,
+		"@[macro `Lean.Parser.Tactic.tacticAdmit] def a := b":                        true,
+		"def a := mkNode ``Lean.Parser.Term.sorry #[b]":                              true,
+		"def a := mkNode `Lean.Parser.Term.«sorry» #[b]":                             true,
+		"def a := ``b (sorry)":                                                       false,
+		"def a := ``(b)\ntheorem c : d := (sorry)":                                   false,
+		"def a := ``(f (b) c) (sorry)":                                               false,
+		"def a := ``sorryAx":                                                         false,
+		"def a := '`' (sorry)":                                                       false,
+		"/- ``(sorry) -/ def a := \"``(sorry)\" -- ``(sorry)":                        false,
 		"def a := `b (sorry)":                                                        false,
 		"def a := `(f b.sorry «sorry»)":                                              false,
 		"def a := b.isOfKind ``Lean.Parser.Tactic.tacticSorry":                       true,
@@ -1074,6 +1109,27 @@ func TestLeanFindsWhatCanRewriteAPlaceholder(t *testing.T) {
 	} {
 		if got := readLean([]byte("import Lean\n"+text+"\n"), nil); got.rewrites != want || want && got.certain {
 			t.Errorf("%q can rewrite a placeholder = %v, certain = %v; want %v", text, got.rewrites, got.certain, want)
+		}
+	}
+}
+
+func TestLeanFindsAPlaceholderInEachFormOfQuotation(t *testing.T) {
+	t.Parallel()
+	bodies := map[string]bool{"sorry": true, "by admit": true, "f (b) (c (d) sorry)": true, "$(← f (sorry))": true, "f (b)": false, "f «sorry» \"sorry\"": false}
+	openings := []string{"`("}
+	for _, category := range []string{
+		"term", "command", "tactic", "tacticSeq", "level", "doElem", "stx", "prec", "prio", "attr", "structInstFieldDecl", "conv", "grind",
+		"Lean.Parser.Tactic.tacticSeq", "termParser", "step", "«a step»",
+	} {
+		openings = append(openings, "`("+category+"| ", "`("+category+"|", "`("+category+"|\n  ")
+	}
+	for _, opening := range openings {
+		for body, want := range bodies {
+			for _, quoted := range []string{opening + body + ")", "`" + opening + body + ")", "`(g $(← " + opening + body + ")))", "``(g $(← " + opening + body + ")))"} {
+				if got := readLean([]byte("import Lean\ndef a := "+quoted+"\ndef b := f (c)\n"), nil); got.rewrites != want {
+					t.Errorf("%q can rewrite a placeholder = %v, want %v", quoted, got.rewrites, want)
+				}
+			}
 		}
 	}
 }

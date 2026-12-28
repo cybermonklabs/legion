@@ -112,7 +112,7 @@ func (s *leanParserScope) bracket(token, last leanToken) {
 	case "}":
 		s.records = s.records[:max(0, len(s.records)-1)]
 	case "(":
-		if s.quoted > 0 || string(last.text) == "`" {
+		if s.quoted > 0 || len(last.text) > 0 && len(bytes.TrimLeft(last.text, "`")) == 0 {
 			s.quoted++
 		}
 	case ")":

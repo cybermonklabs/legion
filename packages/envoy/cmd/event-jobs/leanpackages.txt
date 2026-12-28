@@ -24,7 +24,7 @@
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
 # (lean*.go, leanparsers.txt and leantoolchain.txt) and of the lines that follow. A test fails when
 # either has changed.
-# audit 3b7c6d77dad44cfac5f8bef740645df31252f01bb0ac871bd484a4765e9c0aeb
+# audit d7e9043f58e4f45ae689763284610d28aea1c7a207b703c7cc13caa4b5809d32
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw
