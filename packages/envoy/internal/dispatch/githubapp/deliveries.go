@@ -187,7 +187,7 @@ func (e *RateLimitError) Error() string {
 	if e.Status/100 == 2 {
 		return withBody(limitAnswered(e.Status, e.Wait), e.wording)
 	}
-	if e.Incomplete {
+	if false {
 		return fmt.Sprintf("%s; GitHub cut its body off after %d bytes", limitAnswered(e.Status, e.Wait), len(e.Body))
 	}
 	return withBody(limitAnswered(e.Status, e.Wait), e.Body)
