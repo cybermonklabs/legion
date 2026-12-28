@@ -46,6 +46,28 @@ func TestALongerHorizonParsesOnlyWithAnotherSummedTermLowered(t *testing.T) {
 	require.ErrorContains(t, err, "10.5s")
 }
 
+// The required setting's six summed terms make exactly the 10-second bound, so one more
+// nanosecond in any of them sums to 10.000000001s, past it, and a sum that leaves that term out
+// would admit it.
+func TestEachSummedTermCountsTowardTheBound(t *testing.T) {
+	t.Parallel()
+	for term, value := range map[string]string{
+		"horizon":     "horizon=6.000000001s freshness=0s skew=0s quantum=1s authtimeout=2s scheduling=1s jitter=3s",
+		"freshness":   "horizon=6s freshness=1ns skew=0s quantum=1s authtimeout=2s scheduling=1s jitter=3s",
+		"skew":        "horizon=6s freshness=0s skew=1ns quantum=1s authtimeout=2s scheduling=1s jitter=3s",
+		"quantum":     "horizon=6s freshness=0s skew=0s quantum=1.000000001s authtimeout=2s scheduling=1s jitter=3s",
+		"authtimeout": "horizon=6s freshness=0s skew=0s quantum=1s authtimeout=2.000000001s scheduling=1s jitter=3s",
+		"scheduling":  "horizon=6s freshness=0s skew=0s quantum=1s authtimeout=2s scheduling=1.000000001s jitter=3s",
+	} {
+		t.Run(term, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseSessionExpiryBudget(value)
+			require.ErrorContains(t, err, "10.000000001s")
+			require.Equal(t, SessionExpiryBudget{}, got)
+		})
+	}
+}
+
 func TestASettingThatDoesNotParseRefusesAndNamesWhy(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct{ value, says string }{
@@ -56,10 +78,13 @@ func TestASettingThatDoesNotParseRefusesAndNamesWhy(t *testing.T) {
 		// satisfy a "horizon" assertion through the repeated-term refusal instead.
 		"a term that is no duration": {"horizon=six freshness=0s skew=0s quantum=1s authtimeout=2s scheduling=1s jitter=3s",
 			"no Go duration"},
-		"a term with no separator":       {"horizon " + requiredSetting, "separated"},
-		"an empty value":                 {"", "horizon"},
-		"a negative term":                {"horizon=6s freshness=0s skew=-1s quantum=1s authtimeout=2s scheduling=1s jitter=3s", "negative"},
-		"terms summing past the bound":   {"horizon=7s freshness=0s skew=0s quantum=1s authtimeout=2s scheduling=1s jitter=3s", "past the 10s"},
+		"a term with no separator":     {"horizon " + requiredSetting, "separated"},
+		"an empty value":               {"", "horizon"},
+		"a negative term":              {"horizon=6s freshness=0s skew=-1s quantum=1s authtimeout=2s scheduling=1s jitter=3s", "negative"},
+		"terms summing past the bound": {"horizon=7s freshness=0s skew=0s quantum=1s authtimeout=2s scheduling=1s jitter=3s", "past the 10s"},
+		// The longest Go duration: added to the other terms in an int64 it would wrap negative.
+		"a horizon so long the sum would wrap": {"horizon=2562047h47m16.854775807s freshness=0s skew=0s quantum=1s authtimeout=2s scheduling=1s jitter=3s",
+			"past the 10s"},
 		"a jitter past half the horizon": {"horizon=6s freshness=0s skew=0s quantum=1s authtimeout=2s scheduling=1s jitter=3.5s", "half the horizon"},
 		"a quantum the server never arms": {"horizon=6s freshness=0s skew=0s quantum=500ms authtimeout=2s scheduling=1s jitter=3s",
 			"the server arms its timer"},
@@ -136,6 +161,9 @@ func TestForTakesTheEarliestOfItsFiveTimes(t *testing.T) {
 	// The same request answered 1.1 seconds after its introspection was sent,
 	// so the send and the reply fall in different whole seconds.
 	slowReply := clockAt(issued, budget.AuthTimeout, 200*time.Millisecond, 1300*time.Millisecond)
+	// The introspection was sent 1.2 seconds after the request arrived and the expiry is set at
+	// 1.5 seconds, so the send plus the horizon is issued+7.2s, a second past issued+6s.
+	lateSend := clockAt(issued, budget.AuthTimeout, 1200*time.Millisecond, 1500*time.Millisecond)
 	// A row with no clock of its own runs on the shared one above.
 	for name, row := range map[string]struct {
 		answer oauthwire.Introspection
@@ -154,6 +182,8 @@ func TestForTakesTheEarliestOfItsFiveTimes(t *testing.T) {
 		"the person's not-held deadline": {liveAnswer(far, issued.Add(time.Second), 8*time.Second), nil, 0, issued.Add(time.Second)},
 		// The reply is at issued+500ms, so the horizon less a 3-second jitter ends at issued+3.5s.
 		"the reply plus the horizon less the jitter": {liveAnswer(far, far, 8*time.Second), nil, 3 * time.Second, issued.Add(3 * time.Second)},
+		// The send counts from the request's arrival, not from its issue time.
+		"the send counted from the request's arrival": {liveAnswer(far, far, 8*time.Second), &lateSend, 0, issued.Add(7 * time.Second)},
 		// The ordinary answer outside IAP: no not-held deadline at all. Its
 		// expiry is the send plus the horizon, not the epoch.
 		"an answer with no not-held deadline": {liveAnswer(far, time.Time{}, 8*time.Second), nil, 0, issued.Add(6 * time.Second)},

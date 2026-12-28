@@ -92,6 +92,10 @@ func ParseSessionExpiryBudget(value string) (SessionExpiryBudget, error) {
 		if length < 0 {
 			return SessionExpiryBudget{}, fmt.Errorf("the term %q is %s, and no term is negative", key, length)
 		}
+		// No term is longer than the bound, so the six summed below stay far inside a Duration.
+		if length > budgetBound {
+			return SessionExpiryBudget{}, fmt.Errorf("the term %q is %s, past the %s from the ending commit to the closed socket", key, length, budgetBound)
+		}
 		*term, read[key] = length, true
 	}
 	var missing []string
@@ -123,7 +127,8 @@ func termNames() []string {
 	return []string{"horizon", "freshness", "skew", "quantum", "authtimeout", "scheduling", "jitter"}
 }
 
-// sum is the six terms that divide the bound. The jitter is outside it.
+// sum is the six terms that divide the bound. The jitter is outside it. The parser refuses each
+// term past the bound before it sums, so the sum cannot wrap.
 func (b SessionExpiryBudget) sum() time.Duration {
 	return b.Horizon + b.Freshness + b.Skew + b.Quantum + b.AuthTimeout + b.Scheduling
 }
