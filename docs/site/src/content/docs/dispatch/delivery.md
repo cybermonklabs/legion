@@ -7,7 +7,7 @@ sidebar:
 
 Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
 GitHub reports. **Settings → Delivery timeline** names the deploy repository, its
-workflows, the job whose success is a production deploy, and whose merged pull requests count.
+workflows, its production jobs, and whose merged pull requests count.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
@@ -141,11 +141,14 @@ Dispatch answers a delivery view with:
   frame sent.
 
 An events subscription first receives `events_start` with the decimal id it starts after and
-`replay_complete`, then `event` frames with their id and event. A page that has no cursor adopts
-`events_start.since`, so the next subscription resumes without a gap. `replay_complete` is true
-when the subscription resumed from an id at or below the log's head: Dispatch replays every event
-after it, so the page refreshes only what those events change. It is false with no resume, and for
-a resume above the head (a log that was reset), whose replay cannot cover the gap: then the page
+`replay_complete`, then `event` frames with their id and event. A page that has no cursor or whose
+replay is incomplete adopts `events_start.since`, even when it is lower than its old cursor, so the
+next subscription resumes without a gap. `replay_complete` is true
+when the subscription resumed from 0 or from an event the log still holds, and the replay is
+within its bounds: Dispatch replays every event after it, so the page refreshes only what those
+events change. It is false with no resume, for a resume whose event the log does not hold (a log
+that was reset, or a database that was restored to before that event), and for a replay past its
+bounds, none of which can cover the gap: then the page
 refreshes everything it holds but the per-source question-map bindings, the
 `GET /api/v1/references/questions` read of an ask, a comment or a message, which says only which
 document a text no read named belongs to. The map of each shown document is refreshed, and so are
@@ -275,7 +278,7 @@ once and stores its lending, whatever the repository's input.
 
 A configured queue cap orders pull requests only while the base branch requires `merge-window`.
 The pull requests ready for priority take places first: highest delivery rank, then highest own issue rank.
-At equal rank, the earlier [recorded readiness time](/legion/dispatch/server/merge-window/#the-merge-window-check-run) goes first, with an unknown time last.
+At equal rank, the earlier recorded readiness time goes first, but for a stack's layer, which waits for the layers below it, with an unknown time last.
 The lower pull request number breaks a tie.
 Other pull requests take places only after every pull request ready for priority has one.
 Verdicts post in `CompareRank`'s order: each head at the highest effective rank of its

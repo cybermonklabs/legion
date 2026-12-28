@@ -35,6 +35,90 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return server
 
+    def test_tuning_filters_before_calls_judging_sampling_and_metrics(self):
+        import quality_judge
+        import score_set
+        from quality_judge_test import OTHER_MODEL, PROMPT
+        from quality_rerank import measurement_hook
+        from quality_run import run_set
+        from quality_score_test import FixtureReads, answer
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tuning = next(qid for n in range(30) if not held_out(qid := f"A{n:03d}"))
+        held = next(qid for n in range(30) if held_out(qid := f"A{n:03d}"))
+        held_text, held_item = "held out parcel sentinel", "issue:ACME-99"
+        payload = data(agent(tuning, pool={ITEM: 3}, opened=[ITEM], unreadable=[]),
+                       agent(held, text=held_text, pool={held_item: 0}, opened=[held_item], unreadable=[]))
+        source, captured, mixed, bearer = (directory / name for name in ("set.gz", "capture.gz", "mixed.gz", "token"))
+        source.write_bytes(payload)
+        bearer.write_text("synthetic-token", encoding="utf-8")
+        hits = [{"id": "ACME-1", "kind": "issue"}, {"id": "ACME-2", "kind": "issue"}]
+        server = self._search_server([(200, {"results": hits}), (200, {"results": hits})])
+        candidate_queries = []
+
+        def candidate(query, project, documents):
+            candidate_queries.append(query)
+            return [1, 0]
+
+        with patch.dict(os.environ, no_proxy="127.0.0.1"):
+            run_set(source, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0, "candidate",
+                    captured, half="tuning", set_issue=ISSUE, result_hook=measurement_hook(candidate, **MEASUREMENT))
+        self.assertEqual(candidate_queries, ["parcel delivery"])
+        self.assertEqual([row[2]["q"] for row in server.requests], [["parcel delivery"]])
+        run = read_saved_run(captured)
+        self.assertEqual([row["id"] for row in run.lines], [tuning])
+        self.assertEqual([row["id"] for row in run.lines[0]["results"]], ["ACME-2", "ACME-1"])
+        write_saved_run(mixed, run.header, [*run.lines, answer(held, held_item)])
+        client = FixtureReads({
+            f"/api/v1/issues/{ISSUE}/artifacts": [
+                {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
+                {"kind": "file", "name": "set-v1.jsonl.gz", "slug": "set-v1-jsonl-gz", "versions": [{"number": 1}]},
+            ],
+            f"/api/v1/issues/{ISSUE}/artifacts/set-v1-jsonl-gz/versions/1": payload,
+            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+            "/api/v1/issues/INFRA-4896": {"children": []},
+            "/api/v1/issues/ACME-1": {"status": "todo", "title": "Parcel"},
+            "/api/v1/issues/ACME-2": {"status": "todo", "title": "Another parcel"},
+            "/api/v1/issues/ACME-99": {"status": "todo", "title": "Held out item"},
+        })
+        second = "kimi-k3.1-pro"
+        graded = []
+
+        def fake_grade(judge, prompt, *_):
+            graded.append((judge.model, prompt))
+            return {"grade": 3}, 1
+
+        sample_pairs, summarize = quality_judge._sample_pairs, quality_score._summarize
+
+        def sample(pool):
+            self.assertEqual(set(pool), {(tuning, ITEM)})
+            return sample_pairs(pool)
+
+        def metrics(query_set, per_query, *args, **kwargs):
+            self.assertEqual(set(per_query), {tuning})
+            return summarize(query_set, per_query, *args, **kwargs)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("quality_judge._gateway_grade", side_effect=fake_grade),
+              patch("quality_judge._sample_pairs", side_effect=sample),
+              patch("quality_score._summarize", side_effect=metrics),
+              redirect_stdout(out), redirect_stderr(err)):
+            status = score_set.main([
+                "score", "--set-version", "1", "--set-issue", ISSUE, "--half", "tuning",
+                "--run", f"candidate={mixed}", "--judge-model", OTHER_MODEL, "--second-judge", second,
+                "--model-under-test", "claude-opus-5-5", "--gateway-url", "http://127.0.0.1:1",
+                "--gateway-token-file", str(bearer), "--cache", str(directory / "cache"), "--no-save",
+            ])
+        self.assertEqual(status, 0, err.getvalue())
+        self.assertCountEqual([judge for judge, _ in graded], [OTHER_MODEL, OTHER_MODEL, second])
+        self.assertNotIn(held_text, str(graded))
+        self.assertNotIn("ACME-99", str(graded))
+        self.assertIn("over 1 pairs", out.getvalue())
+        self.assertIn("nDCG@10", out.getvalue())
+        self.assertNotIn("held-out", out.getvalue())
+        self.assertEqual(source.read_bytes(), payload)
+
     def _measured_run(self, cases, *, timeout_ms=1000):
         from quality_rerank import measurement_hook
         from quality_run import run_set
