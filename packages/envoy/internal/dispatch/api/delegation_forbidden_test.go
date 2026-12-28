@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,16 +120,18 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 
 	t.Run("body refusals precede keyed replay", func(t *testing.T) {
 		t.Parallel()
-		rig := newDelegationAPIRig(t)
-		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body boundary")
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
-			scene := rig.scene(t, own)
-			for _, operation := range delegationOperations(prefix, scene) {
-				if operation.name != "issue comment" && operation.name != "document anchored comment" && operation.name != "issue message" &&
-					operation.name != "mention delivery reply" && operation.name != "message delivery reply" && operation.name != "resolve thread" {
-					continue
-				}
-				t.Run(prefix+" "+operation.name, func(t *testing.T) {
+			for _, name := range []string{"issue comment", "document anchored comment", "mention delivery reply", "issue message", "message delivery reply", "resolve thread"} {
+				t.Run(prefix+" "+name, func(t *testing.T) {
+					t.Parallel()
+					rig := newDelegationAPIRig(t)
+					own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body boundary")
+					operations := delegationOperations(prefix, rig.scene(t, own))
+					index := slices.IndexFunc(operations, func(operation delegationOperation) bool { return operation.name == name })
+					if index < 0 {
+						t.Fatalf("no delegation operation is named %q", name)
+					}
+					operation := operations[index]
 					key := "body-gate-" + strings.TrimPrefix(prefix, "/api/") + "-" + strings.ReplaceAll(operation.name, " ", "-")
 					positive := rig.send(t, operation.method, operation.path, operation.body, key)
 					rig.requireRecordedOperation(t, operation, positive)
