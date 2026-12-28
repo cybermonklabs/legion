@@ -38,7 +38,7 @@ begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     return;
   end if;
-  grant select (answered_at, read_claim, read_claim_until, read_failures, read_marks, read_owed_at, read_retry_at, settings_saves)
+  grant select (answered_at, read_claim, read_claim_until, read_failures, read_marks, read_owed_at, read_retry_at)
     on public.architecture_sources to dispatch_reader;
 end
 $$;

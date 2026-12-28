@@ -76,7 +76,7 @@ func (i *Importer) MarkReached(ctx context.Context, tx pgx.Tx, installationID in
 		with locked as materialized (
 			select project_key, id from architecture_sources
 			where enabled and case
-				when $3::text <> '' then lower(repo) = lower($3::text)
+				when $3::text <> '' then lower(repo) = lower($3::text) or installation_id = $1
 				else installation_id = $1 or ($2::text <> '' and lower(split_part(repo, '/', 1)) = lower($2::text))
 			end
 			order by project_key, id
