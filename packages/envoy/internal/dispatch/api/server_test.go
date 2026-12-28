@@ -347,12 +347,6 @@ func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	return handler, database
-}
-
 func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
 	t.Helper()
 	var count int64
