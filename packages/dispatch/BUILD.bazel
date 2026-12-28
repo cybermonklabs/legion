@@ -1067,7 +1067,7 @@ _SEALED_BROWSER_BEFORE = _WORKSPACE_COPIED + _HOST_BROWSER_BEFORE
 bun_script_test(
     name = "e2e_chromium_alone",
     timeout = "long",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1078,9 +1078,9 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
     directory = "packages/dispatch",
-    env = _UTF8_LOCALE,
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     overlay = API_GENERATED,
     tags = [
         "cpu:4",
@@ -1088,7 +1088,7 @@ bun_script_test(
         "requires-userns",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS,
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
 bun_script_test(
@@ -1157,7 +1157,7 @@ bun_script_test(
 bun_script_test(
     name = "e2e_webkit_alone",
     timeout = "moderate",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1168,9 +1168,9 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
     directory = "packages/dispatch",
-    env = _UTF8_LOCALE,
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     overlay = API_GENERATED,
     tags = [
         "browser",
@@ -1183,6 +1183,7 @@ bun_script_test(
         "node",
         "playwright_webkit",
         "postgresql_server",
+        "tar",
     ],
 )
 
@@ -1359,11 +1360,8 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + [
-            "e2e/multiprocess-shard-weights.json",
-            ":layout_postgres_template",
-        ],
-        ["tar"],
+        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
+        [],
     )
     for shard in range(
         1,
@@ -1373,11 +1371,8 @@ _MULTIPROCESS_PHASES = [
     (
         "define_recovery_" + case,
         ["define-recovery-" + case.replace("_", "-")],
-        [
-            "e2e/define-lost-answer.multiprocess.e2e.ts",
-            ":layout_postgres_template",
-        ],
-        ["tar"],
+        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+        [],
     )
     for case in [
         "committed_answer",
@@ -1427,17 +1422,20 @@ _MULTIPROCESS_PHASES = [
             "//packages/contracts:dist",
         ] if phase.startswith("two_builds_") else _MULTIPROCESS_DATA + [
             ":cross-build-chromium-netlink.so",
-        ]) + ["e2e/multiprocess-run.sh"] + inputs,
+        ]) + [
+            "e2e/multiprocess-run.sh",
+            ":layout_postgres_template",
+        ] + inputs,
         directory = "packages/dispatch",
-        env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
+        env = _UTF8_LOCALE | _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + tools,
+        tools = _HOST_BROWSER_TOOLS + ["tar"] + tools,
     )
     for phase, args, inputs, tools in _MULTIPROCESS_PHASES
 ]
@@ -1715,11 +1713,12 @@ bun_script_test(
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-bodies-run.sh",
         ":e2e_harness_data",
+        ":layout_postgres_template",
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     ],
     deadline = 59,
     directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | {
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE | {
         "BUN_RUNNER_RUNFILE_ONLY_VERIFIED_GITHUB_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
     },
     overlay = API_GENERATED,
@@ -1727,7 +1726,7 @@ bun_script_test(
         "cpu:2",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS,
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
 visual_runtime(

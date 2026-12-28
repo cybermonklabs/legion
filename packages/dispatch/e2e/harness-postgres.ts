@@ -452,11 +452,10 @@ async function startPrivateCluster(
   dir: string,
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv,
-  signal?: AbortSignal,
-  database = databaseName
+  signal?: AbortSignal
 ): Promise<StackDatabase> {
-  const url = socketUrl("postgres", database, dir);
-  const what = database === databaseName ? "the restored Postgres" : "the fresh Postgres";
+  const url = socketUrl("postgres", databaseName, dir);
+  const what = "the restored Postgres";
   const settings = await serverSettings(env);
   if (signal?.aborted) throw new Interrupted(`interrupted before starting ${what}`);
   // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
@@ -536,7 +535,6 @@ function binariesProvider(
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
   const previousKey = env[previousPgKeyVariable];
-  const freshWebStack = env[supervisedStackVariable] === "web";
   const previousDigest = env[previousPgDigestVariable];
   let previousArchive: PreviousArchive | undefined;
   if (previousKey || previousDigest) {
@@ -546,6 +544,14 @@ function binariesProvider(
     }
     previousArchive = { path: templateArchive, key: previousKey, digest: previousDigest, commit };
   }
+  const webArchive = env[supervisedStackVariable] === "web" ? templateArchive : undefined;
+  if (env[supervisedStackVariable] === "web" && webArchive === undefined) {
+    throw new Error("the web pair needs the prebuilt PostgreSQL cluster");
+  }
+  const unpack = async (archive: string, data: string, signal?: AbortSignal): Promise<void> => {
+    mkdirSync(data);
+    await execFileAsync("tar", ["-xf", archive, "-C", data], { signal });
+  };
   let template: Promise<string> | undefined;
   const initializeArgs = (data: string): string[] => [
     "-D",
@@ -568,7 +574,6 @@ function binariesProvider(
     await execFileAsync(join(bin, "initdb"), initializeArgs(data), {
       env: { ...process.env, TZ: "UTC" },
     });
-    await stall?.built();
     await startCluster(
       bin,
       data,
@@ -608,7 +613,7 @@ function binariesProvider(
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
-        if (previousArchive || freshWebStack) {
+        if (previousArchive || webArchive) {
           const url = socketUrl("postgres", databaseName, stackDir);
           const scratch = mkdtempSync(
             join(privatePostgresRootFor(stackDir), "dispatch-e2e-release-pg-")
@@ -629,36 +634,10 @@ function binariesProvider(
             if (previousArchive) {
               // Do not migrate the restored database until B is serving and A upgrades it.
               await restorePreviousPostgres(bin, privateData, previousArchive, signal);
-              db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
-            } else {
-              const initialize = new Supervisor();
-              const abort = () => initialize.interrupt();
-              signal?.addEventListener("abort", abort, { once: true });
-              if (signal?.aborted) abort();
-              try {
-                await initialize.run(
-                  [join(bin, "initdb"), ...initializeArgs(privateData)],
-                  stackDir,
-                  {
-                    ...server,
-                    TZ: "UTC",
-                  }
-                );
-              } finally {
-                signal?.removeEventListener("abort", abort);
-                await initialize.stop(2_000);
-              }
-              db = await startPrivateCluster(
-                bin,
-                privateData,
-                stackDir,
-                env,
-                server,
-                signal,
-                "postgres"
-              );
-              await seed(db.url, url, signal);
+            } else if (webArchive) {
+              await unpack(webArchive, privateData, signal);
             }
+            db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
           } catch (error) {
             await db?.stop(true);
             removeScratch();
@@ -674,9 +653,9 @@ function binariesProvider(
             },
           };
         }
+        await stall?.built();
         if (templateArchive !== undefined) {
-          mkdirSync(data);
-          await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
+          await unpack(templateArchive, data, signal);
         } else {
           template ??= makeTemplate(signal);
           await execFileAsync("cp", ["-a", await template, data]);

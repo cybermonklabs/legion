@@ -648,12 +648,13 @@ Runs outside Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets require a lazy file unique to each
 declared web build before running Playwright. They then run two current server
-executables with different web distributions and a fresh database. The web
-comparison does not use the earlier-binary archive. Both the direct walk and the
-open tab kept across a rollout check the search bar's answer with the stand-in
-model enabled by `DISPATCH_E2E_MODELS=fake`. If the web build emits separate
-chunks for the inherited priority tooltip or the Delivery list, the walk hovers
-the Inbox priority tag or opens the list to load them.
+executables with different web distributions on a copy of the prebuilt, migrated
+cluster (`:layout_postgres_template`). The web comparison does not use the
+earlier-binary archive. Both the direct walk and the open tab kept across a
+rollout check the search bar's answer with the stand-in model enabled by
+`DISPATCH_E2E_MODELS=fake`. If the web build emits separate chunks for the
+inherited priority tooltip or the Delivery list, the walk hovers the Inbox
+priority tag or opens the list to load them.
 
 Outside Bazel, supply B's web app with this command.
 

@@ -20,16 +20,12 @@ export DISPATCH_E2E_CHROMIUM_NETLINK="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
 output=$TEST_UNDECLARED_OUTPUTS_DIR/test-results
 shard_pattern='^--shard=[1-9][0-9]*/[1-9][0-9]*$'
-
-use_prebuilt_cluster() {
-  export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
-}
+export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
 
 case "${1:-}" in
   dashboard)
     [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
     export DISPATCH_E2E_DASHBOARD_SHARD=1
-    use_prebuilt_cluster
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
@@ -41,7 +37,6 @@ case "${1:-}" in
     ;;
   define-recovery-committed-answer|define-recovery-single-loss)
     [[ $# == 1 ]] || exit 2
-    use_prebuilt_cluster
     committed='Define ends \(g\): another process returns the committed definition after SIGKILL$'
     filter=(--grep-invert "$committed|Define ends after 3 model processes stop\$")
     if [[ $1 == define-recovery-committed-answer ]]; then filter=(--grep "$committed"); fi
@@ -85,7 +80,6 @@ case "${1:-}" in
     if [[ $1 == verified-github-events ]]; then
       export DISPATCH_E2E_GITHUB_EVENTS=1 DISPATCH_TEST_DELIVERY_SHORT_HOLDS=1
     fi
-    use_prebuilt_cluster
     shard=${2#--shard=}
     export DISPATCH_E2E_LEG_NAME=$1-shard-${shard%/*}
     export DISPATCH_E2E_LEG_ROWS_DIR=$TEST_UNDECLARED_OUTPUTS_DIR/rows
