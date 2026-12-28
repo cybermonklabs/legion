@@ -404,16 +404,18 @@ import {
 } from "../src/transcript-messages";
 import { TypedPictures } from "../src/typed-pictures";
 import {
-  runShellCommand,
   SHELL_COMMAND_LATE_REPLY,
-  shellCommandBusyReport,
   shellCommandMessage,
   shellCommandMovedReport,
-  shellCommandReport,
   shellCommandShutdownReport,
-  shellCommandStaleReport,
-  shellCommandWithheldReport,
 } from "../src/typed-shell";
+import {
+  createPiShellAdapter,
+  executeShellCommand,
+  getRunningCommand,
+  stopAllCommands as stopAllShellCommands,
+  SHELL_COMMAND_LIMIT_MS as DEFAULT_SHELL_COMMAND_LIMIT_MS,
+} from "../src/pi-shell-adapter";
 import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
@@ -2302,12 +2304,8 @@ function installPersonTurns(
     }
   };
 
-  const SHELL_COMMAND_LIMIT_MS = Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || 120_000;
+  const SHELL_COMMAND_LIMIT_MS = Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || DEFAULT_SHELL_COMMAND_LIMIT_MS;
 
-  const runningShellCommands = new Map<
-    string,
-    { readonly command: string; readonly finished: Promise<void>; stop: () => void }
-  >();
 
   const postTypedInputReply = async (
     delivery: DispatchDelivery,
@@ -2487,7 +2485,7 @@ function installPersonTurns(
       if (current?.state === "answered") return true;
       if (current?.state !== "pending") return false;
       if (!holdsPendingCommand({ owner, key })) return false;
-      const running = runningShellCommands.get(owner.sessionID);
+      const running = getRunningCommand(owner.sessionID);
       if (running === undefined) {
         releasePendingCommand({ owner, key });
         return runShellCommandTurn(delivery, owner, current, command);
@@ -2507,39 +2505,16 @@ function installPersonTurns(
     typedPictures.withdraw(messageId);
     const session = owner.sessionID;
     return answerCommand(receipt, async () => {
-      const running = runningShellCommands.get(session);
-      const line = receipt.body;
-      let refusal: string | undefined;
-      let outcome: "not_sent" | "refused" = "not_sent";
-      if (vars.shuttingDown) {
-        refusal = shellCommandShutdownReport(line);
-      } else if (session !== vars.sessionID) {
-        refusal = shellCommandStaleReport(line);
-      } else if (!relayOpen(owner)) {
-        refusal = shellCommandMovedReport(line);
-      } else if (running !== undefined) {
-        refusal = shellCommandBusyReport(line, running.command);
-        outcome = "refused";
-      }
-      if (refusal !== undefined) {
-        markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
-        await postTypedInputReply(delivery, session, commandReply(refusal, outcome));
-        return;
-      }
-      const cwd = vars.sessionDirectory || process.cwd();
-      markCommand(receipt, "shell-launching");
-      const finished = Promise.withResolvers<void>();
-      const claim = { command, finished: finished.promise, stop: () => {} };
-      runningShellCommands.set(session, claim);
-      let report: string;
-      let started = false;
-      try {
-        const result = await runShellCommand(command, {
-          cwd,
-          limitMs: SHELL_COMMAND_LIMIT_MS,
-          started: (stop) => {
-            started = true;
-            claim.stop = stop;
+      const adapter = createPiShellAdapter(
+        {
+          sessionId: () => vars.sessionID,
+          isShuttingDown: () => vars.shuttingDown,
+          isSessionOpen: (sid) => !vars.shuttingDown && sessionOpen(sid),
+          isSessionCurrent: (sid) => sid === vars.sessionID,
+          workingDirectory: () => vars.sessionDirectory || process.cwd(),
+        },
+        {
+          onCommandStarted: (_sid, _cmd) => {
             try {
               markCommand(receipt, "shell-started");
             } catch (error) {
@@ -2550,54 +2525,56 @@ function installPersonTurns(
               });
             }
           },
-        });
-        const handed = sessionOpen(session);
-        const printed = shellCommandReport(line, result);
-        report = handed ? printed : shellCommandWithheldReport(printed);
-        if (session !== "") {
-          agentStreamOf(session).record(
-            agentStreamFramesSubject(session),
-            {
-              content: [{ text: report, type: "text" }],
-              role: "user",
-              tag: messageId,
-              timestamp: Date.now(),
-            },
-            false,
-            messageId,
-            undefined,
-            false
-          );
-        }
-        if (handed) {
-          try {
+          onContextInject: async (_sid, report, mid) => {
+            const text = shellCommandMessage(report);
             void pi.sendMessage(
               {
-                content: shellCommandMessage(report),
+                content: text,
                 customType: "envoy-message",
                 details: {
                   ...LOCAL_ENVOY_NOTICE,
-                  ...({ dispatchMessageId: messageId } satisfies DispatchMessageCardDetails),
+                  ...({ dispatchMessageId: mid } satisfies DispatchMessageCardDetails),
                 },
                 display: true,
               },
               { deliverAs: "nextTurn", triggerTurn: false }
             );
-          } catch (error) {
-            logger.warn("envoy: the agent did not take a copy of a shell command report", {
-              error: messageFor(error),
-              messageID: messageId,
-            });
-          }
-        }
-      } finally {
-        if (runningShellCommands.get(session) === claim) runningShellCommands.delete(session);
-        finished.resolve();
+          },
+          onReport: (sid, report, mid) => {
+            if (sid !== "") {
+              agentStreamOf(sid).record(
+                agentStreamFramesSubject(sid),
+                {
+                  content: [{ text: report, type: "text" }],
+                  role: "user",
+                  tag: mid,
+                  timestamp: Date.now(),
+                },
+                false,
+                mid,
+                undefined,
+                false
+              );
+            }
+          },
+          warn: (text) => logger.warn(`envoy: ${text}`),
+        },
+      );
+      markCommand(receipt, "shell-launching");
+      const outcome = await executeShellCommand(adapter, session, command, receipt.body, {
+        limitMs: SHELL_COMMAND_LIMIT_MS,
+        messageId,
+      });
+      if (outcome.refusal !== undefined) {
+        const commandOutcome = outcome.refusal === "busy" ? "refused" : "not_sent";
+        markCommand({ ...receipt, command_outcome: commandOutcome }, "shell-refused");
+        await postTypedInputReply(delivery, session, commandReply(outcome.report, commandOutcome));
+        return;
       }
       await postTypedInputReply(
         delivery,
         session,
-        commandReply(report, started ? "ran" : "refused")
+        commandReply(outcome.report, outcome.result !== undefined ? "ran" : "refused")
       );
     });
   };
@@ -2952,7 +2929,7 @@ function installPersonTurns(
   return {
     btwEvents,
     noteBtw,
-    runningShellCommands,
+    stopRunningShellCommands: stopAllShellCommands,
     answeringCommands,
     commandAnswerKey,
     answerCommand,
@@ -8319,11 +8296,11 @@ function stopRuntimeSubscription(scope: { readonly vars: EnvoyExtensionState }):
 }
 
 function stopShellCommands(
-  scope: Pick<PersonTurnsPart, "returnedShells" | "cancelReturnedShell" | "runningShellCommands">
+  scope: Pick<PersonTurnsPart, "returnedShells" | "cancelReturnedShell" | "stopRunningShellCommands">
 ): void {
-  const { returnedShells, cancelReturnedShell, runningShellCommands } = scope;
+  const { returnedShells, cancelReturnedShell, stopRunningShellCommands } = scope;
   for (const key of returnedShells.keys()) cancelReturnedShell(key);
-  for (const running of runningShellCommands.values()) running.stop();
+  stopRunningShellCommands();
 }
 
 function moveClaimInstanceFirst(
@@ -8420,7 +8397,7 @@ function installSessionLifecycle(
     restoreLocalSessionState,
     bindDispatchSession,
     cardWake,
-    runningShellCommands,
+    stopRunningShellCommands,
     returnedCommandReplies,
     returnedShells,
     cancelReturnedShell,
@@ -8642,7 +8619,7 @@ function installSessionLifecycle(
     settleAgentStreamTurn();
     tmuxPlaces.shutDown();
     cardWake.cancel();
-    stopShellCommands({ returnedShells, cancelReturnedShell, runningShellCommands });
+    stopShellCommands({ returnedShells, cancelReturnedShell, stopRunningShellCommands });
     moveClaimInstanceFirst({ publishedInterface, claimInstance });
     vars.recordedSessionKey = recordEnvoySession({
       previousKey: vars.recordedSessionKey,
