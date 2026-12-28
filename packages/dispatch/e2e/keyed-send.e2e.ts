@@ -79,9 +79,11 @@ test("a send whose answer is lost is tried again under its key, and delivered on
     });
     expect(second).toEqual(first);
     expect((await answer.json()).body).toBe("Exactly once, please");
-    expect(await getSentMessages()).toMatchObject([
-      { message: "Exactly once, please", target_session: plannerSession.session_id },
-    ]);
+    await expect
+      .poll(getSentMessages)
+      .toMatchObject([
+        { message: "Exactly once, please", target_session: plannerSession.session_id },
+      ]);
     const row = agentRow(page, plannerSession.session_id);
     await expect(row.getByRole("textbox", { name: "Comment" })).toHaveValue("");
     await expect(row.getByText(/^Couldn't send/)).toHaveCount(0);
