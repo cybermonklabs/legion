@@ -46,7 +46,9 @@ func TestReadBodyReadsAnAnswerAsLogRefusalWritesIt(t *testing.T) {
 		{"a permission 403 cut off, with no rate header", http.StatusForbidden, http.Header{}, permission[:20], false, BodyReading{Class: "unclassified", Gap: true}},
 		{"a 404 with none remaining", http.StatusNotFound, spent, `{"message":"Not Found"}`, true, BodyReading{}},
 		{"a 422 naming a wait with none remaining", http.StatusUnprocessableEntity,
-			http.Header{"Retry-After": {"60"}, "X-Ratelimit-Remaining": {"0"}}, `{"message":"Validation Failed"}`, true, BodyReading{}},
+			http.Header{"Retry-After": {"60"}, "X-Ratelimit-Remaining": {"0"}}, `{"message":"Validation Failed"}`, true, BodyReading{Class: "primary"}},
+		{"a 422 of a permission's message with none remaining", http.StatusUnprocessableEntity, spent, permission, true, BodyReading{Class: "primary"}},
+		{"a 422 of a validation failure", http.StatusUnprocessableEntity, http.Header{"X-Ratelimit-Remaining": {"4000"}}, `{"message":"Validation Failed"}`, true, BodyReading{}},
 		{"a 200 with none remaining", http.StatusOK, spent, `{"token":"t"}`, true, BodyReading{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

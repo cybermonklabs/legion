@@ -27,6 +27,7 @@ const (
 	rulePrimary    = `{"message":"API rate limit exceeded for installation ID 7.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`
 	rulePermission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}`
 	ruleTyped      = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 7."}]}`
+	ruleValidation = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}],"documentation_url":"https://docs.github.com/rest/issues/issues#create-an-issue"}`
 )
 
 // TestTheRefusalRuleReadsEachAnswer holds the rule every classifier of GitHub's answers keeps
@@ -35,8 +36,11 @@ const (
 // with errors each naming its type or its message; a query's object with data or errors, each of
 // its errors naming its type or its message. A body that is empty, cut off, past the inspection
 // limit, stops short of its JSON, or names no message and holds an error that names neither (an
-// empty error object) is a gap. The body passes on unchanged. A row with no body is sent as
-// http.NoBody, as net/http hands on an answer of Content-Length 0.
+// empty error object) is a gap. A 422 is read by a 403's rate evidence and is a refusal on it
+// alone: a 422 of a validation failure, or of a permission's message, is no refusal, and one whose
+// body was cut off is a gap of the class its headers name, if any (the named revert:
+// githubrate-rule-drops-the-422-branch). The body passes on unchanged. A row with no body is sent
+// as http.NoBody, as net/http hands on an answer of Content-Length 0.
 func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 	t.Parallel()
 	var zipped bytes.Buffer
@@ -110,6 +114,14 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a query's 200 of data and an empty error object", http.StatusOK, http.Header{}, `{"data":{"viewer":{"login":"a"}},"errors":[{}]}`, false, true, "", true},
 		{"a query's 200 of a repository not found", http.StatusOK, http.Header{}, `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"locations":[{"line":1,"column":2}],"message":"Could not resolve to a Repository with the name 'o/r'."}]}`, false, true, "", false},
 		{"a REST 200 holding the words", http.StatusOK, spent, ruleTyped, false, false, "", false},
+		{"a 422 with no request remaining", http.StatusUnprocessableEntity, spent, ruleValidation, false, false, "primary", false},
+		{"a 422 with Retry-After", http.StatusUnprocessableEntity, waited, ruleValidation, false, false, "secondary", false},
+		{"a headerless 422 naming the secondary limit", http.StatusUnprocessableEntity, http.Header{}, ruleSecondary, false, false, "secondary", false},
+		{"a headerless 422 naming the installation's limit", http.StatusUnprocessableEntity, http.Header{}, rulePrimary, false, false, "primary", false},
+		{"a 422 of a validation failure", http.StatusUnprocessableEntity, left, ruleValidation, false, false, "", false},
+		{"a 422 of a permission's message with requests remaining", http.StatusUnprocessableEntity, left, rulePermission, false, false, "", false},
+		{"a 422 whose body was cut off", http.StatusUnprocessableEntity, http.Header{}, ruleValidation[:30], true, false, "", true},
+		{"a 422 with no request remaining whose body was cut off", http.StatusUnprocessableEntity, spent, ruleValidation[:30], true, false, "primary", true},
 		{"a 404", http.StatusNotFound, spent, rulePrimary, false, false, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

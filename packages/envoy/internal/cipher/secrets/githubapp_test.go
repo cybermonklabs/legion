@@ -356,7 +356,7 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 		"GitHub's secondary rate limit, 403":            {github(secondary), value, "upstream", "a rate limit; retry after 60s", 1, "secondary"},
 		"GitHub's secondary rate limit naming its wait": {github(named), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
 		"GitHub's 403 naming only its wait":             {github(forbiddenWaits), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
-		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1, ""},
+		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs logtest.Buffer
@@ -602,6 +602,7 @@ func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 		return reply{status: status, header: header, body: body}
 	}
 	const permission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app","status":"403"}`
+	const validation = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}],"documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app","status":"422"}`
 	noneLeft := func(now time.Time) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(time.Second).Unix(), 10)}}
 	}
@@ -637,7 +638,11 @@ func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 		}, []string{`outcome="rate_limited",attempt="1"} 1`}, 1, "upstream", []string{"unclassified"}, nil},
 		{"a 422 with none remaining, then a token", func(now time.Time) []reply {
 			return []reply{installed, answer(http.StatusUnprocessableEntity, noneLeft(now), `{"message":"Validation Failed"}`), tokenMinted}
-		}, []string{`outcome="rate_limited",attempt="1"} 1`, `outcome="ok",attempt="2"} 1`}, 2, "", nil, nil},
+		}, []string{`outcome="rate_limited",attempt="1"} 1`, `outcome="ok",attempt="2"} 1`}, 2, "", []string{"primary"}, nil},
+		{"a 422 of a validation failure", func(time.Time) []reply {
+			refused := answer(http.StatusUnprocessableEntity, http.Header{"X-Ratelimit-Remaining": {"4000"}}, validation)
+			return []reply{installed, refused, refused, refused}
+		}, []string{`outcome="refused",attempt="1"} 1`, `outcome="rate_limited",attempt="1"} 0`, `outcome="ok",attempt="1"} 1`}, 1, "narrowing", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs logtest.Buffer

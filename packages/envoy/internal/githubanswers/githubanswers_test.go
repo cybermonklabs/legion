@@ -24,13 +24,19 @@ import (
 const ruleDir = "githubrate"
 
 // refusalStatuses are the statuses the shared rule reads as a refusal (githubrate's
-// isRuleRefusalStatus), each as an integer literal and as net/http's constant. An observing item
-// that compares a status with one of them, or has a case of one, decides by a predicate of its own.
+// isRuleRefusalStatus, rulePredicate), each as an integer literal and as net/http's constant. An
+// observing item that compares a status with one of them, or has a case of one, decides by a
+// predicate of its own.
 var refusalStatuses = []struct{ literal, constant string }{
 	{"401", "StatusUnauthorized"},
 	{"403", "StatusForbidden"},
+	{"422", "StatusUnprocessableEntity"},
 	{"429", "StatusTooManyRequests"},
 }
+
+// rulePredicate is the shared rule's one status predicate, in ruleDir: the statuses it names are
+// refusalStatuses.
+const rulePredicate = "isRuleRefusalStatus"
 
 // ruleEntries are the shared rule's entry points that another package calls through its import of
 // githubrate: ReadAnswer and ReadTextAnswer for a body that streams, LogRefusal for a body
@@ -148,17 +154,21 @@ var gitHubObservers = map[string]string{
 // <reason>. It fails when an item has no row, when a row names an item the discovery no longer
 // finds or a count it does not find, when an observing item reaches no entry point, and when an
 // observing item breaks the rule in its own body: it calls isRefusalStatus, compares a status with
-// 401, 403 or 429 (or http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests) or
-// has a case of one, or copies the rule's reading piecemeal, calling Class() or NonRate() on it
-// rather than handing the whole reading and the moment its answer arrived to its line.
+// 401, 403, 422 or 429 (or http.StatusUnauthorized, http.StatusForbidden,
+// http.StatusUnprocessableEntity, http.StatusTooManyRequests) or has a case of one, or copies the
+// rule's reading piecemeal, calling Class() or NonRate() on it rather than handing the whole reading
+// and the moment its answer arrived to its line.
 //
-// Its controls: the discovery finds the known items (boundStatusTransport, countingTransport and the
-// owner lookup's RoundTrip call) in a walk of at least 1000 files, and, in a fixture module, it
-// finds each kind of item, leaves out a package that does not import the rule, and refuses each
-// break of the rule while it passes the item that keeps it. The named reverts:
-// githubanswers-check-ignores-isrefusalstatus (the check reads no call of isRefusalStatus, which the
-// fixture's control catches), proxy-owner-lookup-copies-the-class-alone and
-// githubrate-counting-transport-403-429-only.
+// Its controls: the statuses it holds an item to are those the rule's own predicate
+// (isRuleRefusalStatus) names; the discovery finds the known items (boundStatusTransport,
+// countingTransport and the owner lookup's RoundTrip call) in a walk of at least 1000 files; and,
+// in a fixture module, it finds each kind of item, leaves out a package that does not import the
+// rule, and refuses each break of the rule, a comparison with 422 among them, while it passes the
+// item that keeps it. The named reverts: githubanswers-check-ignores-isrefusalstatus (the check
+// reads no call of isRefusalStatus, which the fixture's control catches),
+// proxy-owner-lookup-copies-the-class-alone, githubrate-counting-transport-403-429-only and
+// githubrate-rule-drops-the-422-branch (the predicate names no 422, which the first control
+// catches).
 func TestEveryGitHubAnswerGoesThroughTheSharedRule(t *testing.T) {
 	t.Parallel()
 	root := moduleRoot(t)
@@ -171,6 +181,35 @@ func TestEveryGitHubAnswerGoesThroughTheSharedRule(t *testing.T) {
 	}
 	found := m.discover()
 	table := tableOf(t, gitHubAnswerPaths)
+	t.Run("control: the statuses are those the rule's predicate names", func(t *testing.T) {
+		var named []string
+		for _, fn := range m.packages[ruleDir].funcs[rulePredicate] {
+			ast.Inspect(fn.body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.SelectorExpr:
+					if fn.file.http != "" && isIdent(n.X, fn.file.http) && strings.HasPrefix(n.Sel.Name, "Status") {
+						named = append(named, n.Sel.Name)
+					}
+				case *ast.BasicLit:
+					if n.Kind == token.INT {
+						named = append(named, n.Value)
+					}
+				}
+				return true
+			})
+		}
+		var want []string
+		for _, status := range refusalStatuses {
+			want = append(want, status.constant)
+		}
+		slices.Sort(named)
+		switch {
+		case len(named) == 0:
+			t.Errorf("UNKNOWN: the walk finds no status in %s's %s; the inventory cannot say which statuses the rule reads", ruleDir, rulePredicate)
+		case !slices.Equal(named, slices.Sorted(slices.Values(want))):
+			t.Errorf("the rule's predicate %s names the statuses %q; the inventory holds each item to %q", rulePredicate, named, want)
+		}
+	})
 	t.Run("control: the discovery finds the known answer paths", func(t *testing.T) {
 		if !m.packages[ruleDir].addresses {
 			t.Errorf("the discovery takes the rule's own package, %s, to address no GitHub", ruleDir)
@@ -767,6 +806,29 @@ func (t casedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return answer, err
 }
 
+type unprocessableTransport struct{ base http.RoundTripper }
+
+func (t unprocessableTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if err == nil && answer.StatusCode == http.StatusUnprocessableEntity {
+		observe(answer)
+	}
+	return answer, err
+}
+
+type casedUnprocessableTransport struct{ base http.RoundTripper }
+
+func (t casedUnprocessableTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if err == nil {
+		switch answer.StatusCode {
+		case 422:
+			observe(answer)
+		}
+	}
+	return answer, err
+}
+
 type cleanTransport struct{ base http.RoundTripper }
 
 func (t cleanTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -833,11 +895,13 @@ func checkFixture(t *testing.T) {
 	want := []string{
 		"tap/tap.go: RoundTrip call in piecemeal",
 		"tap/tap.go: casedTransport.RoundTrip",
+		"tap/tap.go: casedUnprocessableTransport.RoundTrip",
 		"tap/tap.go: cleanTransport.RoundTrip",
 		"tap/tap.go: comparingTransport.RoundTrip",
 		"tap/tap.go: http.Client literal in var client",
 		"tap/tap.go: predicateTransport.RoundTrip",
 		"tap/tap.go: silentTransport.RoundTrip",
+		"tap/tap.go: unprocessableTransport.RoundTrip",
 	}
 	if got := slices.Sorted(maps.Keys(found)); !slices.Equal(got, want) {
 		t.Errorf("in the fixture, the discovery finds %q; want %q, and nothing of other, which imports no rule", got, want)
@@ -845,20 +909,24 @@ func checkFixture(t *testing.T) {
 	table := tableOf(t, []row{
 		{key: "tap/tap.go: RoundTrip call in piecemeal", is: observes},
 		{key: "tap/tap.go: casedTransport.RoundTrip", is: observes},
+		{key: "tap/tap.go: casedUnprocessableTransport.RoundTrip", is: observes},
 		{key: "tap/tap.go: cleanTransport.RoundTrip", is: observes},
 		{key: "tap/tap.go: comparingTransport.RoundTrip", is: observes},
 		{key: "tap/tap.go: http.Client literal in var client", is: wrapsPre + "tap/tap.go: cleanTransport.RoundTrip"},
 		{key: "tap/tap.go: silentTransport.RoundTrip", is: observes},
+		{key: "tap/tap.go: unprocessableTransport.RoundTrip", is: observes},
 		{key: "tap/tap.go: goneTransport.RoundTrip", is: observes},
 	})
 	delete(table, "tap/tap.go: predicateTransport.RoundTrip")
 	refused := map[string]string{
-		"tap/tap.go: predicateTransport.RoundTrip": "the inventory does not list",
-		"tap/tap.go: RoundTrip call in piecemeal":  "calls Class()",
-		"tap/tap.go: casedTransport.RoundTrip":     "has a case of 429",
-		"tap/tap.go: comparingTransport.RoundTrip": "compares a status with http.StatusForbidden",
-		"tap/tap.go: silentTransport.RoundTrip":    "reaches no entry point",
-		"tap/tap.go: goneTransport.RoundTrip":      "no longer finds",
+		"tap/tap.go: predicateTransport.RoundTrip":          "the inventory does not list",
+		"tap/tap.go: RoundTrip call in piecemeal":           "calls Class()",
+		"tap/tap.go: casedTransport.RoundTrip":              "has a case of 429",
+		"tap/tap.go: casedUnprocessableTransport.RoundTrip": "has a case of 422",
+		"tap/tap.go: comparingTransport.RoundTrip":          "compares a status with http.StatusForbidden",
+		"tap/tap.go: unprocessableTransport.RoundTrip":      "compares a status with http.StatusUnprocessableEntity",
+		"tap/tap.go: silentTransport.RoundTrip":             "reaches no entry point",
+		"tap/tap.go: goneTransport.RoundTrip":               "no longer finds",
 	}
 	for _, key := range slices.Sorted(maps.Keys(unionKeys(found, table))) {
 		listed, inTable := table[key]
