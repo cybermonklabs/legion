@@ -1892,7 +1892,7 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
-_MEASURED_NAMES = {"own": ["@bun_checkout//:packages/dispatch/names.txt"], "whole": []}
+_MEASURED_NAMES = {"own": ["@bun_checkout//:packages/dispatch/names.txt", "@bun_checkout//:scripts/names.txt"], "whole": []}
 
 [
     bun_build(
