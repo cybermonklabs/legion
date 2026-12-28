@@ -301,8 +301,8 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(2);
     expectOwedAnswers(pane, answers, {
-      1: { turnEnd: [owed], timerReads: "none" },
-      2: { turnEnd: [], firstTimerRead: OWES_NOTHING },
+      1: { turnEnd: owed, timerReads: "none" },
+      2: { turnEnd: "reported, no read", firstTimerRead: OWES_NOTHING },
     });
     expect(pane.publishes()).toEqual([]);
     const entries = await pane.phaseEntries();
