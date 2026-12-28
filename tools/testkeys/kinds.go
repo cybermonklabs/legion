@@ -44,8 +44,8 @@ var kinds = map[string]kind{
 	"go_module_command": {defined: []definition{{"bazel/go/module_command.bzl", "go_module_command", "7f60a40b30657b93"}}},
 	"go_sdk_tool":       {defined: []definition{{"bazel/tools/defs.bzl", "go_sdk_tool", "635efd722ac3aad1"}}},
 	"go_sdk_command":    {defined: []definition{{"bazel/go/sdk_command.bzl", "go_sdk_command", "aa763bfeb60de30a"}}},
-	// Its tree of modules is @go_module_proxy, a go_module_proxy that MODULE.bazel makes from the modules of
-	// go.work and from those of a nats-server release, so that definition is read with it. The go command takes
+	// Its tree of modules is @go_module_proxy, a go_module_proxy that go_module_proxy_repository makes from the
+	// modules of go.work and from those of a nats-server release, so that definition is read with it. The go command takes
 	// only what the modules of go.work name, each checked by their go.sum, so the go.mod and go.sum of that
 	// release are not in the key. Its two programs are of bazel/go. A seed that a BUILD file gives it is made by
 	// a go_module_seed, which is no kind of this list, so a test that gets such a binary has no key. Its
@@ -81,8 +81,9 @@ var elsewhere = map[string]struct {
 }{
 	// deb_package of bazel/deb/repositories.bzl fetches it by bazel/deb/tar.lock.json.
 	"@tar//:files": {[]string{`"tar"`}, "1c711b4f9c4ce282", definition{"bazel/deb/repositories.bzl", "", "506527af312f0809"}},
-	// A go_module_proxy of bazel/go, from go.work's modules and those of a nats-server release (above).
-	"@go_module_proxy//:proxy": {[]string{`"go_module_proxy"`}, "8f58157d9e956872", definition{"bazel/go/module_proxy.bzl", "", "743e312e298e5cfc"}},
+	// go_module_proxy_repository of bazel/go/module_proxy.bzl makes it, of the modules of go.work and those of a
+	// nats-server release (above).
+	"@go_module_proxy//:proxy": {[]string{`"go_module_proxy"`}, "b413c31dbf04567a", definition{"bazel/go/module_proxy.bzl", "", "5c52aaa3dd900e12"}},
 	// The Go toolchain has the version of go.work, and the C one that of hermetic_cc_toolchain.
 	"@rules_go//go:toolchain": {[]string{`"go_sdk"`, "register_toolchains"}, "93bd20cd8fde275e", definition{}},
 }

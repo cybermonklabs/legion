@@ -152,14 +152,14 @@ func TestALoadOfAFileThatNoKeyHoldsLeavesNoKey(t *testing.T) {
 // statement leaves it one, since MODULE.bazel itself is in every key.
 func TestWhatADefinitionNamesElsewhereIsReadWithIt(t *testing.T) {
 	const lock, rule = "//bazel/deb:tar.lock.json", `deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")`
-	const proxy, sdk, zig = "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod", `go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")`, `    "@zig_sdk//toolchain:linux_arm64_gnu.2.28",`
+	const proxy, sdk, zig = `kind = "workspace",`, `go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")`, `    "@zig_sdk//toolchain:linux_arm64_gnu.2.28",`
 	const line = ". What decides that, MODULE.bazel:"
 	tar, modules, toolchain := `"@tar//:files"`, `"@go_module_proxy//:proxy"`, `"@rules_go//go:toolchain"`
 	read := readOnce(t)
 	for name, c := range map[string]struct{ kind, old, with, want string }{
 		"@tar from another lock":            {"extract_go_module_proxy", lock, "//bazel/deb:next.lock.json", tar + line},
 		"@tar by another rule":              {"extract_go_module_proxy", rule, strings.Replace(rule, "repositories.bzl", "next.bzl", 1), tar + line},
-		"@go_module_proxy of other modules": {"go_coverage_test_binary", proxy, "@@//tools:next/go.mod", modules + line},
+		"@go_module_proxy of other modules": {"go_coverage_test_binary", proxy, `kind = "served",`, modules + line},
 		"no @go_module_proxy":               {"go_coverage_test_binary", `name = "go_module_proxy",`, `name = "next",`, modules + ". What decides that, nothing in MODULE.bazel, "},
 		"another tag of the Go SDK":         {"go_sdk_command", sdk, sdk + "\ngo_sdk.from_file(go_work = \"//:go.work\")", toolchain + line},
 		"the Go SDK by a second name":       {"go_sdk_tool", sdk, sdk + "\nmore = use_extension(\"@rules_go//go:extensions.bzl\", \"go_sdk\")", toolchain + line},
