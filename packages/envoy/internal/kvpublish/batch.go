@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/internal/serverheader"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -42,8 +44,8 @@ var ErrBatchTooLarge = errors.New("the batch is too large")
 // say when Subject is outside the stream: no message is there, so a Condition with Last 0 always holds.
 //
 // Subject is not > alone. For it the server looks at the stream's last number and at no other, so it
-// finds no message once that one is gone. <prefix>.>, with the prefix of the stream's subjects, says
-// the same and is right.
+// finds no message once that one is gone. <prefix>.> does not have this limit, and covers the whole
+// stream where all its subjects share the prefix.
 type Condition struct {
 	Subject string
 	Last    uint64
@@ -82,11 +84,8 @@ func (m Message) headers() (nats.Header, error) {
 		header = nats.Header{}
 	}
 	if m.Condition != nil {
-		if m.Condition.Subject == ">" {
-			return nil, fmt.Errorf("its condition is on %q: %w: name the prefix of the stream's subjects, as in %q", ">", nats.ErrBadSubject, "<prefix>.>")
-		}
-		if !validSubject(m.Condition.Subject, true) {
-			return nil, fmt.Errorf("its condition is on %q: %w", m.Condition.Subject, nats.ErrBadSubject)
+		if err := checkConditionSubject(m.Condition.Subject); err != nil {
+			return nil, fmt.Errorf("its condition is on %q: %w", m.Condition.Subject, err)
 		}
 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(m.Condition.Last, 10))
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, m.Condition.Subject)
@@ -107,6 +106,18 @@ func (m Message) headers() (nats.Header, error) {
 	return header, nil
 }
 
+func checkConditionSubject(subject string) error {
+	if subject == ">" {
+		return fmt.Errorf("%w: name the prefix of the stream's subjects, as in %q", nats.ErrBadSubject, "<prefix>.>")
+	}
+	for token := range strings.SplitSeq(strings.TrimSuffix(subject, ".>"), ".") {
+		if token != "*" && !native.ValidSubjectToken(token) {
+			return nats.ErrBadSubject
+		}
+	}
+	return nil
+}
+
 // Batch stores messages on their one stream, all of them or none, and answers the sequence of the
 // last. One message alone is an ordinary write. The stream allows atomic publishing
 // (AllowAtomicPublish) and keeps by limits: one that keeps by interest answers a sequence for a message
@@ -118,9 +129,12 @@ func (m Message) headers() (nats.Header, error) {
 // on a wildcard or on another key: Batch refuses one on a subject that an earlier message of the
 // batch is on, which the server never takes.
 //
-// A write whose answer did not come, or cannot be read, is an outage (IsOutage): it may be stored, and
-// its caller reads before it goes on. A refusal stored nothing. It is a WrongLast, an ErrWriteUnderWay
-// or the server's own jetstream.APIError, or it comes before the first message is sent:
+// A write whose answer did not come, cannot be read, or is an error that is Unavailable, is an outage
+// (IsOutage): it may be stored, and its caller reads before it goes on. A batch may then be stored in
+// part, since a stream with one copy commits it message by message and stops where its store fails.
+//
+// A refusal stored nothing. It is a WrongLast, an ErrWriteUnderWay or another jetstream.APIError of the
+// server, or it comes before the first message is sent:
 //
 //   - for the batch: it has no message, it has a Condition on a subject that an earlier message is on
 //     or a Purge of one, or it is an ErrBatchTooLarge;
@@ -129,8 +143,7 @@ func (m Message) headers() (nats.Header, error) {
 //     nats.ErrBadHeaderMsg for a header's key that the client does not take, or a nats.ErrMaxPayload
 //     for headers and data past the server's payload limit.
 //
-// A subject is a nats.ErrBadSubject unless each of its tokens is a native.ValidSubjectToken: not empty,
-// and without white space, a wildcard, a control character (the byte 0x7F is one) or invalid UTF-8. A
+// A subject is a nats.ErrBadSubject unless each of its tokens is a native.ValidSubjectToken. A
 // Condition's may also have wildcards as whole tokens, with > at its end only and not alone.
 func Batch(ctx context.Context, conn *nats.Conn, messages ...Message) (uint64, error) {
 	if len(messages) == 0 {

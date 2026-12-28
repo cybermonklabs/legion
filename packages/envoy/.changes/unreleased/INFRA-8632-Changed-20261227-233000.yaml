@@ -4,7 +4,8 @@ body: |-
   `Nats-Msg-Id`. The webhook intake receiver stores a delivery whose event holds such a name without
   its event header, and answers `503` `store_error` to one whose hook id or target type holds one.
   A presence record's and a session position's write make the same check before they are sent, and
-  one whose answer cannot be read counts as a write that may be stored, no longer as a refused one.
+  one whose answer cannot be read, or is the server's error 10063, counts as a write that may be
+  stored, no longer as a refused one.
 time: 2026-12-27T23:30:00Z
 custom:
   Issue: INFRA-8632

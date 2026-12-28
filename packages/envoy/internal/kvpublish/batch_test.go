@@ -95,13 +95,15 @@ func TestAConditionMayNameEverySubjectOfASession(t *testing.T) {
 	requireStored(t, "another session's first copy", last, err, 2)
 	last, err = kvpublish.Batch(ctx, conn, mail("a", "right", anyOf("a", 1)))
 	requireStored(t, "a copy behind one on another subject of the session", last, err, 3)
+	last, err = kvpublish.Batch(ctx, conn, mail("b", "right", &kvpublish.Condition{Subject: "mail.>", Last: 3}))
+	requireStored(t, "a copy behind the last one of every session", last, err, 4)
 
 	_, err = kvpublish.Batch(ctx, conn, mail("a", "left", anyOf("a", 1)))
 	requireWrongLast(t, "a copy behind one that is not the session's last", err, 3)
 	_, err = kvpublish.Batch(ctx, conn, mail("c", "left", anyOf("c", 2)))
 	requireWrongLast(t, "a copy behind one that the session does not have", err, 0)
-	if got := lastSequence(t, stream); got != 3 {
-		t.Fatalf("the stream ends at %d, want 3: a refused copy is stored", got)
+	if got := lastSequence(t, stream); got != 4 {
+		t.Fatalf("the stream ends at %d, want 4: a refused copy is stored", got)
 	}
 }
 
@@ -522,6 +524,43 @@ func TestWhatTheServerAnswersAConditionalWrite(t *testing.T) {
 		}
 		if last, err := kvpublish.Batch(testwait.Context(t), conn, messages...); err == nil || !row.want(err) {
 			t.Errorf("%s = %d, %v", row.name, last, err)
+		}
+	}
+}
+
+func TestARefusalThatLeavesTheWriteOpenIsAnOutage(t *testing.T) {
+	t.Parallel()
+	conn := connect(t, testnats.URL(t))
+	outages := map[int]bool{}
+	for code := 10000; code < 11000; code++ {
+		if kvpublish.Unavailable(uint16(code)) {
+			outages[code] = true
+		}
+	}
+	const sequenceMismatch, tooManyOpenBatches = 10063, 10210
+	outages[sequenceMismatch], outages[tooManyOpenBatches] = true, false
+	for code, outage := range outages {
+		refusal := fmt.Sprintf(`{"error":{"code":503,"err_code":%d,"description":"refused"}}`, code)
+		for i, row := range []struct {
+			name     string
+			messages int
+			answers  []string
+		}{
+			{"one message", 1, []string{refusal}},
+			{"the first message of a batch", 2, []string{refusal}},
+			{"the last message of a batch", 2, []string{"", refusal}},
+		} {
+			subject := fmt.Sprintf("answers.code%d.%d", code, i)
+			answering(t, conn, subject, row.answers...)
+			messages := make([]kvpublish.Message, row.messages)
+			for i := range messages {
+				messages[i].Subject = subject
+			}
+			_, err := kvpublish.Batch(testwait.Context(t), conn, messages...)
+			var refused *jetstream.APIError
+			if !errors.As(err, &refused) || int(refused.ErrorCode) != code || kvpublish.IsOutage(err) != outage {
+				t.Errorf("%d to %s = %v, an outage: %t, want %t", code, row.name, err, kvpublish.IsOutage(err), outage)
+			}
 		}
 	}
 }

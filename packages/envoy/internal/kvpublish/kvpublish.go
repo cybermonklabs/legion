@@ -85,7 +85,7 @@ func checkSend(conn *nats.Conn, msgs ...*nats.Msg) error {
 		limit = conn.MaxPayload()
 	}
 	for _, msg := range msgs {
-		if !validSubject(msg.Subject, false) {
+		if !validSubject(msg.Subject) {
 			return fmt.Errorf("publish to %q: %w", msg.Subject, nats.ErrBadSubject)
 		}
 		if err := serverheader.Check(msg.Header); err != nil {
@@ -102,14 +102,11 @@ func checkSend(conn *nats.Conn, msgs ...*nats.Msg) error {
 	return nil
 }
 
-func validSubject(subject string, wildcards bool) bool {
-	ended := false
+func validSubject(subject string) bool {
 	for token := range strings.SplitSeq(subject, ".") {
-		wildcard := wildcards && (token == "*" || token == ">")
-		if ended || (!wildcard && !native.ValidSubjectToken(token)) {
+		if !native.ValidSubjectToken(token) {
 			return false
 		}
-		ended = token == ">"
 	}
 	return true
 }
@@ -184,8 +181,11 @@ func wrongLast(subject string, refusal *jetstream.APIError) error {
 	return &WrongLast{Last: last, err: err}
 }
 
-var unavailable = []uint16{10004, 10008, 10009, 10023, 10077, 10118, 10119, 10163, 10194, 10195}
+var unavailable = []uint16{10004, 10008, 10009, 10023, 10063, 10077, 10118, 10119, 10163, 10194, 10195}
 
+// Unavailable reports whether an error of the server with this code leaves open what became of a write.
+// The server sends 10063 while it applies a write that the copies of the stream have agreed on, and it
+// can store that same write afterwards.
 func Unavailable(code uint16) bool {
 	return slices.Contains(unavailable, code)
 }

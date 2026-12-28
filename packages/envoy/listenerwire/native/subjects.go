@@ -11,6 +11,9 @@ import (
 
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+// ValidSubjectToken reports whether token is one token of a subject without wildcards: it is not empty,
+// is valid UTF-8, and holds no dot, *, >, white space or control character. The byte 0x7F is a control
+// character.
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
