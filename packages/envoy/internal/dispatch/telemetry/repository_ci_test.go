@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -197,9 +196,9 @@ func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetr
 			t.Fatal(err)
 		}
 		for _, message := range messages {
-			stream := testnatsstream.NotificationsStream
-			if strings.HasPrefix(message.Subject, contracts.CITopicPrefix) {
-				stream = testnatsstream.CIStream
+			stream, _, ok := testnatsstream.DurableOf(testnatsstream.NotificationsFilters, message.Subject)
+			if !ok {
+				t.Fatalf("no durable of the event store reads subject %s", message.Subject)
 			}
 			row, err := json.Marshal(map[string]string{"stream": stream, "subject": message.Subject, "body": string(message.Data)})
 			if err != nil {
