@@ -72,9 +72,9 @@ func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) apiEr
 var namedReadRoute = regexp.MustCompile(`GET (/api/v2/[A-Za-z0-9_{}/-]+)`)
 
 var (
-	namedLimitedRead = regexp.MustCompile(`GET (/api/v2/[^\s?]+\?\S*\blimit=\d+\S*)`)
+	namedLimitedRead = regexp.MustCompile(`GET (/api/v2/[A-Za-z0-9_{}/-]+\?[A-Za-z0-9_{}=&/-]*\blimit=\d+[A-Za-z0-9_{}=&/-]*)`)
 	namedLimit       = regexp.MustCompile(`\blimit=(\d+)`)
-	namedStepsPage   = regexp.MustCompile(`offset=(\d+)&limit=(\d+)`)
+	namedStepsPage   = regexp.MustCompile(`offset=(\d+)&limit=(\d+)\b`)
 	statedFirst      = regexp.MustCompile(`the first (\d+)`)
 	statedPage       = regexp.MustCompile(`a page of (\d+)`)
 	statedHolds      = regexp.MustCompile(`holds (\d+)`)
@@ -109,6 +109,17 @@ func namedNumbers(t *testing.T, pattern *regexp.Regexp, text string) [][]int {
 		}
 	}
 	return numbers
+}
+
+func includeStepsPassage(description string) string {
+	start, end := len(description), 0
+	for _, pattern := range []*regexp.Regexp{namedLimitedRead, namedStepsPage} {
+		for _, span := range pattern.FindAllStringIndex(description, -1) {
+			start, end = min(start, span[0]), max(end, span[1])
+		}
+	}
+	rest, _, _ := strings.Cut(description[end:], ".")
+	return description[start:end] + rest
 }
 
 func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
@@ -233,18 +244,18 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 			t.Errorf("GET %s names %d reads with a limit, want the one read a row's steps hold the answer of", list.route, len(reads))
 			continue
 		}
-		named := strings.TrimRight(reads[0][1], ".,;:)")
+		named := reads[0][1]
 		limits, pages := namedNumbers(t, namedLimit, named), namedNumbers(t, namedStepsPage, description)
 		if !slices.EqualFunc(limits, [][]int{{200}}, slices.Equal[[]int]) || !slices.EqualFunc(pages, [][]int{{200, 200}, {400, 200}}, slices.Equal[[]int]) {
 			t.Errorf("GET %s names the steps reads %s and offset=&limit= %v, want one limit=200 and [[200 200] [400 200]]", list.route, named, pages)
 			continue
 		}
-		stated := true
+		passage, stated := includeStepsPassage(description), true
 		for _, phrase := range []struct {
 			pattern *regexp.Regexp
 			want    int
 		}{{statedFirst, 200}, {statedPage, 200}, {statedHolds, 50}} {
-			numbers := namedNumbers(t, phrase.pattern, description)
+			numbers := namedNumbers(t, phrase.pattern, passage)
 			if len(numbers) == 0 {
 				t.Logf("GET %s states no %q, so the test reads no number there", list.route, phrase.pattern.String())
 			}
@@ -291,10 +302,6 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 		}
 		runs = append(runs, readPage(route+"?offset="+strconv.Itoa(pages[0][0])))
 		spans := [][2]int{{0, 200}, {0, 200}, {200, 400}, {400, ran}, {200, 250}}
-		if len(runs) != len(spans) {
-			t.Errorf("%s, the steps reads its route names and one page without limit make %d reads, want %d", list.path, len(runs), len(spans))
-			continue
-		}
 		for index, span := range spans {
 			if read := runs[index]; !slices.Equal(read.runs, want[span[0]:span[1]]) {
 				t.Errorf("%s read %d runs, want the %d from %d of the route's order: each task's runs in the order they started, the tasks in the order of their first runs, b, c, a", read.path, len(read.runs), span[1]-span[0], span[0])

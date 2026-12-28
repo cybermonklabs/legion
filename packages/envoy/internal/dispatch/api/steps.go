@@ -409,10 +409,6 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read[key])
 }
 
-// issuesStepTasks reads the runs and the plans of the issues of keys together, and answers each
-// issue's tasks, by key, as issueStepTasks makes them: the one read of an issue's steps behind
-// GET /api/v1/issues/{key}/steps, GET /api/v2/issues/{key}/steps and step-tasks, and an issue
-// list's include=steps.
 func issuesStepTasks(ctx context.Context, q store.Queryer, keys []string) (map[string]model.IssueSteps, error) {
 	steps, err := workflowstore.IssuesStepReads(ctx, q, keys)
 	if err != nil {
