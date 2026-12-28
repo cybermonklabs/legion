@@ -1,9 +1,10 @@
 -- Session identity uses its immutable initial project; a transcript also counts each project that a credential used with
 -- the session was held to.
 -- agent_sessions.person is no proof that nobody else used the session, so a session of no project is a limited member's
--- own only where dispatch_session_reader_person says so. The person is compared first, so that a list of many sessions
--- reads the history only for those of the caller. A session that the caller's credential proves sees its own identity
--- whatever the history says; its transcript can hold another person's words, so that proof does not open it.
+-- own only where dispatch_session_reader_person says so. The person is compared first, and as false where the session
+-- has none, so that a list of many sessions reads the history only for those of the caller. A session that the caller's
+-- credential proves sees its own identity whatever the history says; its transcript can hold another person's words, so
+-- that proof does not open it.
 -- A transcript counts a project's name only while the project exists, so deleting a project would open what it had closed.
 -- A metadata change announces access before commit, while an unchanged heartbeat sends no notification.
 set local lock_timeout = '3s';
@@ -13,7 +14,7 @@ begin atomic
 select coalesce((
         select case when held.project_key is null then
             coalesce(($2->>'open')::boolean, false) or held.id = $2->>'session'
-            or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
+            or coalesce(held.person = $2->>'person', false) and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
         else ($2->'sees') ? held.project_key end
         from public.agent_sessions held where held.id = $1
     ), coalesce(($2->>'open')::boolean, false));
@@ -26,7 +27,7 @@ language sql stable security definer cost 0.0001 set search_path = pg_catalog, p
 begin atomic
 select coalesce((
         select (coalesce(($2->>'open')::boolean, false)
-                or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
+                or coalesce(held.person = $2->>'person', false) and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
             and (held.project_key is null or ($2->'sees') ? held.project_key)
             and not exists (
                 select from unnest(held.target_project_keys) project(key)
