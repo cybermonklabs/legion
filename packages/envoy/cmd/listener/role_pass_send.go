@@ -207,7 +207,7 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 	}
 	s.older = older
 	if !s.handingOver && !older.claimed {
-		s.handingOver, _ = startOneHandover(*s.d.delivery, &s.d.delivery.roleKeepDrains.older, s.role, runKeptRoleDrain)
+		s.handingOver = startKeptRoleDrainWhereNoneRuns(*s.d.delivery, s.role)
 	}
 	return true
 }
@@ -257,14 +257,17 @@ func (s *roleSend) reportOlderKept() {
 			slog.Duration("older_age", s.d.delivery.now().Sub(keptCopyStart(s.older.stored))))...)
 }
 
-func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {
+func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, lane keptLane, seq uint64) bool {
 	ended := make(chan bool, 1)
-	if !startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+	if !startHandover(cfg, lane.role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 		defer cancel()
-		lanes, err := drainKeptLanes(ctx, cfg, role, cfg.now)
+		lanes, err := drainKeptLanes(ctx, cfg, role, cfg.now, nil)
 		endKeptRoleDrain(cfg, role, err)
-		ended <- withoutUnreadLanes(err) == nil && ctx.Err() == nil && !slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled })
+		unread, others := unreadLanes(err)
+		ended <- others == nil && ctx.Err() == nil &&
+			!slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled }) &&
+			(len(unread) == 0 || !mayHaveForwarded(ctx, cfg, lane, seq))
 	}) {
 		return false
 	}
@@ -276,4 +279,14 @@ func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {
 	case <-wait.Done():
 		return false
 	}
+}
+
+func mayHaveForwarded(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, seq uint64) bool {
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, listenerClaimReadTimeout)
+	defer cancel()
+	stored, err := cfg.client.ReadKeptRoleCursorAt(readCtx, lane.role, lane.cursorSubject())
+	if err != nil {
+		return !errors.Is(err, bus.ErrUnreadableSubject)
+	}
+	return keptCopyClaimOf(stored.Cursor, seq).forwardUnconfirmed()
 }

@@ -984,9 +984,9 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 		})
 		return toFirst(subject, item, msgID, window)
 	})
-	clk := newSleepClock()
+	clk := clocktest.New(time.Now())
 	second := harness.config
-	second.clock = clk
+	second.clock = clocktest.TimeoutsAtGiveUp(t, clk)
 	second.roleKeepDrains = newRoleKeepGuards()
 	second.forwardRole = inlineForward(hand("second"))
 

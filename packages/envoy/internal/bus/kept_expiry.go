@@ -27,11 +27,9 @@ type Keep struct {
 	Key      string
 	Since    time.Time
 	Receipts bool
-	// Keyed marks a kept copy of a role send, whose repeats carry its dedupe key and an event id of
-	// their own. KeepOf reads it on a kept role lane alone.
-	Keyed   bool
-	Receipt KeptReceipt
-	Origin  string
+	Keyed    bool
+	Receipt  KeptReceipt
+	Origin   string
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)

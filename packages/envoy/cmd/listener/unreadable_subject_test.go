@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -306,6 +307,41 @@ func TestAKeptRoleDrainDoesNotEndDrainedOnACopyItCannotRead(t *testing.T) {
 	d := newUnreadableDrain(t, "unread-copy")
 	d.reads.Fail(bustest.NextRead, bus.KeptRoleSubject(d.role), -1)
 	d.requireForwardedOnceReadable(t)
+}
+
+func TestALaneThatADrainCannotReadAfterALostAnswerIsReadAgain(t *testing.T) {
+	t.Parallel()
+	d := newUnreadableDrain(t, "unread-after-loss")
+	clk := clocktest.New(time.Now())
+	cfg := d.cfg
+	cfg.clock = clk
+	forward := cfg.forwardRole
+	var lost atomic.Bool
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		wait, err := forward(ctx, subject, item, msgID, timeout, keep)
+		if err != nil || lost.Swap(true) {
+			return wait, err
+		}
+		return func() (bus.StoredAck, error) {
+			if ack, err := wait(); err != nil {
+				return ack, err
+			}
+			d.reads.Fail(bustest.LastRead, bus.KeptRoleSubject(d.role), -1)
+			return bus.StoredAck{}, errPassAckLost
+		}, nil
+	}
+	startHandover(cfg, d.role, runKeptRoleDrain)
+	clk.AwaitArmedAt(t, "the drain's next pass over the lane", clk.Now().Add(roleKeepDrainRetryPause))
+	clk.Advance(roleKeepDrainRetryPause)
+	clk.AwaitArmedAt(t, "the next look at the lane NATS cannot read", clk.Now().Add(roleKeepDrainRetryPause))
+	d.reads.Heal()
+	clk.Advance(roleKeepDrainRetryPause)
+	for _, what := range []string{"the forward whose answer is lost", "the forward once the lane is read again"} {
+		if forwarded := testwait.Receive(t, what, d.forwards); forwarded != d.item.EventID {
+			t.Fatalf("%s holds event %s, want %s", what, forwarded, d.item.EventID)
+		}
+	}
+	awaitKeptHandoversIdle(t, &cfg, d.role)
 }
 
 func TestTwoListenersHandOverAHealthyLaneBesideOneThatNATSCannotRead(t *testing.T) {

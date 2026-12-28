@@ -985,6 +985,8 @@ go_test(
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
+        "role_kept_repeat_test.go",
+        "role_kept_unread_test.go",
         "role_kv_reach_test.go",
         "role_lane_read_bound_test.go",
         "role_lane_test.go",

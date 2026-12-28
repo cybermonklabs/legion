@@ -162,40 +162,7 @@ func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended
 	})
 }
 
-type sleepClock struct {
-	*clocktest.Fake
-	mu     sync.Mutex
-	sleeps []time.Time
-}
-
-func newSleepClock() *sleepClock { return &sleepClock{Fake: clocktest.New(time.Now())} }
-
-func (c *sleepClock) Sleep(ctx context.Context, pause time.Duration) error {
-	until := c.Now().Add(pause)
-	c.mu.Lock()
-	c.sleeps = append(c.sleeps, until)
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		slept := slices.IndexFunc(c.sleeps, until.Equal)
-		c.sleeps = slices.Delete(c.sleeps, slept, slept+1)
-	}()
-	return c.Fake.Sleep(ctx, pause)
-}
-
-func (c *sleepClock) nextWake() (time.Time, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	armed := c.Armed()
-	asleep := slices.DeleteFunc(slices.Clone(c.sleeps), func(until time.Time) bool { return !slices.ContainsFunc(armed, until.Equal) })
-	if len(asleep) == 0 {
-		return time.Time{}, false
-	}
-	return slices.MinFunc(asleep, time.Time.Compare), true
-}
-
-func endedOrAsleep(t *testing.T, clk *sleepClock, ended <-chan error) (wakes time.Time, end handoverEnd) {
+func endedOrAsleep(t *testing.T, sleeps *clocktest.Fake, ended <-chan error) (wakes time.Time, end handoverEnd) {
 	t.Helper()
 	testwait.Eventually(t, "the handover to end or to sleep before it looks again", func() bool {
 		select {
@@ -204,7 +171,10 @@ func endedOrAsleep(t *testing.T, clk *sleepClock, ended <-chan error) (wakes tim
 			return true
 		default:
 		}
-		wakes, end.paused = clk.nextWake()
+		armed := sleeps.Armed()
+		if end.paused = len(armed) != 0; end.paused {
+			wakes = slices.MinFunc(armed, time.Time.Compare)
+		}
 		return end.paused
 	})
 	return wakes, end

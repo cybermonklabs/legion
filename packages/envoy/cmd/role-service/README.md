@@ -171,7 +171,7 @@ A message that Dispatch sends again does not wait for its own kept copy.
 A message also does not wait where NATS lists a kept message of the role, or the record of how far they are handed over, and cannot read it, because the listener could then hand none of them over.
 It is forwarded, or kept and answered `stored` where the role has no live holder.
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
-The listener logs `listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it`: check the storage of the stream's leader.
+For a message that it forwards, the listener logs `listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it`: check the storage of the stream's leader.
 
 ## HTTP routes
 

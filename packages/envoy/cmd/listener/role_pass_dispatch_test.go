@@ -181,104 +181,6 @@ func TestAnEventUnderAMentionsKeyIsAnsweredWithTheMentionThatIsStored(t *testing
 	})
 }
 
-func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
-	t.Parallel()
-	subject := contracts.LegacyAgentSubject(passHolder)
-	type agent struct {
-		rig   *passRig
-		event contracts.Envelope
-		read  func() *sessionStandIn
-	}
-	write := func(t *testing.T, a agent) (sequence uint64) {
-		t.Helper()
-		written := a.event
-		written.DedupeKey = contracts.RoleForwardDedupeKey(a.event, passHolder)
-		if err := a.rig.harness.client.PublishStoredAs(testwait.Context(t), subject, written, bus.KeyedMsgID(written, subject)); err != nil {
-			t.Fatalf("write the event to the agent as Dispatch does: %v", err)
-		}
-		stored, err := a.rig.harness.client.LastStoredMessage(testwait.Context(t), subject)
-		if err != nil {
-			t.Fatalf("read the event that Dispatch wrote: %v", err)
-		}
-		return stored.Sequence
-	}
-	handOver := func(t *testing.T, a agent) {
-		t.Helper()
-		a.rig.send(t, passOf(t, passDispatch(), a.event)).require(t, "the event again, with no live holder", http.StatusAccepted)
-		awaitKeptHandoversIdle(t, a.rig.deps.delivery, passRole)
-	}
-	for _, row := range []struct {
-		name string
-		run  func(t *testing.T, a agent) *sessionStandIn
-	}{
-		{"it read before the event was written", func(t *testing.T, a agent) *sessionStandIn {
-			reader := a.read()
-			a.rig.claimed(t, passHolder, passRole, "INFRA")
-			write(t, a)
-			a.rig.goesSilent()
-			handOver(t, a)
-			a.rig.comesBack(t)
-			return reader
-		}},
-		{"it began to read after the event was written", func(t *testing.T, a agent) *sessionStandIn {
-			first := write(t, a)
-			reader, token := a.read(), a.rig.namedToken(passHolder, "INFRA")
-			requireStatus(t, a.rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", registrationAfter(t, a.rig, passHolder, first)),
-				http.StatusOK, "the registration of an agent that reads from after the event")
-			requireStatus(t, a.rig.claimAs(t, token, passHolder, passRole), http.StatusOK, "the agent's claim")
-			awaitKeptHandoversIdle(t, a.rig.deps.delivery, passRole)
-			a.rig.goesSilent()
-			handOver(t, a)
-			a.rig.comesBack(t)
-			return reader
-		}},
-		{"it read the event before it held the role", func(t *testing.T, a agent) *sessionStandIn {
-			reader, token := a.read(), a.rig.namedToken(passHolder, "INFRA")
-			requireStatus(t, a.rig.subscribe(t, token, passHolder), http.StatusOK, "the agent's registration")
-			write(t, a)
-			testwait.Eventually(t, "the agent's relay to copy the event to the role's lane", func() bool {
-				return len(a.rig.keptCopies(t, passRole)) == 1
-			})
-			handOver(t, a)
-			requireStatus(t, a.rig.claimAs(t, token, passHolder, passRole), http.StatusOK, "the agent's claim")
-			return reader
-		}},
-		{"its reader was deleted and made anew after the event was written", func(t *testing.T, a agent) *sessionStandIn {
-			a.rig.claimed(t, passHolder, passRole, "INFRA")
-			write(t, a)
-			a.rig.goesSilent()
-			reader, named := bus.SessionConsumerName(passHolder)
-			if !named {
-				t.Fatalf("session %s has no reader's name", passHolder)
-			}
-			if err := a.rig.harness.client.JS().DeleteConsumer(bus.Stream, reader, natsgo.Context(testwait.Context(t))); err != nil {
-				t.Fatalf("delete the agent's reader: %v", err)
-			}
-			handOver(t, a)
-			seen := a.read()
-			a.rig.comesBack(t)
-			return seen
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			a := agent{rig: newPassRig(t), event: passEvent(passRole)}
-			a.event.IssuedAt = time.Now().Add(-5 * time.Hour).UnixMilli()
-			a.read = func() *sessionStandIn { return startSessionStandIn(t, a.rig.url, passHolder, answerDone) }
-			reader := row.run(t, a)
-			a.rig.awaitLaneDrained(t)
-			marker, _ := a.rig.storeEvent(t, subject)
-			var seen []string
-			for frame := reader.receive(t, 1)[0]; frame.item.EventID != marker.EventID; frame = reader.receive(t, 1)[0] {
-				seen = append(seen, frame.item.EventID)
-			}
-			if !slices.Equal(seen, []string{a.event.EventID}) {
-				t.Fatalf("the agent was given the events %q, want %s once", seen, a.event.EventID)
-			}
-		})
-	}
-}
-
 func registrationAfter(t *testing.T, rig *passRig, sessionID string, sequence uint64) string {
 	t.Helper()
 	streamID, err := rig.harness.client.StreamID(testwait.Context(t))
@@ -287,27 +189,6 @@ func registrationAfter(t *testing.T, rig *passRig, sessionID string, sequence ui
 	}
 	return payloadJSON(t, map[string]any{"session_id": sessionID, "self_subscribed": true, "topics": []string{},
 		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1", "resume": map[string]any{"stream_id": streamID, "seq": sequence}}})
-}
-
-func TestAPublishersOwnMarkOfACallersKeyIsNotBelieved(t *testing.T) {
-	t.Parallel()
-	rig := newPassRig(t)
-	requireStatus(t, rig.subscribe(t, rig.namedToken(passOther, "INFRA"), passOther), http.StatusOK, "the registration of an agent without the role")
-	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that names itself keyed")
-	message := &natsgo.Msg{Subject: contracts.LegacyAgentSubject(passOther), Data: marshalListenerEnvelope(t, item),
-		Header: natsgo.Header{bus.KeptKeyedHeader: {"true"}}}
-	if _, err := rig.harness.client.JS().PublishMsg(message, natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("publish the message with the mark: %v", err)
-	}
-	var kept []bus.StoredMessage
-	testwait.Eventually(t, "the relay to copy the message to the role's lane", func() bool {
-		var err error
-		kept, err = readStored(testwait.Context(t), rig.harness.client, bus.KeptRoleSubject(passRole))
-		return err == nil && len(kept) == 1
-	})
-	if kept[0].Keep.Keyed {
-		t.Fatal("the role's lane marks the copy as kept under its caller's key, and only its publisher said so")
-	}
 }
 
 func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
@@ -608,6 +489,11 @@ func (r *passRig) holdSendClock() {
 
 func (r *passRig) goesSilent() { r.harness.sessionClock.Advance(session.LiveWindow + time.Second) }
 
+func (r *passRig) isLiveAgain() {
+	clk := r.harness.sessionClock
+	clk.Set(clk.Now().Add(-session.LiveWindow - time.Second))
+}
+
 func (r *passRig) comesBack(t *testing.T) {
 	t.Helper()
 	requireStatus(t, r.subscribe(t, r.namedToken(passHolder, "INFRA"), passHolder), http.StatusOK, "the holder's next registration")
@@ -624,37 +510,32 @@ func (r *passRig) holdDrains(t *testing.T) (release func()) {
 	return release
 }
 
-func (r *passRig) waitsBehindKept(t *testing.T, request native.RolePassRequest) <-chan passedResult {
+func (r *passRig) looksTwice(t *testing.T, request native.RolePassRequest) (answered <-chan passedResult) {
 	t.Helper()
-	answered := r.start(t, request)
-	r.awaitDrains(t, "the holder's registration and the send to have started the lane's drain", 2)
+	r.awaitSecondLook(t, func() { answered = r.start(t, request) })
 	return answered
 }
 
-func (r *passRig) triesAgain(t *testing.T, request native.RolePassRequest) <-chan passedResult {
+func (r *passRig) awaitSecondLook(t *testing.T, after func()) {
 	t.Helper()
-	delivery := *r.deps.delivery
-	now := delivery.now
-	var reads atomic.Int64
-	secondTry := make(chan struct{})
-	delivery.now = func() time.Time {
-		if reads.Add(1) == 3 {
-			close(secondTry)
-		}
-		return now()
-	}
-	r.deps.delivery = &delivery
-	answered := r.start(t, request)
-	testwait.Receive(t, "the send's second try, after it looked at the lane", secondTry)
-	return answered
+	const readsOfOneLook = 2
+	reads := keptLaneHeadReads(t, r.harness.client, passRole)
+	after()
+	testwait.Eventually(t, "the send's second look at the role's kept lane", func() bool { return reads() > readsOfOneLook })
 }
 
-func (r *passRig) awaitDrains(t *testing.T, what string, count int64) {
-	t.Helper()
-	testwait.Eventually(t, what, func() bool {
-		started, begun := r.deps.delivery.roleKeepDrains.started.Load(passRole)
-		return begun && started.(*atomic.Int64).Load() == count
-	})
+type countedClaims struct {
+	natsgo.KeyValue
+	reads *atomic.Int64
+}
+
+func (kv countedClaims) Get(key string) (natsgo.KeyValueEntry, error) {
+	kv.reads.Add(1)
+	return kv.KeyValue.Get(key)
+}
+
+func (kv countedClaims) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	return kv.Get(passRole)
 }
 
 func (r *passRig) requireDrains(t *testing.T, starters string, count int64) {
@@ -729,7 +610,6 @@ func requireInOrder(t *testing.T, what string, copies []contracts.Envelope, want
 
 func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 	t.Parallel()
-	const quiet = 100 * time.Millisecond
 	for name, row := range map[string]func(t *testing.T, rig *passRig, first, second contracts.Envelope){
 		"the holder comes back": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
 			held, release := rig.holdForwards(t, func(item contracts.Envelope) bool { return item.EventID == first.EventID })
@@ -738,8 +618,7 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			agents := passEnvelope(passRole, "agent", passSender, "agents-"+id.New(), "an agent's message")
 			sent := rig.send(t, passOf(t, passSession(passSender, "INFRA"), agents)).require(t, "an agent's message, which waits for no event", http.StatusOK)
 			agents.EventID = sent.taken.EventID
-			answered := rig.start(t, passOf(t, passDispatch(), second))
-			testwait.Quiet(t, "the second event's answer", answered, quiet, "the holder does not have the first event yet")
+			answered := rig.looksTwice(t, passOf(t, passDispatch(), second))
 			rig.requireDrains(t, "the holder's registration alone", 1)
 			release()
 			receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusOK)
@@ -749,10 +628,18 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			rig.otherListenerClaims(t)
 			release := rig.holdDrains(t)
 			rig.comesBack(t)
-			answered := rig.start(t, passOf(t, passDispatch(), second))
-			release()
-			testwait.Quiet(t, "the second event's answer", answered, quiet, "the holder does not have the first event yet")
+			answered := rig.looksTwice(t, passOf(t, passDispatch(), second))
 			rig.requireDrains(t, "the holder's registration alone", 1)
+			release()
+			rig.otherListenerHandsOver(t, first)
+			receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+		},
+		"another listener hands the first event over, and no drain of this one runs": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			rig.otherListenerClaims(t)
+			rig.isLiveAgain()
+			answered := rig.looksTwice(t, passOf(t, passDispatch(), second))
+			rig.requireDrains(t, "none", 0)
 			rig.otherListenerHandsOver(t, first)
 			receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
@@ -762,7 +649,7 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			release := rig.holdDrains(t)
 			rig.comesBack(t)
 			request := passOf(t, passDispatch(), second)
-			answered := rig.triesAgain(t, request)
+			answered := rig.looksTwice(t, request)
 			release()
 			rig.requireWindowEnds(t, "the second event", answered)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder))
@@ -775,11 +662,17 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			release := rig.holdDrains(t)
 			rig.comesBack(t)
 			request := passOf(t, passDispatch(), second)
-			rig.requireWindowEnds(t, "the second event", rig.waitsBehindKept(t, request))
-			rig.requireWindowEnds(t, "the second event again", rig.triesAgain(t, request))
-			rig.requireDrains(t, "the holder's registration and the first of the two sends", 2)
+			rig.requireWindowEnds(t, "the second event", rig.looksTwice(t, request))
+			rig.requireWindowEnds(t, "the second event again", rig.looksTwice(t, request))
+			rig.requireDrains(t, "the holder's registration alone", 1)
 			release()
 			rig.send(t, request).require(t, "the second event once more", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+		},
+		"nothing else hands the first event over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			rig.isLiveAgain()
+			rig.requireDrains(t, "none", 0)
+			rig.send(t, passOf(t, passDispatch(), second)).require(t, "the second event", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
 		},
 		"the first event is sent again before the lane's drain can run": func(t *testing.T, rig *passRig, first, _ contracts.Envelope) {
@@ -811,7 +704,7 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			release := rig.holdDrains(t)
 			rig.comesBack(t)
 			request := passOf(t, passDispatch(), second)
-			answered := rig.waitsBehindKept(t, request)
+			answered := rig.looksTwice(t, request)
 			release()
 			testwait.Receive(t, "the first event's forward, which fails", tried)
 			rig.requireWindowEnds(t, "the second event", answered)
@@ -854,7 +747,10 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			delivery.client = unread
 			rig.deps.delivery = &delivery
 			request := passOf(t, passDispatch(), second)
-			answered := rig.triesAgain(t, request)
+			claims := countedClaims{KeyValue: registryRoleKV(t, rig.deps.registry), reads: &atomic.Int64{}}
+			setRegistryRoleKV(t, rig.deps.registry, claims)
+			answered := rig.start(t, request)
+			testwait.Eventually(t, "the send's second try", func() bool { return claims.reads.Load() >= 2 })
 			rig.requireWindowEnds(t, "the second event", answered)
 			if logged := logLines(rig.harness.logs.String(), "listener role send ended because it could not read its role's kept messages"); len(logged) != 1 {
 				t.Fatalf("the log has %d lines that say why the second event was not sent, want 1: %v", len(logged), logged)
@@ -868,7 +764,7 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 		"the holder goes silent again": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
 			release := rig.holdDrains(t)
 			rig.comesBack(t)
-			answered := rig.waitsBehindKept(t, passOf(t, passDispatch(), second))
+			answered := rig.looksTwice(t, passOf(t, passDispatch(), second))
 			rig.goesSilent()
 			testwait.Eventually(t, "the second event to be kept", func() bool { return len(rig.keptCopies(t, passRole)) == 2 })
 			release()
@@ -954,7 +850,7 @@ func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing
 			release := rig.holdDrains(t)
 			rig.comesBack(t)
 			request := passOf(t, passDispatch(), second)
-			answered := rig.waitsBehindKept(t, request)
+			answered := rig.looksTwice(t, request)
 			reads.Fail(read, bus.KeptRoleSubject(passRole), -1)
 			testwait.Receive(t, "the second event's second forward", secondTry)
 			rig.requireWindowEnds(t, "the second event", answered)
@@ -1003,57 +899,6 @@ func TestAnEventForASilentHolderIsKeptAtOnceWhereNATSCannotReadTheKeptLane(t *te
 			rig.comesBack(t)
 			rig.awaitLaneDrained(t)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
-		})
-	}
-}
-
-func TestAMessageWithItsOwnKeepTimeThatNATSCannotReadHoldsUpNoEvent(t *testing.T) {
-	t.Parallel()
-	const keepFor = 3 * time.Hour
-	lane := keptLane{role: passRole, keepFor: keepFor}
-	for _, row := range []struct {
-		name    string
-		read    bustest.ReadKind
-		subject string
-	}{
-		{"the lane's last message", bustest.LastRead, lane.subject()},
-		{"the lane's next message", bustest.NextRead, lane.subject()},
-		{"the lane's cursor", bustest.LastRead, lane.cursorSubject()},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
-			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
-			rig.claimed(t, passHolder, passRole, "INFRA")
-			rig.goesSilent()
-			delivery := *rig.deps.delivery
-			delivery.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
-			rig.deps.delivery = &delivery
-			damaged := passEnvelope(passRole, "agent", passSender, "damaged-"+id.New(), "a message with a keep time of its own")
-			if _, err := keepRoleMessage(delivery, passRole, damaged, bus.Keep{For: keepFor, Key: damaged.DedupeKey}); err != nil {
-				t.Fatalf("keep the message for %s: %v", keepFor, err)
-			}
-			awaitKeptHandoversIdle(t, &delivery, passRole)
-			if row.subject == lane.cursorSubject() {
-				if _, err := rig.harness.client.PublishCursorAt(testwait.Context(t), row.subject, []byte("{}"), 0); err != nil {
-					t.Fatalf("write the lane's cursor: %v", err)
-				}
-			}
-			reads.Fail(row.read, row.subject, -1)
-
-			first, second := passEvent(passRole), passEvent(passRole)
-			rig.send(t, passOf(t, passDispatch(), first)).require(t, "the event for a silent holder", http.StatusAccepted)
-			rig.holdSendClock()
-			rig.comesBack(t)
-			rig.send(t, passOf(t, passDispatch(), second)).require(t, "the event for a holder that is back", http.StatusOK)
-			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
-
-			reads.Heal()
-			testwait.Eventually(t, "the message to reach the holder once NATS reads it again", func() bool {
-				return len(rig.forwards(t, passHolder)) > 2
-			})
-			awaitKeptHandoversIdle(t, &delivery, passRole)
-			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second, damaged)
 		})
 	}
 }

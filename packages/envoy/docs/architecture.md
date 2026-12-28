@@ -1672,9 +1672,11 @@ the same cadence, for the handover's ten minutes (`retryUnreadLanes`). A copy th
 or a hand-over keeps is marked with `Envoy-Keep-Keyed` (`bus.Keep.Keyed`), and a walk forwards it
 under the id that the route forwards its sender's key under, so a repeat under that key is the same
 stored message. Where the holder's subject has another message under that id, with another sender,
-topic or text, the walk forwards the copy under its own event id. A copy the role lane keeps has no
+topic or text, or where the copy is past the server's max payload under it, the walk forwards the
+copy under its own event id. A copy the role lane keeps has no
 mark and goes out under its event id, as the lane's own forwards do, since two messages published
-straight onto NATS can share a key. The role's cursor,
+straight onto NATS can share a key. A copy that only the mark takes past the server's max payload is
+kept without it, before it would lose its origin (`fitHeader`). The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
 so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
 write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse

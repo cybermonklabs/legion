@@ -415,7 +415,6 @@ type roleKeepGuards struct {
 	guards    sync.Map
 	started   sync.Map
 	unread    sync.Map
-	older     sync.Map
 	handovers context.Context
 	cancel    context.CancelFunc
 	running   inflight
@@ -766,20 +765,52 @@ func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	endKeptRoleDrain(cfg, role, drainKeptRole(ctx, cfg, role, cfg.now))
 }
 
+func startKeptRoleDrainWhereNoneRuns(cfg listenerDeliveryHandlerConfig, role string) bool {
+	release, free := cfg.roleKeepDrains.tryHold(role)
+	if !free {
+		return false
+	}
+	started := startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
+		defer cancel()
+		_, err := drainKeptLanes(ctx, cfg, role, cfg.now, release)
+		endKeptRoleDrain(cfg, role, err)
+	})
+	if !started {
+		release()
+	}
+	return started
+}
+
 func endKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err error) {
-	if hasUnreadLane(err) && retryUnreadLanes(cfg, role) {
-		err = withoutUnreadLanes(err)
+	if unread, others := unreadLanes(err); len(unread) != 0 && retryUnreadLanes(cfg, role) {
+		err = others
 	}
 	reportKeptRoleDrain(cfg, role, err)
 }
 
 func retryUnreadLanes(cfg listenerDeliveryHandlerConfig, role string) bool {
-	started, underWay := startOneHandover(cfg, &cfg.roleKeepDrains.unread, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+	asleep := &cfg.roleKeepDrains.unread
+	if _, waits := asleep.LoadOrStore(role, true); waits {
+		return true
+	}
+	started := startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 		defer cancel()
 		var err error
-		for pause := roleKeepDrainBackoff(0); cfg.clk().Sleep(ctx, pause) == nil; pause = roleKeepDrainBackoff(pause) {
-			if err = drainKeptRole(ctx, cfg, role, cfg.now); !hasUnreadLane(err) {
+		for pause := roleKeepDrainBackoff(0); ; pause = roleKeepDrainBackoff(pause) {
+			slept := cfg.clk().Sleep(ctx, pause)
+			asleep.Delete(role)
+			if slept != nil {
+				break
+			}
+			err = drainKeptRole(ctx, cfg, role, cfg.now)
+			unread, others := unreadLanes(err)
+			if len(unread) == 0 {
+				break
+			}
+			if _, waits := asleep.LoadOrStore(role, true); waits {
+				err = others
 				break
 			}
 		}
@@ -789,21 +820,10 @@ func retryUnreadLanes(cfg listenerDeliveryHandlerConfig, role string) bool {
 		}
 		reportKeptRoleDrain(cfg, role, err)
 	})
-	return started || underWay
-}
-
-func startOneHandover(cfg listenerDeliveryHandlerConfig, perRole *sync.Map, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) (started, underWay bool) {
-	if _, underWay = perRole.LoadOrStore(role, true); underWay {
-		return false, true
-	}
-	started = startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
-		defer perRole.Delete(role)
-		run(ctx, cfg, role)
-	})
 	if !started {
-		perRole.Delete(role)
+		asleep.Delete(role)
 	}
-	return started, false
+	return started
 }
 
 func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) (admitted bool) {
@@ -882,19 +902,16 @@ func roleKeepDrainBackoff(last time.Duration) time.Duration {
 }
 
 func drainKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) error {
-	_, err := drainKeptLanes(ctx, cfg, role, now)
+	_, err := drainKeptLanes(ctx, cfg, role, now, nil)
 	return err
 }
 
-func drainKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) ([]keptLaneOutcome, error) {
-	if cfg.edge != nil {
-		return nil, nil
-	}
-	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
-	if !guard.retake(ctx) {
-		return nil, nil
-	}
+func drainKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, held func()) ([]keptLaneOutcome, error) {
+	guard := &keptRoleGuard{release: held, held: held != nil, take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
 	defer guard.letGo()
+	if cfg.edge != nil || !guard.held && !guard.retake(ctx) {
+		return nil, nil
+	}
 	return handOverKeptRole(ctx, cfg, role, now, guard)
 }
 
@@ -1035,33 +1052,14 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		handed := roleForward{item: item, sessionID: holder, holderEpoch: holderEpoch}
 		forward := handed.forwarded()
+		if keptUnderCallersKey(stored, item) {
+			forward.DedupeKey = callersForwardKey(item)
+		}
 		keptAt := keptCopyStart(stored).UnixMilli()
 		forward.KeptAt = &keptAt
 		key := bus.MsgIDKey(item)
 		cfg.attemptCache.Record(key, holder)
-		msgID, callersKey := handed.msgID(subject), keptUnderCallersKey(stored, item)
-		if callersKey {
-			msgID = bus.KeyedMsgID(forward, subject)
-		}
-		keep := stored.Keep
-		keep.Keyed = false
-		keep.Since = keptCopyStart(stored)
-		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
-		keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
-		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
-		duplicate := forwarded == nil && ack.Duplicate
-		if duplicate && callersKey {
-			var other bool
-			if other, forwarded = keyHoldsAnotherMessage(ctx, cfg, subject, forward, ack.Sequence); other {
-				msgID = handed.msgID(subject)
-				keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
-				ack, forwarded = cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
-				duplicate = forwarded == nil && ack.Duplicate
-			}
-		}
-		if duplicate && forwarded == nil {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, holder, subject, keep, forward, msgID, ack.Sequence)
-		}
+		duplicate, forwarded := forwardKeptCopy(ctx, cfg, role, subject, stored, handed, forward)
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(key, holder)
 			if err := endCopy(stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())); err != nil {
@@ -1113,7 +1111,42 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 }
 
 func keptUnderCallersKey(stored bus.StoredMessage, item contracts.Envelope) bool {
-	return stored.Keep.Keyed && !bus.KeyNamesTheMessage(item)
+	return stored.Keep.Keyed && item.Source != "dispatch" && !contracts.IsLegionOutboxKey(item.DedupeKey)
+}
+
+func callersForwardKey(item contracts.Envelope) string {
+	return roleForwardDedupePrefix + item.DedupeKey
+}
+
+func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, stored bus.StoredMessage, handed roleForward, forward contracts.Envelope) (duplicate bool, err error) {
+	keep := stored.Keep
+	keep.Keyed, keep.Since = false, keptCopyStart(stored)
+	keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
+	send := func(msgID string) (bus.StoredAck, error) {
+		keep.Receipt = keptCopyReceipt(role, msgID, stored, handed.item)
+		return cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+	}
+	var ack bus.StoredAck
+	msgID, callersKey := handed.msgID(subject), keptUnderCallersKey(stored, handed.item)
+	if callersKey {
+		msgID = bus.ForwardMsgID(handed.item.EventID, subject)
+		keyed, taken := bus.KeyedMsgID(forward, subject), false
+		if ack, err = send(keyed); err == nil && ack.Duplicate && !bus.KeyNamesTheMessage(handed.item) {
+			if taken, err = keyHoldsAnotherMessage(ctx, cfg, subject, forward, ack.Sequence); err != nil {
+				return true, err
+			}
+		}
+		if callersKey = !taken && !errors.Is(err, bus.ErrTooLarge); callersKey {
+			msgID = keyed
+		}
+	}
+	if !callersKey {
+		ack, err = send(msgID)
+	}
+	if err != nil || !ack.Duplicate {
+		return false, err
+	}
+	return true, forwardPastLateFrame(ctx, cfg, role, handed.sessionID, subject, keep, forward, msgID, ack.Sequence)
 }
 
 func keyHoldsAnotherMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, subject string, forward contracts.Envelope, seq uint64) (bool, error) {
