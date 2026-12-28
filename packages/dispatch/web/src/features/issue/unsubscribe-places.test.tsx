@@ -1075,9 +1075,13 @@ test.each(LISTS)(
   }
 );
 
-test.each(LISTS)(
-  "$name draws no refusal older than a press it has seen taken, whichever of three Retries is answered last",
-  async (place) => {
+test.each(
+  LISTS.flatMap((place) =>
+    ["first", "second", "last"].map((turn, at) => ({ at, name: place.name, place, turn }))
+  )
+)(
+  "$name draws no refusal older than a press it has seen taken, with the refusal answered $turn of three Retries",
+  async ({ at, place }) => {
     const reviewer: Subscriber = { ...PLANNER, session_id: "00112233445566ff", title: "Reviewer" };
     listed = [TESTER, PLANNER, reviewer];
     answer = refusedWith("NOT_REMOVABLE", 409);
@@ -1100,12 +1104,11 @@ test.each(LISTS)(
       for (const { title } of listed) await retryInPending(page, title);
       expect([...answers.keys()]).toEqual(listed.map((agent) => agent.session_id));
 
-      await settle(
-        PLANNER,
-        Promise.resolve(Response.json({ code: "NOT_REMOVABLE", error: "refused" }, { status: 409 }))
-      );
-      await settle(reviewer, taken());
-      await settle(TESTER, taken());
+      const refused = async () =>
+        Response.json({ code: "NOT_REMOVABLE", error: "refused" }, { status: 409 });
+      const others = [reviewer, TESTER];
+      for (const agent of [...others.slice(0, at), PLANNER, ...others.slice(at)])
+        await settle(agent, agent === PLANNER ? refused() : taken());
       await waitFor(() => expect(isHeld(buttonIn(page, "Planner"))).toBe(false));
       expect(alertText(page)).toBeNull();
       expect(pendingRows(page)).toEqual([notSaved(place)]);

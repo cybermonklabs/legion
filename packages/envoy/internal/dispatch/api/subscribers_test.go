@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -2620,6 +2621,15 @@ type subscriberAnswer struct {
 	Body   string `json:"body"`
 }
 
+var requestedRemovalID = regexp.MustCompile(`"event_ids":\[\d+\]`)
+
+func subscriberAnswerOf(response *httptest.ResponseRecorder) subscriberAnswer {
+	return subscriberAnswer{
+		Status: response.Code,
+		Body:   requestedRemovalID.ReplaceAllLiteralString(response.Body.String(), `"event_ids":["the request"]`),
+	}
+}
+
 func readSubscribersGolden(t *testing.T) map[string]subscriberAnswer {
 	t.Helper()
 	raw, err := os.ReadFile(subscribersGolden)
@@ -2639,14 +2649,15 @@ func readSubscribersGolden(t *testing.T) map[string]subscriberAnswer {
 // (subscriberRecords): a session that follows only every issue of the project is listed by the
 // issue routes and by no document route, an issue whose stored project differs from its key's is
 // read through its stored project's form, and each removal is requested, refused or not found. A
-// requested removal answers 202 with its request's write recipients.
+// requested removal answers 202 with its request's write recipients, whose event id the golden masks:
+// it only counts the events of the setup.
 func TestTheSubscriberAnswerIsTheSameAsBefore(t *testing.T) {
 	t.Parallel()
 	records := newSubscriberRecords(t)
 	got := map[string]subscriberAnswer{}
 	for _, read := range records.reads() {
 		response := dispatchRequest(t, records.handler, read.method, read.target, nil, "alice")
-		got[read.name] = subscriberAnswer{Status: response.Code, Body: response.Body.String()}
+		got[read.name] = subscriberAnswerOf(response)
 	}
 	if *updateFixtures {
 		var encoded bytes.Buffer
@@ -2741,7 +2752,7 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 			continue
 		}
 		want := golden[subscribers.name]
-		if answer := (subscriberAnswer{Status: response.Code, Body: response.Body.String()}); answer != want {
+		if answer := subscriberAnswerOf(response); answer != want {
 			t.Errorf("%s (%s) answers %d %q, want %d %q (%s)",
 				subscribers.name, subscribers.target, answer.Status, answer.Body, want.Status, want.Body, subscribersGolden)
 		}
