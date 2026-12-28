@@ -58,6 +58,9 @@ It does not create a second row or use.
 A repeat, the stream, or the delivery sweep can claim a stopped run and start a new attempt.
 A worker's claim expires after 15 s without a heartbeat.
 The worker can no longer change the definition once a new worker claims it.
+The write that takes the run goes on when its request ends, so an attempt that is counted is also run when the page closes or drops its stream at that moment.
+That write ends with the server's own stop, or after 5 s without the database's answer, so the new run's first heartbeat comes before its claim expires.
+If the write fails, a keyed repeat still answers the pending definition, and the stream or the sweep tries again.
 Before it sends another model call, the worker checks that the person can still read the subject and that it is in the same project.
 The model worker and the delivery sweep use the same claim before sending a side question.
 Only its owner settles the send.

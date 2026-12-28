@@ -270,9 +270,8 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 		return
 	}
 	if read.State == definitionDefining {
-		if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil && r.Context().Err() == nil {
+			s.log().Warn("dispatch: resume a stopped Define for a repeat of its request", "definition", point.DefinitionID, "error", err)
 		}
 		read, err = s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
 		if err != nil {
