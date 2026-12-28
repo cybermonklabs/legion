@@ -81,15 +81,7 @@ function setup() {
       c.write(bytes);
     },
     async waitForReconnect(socket: LauncherSocket): Promise<void> {
-      if (socket.connected) return;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const iv = setInterval(() => {
-        if (socket.connected) {
-          clearInterval(iv);
-          resolve();
-        }
-      }, 10);
-      return promise;
+      await until("socket reconnects", () => socket.connected);
     },
     cleanup(): void {
       for (const c of connections) c.destroy();
@@ -1220,40 +1212,6 @@ describe("reconnect and disconnect", () => {
     socket.destroy();
   });
 
-  test("duplicate subscription mutation is detected", async () => {
-    // Negative control: inject an extra subscribe call after disconnect.
-    // The dup.arrived check from the main test would catch it.
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    let stateCount = 0;
-    const w = new ConversationWatcher({
-      socket,
-      onState() { stateCount++; },
-      onError() {},
-    });
-    const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
-    await until("initial state callback", () => stateCount >= 1);
-
-    // Disconnect
-    env.connections[env.connections.length - 1]?.destroy();
-
-    // Wait for the watcher's reconnect subscription
-    const req2 = await env.received();
-
-    // Mutation: inject a second subscribe (simulating a duplicate bug)
-    socket.subscribe({ v: 1, id: randomUUID(), kind: "conversation" }, () => {});
-
-    // The mutation's request arrives — proves the test detects duplicates
-    const extra = await env.received();
-    expect(extra.kind).toBe("conversation");
-
-    env.answerTo(req2.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
-    w.stop();
-    socket.destroy();
-  });
-
   test("gap flag on reconnect", async () => {
     env = setup();
     const socket = new LauncherSocket(env.socketPath);
@@ -1507,7 +1465,35 @@ describe("bounded reconnect", () => {
     if (jest.isFakeTimers()) jest.useRealTimers();
   });
 
-  test("missing server retries at RECONNECT_MS intervals, not spinning", async () => {
+  test("socket retries at RECONNECT_MS intervals without a watcher", async () => {
+    // Socket-only: no ConversationWatcher. scheduleReconnect alone must drive retries.
+    jest.useFakeTimers();
+    const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
+    const errors: string[] = [];
+    const socket = new LauncherSocket(socketPath, {
+      onError(e) { errors.push(e.message); },
+    });
+    socket.connect();
+
+    await turnsUntil("initial connect error", () => errors.length > 0);
+    const afterConnect = errors.length;
+
+    for (let interval = 0; interval < 12; interval++) {
+      jest.advanceTimersByTime(250);
+      await turn();
+    }
+    const retries = errors.length - afterConnect;
+    expect(retries).toBeGreaterThan(2);
+    expect(retries).toBeLessThan(30);
+
+    socket.destroy();
+    const afterDestroy = errors.length;
+    jest.advanceTimersByTime(2000);
+    await turn();
+    expect(errors.length).toBe(afterDestroy);
+  });
+
+  test("socket plus watcher retries stay bounded, cleanup halts them", async () => {
     jest.useFakeTimers();
     const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
     const errors: string[] = [];
@@ -1521,17 +1507,14 @@ describe("bounded reconnect", () => {
       onError(e) { errors.push(e.message); },
     });
 
-    // Initial connect error fires via I/O (not faked)
     await turnsUntil("initial connect error", () => errors.length > 0);
     const afterConnect = errors.length;
 
-    // Advance 250ms intervals and observe bounded retry rate
     for (let interval = 0; interval < 12; interval++) {
       jest.advanceTimersByTime(250);
       await turn();
     }
     const retriesIn3s = errors.length - afterConnect;
-    // At RECONNECT_MS=250ms intervals over 3000ms: expect ~12 retries, not hundreds
     expect(retriesIn3s).toBeGreaterThan(2);
     expect(retriesIn3s).toBeLessThan(30);
 
@@ -1542,66 +1525,6 @@ describe("bounded reconnect", () => {
     jest.advanceTimersByTime(2000);
     await turn();
     expect(errors.length).toBe(afterCleanup);
-  });
-
-  test("zero-retry mutation: stopped immediately produces no retries", async () => {
-    // Proves the main test detects absence of retries:
-    // stop+destroy immediately after initial error → zero further errors.
-    jest.useFakeTimers();
-    const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
-    const errors: string[] = [];
-    const socket = new LauncherSocket(socketPath, {
-      onError(e) { errors.push(e.message); },
-    });
-    socket.connect();
-    const w = new ConversationWatcher({
-      socket,
-      onState() {},
-      onError(e) { errors.push(e.message); },
-    });
-
-    await turnsUntil("initial connect error", () => errors.length > 0);
-    w.stop();
-    socket.destroy();
-    const afterStop = errors.length;
-
-    jest.advanceTimersByTime(3000);
-    await turn();
-    expect(errors.length).toBe(afterStop);
-  });
-
-  test("spin mutation: bounded retries would fail if RECONNECT_MS were zero", async () => {
-    // The main test asserts retriesIn3s < 30. At RECONNECT_MS=250ms that holds.
-    // This test verifies the check catches actual retries:
-    // the error count grows with each interval advance.
-    jest.useFakeTimers();
-    const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
-    const errors: string[] = [];
-    const socket = new LauncherSocket(socketPath, {
-      onError(e) { errors.push(e.message); },
-    });
-    socket.connect();
-    const w = new ConversationWatcher({
-      socket,
-      onState() {},
-      onError(e) { errors.push(e.message); },
-    });
-
-    await turnsUntil("initial connect error", () => errors.length > 0);
-    const afterConnect = errors.length;
-
-    // Advance 12 intervals of 250ms
-    for (let interval = 0; interval < 12; interval++) {
-      jest.advanceTimersByTime(250);
-      await turn();
-    }
-    const totalRetries = errors.length - afterConnect;
-    // Bounded: retries stay proportional to elapsed/RECONNECT_MS
-    // A zero-delay spin would violate < 30
-    expect(totalRetries).toBeGreaterThan(2);
-    expect(totalRetries).toBeLessThan(30);
-    w.stop();
-    socket.destroy();
   });
 });
 
