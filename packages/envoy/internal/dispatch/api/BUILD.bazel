@@ -188,6 +188,7 @@ _TEST_MEMBERSHIP = {
         "board_telemetry",
         "contracts",
         "cut_bounds",
+        "as_of_routes",
         "dispatch_cli",
         "either_ranker",
         "issue_list_filters",
@@ -265,6 +266,7 @@ go_test(
             _TEST_MEMBERSHIP["board_telemetry"] +
             _TEST_MEMBERSHIP["contracts"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
+            _TEST_MEMBERSHIP["as_of_routes"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
             _TEST_MEMBERSHIP["issue_list_gathering"] +
@@ -326,7 +328,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 47,  # keep
+    shards = 46,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -669,6 +671,22 @@ go_test_part(
     deadline = 300,
     shared = True,
     tags = ["resources:memory:1400"],
+)
+
+# keep
+go_test_part(
+    name = "api_as_of_routes_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["as_of_routes"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep

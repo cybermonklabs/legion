@@ -500,7 +500,7 @@ func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
 func newTracedAsOfRig(t *testing.T, serving testServerOptions) *asOfRig {
 	t.Helper()
 	statements := &markedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
+	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), &perRowStatements{shared: statements}), serving)
 	rig.statements = statements
 	return rig
 }
@@ -574,6 +574,85 @@ func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted b
 		awaitBackgroundWrites(t, r.served)
 	}
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
+}
+
+type asOfRowStatementsKey struct{}
+
+type perRowStatements struct{ shared *markedStatements }
+
+func (p *perRowStatements) of(ctx context.Context) *markedStatements {
+	if row, ok := ctx.Value(asOfRowStatementsKey{}).(*markedStatements); ok {
+		return row
+	}
+	return p.shared
+}
+
+func (p *perRowStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return p.of(ctx).TraceQueryStart(ctx, conn, data)
+}
+
+func (p *perRowStatements) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	p.of(ctx).TraceQueryEnd(ctx, conn, data)
+}
+
+func (p *perRowStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return p.of(ctx).TraceBatchStart(ctx, conn, data)
+}
+
+func (p *perRowStatements) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.of(ctx).TraceBatchQuery(ctx, conn, data)
+}
+
+func (p *perRowStatements) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	p.of(ctx).TraceBatchEnd(ctx, conn, data)
+}
+
+func (p *perRowStatements) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	return p.of(ctx).TraceCopyFromStart(ctx, conn, data)
+}
+
+func (p *perRowStatements) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromEndData) {
+	p.of(ctx).TraceCopyFromEnd(ctx, conn, data)
+}
+
+type asOfRowRig struct {
+	*asOfRig
+	statements *markedStatements
+}
+
+func (r *asOfRig) row() *asOfRowRig {
+	return &asOfRowRig{asOfRig: r, statements: &markedStatements{}}
+}
+
+func (r *asOfRowRig) read(t *testing.T, caller asOfReader, target string, counted bool) asOfAnswer {
+	t.Helper()
+	request := r.key.presenting(t, http.MethodGet, target, caller.token, nil)
+	if counted {
+		request = request.WithContext(context.WithValue(context.WithValue(request.Context(), countedRead{}, true), asOfRowStatementsKey{}, r.statements))
+	}
+	response := r.serve(request)
+	if counted {
+		awaitBackgroundWrites(t, r.served)
+	}
+	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
+}
+
+func (r *asOfRig) readAtOnce(t *testing.T, callers []asOfReader, target string) []asOfAnswer {
+	t.Helper()
+	requests := make([]*http.Request, len(callers))
+	for index, caller := range callers {
+		requests[index] = r.key.presenting(t, http.MethodGet, target, caller.token, nil)
+	}
+	answers := make([]asOfAnswer, len(callers))
+	var served sync.WaitGroup
+	for index, request := range requests {
+		served.Go(func() {
+			response := r.serve(request)
+			answers[index] = asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
+		})
+	}
+	served.Wait()
+	return answers
 }
 
 func (r *asOfRig) settle(t *testing.T) {
@@ -695,8 +774,9 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
 				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.route, read.target, pattern)
 			}
+			answers := rig.readAtOnce(t, callers, read.target)
 			for callerIndex, caller := range callers {
-				answer := rig.read(t, caller, read.target, false)
+				answer := answers[callerIndex]
 				if problem := servedAtTheCut(row.route, read, caller, answer); problem != "" {
 					t.Fatalf("%s as %s, %s: %s", row.route, caller.name, read.target, problem)
 				}
@@ -729,14 +809,24 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 	}) {
 		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", asOfEqualityRows[0].route, untied.name, len(statements))
 	}
+	scanAll := func(string) bool { return true }
+	if probe := append(slices.Clone(statements), asOfWriteProbes...); !slices.Equal(asOfReadWrites(probe), asOfReadWritesOf(probe, scanAll)) {
+		t.Fatalf("the scan that skips the statements asOfMayWrite rules out found\n  %s\nand the scan of every statement\n  %s",
+			strings.Join(asOfReadWrites(probe), "\n  "), strings.Join(asOfReadWritesOf(probe, scanAll), "\n  "))
+	}
 	if problems := asOfReadWrites(statements); len(problems) > 0 {
 		t.Errorf("%s as %s, %s:\n  %s", asOfEqualityRows[0].route, untied.name, first.target, strings.Join(problems, "\n  "))
 	}
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
 		cut, len(asOfEqualityRows), len(callers), world.hidden, brokerTestPerson)
 
+	reading := make(chan struct{}, asOfRouteReaders)
 	for rowIndex, row := range asOfEqualityRows {
 		t.Run(row.route, func(t *testing.T) {
+			t.Parallel()
+			reading <- struct{}{}
+			defer func() { <-reading }()
+			rig := rig.row()
 			moved := false
 			for readIndex, read := range row.reads(world) {
 				for callerIndex, caller := range callers {
@@ -775,6 +865,8 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 		})
 	}
 }
+
+const asOfRouteReaders = 4
 
 func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAnswer) string {
 	if !read.hidden || (caller.login != brokerTestPerson && caller.login != asOfOtherPerson) {
@@ -870,11 +962,32 @@ var (
 	lastUsedAtOnly = regexp.MustCompile(`(?is)^\s*update\s+agent_tokens\s+set\s+last_used_at\s*=\s*now\(\)\s+where\b`)
 )
 
+var asOfWriteWords = []string{"insert", "delete", "merge", "truncate", "update"}
+
+var asOfWriteProbes = []string{
+	`INSERT INTO "public"."events" (id) values (1)`, "with x as (delete from comments where true) select 1",
+	"merge into Issues using y on true when matched then do nothing", "truncate table asks", "TRUNCATE artifacts",
+	"update only projects as p set name = 'x'", "UPDATE agent_tokens set last_used_at = now() where id = 1",
+	"inſert into ſessions (id) values (1)", "select 'an update of the inserts' from issues", "select 1",
+}
+
+func asOfMayWrite(statement string) bool {
+	lower := strings.ToLower(statement)
+	return strings.Contains(lower, "ſ") || slices.ContainsFunc(asOfWriteWords, func(word string) bool { return strings.Contains(lower, word) })
+}
+
 func asOfReadWrites(statements []string) []string {
+	return asOfReadWritesOf(statements, asOfMayWrite)
+}
+
+func asOfReadWritesOf(statements []string, scanned func(string) bool) []string {
 	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {
+		if !scanned(statement) {
+			continue
+		}
 		for _, match := range asOfWriteTable.FindAllStringSubmatch(statement, -1) {
 			table := strings.ToLower(strings.ReplaceAll(match[1]+match[2], `"`, ""))
 			if dot := strings.LastIndexByte(table, '.'); dot >= 0 {

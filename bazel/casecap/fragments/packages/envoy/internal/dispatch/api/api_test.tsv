@@ -2646,7 +2646,6 @@
 ["TestEveryAnswerAPersonsPagesShowReadsTheAsksNode"]	300
 ["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]	300
 ["TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding"]	300
-["TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen"]	300
 ["TestEveryApiStoreWriterTakesTheStoreLockOrder"]	300
 ["TestEveryApprovalReadNamesTheApprovedBytes"]	300
 ["TestEveryApprovalRouteRefusesABreakOfTheForm"]	300

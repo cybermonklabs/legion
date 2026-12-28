@@ -82,6 +82,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []api
 	reference := callers[held]
 	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, malformedAsOf)
 
+	reading := make(chan struct{}, asOfTokenReaders)
 	rows := map[string]asOfRow{}
 	for _, row := range asOfEqualityRows {
 		rows[row.route] = row
@@ -99,6 +100,9 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []api
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reading <- struct{}{}
+			defer func() { <-reading }()
 			for _, read := range row.reads(world) {
 				want := rig.read(t, reference, withAsOf(t, read.target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
@@ -122,6 +126,8 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []api
 		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
 	}
 }
+
+const asOfTokenReaders = 4
 
 func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
 	switch {

@@ -501,16 +501,37 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("no answer of A holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
 	}
 
+	routeCuts := []int{0, len(cuts) / 2, len(cuts) - 1}
+	routeAnswers := make([][]map[string]string, len(databases))
+	t.Run("the route's requests", func(t *testing.T) {
+		for index, database := range databases {
+			t.Run(database.name, func(t *testing.T) {
+				t.Parallel()
+				var answers []map[string]string
+				for _, cutIndex := range routeCuts {
+					for _, query := range r3RouteQueries {
+						answers = append(answers, r3RouteAnswer(t, database.world, query, cuts[cutIndex].cut))
+					}
+				}
+				routeAnswers[index] = answers
+			})
+		}
+	})
+	for index, answers := range routeAnswers {
+		if len(answers) != len(routeCuts)*len(r3RouteQueries) {
+			t.Fatalf("%s answered %d of the route's %d requests", databases[index].name, len(answers), len(routeCuts)*len(r3RouteQueries))
+		}
+	}
 	routed := 0
-	for _, index := range []int{0, len(cuts) / 2, len(cuts) - 1} {
+	for c, index := range routeCuts {
 		at := cuts[index]
-		for _, query := range r3RouteQueries {
-			want := r3RouteAnswer(t, databases[0].world, query, at.cut)
-			for _, database := range databases[1:] {
+		for q, query := range r3RouteQueries {
+			want := routeAnswers[0][c*len(r3RouteQueries)+q]
+			for other := 1; other < len(databases); other++ {
 				routed++
-				if got := r3RouteAnswer(t, database.world, query, at.cut); !maps.Equal(got, want) {
+				if got := routeAnswers[other][c*len(r3RouteQueries)+q]; !maps.Equal(got, want) {
 					t.Errorf("at the cut %s, of event %d, the search route with as_of for %q on %s answered\n%v\nwant A's\n%v",
-						at.cut, at.event, query, database.name, got, want)
+						at.cut, at.event, query, databases[other].name, got, want)
 				}
 			}
 		}
