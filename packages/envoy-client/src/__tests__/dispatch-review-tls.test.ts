@@ -5,6 +5,7 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { requestLine } from "../../test/request-line";
 import { startStubProxy } from "../../test/stub-proxy";
 import { type ApproveRoute, bearerCredential, type RequestCredential } from "../bearer";
 import {
@@ -202,9 +203,9 @@ function answersThenDrops(
     tls: { key: certificate.key, cert: certificate.cert },
     socket: {
       data(socket, chunk) {
-        const head = chunk.toString("latin1");
-        if (!/^[A-Z]+ \//.test(head)) return;
-        read.push(head.split("\r\n")[0] ?? "");
+        const line = requestLine(chunk);
+        if (line === undefined) return;
+        read.push(line);
         if (read.length === 1) {
           socket.write(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
@@ -297,9 +298,9 @@ function answersThenChangesCertificate(
     tls: { key: first.key, cert: first.cert },
     socket: {
       data(socket, chunk) {
-        const head = chunk.toString("latin1");
-        if (!/^[A-Z]+ \//.test(head)) return;
-        read.push(head.split("\r\n")[0] ?? "");
+        const line = requestLine(chunk);
+        if (line === undefined) return;
+        read.push(line);
         if (read.length === 1) {
           socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
           return;

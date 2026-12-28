@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { requestLine } from "../../test/request-line";
 import { bearerCredential } from "../bearer";
 import {
   DispatchClient,
@@ -184,9 +185,9 @@ function keptAliveThenRefusing(): {
     port: 0,
     socket: {
       data(socket, chunk) {
-        const head = chunk.toString("latin1");
-        if (!/^[A-Z]+ \//.test(head)) return;
-        read.push(head.split("\r\n")[0] ?? "");
+        const line = requestLine(chunk);
+        if (line === undefined) return;
+        read.push(line);
         if (read.length === 1) {
           socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
           return;
