@@ -1660,18 +1660,16 @@ class World {
       );
     }
     const last: RoleReleaseMode = role.handsBack ? "hand_back" : "release";
-    const word = isAgain && role.modeAt < role.goesAt ? role.goesBy : last;
+    const said = isAgain && role.modeAt < role.goesAt ? role.goesBy : last;
+    const word = role.barred && role.wants ? "release" : said;
     if (releases !== word) {
-      if (isAgain) {
+      if (isAgain && (role.wants || !role.barred)) {
         this.#fail(
           "the end",
           `the release of ${l} goes again as ${releases}, and it should as ${word}`
         );
-      } else if (!role.wants && !role.barred && role.gone !== epoch) {
-        this.#fail(
-          "the end",
-          `role ${l} goes by ${releases}, and the host handed it back: ${role.handsBack}`
-        );
+      } else if (!isAgain && role.barred === role.wants && role.gone !== epoch) {
+        this.#fail("the end", `role ${l} goes by ${releases}, and it should by ${word}`);
       }
     }
     if (this.#stopping && role.wants && !role.lost) {
@@ -1766,7 +1764,9 @@ class World {
       if (isPast || role.wants || this.#stopping || role.goes === heard) return;
       if (!this.#holdsNow(l) || role.lease?.epoch !== heard) return;
       const isNew = this.#now() - this.#upAt < SOON_MS;
-      if (!this.#up || !this.#beaten || isNew || this.#asksStill(l) || this.#endsFirst(l)) {
+      const waits = this.#now() < (this.#mayWait.get(keyOf("release", l)) ?? 0);
+      const isBusy = isNew || waits || this.#asksStill(l) || this.#endsFirst(l);
+      if (!this.#up || !this.#beaten || isBusy) {
         this.#later(SOON_MS, look);
         return;
       }
@@ -2130,7 +2130,10 @@ class World {
     else if (holder.client_instance_id !== env.process) {
       role.mayPend = true;
       if (stands && holder.holder_state === "live") role.mayLose = false;
-    } else if (!isRefused && role.lost) this.#judgeLate(l);
+    } else if (answer.result === "lease") {
+      if (answer.holder_epoch !== role.heard) role.mayHear = answer.holder_epoch;
+      if (role.lost) this.#judgeLate(l);
+    }
   }
 
   /** Wants the host to hear a first word on role `l` soon after its claim was refused. */
