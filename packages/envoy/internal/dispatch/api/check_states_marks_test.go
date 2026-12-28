@@ -4,13 +4,19 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -950,7 +956,8 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		}
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
-		verifyKey := "verify." + cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
+		recordKey := cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
+		verifyKey := "verify." + recordKey
 		testwait.Until(t, "the listener's verify request of the former head H1", func() (bool, bool) {
 			held := rig.listener.holds(verifyKey)
 			return held, held
@@ -968,6 +975,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			}
 			return watermark, left == 0
 		})
+		writes := watchCommittedWrites(t, rig.listener.conn, recordKey)
 		reconciler := rig.reconciler(t, client, nil)
 		testwait.Until(t, "the verify pass's retirement of the former head H1", func() (bool, bool) {
 			reconciler.Verify(testwait.Context(t))
@@ -976,6 +984,9 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		})
 		if stopped := rig.listener.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 {
 			t.Fatalf("the verify of the former head left its record %+v, want the episode stopped once without a claim", stopped)
+		}
+		if stops := writes.since(t); len(stops) != 1 {
+			t.Fatalf("the verify of the former head committed %d writes of the record of H1 after the baseline (revisions %v), want its one stop", len(stops), stops)
 		}
 		rig.record(99, eachHeadH2, "barrier-job", 993, "in_progress", "")
 		rig.awaitRecordProcessed(t, 99, eachHeadH2)
@@ -1049,6 +1060,86 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			return marks, marks[0] > 0 && marks[1] > 0
 		})
 	})
+}
+
+// committedWrites reads each write that JetStream commits to one key of the listener's CI
+// bucket after watchCommittedWrites. The bucket keeps one entry for each key, so a write that a
+// later write replaces can be gone before a read or a watch reaches it. The test's own stream
+// therefore republishes each write of the key once it is stored, with the sequence of the key's
+// write before it (Nats-Last-Sequence), and since reads the writes back as one unbroken chain
+// from the key's revision at the start.
+type committedWrites struct {
+	js   jetstream.JetStream
+	key  string
+	from uint64
+	sub  *natsgo.Subscription
+}
+
+func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committedWrites {
+	t.Helper()
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	stream, err := js.Stream(testwait.Context(t), "KV_"+bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the stream of the CI bucket: %v", err)
+	}
+	inbox := natsgo.NewInbox()
+	sub, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatalf("subscribe to the writes of %s: %v", key, err)
+	}
+	testcleanup.Add(t, func() { _ = sub.Unsubscribe() })
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to the writes of %s: %v", key, err)
+	}
+	config := stream.CachedInfo().Config
+	config.RePublish = &jetstream.RePublish{Source: "$KV." + bus.CIStateBucket + "." + key, Destination: inbox}
+	if _, err := js.UpdateStream(testwait.Context(t), config); err != nil {
+		t.Fatalf("republish the writes of %s: %v", key, err)
+	}
+	w := &committedWrites{js: js, key: key, sub: sub}
+	w.from = w.revision(t)
+	return w
+}
+
+func (w *committedWrites) revision(t *testing.T) uint64 {
+	t.Helper()
+	kv, err := w.js.KeyValue(testwait.Context(t), bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the CI bucket: %v", err)
+	}
+	entry, err := kv.Get(testwait.Context(t), w.key)
+	if err != nil {
+		t.Fatalf("read %s: %v", w.key, err)
+	}
+	return entry.Revision()
+}
+
+// since returns the revisions of the writes committed to the key after watchCommittedWrites,
+// up to the key's revision now, in order. A write whose predecessor is not the write read
+// before it fails the test: a write of the key was not read.
+func (w *committedWrites) since(t *testing.T) []uint64 {
+	t.Helper()
+	last := w.revision(t)
+	var writes []uint64
+	for at := w.from; at < last; {
+		msg, err := w.sub.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the write of %s after revision %d, up to %d: %v", w.key, at, last, err)
+		}
+		seq, _ := strconv.ParseUint(msg.Header.Get(jetstream.SequenceHeader), 10, 64)
+		if seq <= w.from {
+			continue
+		}
+		if before, _ := strconv.ParseUint(msg.Header.Get(jetstream.LastSequenceHeader), 10, 64); before != at {
+			t.Fatalf("the write of %s at revision %d follows revision %d, and the write read before it is at %d: a write of the key was not read", w.key, seq, before, at)
+		}
+		writes = append(writes, seq)
+		at = seq
+	}
+	return writes
 }
 
 type seedStatement struct {
