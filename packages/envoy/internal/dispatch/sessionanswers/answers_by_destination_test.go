@@ -51,7 +51,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	ctx := context.Background()
 	since := f.now.Add(-72 * time.Hour)
 
-	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, nil, answersReader, since, false)
 	if err != nil {
 		t.Fatalf("list the reader's answers: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	} {
 		step.edit()
 		f.send()
-		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, nil, answersReader, since, false)
 		if err != nil {
 			t.Fatalf("list the reader's answers after %s: %v", step.name, err)
 		}
@@ -185,7 +185,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	for _, session := range []string{answersReader, answersAsker, noiseSession(3)} {
 		for _, window := range []time.Duration{72 * time.Hour, 7 * 24 * time.Hour} {
 			read := listing{session: session, since: f.now.Add(-window)}
-			items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, read.since, false)
+			items, err := List(ctx, f.database.Pool, *model.ServerViewer, nil, session, read.since, false)
 			if err != nil {
 				t.Fatalf("list %s's answers since %v: %v", session, read.since, err)
 			}
@@ -195,7 +195,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	recordOnDispatchsForm(f)
 	f.send()
 	for read, before := range listed {
-		items, err := List(ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false)
+		items, err := List(ctx, f.database.Pool, *model.ServerViewer, nil, read.session, read.since, false)
 		if err != nil {
 			t.Fatalf("list %s's answers since %v on Dispatch's form: %v", read.session, read.since, err)
 		}
@@ -221,7 +221,7 @@ func TestAnItemBothReadsListKeepsTheRowOfTheReadOfTheSessionsTopic(t *testing.T)
 	f.commentCreated(onForm, form)
 	f.send()
 
-	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), false)
+	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, nil, answersReader, f.now.Add(-72*time.Hour), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 			{"at the present", t.Context()},
 			{"at a cut", asof.WithCut(t.Context(), asof.CutAt(at.Add(time.Minute)))},
 		} {
-			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, at.Add(-time.Minute), false)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, nil, answersReader, at.Add(-time.Minute), false)
 			if err != nil {
 				t.Fatalf("list the reader's answers %s: %v", read.name, err)
 			}
@@ -351,7 +351,7 @@ func TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName(t
 		if named == nil || *named != c.session {
 			t.Errorf("model.DispatchFormSessionSQL reads %s as session %v, want %q", subjects[i], named, c.session)
 		}
-		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, c.session, at.Add(-time.Minute), false)
+		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, nil, c.session, at.Add(-time.Minute), false)
 		if err != nil {
 			t.Fatalf("list %s's answers: %v", c.session, err)
 		}

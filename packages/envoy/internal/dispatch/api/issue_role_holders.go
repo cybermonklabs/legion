@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,16 +57,16 @@ func (answer issueRoleHolders) sessions() []string {
 	return sessions
 }
 
-func (answer issueRoleHolders) seenBy(seen map[string]bool) issueRoleHolders {
-	answer.Holders = seenRoleHolders(answer.Holders, seen)
+func (answer issueRoleHolders) seenBy(sees func(session string) bool) issueRoleHolders {
+	answer.Holders = seenRoleHolders(answer.Holders, sees)
 	return answer
 }
 
-func seenRoleHolders(holders []issueRoleHolderRecord, seen map[string]bool) []issueRoleHolderRecord {
-	if !slices.ContainsFunc(holders, func(holder issueRoleHolderRecord) bool { return !seen[holder.Session] }) {
+func seenRoleHolders(holders []issueRoleHolderRecord, sees func(session string) bool) []issueRoleHolderRecord {
+	if !slices.ContainsFunc(holders, func(holder issueRoleHolderRecord) bool { return !sees(holder.Session) }) {
 		return holders
 	}
-	return slices.DeleteFunc(slices.Clone(holders), func(holder issueRoleHolderRecord) bool { return !seen[holder.Session] })
+	return slices.DeleteFunc(slices.Clone(holders), func(holder issueRoleHolderRecord) bool { return !sees(holder.Session) })
 }
 
 type issueRoleHoldersInput struct {
@@ -115,29 +114,26 @@ func (answer issueRoleHolderSet) sessions() []string {
 	return sessions
 }
 
-func (answer issueRoleHolderSet) seenBy(seen map[string]bool) issueRoleHolderSet {
-	if !slices.ContainsFunc(answer.Holders, func(holder issueRoleHolderSetRecord) bool { return !seen[holder.Session] }) {
+func (answer issueRoleHolderSet) seenBy(sees func(session string) bool) issueRoleHolderSet {
+	if !slices.ContainsFunc(answer.Holders, func(holder issueRoleHolderSetRecord) bool { return !sees(holder.Session) }) {
 		return answer
 	}
-	answer.Holders = slices.DeleteFunc(slices.Clone(answer.Holders), func(holder issueRoleHolderSetRecord) bool { return !seen[holder.Session] })
+	answer.Holders = slices.DeleteFunc(slices.Clone(answer.Holders), func(holder issueRoleHolderSetRecord) bool { return !sees(holder.Session) })
 	return answer
 }
 
 type roleHolderAnswer[A any] interface {
 	sessions() []string
-	seenBy(seen map[string]bool) A
+	seenBy(sees func(session string) bool) A
 }
 
 func visibleRoleHolderAnswer[A roleHolderAnswer[A]](ctx context.Context, s *server, viewer model.Viewer, answer A) (A, error) {
-	if access.SeesEveryRow(viewer) {
-		return answer, nil
-	}
-	seen, err := s.sessionsInList(ctx, answer.sessions(), viewer)
+	sees, err := shownSessionsTo(ctx, s.deps.Store.Pool, viewer, answer.sessions())
 	if err != nil {
 		var zero A
 		return zero, fmt.Errorf("read which role holders the caller sees: %w", err)
 	}
-	return answer.seenBy(seen), nil
+	return answer.seenBy(sees), nil
 }
 
 type issueRoleHolderSetInput struct {
@@ -481,8 +477,8 @@ func putIssueRoleHoldersFrom[A roleHolderAnswer[A]](
 	for index, holder := range entries {
 		sessions[index] = holder.Session
 	}
-	// The answer names no session but these, and its judgement can turn on the listener, which no transaction waits for.
-	seen, err := s.sessionsInList(r.Context(), sessions, viewer)
+	// The answer names no session but these, and no transaction waits for their judgement.
+	sees, err := shownSessionsTo(r.Context(), s.deps.Store.Pool, viewer, sessions)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read which role holders the caller sees: %w", err))
 		return
@@ -522,7 +518,7 @@ func putIssueRoleHoldersFrom[A roleHolderAnswer[A]](
 	}
 	previous := foldRoleHolders(before.Holders)
 	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
-	answer := shape.answer(issue, storedV1, storedSession).seenBy(seen)
+	answer := shape.answer(issue, storedV1, storedSession).seenBy(sees)
 
 	if _, err := tx.Exec(r.Context(), `
 		with cleared_sessions as (

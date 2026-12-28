@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const threadActivityTime = "2006-01-02T15:04:05.000000Z"
@@ -165,8 +166,8 @@ func selectThreads(ctx context.Context, q queryer, statement string, args ...any
 func threadAuthorMatches(actor string) string {
 	return fmt.Sprintf(`(case %[1]s->>'kind'
   when 'user' then user_threads_login(%[1]s->>'id') = user_threads_login($2)
-  when 'session' then %[1]s->>'id' = $2
-  else false end)`, actor)
+  when 'session' then %[1]s->>'id' = $2 and %[2]s
+  else false end)`, actor, store.NamesAgentSQL(actor, "$2::text"))
 }
 
 type commentThreadRow struct {

@@ -131,7 +131,11 @@ func (s *server) encodeListAnswer(ctx context.Context, body any) (listAnswerByte
 	if err != nil {
 		return nil, fmt.Errorf("encode the list answer: %w", err)
 	}
-	return redacted, nil
+	texts := [][]byte{redacted}
+	if _, err := hideNamedPosts(ctx, s.deps.Store.Pool, texts); err != nil {
+		return nil, fmt.Errorf("encode the list answer: %w", err)
+	}
+	return texts[0], nil
 }
 
 func gzipListAnswer(encoded listAnswerBytes) (listAnswerBytes, error) {

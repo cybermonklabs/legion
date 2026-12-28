@@ -137,8 +137,8 @@ func TestAFollowerWithoutARowShowsWhereItsReaderListsIt(t *testing.T) {
 	}
 }
 
-// TestAHolderWithoutARowShowsWhereItsReaderListsIt: a daemon can name a session that has not used Dispatch yet.
-func TestAHolderWithoutARowShowsWhereItsReaderListsIt(t *testing.T) {
+// TestAHolderWithoutARowShowsToFullMembersAlone: a daemon can name a session that has not used Dispatch yet.
+func TestAHolderWithoutARowShowsToFullMembersAlone(t *testing.T) {
 	t.Parallel()
 	rig := newSeenSessionsRig(t, nil)
 	issue := rig.issue(t, brokerTestProject, "Holders without a stored row", nil)
@@ -161,15 +161,15 @@ func TestAHolderWithoutARowShowsWhereItsReaderListsIt(t *testing.T) {
 		t.Fatalf("the publication left %d stored rows of the two sessions, so nothing here judges a session without one", rows)
 	}
 	rig.makePrivate(t)
-	if repeat := publish(); !replayed(repeat) || strings.Contains(repeat.Body.String(), seenNever) || !strings.Contains(repeat.Body.String(), seenPlaced) {
-		t.Errorf("with a private project, the repeat answers %s, want the kept answer without the session that nothing records", repeat.Body)
+	if repeat := publish(); !replayed(repeat) || !strings.Contains(repeat.Body.String(), seenNever) || !strings.Contains(repeat.Body.String(), seenPlaced) {
+		t.Errorf("with a private project, the repeat answers %s, want the kept answer with each holder", repeat.Body)
 	}
 	holders := []string{seenPlaced, seenLiveOnly, seenNever}
 	want := map[string][]string{brokerTestPerson: holders}
 	for _, reader := range followerReaders {
 		want[reader.login] = []string{seenPlaced}
 		if reader.kind == "full" {
-			want[reader.login] = []string{seenPlaced, seenLiveOnly}
+			want[reader.login] = holders
 		}
 	}
 	paths := []string{"/api/v1/issues/" + issue + "/collaborators", "/api/v2/issues/" + issue + "/collaborators", "/api/v1/issues/" + issue + "/events"}
