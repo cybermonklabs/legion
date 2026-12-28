@@ -569,11 +569,10 @@ func seedKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 }
 
 func keptEnd(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, time.Time, bool) {
-	const filter = bus.KeptTopicPrefix + ">"
-	end, err := cfg.client.LastStoredSequence(ctx, filter)
+	end, err := cfg.client.LastStoredSequence(ctx, bus.KeptTopicPrefix+">")
 	if err == nil && end != 0 {
 		var stored bus.StoredMessage
-		stored, err = cfg.client.StoredMessageAtOn(ctx, filter, end)
+		stored, err = cfg.client.StoredMessageAtOn(ctx, bus.KeptTopicPrefix+">", end)
 		if err == nil {
 			return end, stored.Time, true
 		}
