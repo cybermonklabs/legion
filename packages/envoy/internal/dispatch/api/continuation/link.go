@@ -60,9 +60,9 @@ func CursorLink(escapedPath string, query url.Values, key, value string) string 
 // SHA-256, in lower-case hex, of the request's query as the decoder accepted it, without limit,
 // offset, continuation and page_token, encoded as NextTarget encodes it (url.Values.Encode: keys
 // in sorted order, each key's values in the order sent). It covers every filter of the list and
-// the response option moved, so a later page that sends another filter value, another option or
-// one key's values in another order answers another digest, and one that sends another limit the
-// same.
+// the response options moved and include, so a later page that sends another filter value, another
+// option or one key's values in another order answers another digest, and one that sends another
+// limit the same.
 func FilterDigest(query url.Values) string {
 	sum := sha256.Sum256([]byte(without(query, limitKey, offsetKey, continuationKey, pageTokenKey).Encode()))
 	return hex.EncodeToString(sum[:])
