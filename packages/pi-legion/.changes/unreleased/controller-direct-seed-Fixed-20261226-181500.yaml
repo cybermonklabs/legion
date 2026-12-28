@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The controller-p0 scenario and its capture case seed only the controller's own project into their fresh Dispatch, without first seeding the rig's generic world project as the other scenarios do.
-time: 2026-12-26T18:15:00Z
-custom:
-  Issue: INFRA-8747

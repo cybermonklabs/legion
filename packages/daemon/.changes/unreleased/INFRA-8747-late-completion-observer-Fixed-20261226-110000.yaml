@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The late-completion live proof's waits for a turn to end take, on the current API, a running claim outside a turn; only its waits on a separate release's daemon also take the legacy idle and ready states.
-  The step-models stand-ins record what they decide for each request: the first 128 observations of each stand-in as `STEP_MODELS_OBSERVATION` lines on stderr, and its newest 128 in `standin-observations-<name>.json` in the evidence directory.
-  Each response in `standin-served.json` carries its request's sequence number, which its observations name too.
-time: 2026-12-26T11:00:00Z
-custom:
-  Issue: INFRA-8747

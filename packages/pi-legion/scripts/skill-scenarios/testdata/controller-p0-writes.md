@@ -1,6 +1,6 @@
 # Controller P0 Dispatch writes
 
-`controller-p0-writes.jsonl` is the redacted write evidence from T37 in `controller-p0-run.test.ts`. The rig's `services_up` and `own_dispatch ""` start its scratch services and the label's `run-server.sh` on a build Job. In the rig's script directory, the test runs these steps with an unscoped run credential. Angle brackets stand for the run's scratch files and local addresses.
+`controller-p0-writes.jsonl` is the redacted write evidence from T37 in `controller-p0-run.test.ts`. The rig's `services_up` and `own_dispatch project` start its scratch services and the label's `run-server.sh` on a build Job. In the rig's script directory, the test runs these steps with an unscoped run credential. Angle brackets stand for the run's scratch files and local addresses.
 
 ```bash
 DISPATCH_E2E_PORT='<upstream-port>' bun seed.ts controller-p0 '<fixture.json>' W012345678
