@@ -33,6 +33,8 @@ func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *http
 	return newHeldAppendsServiceWithCloseMargin(t, database, 0)
 }
 
+const closeCutTestMargin = time.Hour
+
 func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, margin time.Duration) (*Service, *httptest.Server) {
 	t.Helper()
 	service := New(Deps{

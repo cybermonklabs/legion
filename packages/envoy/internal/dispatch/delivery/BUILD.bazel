@@ -41,6 +41,8 @@ go_library(
         "intake.go",
         "intake_delivery.go",
         "intake_merge_group_cancel.go",
+        "intake_nohooks.go",
+        "intake_testhooks.go",
         "intake_tuning.go",
         "intakes.go",
         "jobs.go",

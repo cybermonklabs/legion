@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {

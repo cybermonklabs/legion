@@ -38,6 +38,24 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 	}
 }
 
+func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {
+	t.Parallel()
+	service, artifactID, fake := newFakeSettleService(t)
+	seedServiceText(t, service, artifactID, "Before.\n")
+	settleCurrentGeneration(t, service, artifactID)
+
+	editLiveTree(t, service, artifactID, replaceRun("Before.", "During."))
+	first := fake.Now().Add(service.settle)
+	requireDueAt(t, fake, "the settlement after the first edit", first)
+	editLiveTree(t, service, artifactID, replaceRun("During.", "After."))
+	const restarted = "the settlement a whole delay after the second edit"
+	second := fake.Now().Add(service.settle)
+	if armed := fake.AwaitArmedAt(t, restarted, second); slices.ContainsFunc(armed, first.Equal) {
+		t.Fatalf("the settlement of the first edit, due at %v, is still pending beside the second edit's (pending: %v)", first, armed)
+	}
+	requireDueAt(t, fake, restarted, second)
+}
+
 func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))

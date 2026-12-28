@@ -175,7 +175,7 @@ func TestSettlingAnIssuesDocumentsStartsNoRetryOnceItsBudgetIsSpent(t *testing.T
 	awaitPauseAlone(2, end)
 	fake.Advance(time.Nanosecond)
 	err := testwait.Receive(t, "settling the issue's documents to give up once its budget was spent", settled)
-	service.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
+	service.settleSeams.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
 	if err == nil {
 		t.Fatal("settling a document whose settlement never lands succeeded")
 	}

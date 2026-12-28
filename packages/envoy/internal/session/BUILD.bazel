@@ -49,6 +49,7 @@ go_test(
     srcs = [
         "admission_test.go",
         "bucket_age_test.go",
+        "cache_hooks_test.go",
         "cache_test.go",
         "callers_loss_recovery_test.go",
         "census_rows_test.go",
@@ -74,6 +75,7 @@ go_test(
         "known_principal_test.go",
         "known_serve_wait_test.go",
         "known_stale_bound_test.go",
+        "known_hooks_test.go",
         "known_test.go",
         "known_touch_test.go",
         "known_window_test.go",
