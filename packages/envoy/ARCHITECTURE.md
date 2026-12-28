@@ -187,6 +187,9 @@ The three share one module, which pins their dependency versions, and one image;
   A use without a list by no person, and an agent of whose uses nothing is recorded, count as possible work in every project.
   `dispatch_agent_standings` decides it for an entry and for a list alike, and at the read, so a title comes back once that person has left the project.
   The agent itself always reads its own title.
+- A role is hidden from a reader where the project in its name is, or where every session that holds it is.
+  Row security hides those rows from a request, and a rule that hides only what it finds would then show the role.
+  So `dispatch_project_hidden_private` and `dispatch_role_held_hidden` answer both questions as the tables' owner.
 
 - Dispatch records each use of a session, and ties the session to its person, before the request writes content.
   Each of the two first waits at most 200 ms for a lock.
