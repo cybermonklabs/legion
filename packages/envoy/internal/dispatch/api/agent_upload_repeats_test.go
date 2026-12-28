@@ -918,7 +918,8 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							if err != nil || !found {
 								t.Fatalf("read the stored success without recovery: found=%v err=%v", found, err)
 							}
-							if got := held.state(heldDigest, rig.served.keyedReplays()[http.MethodPost+" "+pattern]); got != keyAnswered {
+							declaration, _ := declaredRoute(http.MethodPost + " " + pattern)
+							if got := held.state(heldDigest, v1Route(rig.served, declaration).keyed()); got != keyAnswered {
 								t.Fatalf("stored success without recovery selects %v, want keyAnswered", got)
 							}
 						}

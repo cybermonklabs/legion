@@ -652,7 +652,7 @@ func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 		}
 		for _, id := range []string{walk.post, walk.reply} {
 			path := map[string]string{}
-			for _, name := range patternWildcards(route.Pattern) {
+			for _, name := range PatternWildcards(route.Pattern) {
 				switch name {
 				case "id":
 					path[name] = id
