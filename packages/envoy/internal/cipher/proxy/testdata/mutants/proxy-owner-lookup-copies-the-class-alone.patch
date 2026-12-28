@@ -1,0 +1,60 @@
+# proxy-owner-lookup-copies-the-class-alone: an owner lookup reads GitHub's answer by its headers
+# alone and copies only the class the rule gives (AnswerReading.Class), as it did before the lookup
+# read its answer through readGitHubAnswer, so its line names no non_rate_refusal for a 401 or a
+# permission's 403 and no observed_timestamp_seconds, and a census of refusals by credential and
+# hour misses each refusal of an owner lookup.
+# must fail: TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival
+# must fail: TestEveryGitHubAnswerGoesThroughTheSharedRule
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -87,6 +87,8 @@
+ 	counted         bool
+ 	reading         *githubrate.AnswerReading
+ 	arrived         time.Time
++	class           string // MUTANT: the class an owner lookup copies alone.
++	gap             bool
+ }
+ 
+ // readGitHubAnswer is the one place the proxy reads one of GitHub's answers, a carried call's
+@@ -130,6 +132,9 @@
+ 		fields = append(fields, "ratelimit_remaining", rate.remaining, "ratelimit_used", rate.used)
+ 	}
+ 	class, gap := rate.reading.Class()
++	if rate.reading == nil {
++		class, gap = rate.class, rate.gap // MUTANT: the class an owner lookup copies alone.
++	}
+ 	if class != "" {
+ 		fields = append(fields, "class", class)
+ 	}
+--- a/packages/envoy/internal/cipher/proxy/github_owner.go
++++ b/packages/envoy/internal/cipher/proxy/github_owner.go
+@@ -17,6 +17,7 @@
+ 	"sync"
+ 	"time"
+ 
++	"github.com/sjawhar/envoy/githubrate"
+ 	"github.com/sjawhar/envoy/internal/cipher/requests"
+ )
+ 
+@@ -202,6 +203,7 @@
+ 		return 0, "", githubRate{}, errors.New(upstreamReason(err))
+ 	}
+ 	rate := readGitHubAnswer(answer, false, false, s.clock.Now())
++	rate.reading, rate.arrived = nil, time.Time{} // MUTANT: the rate from the headers alone, with no arrival.
+ 	defer answer.Body.Close()
+ 	if s.githubCalls != nil {
+ 		s.githubCalls.count(call, request, answer.StatusCode)
+@@ -211,7 +213,10 @@
+ 	}
+ 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
+ 	if answer.StatusCode != http.StatusOK {
+-		_, _ = io.Copy(io.Discard, read)
++		body, reading := githubrate.ReadAnswer(answer.StatusCode, answer.Header, io.NopCloser(read), false)
++		_, _ = io.Copy(io.Discard, body)
++		_ = body.Close()
++		rate.class, rate.gap = reading.Class() // MUTANT: the lookup copies the rule's class alone.
+ 		return answer.StatusCode, "", rate, nil
+ 	}
+ 	var repository struct {

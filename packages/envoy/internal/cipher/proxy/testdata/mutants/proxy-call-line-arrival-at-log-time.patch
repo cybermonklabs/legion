@@ -6,12 +6,11 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -740,7 +740,7 @@
- 			// names its answer's, so a reader that counts answers by hour counts this one in the
- 			// hour it arrived, not the hour its body ended or its call was cut, which is when the
- 			// line is written.
--			fields = append(fields, "upstream_status", result.upstreamStatus, "observed_timestamp_seconds", result.arrived.Unix())
-+			fields = append(fields, "upstream_status", result.upstreamStatus, "observed_timestamp_seconds", s.clock.Now().Unix()) // MUTANT: the moment the line is written.
+@@ -777,6 +777,7 @@
+ 		// which neither a 403's status nor a 200's tells, or the kind of a refusal of no rate
+ 		// (non_rate_refusal), which a 403's status does not tell either.
+ 		if ruled {
++			result.rate.arrived = s.clock.Now() // MUTANT: the moment the line is written.
+ 			fields = append(fields, result.rate.fields()...)
  		}
- 		if result.cache != "" {
- 			fields = append(fields, "cache", result.cache)
+ 		return fields

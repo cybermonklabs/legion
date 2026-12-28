@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
@@ -184,11 +183,13 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	return "", ErrRepositoryUnknown
 }
 
-// askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, the class of a
-// rate-limit refusal, and the full_name of a 200 response. A failed request or a 200 without
-// OWNER/REPO returns an error. An answer GitHub gave counts on broker_airlock_github_calls_total
-// under call, by the rule githubCallTransport counts a forwarded call by; a request GitHub did not
-// answer counts nothing.
+// askRepositoryOwner reads the status of GET /repositories/{id}, what GitHub's answer says of its
+// rate and the refusal rule's reading of it, with the moment it arrived (readGitHubAnswer, as a
+// carried call's answer is read), and the full_name of a 200 response. A failed request or a 200
+// without OWNER/REPO returns an error. An answer GitHub gave counts on
+// broker_airlock_github_calls_total under call, by the rule githubCallTransport counts a forwarded
+// call by; a request GitHub did not answer counts nothing. The body is read, and closed, before it
+// returns, so the rule's reading is whole by the time the lookup's line is written.
 func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string, call githubCall) (int, string, githubRate, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.gitHubAPIHost+"/repositories/"+strconv.FormatInt(repositoryID, 10), nil)
 	if err != nil {
@@ -200,17 +201,17 @@ func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, tok
 	if err != nil {
 		return 0, "", githubRate{}, errors.New(upstreamReason(err))
 	}
+	rate := readGitHubAnswer(answer, false, false, s.clock.Now())
+	defer answer.Body.Close()
 	if s.githubCalls != nil {
 		s.githubCalls.count(call, request, answer.StatusCode)
 	}
-	defer answer.Body.Close()
-	rate := githubRateOf(answer.Header)
+	if s.upstreamAnswered != nil {
+		s.upstreamAnswered(request)
+	}
 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
 	if answer.StatusCode != http.StatusOK {
-		body, reading := githubrate.ReadAnswer(answer.StatusCode, answer.Header, io.NopCloser(read), false)
-		_, _ = io.Copy(io.Discard, body)
-		_ = body.Close()
-		rate.class, rate.gap = reading.Class()
+		_, _ = io.Copy(io.Discard, read)
 		return answer.StatusCode, "", rate, nil
 	}
 	var repository struct {

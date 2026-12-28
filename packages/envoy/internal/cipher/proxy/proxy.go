@@ -266,8 +266,10 @@ type Options struct {
 	DPoPKey *ecdsa.PrivateKey
 	// upstreamAnswered is a test's seam, nil in every proxy the broker builds: called with each
 	// request to a bound host once its service's answer has arrived and the proxy has read its
-	// status and headers, before any of it reaches the command (boundStatusTransport), so a row can
-	// hold the call in that window. Nil does nothing.
+	// status and headers, before any of it reaches the command (boundStatusTransport), and with
+	// each owner lookup's GET /repositories/{id} once GitHub's answer to it has arrived, before its
+	// body is read (askRepositoryOwner), so a row can hold the call in that window. Nil does
+	// nothing.
 	upstreamAnswered func(*http.Request)
 }
 

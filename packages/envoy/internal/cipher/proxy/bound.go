@@ -69,60 +69,75 @@ type boundResult struct {
 	// arrived.
 	arrived time.Time
 	cache   string
-	// rate is what the service's own answer said of the rate limit the call was counted under:
-	// GitHub's x-ratelimit-resource (core, graphql, search and the rest), x-ratelimit-remaining
-	// and x-ratelimit-used. A 304 of a conditional read carries them too, at what GitHub did not
-	// charge. Zero where the answer carried none.
+	// rate is what the service's own answer said of the rate limit the call was counted under,
+	// and the refusal rule's reading of it, for a call to a GitHub host (readGitHubAnswer). A 304
+	// of a conditional read carries GitHub's rate headers too, at what GitHub did not charge. Zero
+	// for a call to any other host, and where no answer arrived.
 	rate githubRate
-	// refusal is the refusal rule's reading of a GitHub host's answer's body as the command reads
-	// it (githubrate.ReadAnswer, or githubrate.ReadTextAnswer for git's smart HTTP on github.com);
-	// nil for a call to any other host.
-	refusal *githubrate.AnswerReading
 }
 
-// githubRate is one answer's x-ratelimit-resource, -remaining and -used, the two counts set only
-// where the answer carried a whole number; class, the rate limit GitHub refused the call for by
-// the refusal rule (githubrate.AnswerReading), gap, that the body the rule needed was not read
-// whole, and nonRate, the kind of a refusal of no rate (a 401, a 403 of a non-rate message), each
-// set once the answer's body has been read.
+// githubRate is what one of GitHub's answers says, read once, as it arrives (readGitHubAnswer):
+// its x-ratelimit-resource, -remaining and -used, the two counts set only where the answer carried
+// a whole number; reading, the refusal rule's reading of the answer as its body passes
+// (githubrate.ReadAnswer, or githubrate.ReadTextAnswer for git's smart HTTP on github.com); and
+// arrived, the moment its status and headers arrived on the proxy's clock.
 type githubRate struct {
 	resource        string
 	remaining, used int64
 	counted         bool
-	class           string
-	gap             bool
-	nonRate         string
+	reading         *githubrate.AnswerReading
+	arrived         time.Time
 }
 
-// githubRateOf reads the rate-limit headers of one of GitHub's answers.
-func githubRateOf(header http.Header) githubRate {
-	rate := githubRate{resource: header.Get("X-Ratelimit-Resource")}
-	remaining, remainingErr := strconv.ParseInt(header.Get("X-Ratelimit-Remaining"), 10, 64)
-	used, usedErr := strconv.ParseInt(header.Get("X-Ratelimit-Used"), 10, 64)
+// readGitHubAnswer is the one place the proxy reads one of GitHub's answers, a carried call's
+// (boundStatusTransport) and an owner lookup's (askRepositoryOwner) alike: its rate-limit headers,
+// and the refusal rule's reading of it, which it hands answer's body to, so that whoever reads the
+// body reads it through the rule. text is whether the answer is git's smart HTTP on github.com,
+// whose refusals are text and not the API's JSON; graphQL is whether it answers a query. arrived is
+// the moment its status and headers arrived.
+func readGitHubAnswer(answer *http.Response, text, graphQL bool, arrived time.Time) githubRate {
+	rate := githubRate{resource: answer.Header.Get("X-Ratelimit-Resource"), arrived: arrived}
+	remaining, remainingErr := strconv.ParseInt(answer.Header.Get("X-Ratelimit-Remaining"), 10, 64)
+	used, usedErr := strconv.ParseInt(answer.Header.Get("X-Ratelimit-Used"), 10, 64)
 	if remainingErr == nil && usedErr == nil {
 		rate.remaining, rate.used, rate.counted = remaining, used, true
+	}
+	if text {
+		answer.Body, rate.reading = githubrate.ReadTextAnswer(answer.StatusCode, answer.Header, answer.Body)
+	} else {
+		answer.Body, rate.reading = githubrate.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, graphQL)
 	}
 	return rate
 }
 
-// fields is the rate's fields of a call's line: ratelimit_resource, ratelimit_remaining,
-// ratelimit_used, class, inspection_gap and non_rate_refusal, each where the answer gave it.
+// fields is the rate's fields of a call's line: observed_timestamp_seconds, the moment the answer
+// arrived, in Unix seconds, as the broker's github_quota_refusal line names its answer's, so a
+// reader that counts answers by hour counts this one in the hour it arrived, not the hour its body
+// ended or its call was cut, which is when the line is written; ratelimit_resource,
+// ratelimit_remaining and ratelimit_used; and what the rule's reading says once the body has been
+// read or closed: class, the rate limit GitHub refused the call for, inspection_gap, that the body
+// the rule needed was not read whole, and non_rate_refusal, the kind of a refusal of no rate (a
+// 401, a 403 of a non-rate message). Each is named where the answer gave it.
 func (rate githubRate) fields() []any {
 	var fields []any
+	if !rate.arrived.IsZero() {
+		fields = append(fields, "observed_timestamp_seconds", rate.arrived.Unix())
+	}
 	if rate.resource != "" {
 		fields = append(fields, "ratelimit_resource", rate.resource)
 	}
 	if rate.counted {
 		fields = append(fields, "ratelimit_remaining", rate.remaining, "ratelimit_used", rate.used)
 	}
-	if rate.class != "" {
-		fields = append(fields, "class", rate.class)
+	class, gap := rate.reading.Class()
+	if class != "" {
+		fields = append(fields, "class", class)
 	}
-	if rate.gap {
+	if gap {
 		fields = append(fields, "inspection_gap", true)
 	}
-	if rate.nonRate != "" {
-		fields = append(fields, "non_rate_refusal", rate.nonRate)
+	if nonRate := rate.reading.NonRate(); nonRate != "" {
+		fields = append(fields, "non_rate_refusal", nonRate)
 	}
 	return fields
 }
@@ -149,13 +164,8 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 		t.result.arrived = t.clock.Now()
 		t.result.upstreamStatus = answer.StatusCode
 		if t.github {
-			t.result.rate = githubRateOf(answer.Header)
-			if t.git {
-				answer.Body, t.result.refusal = githubrate.ReadTextAnswer(answer.StatusCode, answer.Header, answer.Body)
-			} else {
-				graphQL := t.api && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
-				answer.Body, t.result.refusal = githubrate.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, graphQL)
-			}
+			graphQL := t.api && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
+			t.result.rate = readGitHubAnswer(answer, t.git, graphQL, t.result.arrived)
 		}
 		if t.answered != nil {
 			t.answered(r)
@@ -736,23 +746,22 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}}
 	}
 	// upstreamFields is what a call's one line says of the answer its service gave:
-	// upstream_status, the cache, the installation of the slot whose token the call carried, and,
-	// for a call to a GitHub host, which the refusal rule reads, the rate GitHub counted it under
-	// and the class and inspection_gap the rule gives (githubrate.ReadAnswer, or
-	// githubrate.ReadTextAnswer for git's smart HTTP on github.com). A carried call's
-	// line names them (logCarried), and so does the refusal of a call whose grant stopped carrying
-	// it after its service answered and before any of that answer reached the command
-	// (ErrorHandler), whose body the rule then never read: each answer a service gives is named
-	// once, on the call's one line, whatever happens to it after.
+	// upstream_status, the moment the answer arrived (observed_timestamp_seconds), the cache, the
+	// installation of the slot whose token the call carried, and, for a call to a GitHub host,
+	// which the refusal rule reads, the rate GitHub counted it under and what the rule's reading of
+	// it gives (githubRate.fields). A carried call's line names them (logCarried), and so does the
+	// refusal of a call whose grant stopped carrying it after its service answered and before any
+	// of that answer reached the command (ErrorHandler), whose body the rule then never read: each
+	// answer a service gives is named once, on the call's one line, whatever happens to it after.
 	upstreamFields := func() []any {
 		var fields []any
 		if result.upstreamStatus != 0 {
-			// observed_timestamp_seconds beside upstream_status: the moment the answer arrived
-			// (boundResult.arrived), in Unix seconds, as the broker's github_quota_refusal line
-			// names its answer's, so a reader that counts answers by hour counts this one in the
-			// hour it arrived, not the hour its body ended or its call was cut, which is when the
-			// line is written.
-			fields = append(fields, "upstream_status", result.upstreamStatus, "observed_timestamp_seconds", result.arrived.Unix())
+			fields = append(fields, "upstream_status", result.upstreamStatus)
+			if !ruled {
+				// The moment the answer of a host the rule does not read arrived
+				// (boundResult.arrived), as githubRate.fields names a GitHub answer's.
+				fields = append(fields, "observed_timestamp_seconds", result.arrived.Unix())
+			}
 		}
 		if result.cache != "" {
 			fields = append(fields, "cache", result.cache)
@@ -762,14 +771,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if logged := cmp.Or(installation, account.Installation); logged != 0 {
 			fields = append(fields, "installation", logged)
 		}
-		// A call to a GitHub host names the rate limit GitHub counted it under, beside the route
-		// callFields names, so an hour of lines is counted by what each call asked and what it
-		// cost, and the class of a rate-limit refusal, which neither a 403's status nor a 200's
-		// tells, or the kind of a refusal of no rate (non_rate_refusal), which a 403's status does
-		// not tell either.
+		// A call to a GitHub host names the moment GitHub's answer arrived and the rate limit
+		// GitHub counted it under, beside the route callFields names, so an hour of lines is
+		// counted by what each call asked and what it cost, and the class of a rate-limit refusal,
+		// which neither a 403's status nor a 200's tells, or the kind of a refusal of no rate
+		// (non_rate_refusal), which a 403's status does not tell either.
 		if ruled {
-			result.rate.class, result.rate.gap = result.refusal.Class()
-			result.rate.nonRate = result.refusal.NonRate()
 			fields = append(fields, result.rate.fields()...)
 		}
 		return fields

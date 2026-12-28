@@ -2,8 +2,12 @@
 # must fail: TestAnOwnerLookupCountsAsAGitHubCall
 --- a/packages/envoy/internal/cipher/proxy/github_owner.go
 +++ b/packages/envoy/internal/cipher/proxy/github_owner.go
-@@ -201,3 +201,3 @@
+@@ -203,7 +203,7 @@
  	}
+ 	rate := readGitHubAnswer(answer, false, false, s.clock.Now())
+ 	defer answer.Body.Close()
 -	if s.githubCalls != nil {
 +	if false && s.githubCalls != nil {
  		s.githubCalls.count(call, request, answer.StatusCode)
+ 	}
+ 	if s.upstreamAnswered != nil {
