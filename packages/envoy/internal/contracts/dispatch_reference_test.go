@@ -36,6 +36,10 @@ func TestWithoutReferenceProjectsLeavesOutTheProjectAlone(t *testing.T) {
 			`{"roles": ["tester"], "results": ["r1"], "result_sources": [{"role": "tester", "project": "CORE"}], "serial": 4}`,
 			`{"roles": ["tester"], "results": ["r1"], "serial": 4}`,
 		},
+		"the projects of an event that reached no session": {
+			`{"event_id": 7, "event_type": "child.status", "event_projects": ["CORE", "OPS"]}`,
+			`{"event_id": 7, "event_type": "child.status"}`,
+		},
 		"a payload without references": {`{"project": "CORE"}`, `{"project": "CORE"}`},
 	} {
 		t.Run(name, func(t *testing.T) {

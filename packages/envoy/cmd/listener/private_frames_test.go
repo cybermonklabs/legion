@@ -81,6 +81,8 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	known := newPrivateProjects(nil, nil)
 	known.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: known.now(), known: true})
 	blind := newPrivateProjects(nil, nil)
+	public := newPrivateProjects(nil, nil)
+	public.view.Store(&privateProjectsView{readAt: public.now(), known: true})
 	rig := newPrivateRig(t)
 	for id, entry := range map[string]session.SessionEntry{
 		"ses_infra":   {MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true},
@@ -98,6 +100,10 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	recordedOn := func(issue string) []byte {
 		return routed(t, issueEvent("INFRA", "result.recorded", map[string]string{"issue": issue}), resultSubject, "")
 	}
+	undeliveredSubject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", model.RoleUndeliveredEventType)
+	undelivered := func(projects ...string) []byte {
+		return routed(t, issueEvent("INFRA", model.RoleUndeliveredEventType, model.RoleUndeliveredEventPayload{EventID: 7, EventProjects: projects}), undeliveredSubject, "")
+	}
 	for _, row := range []struct {
 		name    string
 		copied  *privateProjects
@@ -114,6 +120,14 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"a broker session, a subject of no project", known, "ses_infra", "notifications.github.acme.widgets.pr", nil, framePass},
 		{"a broker session, a result that an issue of PRIV recorded", known, "ses_infra", resultSubject, recordedOn("PRIV-1"), frameDrop},
 		{"a broker session, a result that its own project recorded", known, "ses_infra", resultSubject, recordedOn("INFRA-2"), framePass},
+		{"a broker session, a notice of an event of PRIV", known, "ses_infra", undeliveredSubject, undelivered("INFRA", "PRIV"), frameDrop},
+		{"a broker session, a notice of an event of its own project", known, "ses_infra", undeliveredSubject, undelivered("INFRA"), framePass},
+		{"a broker session, a notice of an event of a public project", known, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), framePass},
+		{"a broker session, a notice of an event under another condition", known, "ses_infra", undeliveredSubject, undelivered("", "INFRA"), frameDrop},
+		{"a broker session, a notice that names no projects", known, "ses_infra", undeliveredSubject, undelivered(), frameDrop},
+		{"a broker session, a notice that names no projects, nothing private", public, "ses_infra", undeliveredSubject, undelivered(), framePass},
+		{"a broker session, a notice that names no projects, no list", blind, "ses_infra", undeliveredSubject, undelivered(), frameGiveBack},
+		{"a service session, a notice of an event of PRIV", known, "ses_service", undeliveredSubject, undelivered("INFRA", "PRIV"), framePass},
 		{"a service session, PRIV private", known, "ses_service", privEvent, nil, framePass},
 		{"no entry, PRIV private", known, "ses_unadmitted", privEvent, nil, frameGiveBack},
 		{"no entry, a public project", known, "ses_unadmitted", infraEvent, nil, framePass},
@@ -128,8 +142,6 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		}
 	}
 
-	public := newPrivateProjects(nil, nil)
-	public.view.Store(&privateProjectsView{readAt: public.now(), known: true})
 	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
 		return func(subject string, data []byte) frameVerdict {
 			return relays(copied).privateWithholds(session, bus.SessionMessage{Subject: subject, Data: data})

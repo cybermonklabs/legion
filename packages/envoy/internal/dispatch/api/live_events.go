@@ -250,7 +250,7 @@ func liveEventNeedsProjection(event model.Event) bool {
 }
 
 func judgedByItsRow(kind string) bool {
-	return kind == agentMarkEvent || contracts.IsDispatchResultEvent(kind)
+	return kind == agentMarkEvent || kind == model.RoleUndeliveredEventType || contracts.IsDispatchResultEvent(kind)
 }
 
 func (d *socketEventDelivery) readableEvents(viewer model.Viewer, ids []int64) ([]int64, error) {

@@ -218,14 +218,14 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	if event == nil {
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	project, second, named, err := dispatchEventProjects(event)
+	project, others, named, err := dispatchEventProjects(event)
 	if err != nil {
 		return frameKeyWithheld(err), true
 	}
 	frame := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
 	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
-	case held(project) && (second == "" || held(second)):
+	case held(project) && !slices.ContainsFunc(others, func(other string) bool { return !held(other) }):
 		projected := frame.project(data, held, nil, nil)
 		return projected, projected.action != framePass
 	case project != "":
@@ -428,29 +428,40 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, second string, named bool, err error) {
+const undeliveredEventType = "role.undelivered"
+
+func dispatchEventProjects(event map[string]json.RawMessage) (owner string, others []string, named bool, err error) {
 	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
 	if issueKey != "" {
 		issueProject, ok := contracts.IssueProject(issueKey)
 		if !ok || (owner != "" && owner != issueProject) {
-			return "", "", true, nil
+			return "", nil, true, nil
 		}
 		owner = issueProject
 	}
-	if field := contracts.DispatchSecondIssueField(jsonText(event["type"])); field != "" {
-		fields, err := exactJSONObject(event["payload"])
-		if err != nil {
-			return "", "", true, err
+	kind := jsonText(event["type"])
+	field := contracts.DispatchSecondIssueField(kind)
+	if field == "" && kind != undeliveredEventType {
+		return owner, nil, owner != "", nil
+	}
+	fields, err := exactJSONObject(event["payload"])
+	if err != nil {
+		return "", nil, true, err
+	}
+	if kind == undeliveredEventType {
+		if raw := fields[contracts.UndeliveredProjectsField]; raw != nil {
+			if err := json.Unmarshal(raw, &others); err != nil {
+				return "", nil, true, nil
+			}
 		}
+	} else {
 		project, ok := contracts.IssueProject(jsonText(fields[field]))
 		if !ok || issueKey == "" {
-			return "", "", true, nil
+			return "", nil, true, nil
 		}
-		if project != owner {
-			second = project
-		}
+		others = []string{project}
 	}
-	return owner, second, owner != "", nil
+	return owner, others, owner != "", nil
 }
 
 var (

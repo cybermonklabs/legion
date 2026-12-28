@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -20,6 +21,62 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// TestAnUndeliveredRecordNamesTheProjectsOfItsEventWhileOneIsPrivate records an event of an issue and one that tells the issue of
+// its child in another project. The records of a deployment with nothing private name no projects.
+func TestAnUndeliveredRecordNamesTheProjectsOfItsEventWhileOneIsPrivate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	own := rig.routedEvent(t, "T-1", "undelivered-projects", model.Actor{Kind: "user", ID: "alice"})
+	if _, err := rig.database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('QQ', 'Other project', 'alice')`); err != nil {
+		t.Fatalf("create the child's project: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('QQ-1', 'QQ', 1, 'A child', '{"kind":"user","id":"alice"}', 'zz')`); err != nil {
+		t.Fatalf("create the child: %v", err)
+	}
+	inTx := func(what string, write func(pgx.Tx) error) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, rig.database.Pool, write); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	var child model.Event
+	inTx("tell the issue of its child", func(tx pgx.Tx) (err error) {
+		issue := "T-1"
+		child, err = rig.broker.Append(ctx, tx, model.Event{Type: contracts.DispatchChildStatus, IssueKey: &issue, Actor: graphWriter,
+			Payload: map[string]string{contracts.DispatchChildKeyField: "QQ-1", "from": "todo", "to": "done"}})
+		return err
+	})
+	projects := func(role string, about model.Event) []string {
+		t.Helper()
+		inTx("record an event undelivered", func(tx pgx.Tx) error {
+			_, err := appendUndelivered(ctx, rig.deps(), tx, model.RoleUndeliveredEventPayload{EventID: about.ID, Role: role, Keeps: maxRoleKeeps,
+				KeptAt: fixtureTime, DroppedAt: fixtureTime, Reason: model.RoleUndeliveredExpired})
+			return err
+		})
+		records := undeliveredRecords(t, rig.database, "T-1")
+		return records[len(records)-1].Payload.(model.RoleUndeliveredEventPayload).EventProjects
+	}
+	for name, about := range map[string]model.Event{"own": own, "child": child} {
+		if got := projects("before", about); got != nil {
+			t.Errorf("with nothing private the record of the %s event names the projects %v, want none", name, got)
+		}
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'QQ'`); err != nil {
+		t.Fatalf("make the child's project private: %v", err)
+	}
+	for name, row := range map[string]struct {
+		about model.Event
+		want  []string
+	}{"own": {own, []string{"TT"}}, "child": {child, []string{"QQ", "TT"}}} {
+		if got := projects("after", row.about); !slices.Equal(got, row.want) {
+			t.Errorf("with a private project the record of the %s event names the projects %v, want %v", name, got, row.want)
+		}
+	}
+}
 
 func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage {
 	t.Helper()

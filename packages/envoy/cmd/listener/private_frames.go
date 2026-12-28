@@ -165,20 +165,19 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		}
 		return nil, withheldDispatchProjectUnread, issue
 	}
-	project, second, placed, err := dispatchEventProjects(event)
+	project, others, placed, err := dispatchEventProjects(event)
 	if err != nil {
 		return nil, frameKeyWithheld(err).reason, issue
 	}
 	projectable := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
 	switch {
+	case project != "" && jsonText(event["type"]) == undeliveredEventType && (len(others) == 0 || slices.Contains(others, "")):
+		return nil, withheldDispatchProjectUnread, issue
 	case project != "":
 		if project != contracts.NoProject {
 			named = append(named, project)
 		}
-		if second != "" {
-			named = append(named, second)
-		}
-		return named, "", projectable
+		return append(named, others...), "", projectable
 	case placed || delivery == nil:
 		return nil, withheldDispatchProjectUnread, issue
 	}
