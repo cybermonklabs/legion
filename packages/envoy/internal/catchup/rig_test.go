@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,6 +144,7 @@ type waits struct {
 	limits atomic.Pointer[clock.Timeouts]
 	waves  atomic.Pointer[chan func()]
 	turn   atomic.Pointer[time.Time]
+	turns  atomic.Int64
 
 	mu   sync.Mutex
 	open map[*wait]time.Time
@@ -150,13 +152,14 @@ type waits struct {
 
 type wait struct {
 	clock.Timer
-	of    *waits
-	lasts time.Duration
+	of      *waits
+	lasts   time.Duration
+	forNote bool
 }
 
 func (w *waits) NewTimer(d time.Duration) clock.Timer {
 	due := w.Fake.Now().Add(d)
-	begun := &wait{w.Fake.NewTimer(d), w, d}
+	begun := &wait{w.Fake.NewTimer(d), w, d, strings.Contains(string(debug.Stack()), ").keepNoting(")}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.open[begun] = due
@@ -167,6 +170,7 @@ func (w *waits) NewTimer(d time.Duration) clock.Timer {
 func (w *waits) NewTimerAt(at time.Time) clock.Timer {
 	timer := w.Fake.NewTimerAt(at)
 	w.turn.Store(&at)
+	w.turns.Add(1)
 	return timer
 }
 
@@ -296,9 +300,14 @@ func (r *replica) step(t *testing.T, by time.Duration) {
 		left := r.waits.count(func(begun *wait, _ time.Time) bool { return due[begun] })
 		return left, left == 0
 	})
-	testwait.Until(t, "the replica to note its clock", func() (time.Duration, bool) {
-		since := r.service.SinceNote()
-		return since, since < noteEvery
+	r.awaitNextNote(t)
+}
+
+func (r *replica) awaitNextNote(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the replica to wait until it notes its clock again", func() (int, bool) {
+		ahead := r.waits.count(func(begun *wait, due time.Time) bool { return begun.forNote && due.After(r.clock.Now()) })
+		return ahead, ahead > 0
 	})
 }
 
@@ -433,6 +442,7 @@ func (r *replica) awaitOutcomes(t *testing.T, outcome string, want float64) {
 type client struct {
 	sid     sessionID
 	conn    *natsgo.Conn
+	inbox   *natsgo.Subscription
 	replies string
 
 	mu       sync.Mutex
@@ -451,7 +461,7 @@ func signIn(t *testing.T, url string, sid sessionID) *client {
 				t.Errorf("%s: %v", sid, err)
 			}
 		}))
-	_, err = c.conn.Subscribe(c.replies+"*", c.receive)
+	c.inbox, err = c.conn.Subscribe(c.replies+"*", c.receive)
 	require.NoError(t, err)
 	require.NoError(t, c.conn.FlushWithContext(testnats.Context(t)))
 	return c
@@ -466,6 +476,21 @@ func (c *client) receive(msg *natsgo.Msg) {
 		delete(c.waiting, id)
 		waiting <- msg
 	}
+}
+
+func (c *client) heard(t *testing.T) (answers int) {
+	t.Helper()
+	require.NoError(t, c.conn.FlushWithContext(testnats.Context(t)))
+	testwait.Until(t, "the session to read each answer that has reached it", func() (int, bool) {
+		unread, _, err := c.inbox.Pending()
+		return unread, err == nil && unread == 0
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, times := range c.answered {
+		answers += times
+	}
+	return answers
 }
 
 func (c *client) post(t *testing.T, id string, body []byte) (<-chan *natsgo.Msg, error) {

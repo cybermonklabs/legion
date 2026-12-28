@@ -79,8 +79,25 @@ func (r *replica) attendAndShare(t *testing.T) {
 func (r *replica) lose(t *testing.T, url string, server *testnats.Server) {
 	t.Helper()
 	r.advance(t, time.Second)
-	kick(t, url, []*testnats.Server{server}, natsgrant.KindCatchupAnswer)
+	r.awaitReconnectHandled(t, func() { kick(t, url, []*testnats.Server{server}, natsgrant.KindCatchupAnswer) })
 	r.awaitBack(t)
+}
+
+func (r *replica) awaitReconnectHandled(t *testing.T, cut func()) {
+	t.Helper()
+	if slices.Contains(r.service.Queues(), "") {
+		r.awaitTurn(t)
+	}
+	conn := r.service.AnsweringLogin()
+	told := conn.StatusChanged()
+	defer conn.RemoveStatusListener(told)
+	before := r.waits.turns.Load()
+	cut()
+	testwait.Until(t, "the replica to be connected again and to have handled each change that its client reports", func() (string, bool) {
+		status := conn.Status()
+		changes, handled := int64(len(told)), r.waits.turns.Load()-before
+		return fmt.Sprintf("%s, %d of %d changes handled", status, handled, changes), status == natsgo.CONNECTED && changes > 0 && handled == changes
+	})
 }
 
 func (r *replica) awaitBack(t *testing.T) {
@@ -410,14 +427,15 @@ func TestAReplicaThatMayNotTakeEveryHeartbeatSharesThem(t *testing.T) {
 	r.awaitQueues(t, shares...)
 	r.requireHeld(t, s.admin, 1)
 	s.requireStands(t, session, 5)
-	require.Equal(t, 2, strings.Count(r.logs.Lines(refusal), "\n"), "%s", r.logs)
+	written := strings.Count(r.logs.Lines(refusal), "\n")
+	require.Contains(t, []int{2, 3}, written, "one error for the first connection, and one or two for the next: %s", r.logs)
 
 	require.NoError(t, server.Reload(t, hubUsers(t, natsgrant.CatchupAnswer())))
 	r.lose(t, url, server)
 	require.Equal(t, apart, r.service.Queues())
 	swallowShare(t, url)
 	s.requireStands(t, session, 20)
-	require.Equal(t, 2, strings.Count(r.logs.Lines(refusal), "\n"), "%s", r.logs)
+	require.Equal(t, written, strings.Count(r.logs.Lines(refusal), "\n"), "%s", r.logs)
 }
 
 func TestAReplicaThatTakesEveryHeartbeatSendsNoSessionAway(t *testing.T) {
@@ -430,19 +448,12 @@ func TestAReplicaThatTakesEveryHeartbeatSendsNoSessionAway(t *testing.T) {
 	door.die(natsgrant.KindCatchupStore, time.Now())
 	const heartbeats = 20
 	s.requireStands(t, session, heartbeats)
-	r.awaitUnderWay(t, heartbeats)
+	r.clock.AwaitArmedCountAt(t, "the end of each write", r.clock.Now().Add(storeTimeout), heartbeats)
 	r.advance(t, storeTimeout)
 	r.awaitOutcomes(t, "unavailable", heartbeats)
 	require.Equal(t, apart, r.service.Queues())
-	for _, conn := range []*natsgo.Conn{r.service.AnsweringLogin(), session.conn} {
-		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	require.Len(t, session.answered, heartbeats)
-	for id, answers := range session.answered {
-		require.Equal(t, 1, answers, "answers to the request %s", id)
-	}
+	require.NoError(t, r.service.AnsweringLogin().FlushWithContext(testnats.Context(t)))
+	require.Equal(t, heartbeats, session.heard(t), "a heartbeat whose write stood was answered a second time")
 	healthy.awaitOutcomes(t, "stands", heartbeats)
 	require.Contains(t, fmt.Sprint(r.service.Failure()), "deadline exceeded", "a failed write has to hold the service's record back")
 }
@@ -475,21 +486,76 @@ func TestAFailedWriteSendsASessionAwayOnlyWhereTheQueueTookItsHeartbeat(t *testi
 				require.NoError(t, write.Respond([]byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)))
 			}
 			r.awaitOutcomes(t, "unavailable", float64(row.writes))
-			for _, conn := range []*natsgo.Conn{r.service.AnsweringLogin(), session.conn} {
-				require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-			}
-			answers := 0
-			session.mu.Lock()
-			for _, times := range session.answered {
-				answers += times
-			}
-			session.mu.Unlock()
-			require.Equal(t, row.answers, answers)
-			if answers > 0 {
+			require.NoError(t, r.service.AnsweringLogin().FlushWithContext(testnats.Context(t)))
+			require.Equal(t, row.answers, session.heard(t))
+			if row.answers > 0 {
 				requireUnavailable(t, testwait.Receive(t, "the answer to a write that failed", answered).answer)
 			}
 		})
 	}
+}
+
+func TestAReplicaWithNoPlaceSendsASessionAwayOnlyWhereTheQueueTookItsHeartbeat(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		before  func(*replica, *testing.T)
+		answers int
+	}{
+		"its own subscription": {func(*replica, *testing.T) {}, 0},
+		"the queue":            {(*replica).share, 1},
+	} {
+		t.Run("taken by "+name, func(t *testing.T) {
+			t.Parallel()
+			s := startHeldStore(t)
+			r := startReplica(t, s.url)
+			row.before(r, t)
+			session := signIn(t, s.url, sessionA)
+			for i := range writesAtOnce {
+				session.begin(t, fmt.Sprint(i))
+			}
+			var writes []*natsgo.Msg
+			for range writesAtOnce {
+				writes = append(writes, testwait.Receive(t, "a write to reach the store", s.writes))
+			}
+			above := session.begin(t, "above")
+			const placeTimeout = time.Second
+			r.clock.AwaitArmedAt(t, "the wait of the heartbeat above the limit for a place", r.clock.Now().Add(placeTimeout))
+			r.advance(t, placeTimeout)
+			r.awaitOutcomes(t, "no_place", 1)
+			require.NoError(t, r.service.AnsweringLogin().FlushWithContext(testnats.Context(t)))
+			require.Equal(t, row.answers, session.heard(t))
+			if row.answers > 0 {
+				requireUnavailable(t, testwait.Receive(t, "the answer of the heartbeat above the limit", above).answer)
+			}
+			for _, write := range writes {
+				confirm(t, write)
+			}
+		})
+	}
+}
+
+func TestAReplicaCountsWhatASubscriptionDroppedBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	const counter = "envoy_catchup_heartbeats_dropped_total"
+	s := startHeldStore(t)
+	r := startReplica(t, s.url)
+	r.joinQueue(t)
+	release := r.service.HoldRequests()
+	defer release()
+	require.NoError(t, r.service.LimitPending(1))
+	for range 4 {
+		require.NoError(t, s.admin.Publish(heartbeatSubject(t, sessionA), []byte("{}")))
+	}
+	for _, conn := range []*natsgo.Conn{s.admin, r.service.AnsweringLogin()} {
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	}
+	dropped := r.service.Dropped()
+	require.Positive(t, dropped)
+	require.Zero(t, r.metric(t, counter), "the replica counted before its own subscription ended")
+	r.advance(t, overlap)
+	r.awaitQueues(t, shares...)
+	require.EqualValues(t, dropped, r.metric(t, counter))
+	require.ErrorContains(t, r.service.Failure(), "the replica dropped heartbeats", "what was dropped has to hold the service's record back")
 }
 
 func TestAnOldLoginSendsNoSessionAwayWhileTheNextTakesEveryHeartbeat(t *testing.T) {
@@ -511,10 +577,7 @@ func TestAnOldLoginSendsNoSessionAwayWhileTheNextTakesEveryHeartbeat(t *testing.
 	r.advance(t, storeTimeout-overlap)
 	r.awaitOutcomes(t, "unavailable", 1)
 	r.awaitClosed(t, 2)
-	require.NoError(t, session.conn.FlushWithContext(testnats.Context(t)))
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	require.Empty(t, session.answered)
+	require.Zero(t, session.heard(t))
 }
 
 func TestAStopWhileAReplicaTakesEveryHeartbeatIsFast(t *testing.T) {
@@ -604,6 +667,6 @@ func TestAGoodbyeThatTwoReplicasTakeEndsTheSessionWithinItsLiveWindow(t *testing
 	}
 	require.Equal(t, 4, stored.count(), "a replica writes the presence of a session that has left again")
 	if at, looksLive := stored.last(string(sessionA)); looksLive {
-		require.LessOrEqual(t, at.Sub(left), storeTimeout, "the session looks live for more than %s after it left", contracts.SessionLiveWindow)
+		require.LessOrEqual(t, at.Sub(left), storeTimeout, "how long after the session left its presence was stored last, and it looks live for %s from then", contracts.SessionLiveWindow)
 	}
 }

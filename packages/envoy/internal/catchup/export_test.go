@@ -83,13 +83,6 @@ func (s *Service) Attending() bool {
 	return s.attendance.attending
 }
 
-// SinceNote is how long ago the replica last noted its clock.
-func (s *Service) SinceNote() time.Duration {
-	s.attendance.mu.Lock()
-	defer s.attendance.mu.Unlock()
-	return s.clock.Now().Sub(s.attendance.notedAt)
-}
-
 // AttendsSince is when the replica last came back from an absence. The NATS client can report one return twice,
 // for a refused try that ends and for the connection that then stands, and the second report moves it.
 func (s *Service) AttendsSince() time.Time {

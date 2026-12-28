@@ -297,6 +297,7 @@ func TestNoSessionLooksGoneWhereConnectionsDieUnheard(t *testing.T) {
 					}
 				}()
 				r.awaitReady(t, http.StatusOK)
+				r.awaitNextNote(t)
 				replicas = append(replicas, r)
 			}
 
@@ -337,10 +338,7 @@ func TestNoSessionLooksGoneWhereConnectionsDieUnheard(t *testing.T) {
 				}
 				s.clock.Advance(time.Second)
 				for _, r := range replicas {
-					testwait.Until(t, "the replica to note its clock", func() (time.Duration, bool) {
-						since := r.service.SinceNote()
-						return since, since < noteEvery
-					})
+					r.awaitNextNote(t)
 				}
 			}
 			losses := 0

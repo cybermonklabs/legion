@@ -65,11 +65,11 @@ A renewal of the logins begins no new 91 seconds: the new connection goes on wit
 
 In the 91 seconds two things differ:
 
-- **A heartbeat is written and answered by each replica that takes it.** Both writes store the same presence, and the session takes the first answer. Where a session says that it ends right after a heartbeat, the other replica can store the presence after its end, and the session looks live for up to 300 seconds.
+- **A heartbeat is written and answered by each replica that takes it.** Both writes store the same presence, and the session takes the first answer. Where a session says that it ends right after a heartbeat, the other replica can store the presence after its end, and the session looks live for up to 300 seconds from that copy. A replica that stood still stores its copy when it goes on, so the time for which it stood still comes on top.
 - **A heartbeat that came by the subscription with no queue gets no `unavailable`,** also where its write fails after that subscription has ended. Another replica may have written the same heartbeat, and its `stands` counts. A session that hears nothing asks again after 10 seconds. The heartbeat is counted as `unavailable` or `no_place` all the same, and holds the service's own record back.
 
 The subscription with no queue needs its own line in the grant of `catchup-answer`.
-Where the auth service does not grant it yet, the server refuses the subscription. The replica then joins the queue at once, writes one error, `the NATS server refuses catch-up a subscription of its own`, and works on without this protection.
+Where the auth service does not grant it yet, the server refuses the subscription. The replica then joins the queue at once and works on without this protection. It writes the error `the NATS server refuses catch-up a subscription of its own`: one error for each connection, sometimes two, when the server's refusal is handled before the client's own report that it is connected.
 Each new connection tries it again, so the protection begins at the first connection after the auth service has the line.
 So the service may be deployed before the auth service.
 
