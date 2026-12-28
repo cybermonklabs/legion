@@ -216,7 +216,8 @@ func closeFactHold(facts CloseFacts, repo, commit, merge string) HoldAnswer {
 	if at < 0 {
 		return HoldUnknown
 	}
-	return facts.Holds[at].Answer()
+	answer, _ := facts.Holds[at].Answer()
+	return answer
 }
 
 // If this test fails because it is brittle, delete it.

@@ -101,3 +101,95 @@ func TestTheDecidingCodeReadsEachFactThroughItsSource(t *testing.T) {
 		t.Fatal("found no reader method or verdict function to check")
 	}
 }
+
+func decisionStep(node ast.Node) string {
+	switch node := node.(type) {
+	case *ast.CallExpr:
+		method, ok := node.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return ""
+		}
+		switch method.Sel.Name {
+		case "learn", "deriveCIResults":
+			return method.Sel.Name
+		case "answer":
+			if len(node.Args) == 2 {
+				if address, ok := node.Args[1].(*ast.UnaryExpr); ok && address.Op == token.AND {
+					return method.Sel.Name
+				}
+			}
+		}
+	case *ast.AssignStmt:
+		for _, target := range node.Lhs {
+			if field, ok := target.(*ast.SelectorExpr); ok && field.Sel.Name == "headCI" {
+				return field.Sel.Name
+			}
+		}
+	}
+	return ""
+}
+
+func callsDecideChecks(node ast.Node) bool {
+	call, ok := node.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	method, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && method.Sel.Name == "decideChecks"
+}
+
+// The results read and the close's stored run decide with one deciding code, so each takes the
+// decision's steps (learn, deriveCIResults, headCI, answer) only through decideChecks: a step one
+// path takes alone lets the stored run decide otherwise over unchanged storage.
+// If this test fails because it is brittle, delete it.
+func TestBothDecisionsTakeTheirStepsThroughDecideChecks(t *testing.T) {
+	t.Parallel()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := token.NewFileSet()
+	steps := map[string]bool{}
+	deciders := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(files, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			function, ok := decl.(*ast.FuncDecl)
+			if !ok || function.Body == nil {
+				continue
+			}
+			ast.Inspect(function.Body, func(node ast.Node) bool {
+				if callsDecideChecks(node) {
+					deciders[function.Name.Name] = true
+				}
+				step := decisionStep(node)
+				if step == "" {
+					return true
+				}
+				if function.Name.Name == "decideChecks" {
+					steps[step] = true
+				} else {
+					t.Errorf("%s: %s takes the decision's step %s itself; take it through decideChecks", files.Position(node.Pos()), function.Name.Name, step)
+				}
+				return true
+			})
+		}
+	}
+	for _, step := range []string{"learn", "deriveCIResults", "headCI", "answer"} {
+		if !steps[step] {
+			t.Errorf("decideChecks does not take the decision's step %s", step)
+		}
+	}
+	for _, path := range []string{"discoverIssueChecksView", "decideFromStorage"} {
+		if !deciders[path] {
+			t.Errorf("%s does not decide through decideChecks", path)
+		}
+	}
+}
