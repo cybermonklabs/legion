@@ -34,8 +34,18 @@ _EVENT_STORE_PARTS = [
             "resources:memory:1500",
         ]},
     ),
-    ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated", {"tags": ["resources:memory:1500"]}),
-    ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated", {"tags": ["resources:memory:1500"]}),
+    (
+        "event_store_late_repository_test",
+        "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
+        "clickhouse_migrated",
+        {"tags": ["resources:memory:1500"]},
+    ),
+    (
+        "event_store_reader_filter_test",
+        "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+        "clickhouse_migrated",
+        {"tags": ["resources:memory:1500"]},
+    ),
 ]
 
 # keep
