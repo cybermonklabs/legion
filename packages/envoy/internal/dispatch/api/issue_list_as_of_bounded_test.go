@@ -136,7 +136,9 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	requireSameAnswers(t, "the listing of "+project+" at the cut after the noise",
 		atCutListingRows(t, database, head, args), atCutListingRows(t, database, oracle, args))
 
-	bound := func(before float64) float64 { return before*2 + 1500 }
+	// The allowance is under a third of what a sequential scan of the issues heap gains over the
+	// noise: at a seed of 1,500 issues the heap grows from 307 blocks to 828.
+	bound := func(before float64) float64 { return before + boundedSeedIssues/10 }
 	hold := func(tb testing.TB, name string, blocksBefore, blocksAfter float64) {
 		tb.Helper()
 		if limit := bound(blocksBefore); blocksAfter > limit {
