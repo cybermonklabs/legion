@@ -6,6 +6,7 @@ go_library(
         "bustest.go",
         "client.go",
         "fixture.go",
+        "kept_expiries.go",
         "legacy.go",
         "narrow.go",
         "provision.go",
