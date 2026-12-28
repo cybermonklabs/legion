@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "catchup.go",
         "census.go",
+        "daemon.go",
         "families.go",
         "flow_control.go",
         "grants.go",
@@ -29,6 +30,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/topology",
@@ -46,6 +48,8 @@ go_test(
         "ci_repairs_test.go",
         "clickhouse_test.go",
         "consumer_names_grant_test.go",
+        "daemon_denies_test.go",
+        "daemon_scope_live_test.go",
         "dispatch_ci_grant_test.go",
         "dispatch_reply_prefix_test.go",
         "dispatch_runner_events_grant_test.go",
@@ -94,6 +98,7 @@ go_test(
     embed = [":natsgrant"],
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/delivery",
