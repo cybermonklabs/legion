@@ -114,7 +114,7 @@ func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runti
 	}
 	runner := &outbox{pool: w.pool, records: w.records, project: w.projectID, dispatchProject: w.dispatchProject, log: w.log,
 		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep, marks: marks,
-		runs: func(lane record.OutboxLane) bool { return lane == record.LaneGatewayClass }}
+		runs: gatewayClassLaneOnly}
 	running, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	w.gatewayClassLane.Store(runner)

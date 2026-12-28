@@ -102,7 +102,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.outbox.catchUps = w.catchUps
 	if w.gatewayClassLane.Load() != nil {
-		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+		w.outbox.runs = everyLaneButGatewayClass
 	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
