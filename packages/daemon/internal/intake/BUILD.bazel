@@ -17,6 +17,7 @@ go_library(
         "ackprogress.go",
         "attestation.go",
         "check_report.go",
+        "claim_generation.go",
         "consume.go",
         "copies.go",
         "decode.go",
