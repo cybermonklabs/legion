@@ -1743,7 +1743,7 @@ test("a refused read asked again while the browser is offline still reads as fai
       hook.result.current.reads,
       "the coverage read asked again while the browser is offline does not still read as failed"
     ).toEqual({
-      failed: { coverage: { failure: 1, retry: expect.any(Function), retrying: false } },
+      failed: { coverage: { failure: 1, retry: expect.any(Function), retrying: true } },
       state: "failed",
     });
     expect(

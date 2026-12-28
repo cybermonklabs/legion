@@ -5,17 +5,18 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
+import { firstFocusableIn } from "../../../components/focus-place";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
+import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
-import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
@@ -86,6 +87,10 @@ export function ThreadsView({
   const open = record !== undefined || newThread;
   const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
+  const column = useRef<HTMLDivElement>(null);
+  const lookupRetry = useRetryHandOff(() =>
+    column.current === null ? null : firstFocusableIn(column.current, () => true)
+  );
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
     ...myRepliesOwnerQuery({ issue: issue.key }),
@@ -105,7 +110,7 @@ export function ThreadsView({
   ]);
 
   const main = (
-    <div className="flex min-w-0 flex-1 flex-col gap-3" data-thread-main="">
+    <div className="flex min-w-0 flex-1 flex-col gap-3" data-thread-main="" ref={column}>
       {wide ? null : (
         <button
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
@@ -134,9 +139,11 @@ export function ThreadsView({
             {ANSWER_LINES.threads_not_found}
           </p>
         ) : lookup.kind === "failed" ? (
-          <FailedReadLine
+          <DetailsErrorLine
+            failure={lookup.failures}
             message={ANSWER_LINES.threads_unreadable}
             onRetry={lookup.retry}
+            {...lookupRetry}
             retrying={lookup.retrying}
           />
         ) : null

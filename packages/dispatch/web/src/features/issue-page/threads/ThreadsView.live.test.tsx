@@ -510,13 +510,14 @@ describe("live updates (R14)", () => {
 
   test("Retry of a thread that could not be read is held while it reads, and hands the focus on once the thread is drawn", async () => {
     const answer = Promise.withResolvers<void>();
+    let down = true;
     let reads = 0;
     answerRequests(
       http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
       http.get("/api/v1/messages/:id", () => Response.json(message404Body, { status: 404 })),
       http.get("/api/v1/comments/:id", async () => {
         reads += 1;
-        if (reads === 1) return Response.json(comment404Body, { status: 503 });
+        if (down) return Response.json(comment404Body, { status: 503 });
         await answer.promise;
         return Response.json(commentReplyToBody);
       })
@@ -525,7 +526,9 @@ describe("live updates (R14)", () => {
       threadsAt(POST.comment.id),
       signedInAsReader(
         new QueryClient({
-          defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+          defaultOptions: {
+            queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
+          },
         })
       ),
       {
@@ -539,10 +542,12 @@ describe("live updates (R14)", () => {
       await screen.findByText(ANSWER_LINES.threads_unreadable);
       const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
       act(() => retry.focus());
+      down = false;
+      reads = 0;
       await user.keyboard("{Enter}");
       await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
       await user.keyboard("{Enter}");
-      expect(reads).toBe(2);
+      expect(reads).toBe(1);
       expect(document.activeElement).toBe(retry);
 
       await act(async () => answer.resolve());

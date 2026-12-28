@@ -1303,6 +1303,8 @@ export function AuthGate(): ReactNode {
   useLayoutEffect(() => {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
+  const [retried, setRetried] = useState(false);
+  if (retried && !whoAmI.isPending) setRetried(false);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   const readBy = useRef<string>(undefined);
@@ -1331,7 +1333,7 @@ export function AuthGate(): ReactNode {
     });
   }, [queryClient]);
 
-  if (whoAmI.isPending) {
+  if (whoAmI.isPending && !retried) {
     return <ShellSkeleton />;
   }
   const identity = signedOut && whoAmI.error instanceof ApiError ? whoAmI.error.body : whoAmI.data;
@@ -1365,8 +1367,11 @@ export function AuthGate(): ReactNode {
   }
   return (
     <ConnectionErrorPage
-      onRetry={() => void whoAmI.refetch()}
-      retrying={whoAmI.fetchStatus !== "idle"}
+      onRetry={() => {
+        setRetried(true);
+        void whoAmI.refetch();
+      }}
+      retrying={retried}
     />
   );
 }
