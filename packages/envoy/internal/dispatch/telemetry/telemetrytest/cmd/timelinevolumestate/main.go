@@ -366,43 +366,56 @@ func startClickHouse(t *testing.T, work, name string) server {
 		"CLICKHOUSE_EXTRA_STATE=" + strings.TrimPrefix(*out, "/"),
 		"MALLOC_CONF=dirty_decay_ms:0,percpu_arena:disabled,narenas:2"}
 	server.Stdout, server.Stderr = log, log
+	// The launcher and everything it starts (the server, the restore tool) form one process group,
+	// so that a stop can end them all.
+	server.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := server.Start(); err != nil {
 		t.Fatalf("start ClickHouse: %v", err)
 	}
+	group := server.Process.Pid
+	t.Logf("the %s server's launcher runs as process group %d", name, group)
 	ended := make(chan error, 1)
 	go func() {
 		defer close(ended)
 		ended <- server.Wait()
 	}()
+	// halt asks the launcher to stop the server (run-clickhouse.sh traps SIGTERM, kills the server
+	// and exits 143), kills the process group after two minutes, and then kills whatever of the
+	// group is left. It answers whether it had to kill the group, and the launcher's exit.
+	halt := func() (killed bool, err error) {
+		http.DefaultClient.CloseIdleConnections()
+		_ = server.Process.Signal(syscall.SIGTERM)
+		select {
+		case err = <-ended:
+		case <-time.After(2 * time.Minute):
+			killed = true
+			_ = syscall.Kill(-group, syscall.SIGKILL)
+			err = <-ended
+		}
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		return killed, err
+	}
 	stopped := false
 	s.stop = func(t *testing.T) time.Duration {
 		t.Helper()
 		started := time.Now()
 		stopped = true
-		http.DefaultClient.CloseIdleConnections()
-		if err := server.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatalf("stop ClickHouse: %v", err)
-		}
-		select {
-		case err := <-ended:
-			// The launcher restored -base, so it traps SIGTERM, kills the server and exits 143
-			// (run-clickhouse.sh); the backup was complete before the stop.
-			var exit *exec.ExitError
-			if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 143) {
-				t.Fatalf("stop ClickHouse: %v%s", err, logTail(log.Name()))
-			}
-		case <-time.After(2 * time.Minute):
-			_ = server.Process.Kill()
-			<-ended
+		killed, err := halt()
+		if killed {
 			t.Fatalf("ClickHouse did not stop within 2 minutes of SIGTERM%s", logTail(log.Name()))
+		}
+		// The launcher restored -base, so it traps SIGTERM, kills the server and exits 143
+		// (run-clickhouse.sh); the backup was complete before the stop.
+		var exit *exec.ExitError
+		if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 143) {
+			t.Fatalf("stop ClickHouse: %v%s", err, logTail(log.Name()))
 		}
 		closeFDs(held)
 		return time.Since(started)
 	}
 	t.Cleanup(func() {
 		if !stopped {
-			_ = server.Process.Kill()
-			<-ended
+			_, _ = halt()
 			closeFDs(held)
 		}
 		if t.Failed() {
