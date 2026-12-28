@@ -137,7 +137,7 @@ export class SessionSubagents {
       this.#accepted.add(id);
       const agent = text(frame.agent);
       const transcriptCursor =
-        sessionFile !== undefined && `${path.dirname(sessionFile)}.jsonl` === parent
+        sessionFile !== undefined && parent !== undefined
           ? this.#deps.transcriptCursor?.(sessionFile)
           : undefined;
       this.#rows.set(id, {

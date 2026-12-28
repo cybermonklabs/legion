@@ -189,6 +189,19 @@ describe("a subagent's row", () => {
     expect(row("Scout")).toMatchObject({ state: "completed", transcriptCursor: cursor });
   });
 
+  test("keeps its cursor when it starts again after a fork moved the session to another file", () => {
+    let sessionFile = parent;
+    const { row, subagents } = tracker(() => sessionFile);
+    const file = writeChild("Scout", 1);
+    subagents.lifecycle(started("Scout", file));
+    const cursor = row("Scout")?.transcriptCursor;
+    expect(cursor).toBeString();
+
+    sessionFile = path.join(root, "2026-12-28T21-00-00-000Z_fork.jsonl");
+    subagents.lifecycle(started("Scout", file));
+    expect(row("Scout")).toMatchObject({ state: "running", transcriptCursor: cursor });
+  });
+
   test("carries no cursor when it names no file, or the session has no file to hold it", () => {
     const named = tracker();
     named.subagents.lifecycle(started("Quiet"));
