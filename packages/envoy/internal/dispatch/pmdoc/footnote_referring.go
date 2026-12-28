@@ -161,7 +161,7 @@ func inlineReferring(markdown string, labels []string, nodes []*Node, err error,
 	if len(referred) == 0 {
 		return nodes, nil
 	}
-	referring, _, err := parseInlineWithDefinitions(markdown, referred, reader)
+	referring, _, _, err := parseInlineWithDefinitions(markdown, referred, reader)
 	if err != nil || !sameButReferences(nodes, referring) {
 		return nodes, nil
 	}
