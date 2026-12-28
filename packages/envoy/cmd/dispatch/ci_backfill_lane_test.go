@@ -2,10 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
@@ -46,9 +53,59 @@ func TestTheBackfillStartsOnlyMoreThanTenMinutesAfterTheActivation(t *testing.T)
 	}
 }
 
+func (r *backfillRig) storeReceipt(sha string) {
+	r.t.Helper()
+	body := map[string]any{
+		"id": 1, "sha": sha, "context": "ci/receipt", "state": "success",
+		"repository": map[string]any{"id": 1, "name": "widgets", "full_name": backfillRepo, "owner": map[string]any{"login": "acme"}},
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	delivery := "receipt-" + sha
+	input := contracts.GithubEnvelopeInput{Event: "status", Delivery: delivery, Body: body, EventID: delivery, TraceID: delivery}
+	copied, carried := contracts.GithubCICopy(input, raw)
+	if !carried {
+		r.t.Fatalf("the status at %s has no copy on the CI lane", sha)
+	}
+	copied.Topic = contracts.GitHubCICopyReferenceStreamSubject(copied.Topic)
+	copies, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, copies.State.LastSeq+1, bus.StreamEpoch(copies.Created))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	receipt = contracts.GitHubCIReceiptForDispatch(copied, receipt)
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	ack, err := r.js.Publish(receipt.Topic, data)
+	if err != nil || ack.Stream != cievidence.ReceiptsStream {
+		r.t.Fatalf("publish the receipt of %s on %s: ack=%+v, err=%v", delivery, cievidence.ReceiptsStream, ack, err)
+	}
+	r.awaitCIAck(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, ack.Sequence)
+	testwait.Until(r.t, "the receipt intake's position to reach the stored receipt", func() (int64, bool) {
+		var applied int64
+		err := r.db.Pool.QueryRow(context.Background(), `select last_applied_seq from ci_event_positions where durable = $1 and worker = 0`,
+			cievidence.ReceiptsDurable).Scan(&applied)
+		return applied, err == nil && applied >= int64(ack.Sequence)
+	})
+}
+
+func (r *backfillRig) proveReceiptCoverage() {
+	r.t.Helper()
+	r.exec(`update ci_lane_receipt_first set migrated_at = migrated_at - interval '1 hour'`)
+	r.storeReceipt(backfillSHA(999))
+}
+
 func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
+	rig.proveReceiptCoverage()
 	rig.suspend(2, "cutover-prepare")
 	rig.activate(3, "cutover-tested")
 	activation := rig.moveLaneControl(3, time.Hour)
@@ -80,10 +137,77 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	run("--steady-hour", "acme=5400", "--statuses-only")
 	serve(3, 2)
 	run(full...)
+	rig.exec(`delete from ci_lane_copy_first`)
 	serve(3, 0)
 
 	rig.suspend(4, "cutover-suspended")
 	rig.activate(5, "cutover-new-generation")
 	serve(3, 2)
 	serve(5, 2)
+}
+
+// ci-lane serve switches to event evidence only once a lane gap under the activation can clear
+// (cievents.SetServing): after the activation's full backfill it refuses, naming why, an activation
+// published within 5 minutes of the migration that stores receipts before copies, a ledger of
+// committed receipts that starts at or after the first receipt the stream retains, a receipt
+// durable whose floor passed a receipt the intake never committed, and an activation under which a
+// listener stored a copy before its receipt; with each of them proved it serves.
+// TestTheReceiptLedgerRefusesUntilItCanProveCoverage holds the rest of the ledger's rule.
+// Mutants: the migration's margin not read (the first serve exits 0; fails); the ledger's start not
+// read (fails); the unproved floor not read (fails); the copy-first receipt not read (fails).
+func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	rig.suspend(2, "serve-prepare")
+	rig.activate(3, "serve-activation")
+	activation := rig.moveLaneControl(3, time.Hour)
+	rig.github.installation("acme", 7, 15000)
+	head := backfillSHA(1)
+	rig.openPR(1, head)
+	rig.storeRunAt(head, 101, 11, "build", activation.Add(10*time.Minute))
+	if code, out := rig.run("--steady-hour", "acme=5400"); code != 0 {
+		t.Fatalf("the full backfill exited %d:\n%s", code, out)
+	}
+	serve := func(when, refusal string) {
+		t.Helper()
+		var out bytes.Buffer
+		code := runCILane(t.Context(), []string{"serve", "--generation", "3"}, envGetter(rig.env), nil, &out, &out, nil)
+		switch {
+		case refusal == "" && code != 0:
+			t.Errorf("%s, ci-lane serve exited %d, want 0:\n%s", when, code, out.String())
+		case refusal != "" && (code != 2 || !strings.Contains(out.String(), refusal)):
+			t.Errorf("%s, ci-lane serve exited %d, want 2 naming %q:\n%s", when, code, refusal, out.String())
+		}
+	}
+	serving := func() bool {
+		t.Helper()
+		var on bool
+		if err := rig.db.Pool.QueryRow(context.Background(), `select serving from ci_lane_serving`).Scan(&on); err != nil {
+			t.Fatal(err)
+		}
+		return on
+	}
+	serve("with the activation published just after the migration", "more than 5 minutes after the migration")
+	rig.exec(`update ci_lane_receipt_first set migrated_at = migrated_at - interval '1 hour'`)
+	rig.storeReceipt(backfillSHA(999))
+	rig.exec(`delete from ci_lane_copy_first`)
+	receipts := func(set string) {
+		t.Helper()
+		rig.exec(`update ci_event_positions set `+set+` where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
+	}
+	receipts(`ledger_from = 1`)
+	serve("with the ledger of committed receipts starting at the first receipt retained", "the ledger of committed receipts starts at sequence 1")
+	receipts(`ledger_from = 0, ack_unproved_at = clock_timestamp()`)
+	serve("with the receipt durable's floor past an uncommitted receipt", "passed a receipt the intake never committed")
+	receipts(`ack_unproved_at = null`)
+	rig.exec(`insert into ci_lane_copy_first (one, published_at) values (true, clock_timestamp())`)
+	serve("with a copy-first receipt under the activation", "stores copies before their receipts")
+	if serving() {
+		t.Fatal("a refused serve selected event evidence")
+	}
+	rig.exec(`delete from ci_lane_copy_first`)
+	serve("with every proof", "")
+	if !serving() {
+		t.Error("the served activation does not select event evidence")
+	}
 }

@@ -296,3 +296,53 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 		t.Fatalf("uncovered debts = %d; want only the originally unresolved receipt", gaps)
 	}
 }
+
+// An answer a build before this one applies during the roll records no settlement: the view reads
+// the delivery's answered row as settling its sibling in the replaced copy stream incarnation. The
+// prune removes that answered row once it is past the receipt window, so it records the settlement
+// of every delivery whose answered row it removes, and the sibling stays covered without it.
+// Mutants: the prune recording no settlement (the sibling reads uncovered; fails); a settlement
+// recorded for a delivery whose rows are all unanswered (the other delivery reads covered; fails).
+func TestThePruneSettlesADeliveryWhoseAnsweredRowItRemoves(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now()
+	sha := repairSHA(97)
+	for _, row := range []struct {
+		id       string
+		epoch    int64
+		rawSeq   int64
+		answered int64
+		age      time.Duration
+	}{
+		{"rolled", 5, 1, 1, contracts.GitHubCIReceiptTTL + time.Hour},
+		{"rolled", 6, 2, 0, 2 * time.Hour},
+		{"other", 5, 3, 0, contracts.GitHubCIReceiptTTL + time.Hour},
+	} {
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, answered_through)
+			values ($1, 1, $2, 'status', 0, 'ci/x', 0, $3, $4, $5, $6, $7)`,
+			repairRepo, sha, row.id, row.epoch, row.rawSeq, now.Add(-row.age), row.answered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
+		t.Fatal(err)
+	}
+	var settled string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid, ' ' order by delivery_guid), '')
+		from ci_receipt_settlements where head_sha = $1`, sha).Scan(&settled); err != nil {
+		t.Fatal(err)
+	}
+	if settled != "rolled" {
+		t.Errorf("the prune recorded the settlements %q, want the delivery whose answered row it removed", settled)
+	}
+	var uncovered string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '@' || stream_epoch, ' ' order by delivery_guid), '')
+		from ci_receipt_uncovered where head_sha = $1`, sha).Scan(&uncovered); err != nil {
+		t.Fatal(err)
+	}
+	if uncovered != "other@5" {
+		t.Errorf("after the prune the uncovered receipts are %q, want the unanswered delivery's row alone", uncovered)
+	}
+}

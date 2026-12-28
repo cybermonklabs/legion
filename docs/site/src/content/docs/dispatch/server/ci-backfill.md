@@ -18,10 +18,11 @@ Run it:
   a status held as `status_before_lane_gap` can be the only sign that the gap lost a check run of its head, and a statuses-only read clears that hold without reading the head's check runs, suites or workflow runs, so a later full run finds the head whole and skips it.
   A covered gap leaves no status marked `status_before_lane_gap`, and needs no run.
 
-With `--statuses-only`, a run reads only the status list of each open pull request's current head whose record holds a row and is not whole.
+With `--statuses-only`, a run reads only the status list of each open pull request's current head whose record holds a row and is not whole, and of each whose only evidence is an unanswered receipt of a commit status.
 A status it reads also settles a receipt of that context whose copy sequence its copy boundary reaches, in the same copy stream incarnation, so a context the repair left at `ci_copy_not_applied` reads the status it read.
-A head whose record holds no row is left to the full run:
+A head whose record holds no row and no such receipt is left to the full run:
 a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
+A head held only by a status receipt lost no copy without a receipt, since the listener stores each receipt before its copy: a lost copy of its check runs, suites or workflow runs leaves a receipt of its own, which keeps the head not whole until the repair reads that object.
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 
