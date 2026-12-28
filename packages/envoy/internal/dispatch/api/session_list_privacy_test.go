@@ -424,15 +424,20 @@ func shownReachesIn(t *testing.T, body []byte) (reaches []shownReach, claimants 
 
 // TestARouteToAHiddenAgentLeadsNowhere: for a reader outside a hidden agent's project, a role that only this agent holds
 // answers as one that nobody holds, and its session as an unknown one. A role that a visible agent holds too names the
-// visible one, and the filters list each issue by what its fields show.
+// visible one, unless the role's name gives a project that the reader does not see: such a role answers as one that nobody
+// holds, as in the lists of agents. The filters list each issue by what its fields show.
 func TestARouteToAHiddenAgentLeadsNowhere(t *testing.T) {
 	t.Parallel()
 	rig := newSessionListRig(t)
 	live := func(session string, lastSeen int, roles ...string) map[string]any {
 		return map[string]any{"session_id": session, "title": "", "state": "live", "roles": roles, "capabilities": []string{"aside"}, "last_seen": lastSeen}
 	}
+	seenToken, hiddenToken := strings.ToLower(brokerTestProject), strings.ToLower(privateTestProject)
+	seenNames := []string{"legion-" + seenToken + "-tester", "legion-" + seenToken + "-" + seenToken + "-7-tester", "legion-nosuch-tester"}
+	hiddenNames := []string{"legion-" + hiddenToken + "-tester", "legion-" + seenToken + "-" + hiddenToken + "-7-tester"}
 	listed, err := json.Marshal([]map[string]any{
-		live(firstListed, 100, "shared-role"), live(hiddenListed, 200, "hidden-role", "shared-role"), live(lastListed, 100, "visible-role"),
+		live(firstListed, 100, "shared-role"), live(hiddenListed, 200, "hidden-role", "shared-role"),
+		live(lastListed, 100, slices.Concat([]string{"visible-role"}, seenNames, hiddenNames)...),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -442,12 +447,13 @@ func TestARouteToAHiddenAgentLeadsNowhere(t *testing.T) {
 
 	nobody := shownReach{status: model.RouteNoHolder}
 	heldBy := func(session string) shownReach { return shownReach{model.RouteLive, session} }
-	routes := []struct {
+	type routed struct {
 		route           string
 		inside, outside shownReach
 		claimant        string
 		key, ask        string
-	}{
+	}
+	routes := []routed{
 		{route: "role:hidden-role", inside: heldBy(hiddenListed), outside: nobody},
 		{route: "role:shared-role", inside: heldBy(hiddenListed), outside: heldBy(firstListed), claimant: hiddenListed},
 		{route: "role:visible-role", inside: heldBy(lastListed), outside: heldBy(lastListed)},
@@ -455,6 +461,12 @@ func TestARouteToAHiddenAgentLeadsNowhere(t *testing.T) {
 		{route: "session:" + hiddenListed, inside: heldBy(hiddenListed), outside: nobody, claimant: hiddenListed},
 		{route: "session:" + lastListed, inside: heldBy(lastListed), outside: heldBy(lastListed), claimant: firstListed},
 		{route: "session:" + seenNever, inside: nobody, outside: nobody},
+	}
+	for _, role := range seenNames {
+		routes = append(routes, routed{route: "role:" + role, inside: heldBy(lastListed), outside: heldBy(lastListed)})
+	}
+	for _, role := range hiddenNames {
+		routes = append(routes, routed{route: "role:" + role, inside: heldBy(lastListed), outside: nobody})
 	}
 	projects := map[string]string{hiddenListed: privateTestProject, firstListed: brokerTestProject}
 	for index := range routes {
