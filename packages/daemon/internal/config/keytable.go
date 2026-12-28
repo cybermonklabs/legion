@@ -207,7 +207,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "dispatch_token_transition_file", Default: "none: a launch into a pod built before `dispatch_token_broker` was on is refused until its update round replaces the pod", RequiredBy: "no",
-			Description: "The file holding the shared Dispatch token a launch into a pod built before `dispatch_token_broker` was on gets, as every launch got it before, while that pod waits for the update round that replaces it; the daemon never calls Dispatch with it, only `dispatch_token_broker: true` takes it, and a deployment removes it once no live launch holds a Dispatch token.",
+			Description: "The file holding the shared Dispatch token a launch into a pod built before `dispatch_token_broker` was on gets, as every launch got it before. With `envoy_token_file` set too, the pod keeps working until it is next made, and no update round opens for the missing identity alone. There a launch that needs the pod's own identity, a Codex role's or an Oh My Pi role's under `capture_session_evidence`, is still refused, and it waits. Its wait opens an update round only if the pod also has another difference that opens one: one that breaks the pod, as a missing broker enrollment does, or one of a kind that a start waits on, as a missing slot of the issue's plan is. The daemon never calls Dispatch with the token, only `dispatch_token_broker: true` takes the file, and a deployment removes it once no live launch holds a Dispatch token.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenTransitionFile = v }),
 		},
 		{
