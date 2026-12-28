@@ -103,7 +103,8 @@ func unheldRoleTarget(roleToken string, err error) deliveryTarget {
 }
 
 func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {
-	if target.State == dispatchenvoy.StateStopped && len(target.Capabilities) == 0 {
+	recorded := target.State == dispatchenvoy.StateStopped || target.FromRecord
+	if recorded && len(target.Capabilities) == 0 {
 		return true
 	}
 	return hasCapability(target.Capabilities, delivery)
