@@ -22,6 +22,11 @@ const (
 	fullBusySession = 0
 
 	fullStandsStill = "the mailbox stands still"
+
+	// fullStandsFor is how long the search of part 6 is to take: the part asks for 5 seconds, and its bound on a
+	// lost live text allows for 17.
+	fullStandsFor = 9 * time.Second
+	fullTrial     = 200
 )
 
 // fullBurst is 1,000 copies for one session within 10 seconds, stored in batches or, with single, one by
@@ -688,42 +693,76 @@ func (r *fullRun) judgeRefusals(phase, part string, from, until time.Time) {
 	}
 }
 
+// fullStandBlocks is over how many blocks a search has to go to take fullStandsFor, after a trial over passed
+// blocks of which the server opened some. The server knows for two minutes which subjects a block holds that it
+// has read. So only an opened block says how long one takes, and the blocks of the trial, which the search
+// passes again, take no time. With openings that the machine dropped one would seem to take too long.
+func fullStandBlocks(passed int, took time.Duration, opened int, dropped bool) (int, error) {
+	switch {
+	case dropped:
+		return 0, fmt.Errorf("the machine dropped openings during the trial over %d blocks, so the %d that it told are too few to say how long a search has to be", passed, opened)
+	case opened == 0:
+		return 0, fmt.Errorf("the server opened none of the %d blocks of the trial, so nothing says how long a search has to be", passed)
+	}
+	return passed + int(math.Ceil(fullStandsFor.Seconds()*float64(opened)/took.Seconds())), nil
+}
+
 // partStill is part 6: a search over many blocks has the mailbox alone stand still, since the server holds
 // its lock while it reads one after the other.
 func (r *fullRun) partStill() {
 	r.t.Helper()
 	phase := r.label + " stands still"
+	// The blocks that a search opens are counted at n1.
+	r.place()
 	r.outOfMemory(phase, false)
 	began := time.Now()
 	finish := r.beside(phase)
 	time.Sleep(max(10*time.Second, fullForgets-time.Since(r.restarted)))
-	search := func(blocks int) (took time.Duration, passed int) {
-		perBlock := uint64(fullBlockBytes / fullCopySize(fullSubject(r.c.name(0), fullBeacon), 90, r.c.CopyBytes))
+	perBlock := uint64(fullBlockBytes / fullCopySize(fullSubject(r.c.name(0), fullBeacon), 90, r.c.CopyBytes))
+	search := func(blocks int) (asked, answered time.Time, passed int) {
 		start := r.beaconAt + 1
 		if back := uint64(blocks) * perBlock; r.beaconEnd > back+start {
 			start = r.beaconEnd - back
 		}
-		asked := time.Now()
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Minute)
 		defer cancel()
+		asked = time.Now()
 		found, err := fullSearch(ctx, r.conns[4], r.c, r.currentRows(), fullStandsStill, map[string]any{"next_by_subj": fullMailPrefix + "*." + fullBeacon, "seq": start})
+		answered = time.Now()
 		if err != nil {
 			r.t.Fatalf("%s: search from %d: %v", phase, start, err)
 		}
 		if found.number != r.beaconEnd {
 			r.event("%s: the search from %d ended at %d, and not at %d", phase, start, found.number, r.beaconEnd)
 		}
-		return time.Since(asked), int((found.number - start) / perBlock)
+		return asked, answered, int((found.number - start) / perBlock)
 	}
-	took, passed := search(12)
-	blocks := int(math.Ceil(7 / (took.Seconds() / float64(max(1, passed)))))
-	r.event("%s: a search over %d blocks took %s, so %d are to take 7 s", phase, passed, took.Round(time.Millisecond), blocks)
+	opened := func(asked, answered time.Time) (count int, all bool) {
+		loads, all := r.files[0].loadsBetween(asked, answered)
+		return len(loads), all
+	}
+	// Once the machine has dropped an opening, no later span counts as whole again.
+	_, before := opened(began, began)
+	asked, answered, passed := search(min(fullTrial, int((r.beaconEnd-r.beaconAt)/perBlock)/3))
 	time.Sleep(5 * time.Second)
-	from := time.Now()
-	took, passed = search(blocks)
-	ended := time.Now()
-	r.event("%s: a search over %d blocks took %s", phase, passed, took.Round(time.Millisecond))
+	took := answered.Sub(asked)
+	cold, all := opened(asked, answered)
+	blocks, err := fullStandBlocks(passed, took, cold, before && !all)
+	if err != nil {
+		r.lacks(r.c.Scale == 1, "%s: %v", phase, err)
+		finish()
+		r.settled("6", phase, true)
+		return
+	}
+	r.event("%s: a search over %d blocks took %s and opened %d, so one over %d is to take %s", phase, passed, took.Round(time.Millisecond), cold, blocks, fullStandsFor)
+	from, ended, passed := search(blocks)
 	time.Sleep(45 * time.Second)
+	cold, all = opened(from, ended)
+	more := ""
+	if !all {
+		more = " or more, since the machine has dropped openings"
+	}
+	r.event("%s: a search over %d blocks took %s and opened %d%s", phase, passed, ended.Sub(from).Round(time.Millisecond), cold, more)
 	_, until := finish()
 	ledger := r.settled("6", phase, true)
 	seen := r.see(began)

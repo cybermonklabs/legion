@@ -701,6 +701,38 @@ func fullStoredRun(t *testing.T, from time.Time, late float64) (*fullRun, *fullS
 // TestFullStill has part 6 look at a copy whose answer never came and that the writer found stored, and no
 // copy may be without a time.
 func TestFullStill(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		cold         time.Duration
+		trial        int
+		warm         func(back int) bool
+		least, most  float64
+		opened, over int
+		dropped      bool
+	}{
+		{"a slow disk", 26 * time.Millisecond, 200, func(int) bool { return false }, 8.9, 9.1, 200, 547, false},
+		{"half of the trial's blocks are warm", 26 * time.Millisecond, 200, func(back int) bool { return back < 200 && back%2 == 0 }, 8.9, 9.1, 100, 547, false},
+		{"half of all blocks are warm", 12 * time.Millisecond, 200, func(back int) bool { return back%2 == 0 }, 4.4, 4.6, 100, 950, false},
+		{"ten of the newest twelve are warm", 27800 * time.Microsecond, 12, func(back int) bool { return back < 10 }, 8.9, 9.1, 2, 336, false},
+		{"all blocks of the trial are warm", 26 * time.Millisecond, 200, func(back int) bool { return back < 200 }, 0, 0, 0, 0, false},
+		{"the machine dropped openings in the trial", 26 * time.Millisecond, 200, func(int) bool { return false }, 0, 0, 200, 0, true},
+	} {
+		known := map[int]bool{}
+		search := func(blocks int) (took time.Duration, opened int) {
+			for back := range blocks {
+				if !row.warm(back) && !known[back] {
+					took, opened, known[back] = took+row.cold, opened+1, true
+				}
+			}
+			return took, opened
+		}
+		took, opened := search(row.trial)
+		blocks, err := fullStandBlocks(row.trial, took, opened, row.dropped)
+		stands, _ := search(blocks)
+		if (err != nil) != (row.over == 0) || opened != row.opened || blocks != row.over || stands.Seconds() < row.least || stands.Seconds() > row.most {
+			t.Errorf("%s: the trial opened %d, and the search over %d blocks took %s, %v; want %d, %d and %g to %g s", row.name, opened, blocks, stands, err, row.opened, row.over, row.least, row.most)
+		}
+	}
 	begins := time.Now()
 	for _, row := range []struct {
 		name          string
