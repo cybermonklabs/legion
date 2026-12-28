@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.T) {
@@ -1152,6 +1153,14 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
+	broker, registry := events.NewBroker(), metrics.New()
+	broker.Count(registry)
+	counted := func(want int) {
+		t.Helper()
+		if text := string(registry.Text(events.CommittedMetric)); !strings.Contains(text, fmt.Sprintf("%s{type=\"%s\"} %d\n", events.CommittedMetric, DeployWrittenEventType, want)) {
+			t.Fatalf("committed deploy.written count = %s; want %d", text, want)
+		}
+	}
 	seedDeliveryProject(t, ctx, pool)
 	seedGadgetsIssue(t, ctx, pool, 1)
 	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSE', 'Elsewhere', 'alice')`); err != nil {
@@ -1202,6 +1211,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		if len(got) != from+2 {
 			t.Fatalf("%d deploy.written events, want %d: %d before and one on each of DLVY and ELSE", len(got), from+2, from)
 		}
+		counted(from + 2)
 		for index, project := range []string{deliveryProject, "ELSE"} {
 			one := got[from+index]
 			if one.project != project || one.notify || one.deploy.ID != deploy.ID || one.deploy.Repo != deploy.Repo ||
@@ -1223,21 +1233,22 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 
 	route := routeDeploy("renderer", 1)
 	route.RecordedBy = model.Actor{Kind: "user", ID: "alice"}
-	first, created, err := RecordDeploy(ctx, pool, events.NewBroker(), route)
+	first, created, err := RecordDeploy(ctx, pool, broker, route)
 	if err != nil || !created {
 		t.Fatalf("record the route's deploy = created %v, %v; want a new row", created, err)
 	}
 	appended(0, first)
-	if _, created, err := RecordDeploy(ctx, pool, events.NewBroker(), route); err != nil || created {
+	if _, created, err := RecordDeploy(ctx, pool, broker, route); err != nil || created {
 		t.Fatalf("record the route's deploy again = created %v, %v; want the stored row", created, err)
 	}
 	if got := read(); len(got) != 2 {
 		t.Fatalf("a repeat appended deploy.written: %d events, want 2", len(got))
 	}
+	counted(2)
 
 	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	seedDeployRun(t, ctx, pool, 300, base, base.Add(3*time.Hour), DeliveryJobConclusionSuccess)
-	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 1 {
+	if recorded, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil || recorded != 1 {
 		t.Fatalf("record production deploys = %d, %v, want 1", recorded, err)
 	}
 	run := stored(300)
@@ -1246,7 +1257,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	rerunStart := rerunDone.Add(-time.Minute)
 	storeDeployRunAttempt(t, ctx, pool, 300, 2, base, rerunStart, &rerunDone, "success")
 	storeProductionJobListing(t, ctx, pool, settings, 300, 2, rerunStart, &rerunDone, "success")
-	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 1 {
+	if recorded, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil || recorded != 1 {
 		t.Fatalf("record the rerun = %d, %v, want 1", recorded, err)
 	}
 	rerun := stored(300)
@@ -1254,12 +1265,13 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		t.Fatalf("the rerun's row is %+v, want row %d moved to attempt 2 with its deploy time %s kept", rerun, run.ID, base.Add(3*time.Hour))
 	}
 	appended(4, rerun)
-	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 0 {
+	if recorded, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil || recorded != 0 {
 		t.Fatalf("a pass with nothing new = %d, %v, want 0", recorded, err)
 	}
 	if got := read(); len(got) != 6 {
 		t.Fatalf("a pass with nothing new appended deploy.written: %d events, want 6", len(got))
 	}
+	counted(6)
 
 	if announced := deployEventsOf(t, ctx, pool); len(announced) != 0 {
 		t.Fatalf("control: deploy.recorded announced %v, want none, since no issue checks these programs live", announced)
