@@ -77,7 +77,6 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 			set.Session = ""
 		}
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, set)
 }
 
