@@ -817,6 +817,88 @@ func TestAStartInMemoryPastTheEndIsNotLoweredToARecordInsideTheStream(t *testing
 	}
 }
 
+func TestAStreamThatIsMadeAgainBetweenTwoReadsIsNamedByItsNewIdentity(t *testing.T) {
+	t.Parallel()
+	const session, kept = "ses_delete_made_again", 5
+	for _, tc := range []struct {
+		name               string
+		signsOff, standing bool
+		messages           int
+	}{
+		{name: "a sign-off ends a start in memory", signsOff: true, messages: 1},
+		{name: "a sign-off ends a consumer", signsOff: true, standing: true, messages: 1},
+		{name: "a create reads the last record for a start in memory", messages: kept + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			hub := startPacedHub(t, uri)
+			owner, other, consumers := streamOwner(t, uri), sessionListener(t, uri, nil), pacedListener(t, hub, nil)
+			s := servedSession{id: session, agent: contracts.LegacyAgentSubject(session)}
+			s.filters = []string{s.agent}
+			publishStored(t, owner, s.agent, "lost with the first stream")
+			if tc.standing {
+				createAsAnEarlierBuild(t, other, session, s.filters, kept-1)
+			} else {
+				holdStartInMemory(consumers, fixedName(t, session), kept, 1)
+			}
+			deployed, err := owner.JS().StreamInfo(Stream)
+			if err != nil {
+				t.Fatalf("read the stream's configuration: %v", err)
+			}
+			makeAgain := func() {
+				if err := owner.JS().DeleteStream(Stream); err != nil {
+					t.Errorf("delete the stream: %v", err)
+				}
+				if _, err := owner.JS().AddStream(&deployed.Config); err != nil {
+					t.Errorf("make the stream again: %v", err)
+				}
+				for range tc.messages {
+					publishStored(t, owner, s.agent, "stored since")
+				}
+				if !tc.signsOff {
+					s.storeRecord(t, owner, map[string]any{"floor": 1, "stream_id": streamIDOf(t, other), "ends": "another listener's position", "ends_at": tc.messages})
+				}
+			}
+			reads := 0
+			how := pacedCall{limit: restartTimeLimit, each: 10 * time.Millisecond, pause: pastEndRereadMost, silent: func(subject string) bool {
+				if subject == streamInfoSubject {
+					if reads++; reads == 2 {
+						makeAgain()
+					}
+				}
+				return false
+			}}
+			called := onPacedHub(t, hub, consumers, how, func(ctx context.Context) (uint64, error) {
+				if tc.signsOff {
+					deleted, err := consumers.Delete(ctx, session, nil)
+					return deleted.Floor, err
+				}
+				start, err := consumers.Ensure(ctx, session, s.filters, kept)
+				return start.StartSeq, err
+			})
+			if called.err != nil || reads < 2 {
+				t.Fatalf("the call = %d, %v after the requests %q; want the stream read again", called.value, called.err, called.asked)
+			}
+			if !tc.signsOff {
+				want := uint64(kept)
+				if recordsRestarts() {
+					want = 2
+				}
+				if called.value != want {
+					t.Errorf("the create starts at %d, want %d, after the floor of the new stream's record", called.value, want)
+				}
+				return
+			}
+			_, record := lastRecordAt(t, owner, session)
+			if record["stream_id"] != streamIDOf(t, other) || record["floor"] != float64(0) {
+				t.Errorf("the last record is %v, want the floor 0 of the stream as it is now, %s", record, streamIDOf(t, other))
+			}
+			requireMark(t, record, true)
+		})
+	}
+}
+
 func TestTheWalkOfASessionsRecordsDoesNotStartWhereTheLastRecordIsDistant(t *testing.T) {
 	t.Parallel()
 	const session, far = "ses_delete_walk_far", 10_000

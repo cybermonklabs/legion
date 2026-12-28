@@ -84,11 +84,12 @@ func (s *SessionConsumers) recordResumeFloor(ctx context.Context, sessionID stri
 	if err != nil {
 		return 0, false, err
 	}
-	record := SessionResumeRecord{Floor: position.floor, StreamID: state.id, Ends: position.ends, EndsAt: min(position.streamEnd, state.lastSeq)}
+	endsAt := min(position.streamEnd, state.lastSeq)
 	state, pastTheEnd, err := s.pastStreamEnd(ctx, sessionID, state, position.floor+1)
 	if err != nil {
 		return 0, false, err
 	}
+	record := SessionResumeRecord{Floor: position.floor, StreamID: state.id, Ends: position.ends, EndsAt: endsAt}
 	var last storedResumeRecord
 	if pastTheEnd {
 		record.Floor, record.FromFirst = state.firstStart()-1, true

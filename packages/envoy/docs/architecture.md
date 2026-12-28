@@ -101,9 +101,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Where that record carries the mark, the create starts no higher than the stream's first message and reads no more.
   Otherwise it reads the session's records stored after `ends_at`, oldest first, and starts at the lowest floor among them.
   That walk reads at most `recordWalkMost` records in at most `recordWalkWait`, leaves the create and the registration's later reads and writes their time, and logs one WARN line where it ends early.
-  It does not start where the last record lies more than `recordWalkFar` messages after `ends_at`, since the server searches the stream for each record under a lock that every publish waits for.
-  The last record's floor counts then, and the WARN line names the distance.
   So on a hub that takes longer than about 170 ms for each answer a registration's walk gets shorter, and above about 230 ms it reads nothing: the session then starts at the last record's floor.
+  The walk does not start where the last record lies more than `recordWalkFar` messages after `ends_at`, since the server searches the stream for each record under a lock that every publish waits for.
+  The last record's floor counts then, and the WARN line names the distance.
   A create from a start in memory, and a sign-off that ends such a start, first judge that start against the stream's end.
   Past the end the session starts at the stream's first message, and neither reads a record, since a lower floor inside the stream would hide that messages were lost.
   Inside the end the create reads the last record for at most `lastRecordWait`, and only in time that its later calls do not need.

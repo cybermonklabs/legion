@@ -1366,19 +1366,20 @@ type consumerStart struct {
 // past the stream's end, and without the record it would be clamped again, to the stream's first
 // sequence, and handed again every message the stream holds on its filters, the ones it acked
 // included; the record's floor is where the messages stored while it was away begin. A start in
-// memory, a pending one or a kept one (KeptStart), is lowered only by a record stored after it was
-// taken. Its read of the last record has at most lastRecordWait, less where the calls after it need
-// the time, and fails no create. A read of the record that fails, for a start of 0 or a caller's,
-// fails the create rather than create a consumer that could skip every message stored since the
-// floor. A registration is then refused 503 (cmd/listener
-// sessionDelivery.refused): consumer_error, no_grant where the server refused the read for want of a
-// grant, or the bus-unavailable 503 where the read failed as ErrReconnecting or
-// ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
-// (cmd/listener repairRegistered).
+// memory, a pending one or a kept one (KeptStart), is held against the stream's end first, as it was
+// kept, and past that end no record is read. Inside it the start is lowered only by a record stored
+// after it was taken. Its read of the last record has at most lastRecordWait, less where the calls
+// after it need the time, and fails no create. A read of the record that fails, for a start of 0 or
+// a caller's, fails the create rather than create a consumer that could skip every message stored
+// since the floor. A registration is then refused 503 (cmd/listener sessionDelivery.refused):
+// consumer_error, no_grant where the server refused the read for want of a grant, or the
+// bus-unavailable 503 where the read failed as ErrReconnecting or ErrRequestLostWithConnection. Its
+// next heartbeat tries again; a repair logs the failure (cmd/listener repairRegistered).
 //
 // A start that no clamp moved then only goes lower (lowerToRecords): to the stream's first sequence
 // where the last record carries the mark, and otherwise to the lowest floor among the session's
-// records stored since the position that the last one ends was taken.
+// records stored since the position that the last one ends was taken, where the last one lies at most
+// recordWalkFar messages after that position.
 //
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
 // the end of the read it was fixed from is held to later reads, made until one catches it up or
@@ -1469,7 +1470,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	var last storedResumeRecord
 	reading := clk.Now()
 	if !clamped {
-		if last, err = s.recordFor(ctx, sessionID, state.id, start, time.Duration(callsAfter)*answerTook); err != nil {
+		if last, err = s.recordFor(ctx, sessionID, bound.id, start, time.Duration(callsAfter)*answerTook); err != nil {
 			return nil, err
 		}
 	}
@@ -1515,7 +1516,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		kept.StreamEnd = min(kept.StreamEnd, start.held.StreamEnd)
 	}
 	planned := &SessionConsumerCreate{Start: answer, Kept: kept, s: s, sessionID: sessionID, config: config}
-	planned.lowered, planned.asked, planned.floor, planned.recordStream = recorded && unclamped < asked, asked, unclamped-1, state.id
+	planned.lowered, planned.asked, planned.floor, planned.recordStream = recorded && unclamped < asked, asked, unclamped-1, last.StreamID
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
 	return planned, nil
 }
