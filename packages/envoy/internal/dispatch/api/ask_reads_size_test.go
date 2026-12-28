@@ -294,6 +294,8 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 	}
 	b.stage(call, "scopedCommentSideTablesQuery", scopedCommentSideTablesQuery,
 		append([]any{ids, (*time.Time)(nil), refs.VisibilityArg(call.who)}, refs.CommentScopeArgs(replies)...)...)
+	times, timesArguments := failedAttemptTimesQuery(b.t.Context(), ids, `target`, model.IntentPostComment)
+	b.stage(call, "failedAttemptTimesSQL(target)", times, timesArguments...)
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
 		if err := refs.QueueReplyBlocks(&batch, call.who, kind, blocks[kind], nil, nil); err != nil {

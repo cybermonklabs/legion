@@ -220,14 +220,9 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
-const commentHeldV2Query = `select exists (select 1 from comments where id = $1)`
-
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", commentHeldV2Query, commentNotFoundV2(id))
-}
-
-func commentNotFoundV2(id string) error {
-	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
+		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
 }
 
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -701,9 +696,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := scanMessageDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
-		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
-	`, messageID, attempt))
+	read, err := loadMessageDeliveryAttempt(r.Context(), s.deps.Store.Pool, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false

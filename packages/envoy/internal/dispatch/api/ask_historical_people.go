@@ -78,7 +78,8 @@ func (s *server) leaveOutPastWaitingOn(ctx context.Context, asks []model.Ask, at
 	if b.Len() == 0 {
 		return nil
 	}
-	if err := s.deps.Store.Pool.SendBatchInOneTrip(asof.WithoutCut(ctx), &b).Close(); err != nil {
+	current := asof.WithoutCut(ctx)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(current, &b).Close(); err != nil {
 		return err
 	}
 	for index := range asks {

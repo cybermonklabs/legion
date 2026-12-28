@@ -351,6 +351,10 @@ type commentThreadOptions struct {
 	includeBlocks bool
 }
 
+func commentNotFoundV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)
@@ -689,7 +693,11 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	return applyCommentSides(comments, sides, scopeFor != nil), nil
+	scopes := applyCommentSides(comments, sides, scopeFor != nil)
+	if err := loadCommentAttemptTimes(ctx, q, failedCommentAttempts(comments)); err != nil {
+		return nil, err
+	}
+	return scopes, nil
 }
 
 func commentSidesQuery(ctx context.Context, scopeFor *model.Actor, comments []model.Comment) (string, []any) {
@@ -748,6 +756,7 @@ func applyCommentSides(comments []model.Comment, sides map[string]commentSideRow
 
 func queueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, scopeFor *model.Actor, comments []model.Comment) (func(), error) {
 	applySides := queueCommentSides(ctx, b, scopeFor, comments)
+	applyTimes := queueCommentAttemptTimes(ctx, b, comments)
 	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)
 	if err != nil {
 		return nil, err
@@ -755,6 +764,7 @@ func queueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	return func() {
 		applyBlocks()
 		applySides()
+		applyTimes()
 		projectStatusComments(ctx, comments)
 	}, nil
 }
