@@ -110,7 +110,7 @@ func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters in
 	limit ` + param() + ` offset ` + param(),
 		count: read(`count(*)`, filters),
 		needsRoster: `select exists (` + read(`1`, filters+`
-		  and (i.route is not null or i.claimed_by->>'kind' = 'session')`) + `)`,
+		  and (i.route is not null)`) + `)`,
 	}
 }
 
