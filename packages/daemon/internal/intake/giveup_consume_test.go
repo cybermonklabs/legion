@@ -447,11 +447,13 @@ func TestAnotherProjectsUndecodableIssueEventMakesNoRecord(t *testing.T) {
 func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		remade bool
+		name     string
+		remade   bool
+		cutStart bool
 	}{
 		{name: "a fact that applies at its third delivery"},
 		{name: "a fact a consumer made again delivers once more", remade: true},
+		{name: "a fact a consumer made again by a start that then ended delivers once more", remade: true, cutStart: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -502,6 +504,13 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 					t.Fatalf("delete the Dispatch durable: %v", err)
 				}
 				failing.Store(false)
+				if row.cutStart {
+					cut, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
+					if err != nil {
+						t.Fatalf("OpenConsumers of the start that ends: %v", err)
+					}
+					cut.Close()
+				}
 				if consumers, err = OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 					t.Fatalf("OpenConsumers at the stored position: %v", err)
 				}

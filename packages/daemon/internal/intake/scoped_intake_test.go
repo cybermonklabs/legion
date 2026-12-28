@@ -838,14 +838,7 @@ func TestAScopedDaemonClearsAMovedFailureBeforeItAcknowledgesAnUnwatchedProject(
 	waitOpenFailures(t, pool, dispatchConsumerName(spec.Project), sent.Sequence)
 	stop()
 
-	for _, statement := range []string{
-		`create function refuse_clear() returns trigger language plpgsql as $$ begin raise exception 'the store refuses the delete'; end $$`,
-		`create trigger refuse_clear before delete on intake_failures for each row execute function refuse_clear()`,
-	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
+	refuseFailureDeletes(t, pool)
 	spec.Scoped = true
 	runConsumers(t, openIntake(t, js, pool, spec), fails)
 	lane := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
