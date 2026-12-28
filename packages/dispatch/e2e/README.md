@@ -628,9 +628,9 @@ the built contracts without transforming them again. Playwright loads while the
 launcher starts a private stack, then checks that stack before the first test.
 The launcher stops the stack if startup fails or when Playwright exits.
 After startup, the pool logs unexpected service exits.
-Both release comparisons use `/dev/shm` for Playwright's private transform cache
-and require at least 1 GiB free on that memory-backed filesystem for each private
-PostgreSQL cluster.
+Both release comparisons use `/dev/shm` for Playwright's private transform cache.
+Each private PostgreSQL cluster goes on `/dev/shm` where that is a tmpfs with
+1 GiB free, else in the test's own directory, and the harness logs why.
 
 For the binary comparison, a build action boots the selected B release on an empty
 PostgreSQL database, stops both processes, and archives the database. Each target

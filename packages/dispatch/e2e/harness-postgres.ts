@@ -100,6 +100,25 @@ const privatePostgresRoot = "/dev/shm";
 const privatePostgresSpace = 1024 ** 3;
 const tmpfsMagic = 0x1021994;
 
+function privatePostgresRootFor(stackDir: string): string {
+  let reason: string;
+  try {
+    const { type, bsize, bavail } = statfsSync(privatePostgresRoot);
+    const free = bsize * bavail;
+    if (type === tmpfsMagic && free >= privatePostgresSpace) return privatePostgresRoot;
+    reason =
+      type === tmpfsMagic
+        ? `${privatePostgresRoot} has ${Math.floor(free / 2 ** 20)} MiB free, and the database needs ${privatePostgresSpace / 2 ** 20} MiB`
+        : `${privatePostgresRoot} is not tmpfs`;
+  } catch (error) {
+    reason = `${privatePostgresRoot} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  console.error(
+    `e2e/harness-postgres.ts: the private PostgreSQL database is in the test's directory: ${reason}`
+  );
+  return stackDir;
+}
+
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
   return [`max_connections=${await maxConnections}`, ...settings];
@@ -590,13 +609,9 @@ function binariesProvider(
         mkdirSync(stackDir, { recursive: true });
         if (previousArchive || freshWebStack) {
           const url = socketUrl("postgres", databaseName, stackDir);
-          const { type, bsize, bavail } = statfsSync(privatePostgresRoot);
-          if (type !== tmpfsMagic || bsize * bavail < privatePostgresSpace) {
-            throw new Error(
-              `The release browser test needs a tmpfs at ${privatePostgresRoot} with 1 GiB free for its private PostgreSQL database`
-            );
-          }
-          const scratch = mkdtempSync(join(privatePostgresRoot, "dispatch-e2e-release-pg-"));
+          const scratch = mkdtempSync(
+            join(privatePostgresRootFor(stackDir), "dispatch-e2e-release-pg-")
+          );
           const key = directoryKey(scratch);
           reapIfAbandoned(key, { commands: [["rm", "-rf", "--", scratch]] });
           const removeScratch = (): void => {
