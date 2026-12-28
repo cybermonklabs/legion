@@ -186,8 +186,10 @@ export async function designFindings(
             const x = face.left + face.width / 2;
             const y = face.top + face.height / 2;
             const footer = scroller.querySelector(":scope > :last-child:not([role=listbox])");
-            const floor = footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
-            const ceiling = scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
+            const floor =
+              footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+            const ceiling =
+              scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
               scroller.getBoundingClientRect().top;
             for (const dy of [1 - pressSquare / 2, 0, pressSquare / 2 - 1]) {
               if (y + dy < ceiling || y + dy >= floor) continue;

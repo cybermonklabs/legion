@@ -687,8 +687,6 @@ export function CardHeader({
   const urgencyWord = urgency?.urgency;
   return (
     <>
-      {}
-      {}
       <header className="@container/cardhead">
         <div
           className={`grid min-h-9 items-start gap-x-2 rounded-t-lg px-3 py-2 md:min-h-11 md:px-4 ${

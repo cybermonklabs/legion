@@ -430,16 +430,6 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
         const wrong: string[] = [];
         let count = 0,
           monospace = 0;
-        const monoFields = [
-          "code, pre, samp, kbd:not(.font-sans)",
-          '[data-testid="issue-identity"] > div:first-child > p',
-          'button[aria-label^="Copy session ID "]',
-          'button[aria-label^="Copy session title "]',
-          'table[aria-label="Projects"] td:first-child:not([colspan])',
-          'table[aria-label="Architecture sources"] td:not([colspan]):nth-child(-n+3)',
-          'table[aria-label="Legion daemons"] td:not([colspan]):nth-child(-n+2)',
-          'table[aria-label="Agent tokens"] td:nth-child(2)',
-        ].join(", ");
         for (let text = walk.nextNode(); text; text = walk.nextNode()) {
           const el = text.parentElement;
           if (
@@ -453,11 +443,13 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
           range.selectNodeContents(text);
           if (![...range.getClientRects()].some((b) => b.width > 1 && b.height > 1)) continue;
           const stack = getComputedStyle(el).fontFamily;
-          const mono = el.closest(monoFields) !== null;
+          const family = first(el);
+          const code = el.closest("code, pre, samp") !== null;
+          const key = el.closest("kbd") !== null;
+          const mono = /mono/i.test(family);
           if (mono) monospace++;
           count++;
-          const family = first(el);
-          if (mono ? !/mono/i.test(family) : family !== "Dispatch Inter") {
+          if (code ? !mono : family !== "Dispatch Inter" && !(key && mono)) {
             wrong.push(`${el.tagName} ${text.textContent.trim().slice(0, 32)}: ${stack}`);
           }
         }

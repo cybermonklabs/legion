@@ -43,7 +43,7 @@ export function CopyButton({
   const box =
     children === undefined
       ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 text-xs font-medium select-text`;
   const failureHost = typeof status === "object" && failureIn ? failureIn : null;
   const marked = copiedMark && status === "copied";
   const tone =

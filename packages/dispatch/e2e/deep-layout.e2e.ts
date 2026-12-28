@@ -751,16 +751,10 @@ async function checkAsk(
                     ":not(:has(li .proof-typed-block-ask)) { max-inline-size: calc(20ch + 0.75rem); }",
                 })
               : undefined;
-          try {
-            return {
-              gated: await readWithLeftOnlyGate(page, editor),
-              restored: await readLevels(editor),
-            };
-          } finally {
-            await holder?.evaluate((node) => {
-              node.parentNode?.removeChild(node);
-            });
-          }
+          const gated = await readWithLeftOnlyGate(page, editor).finally(() =>
+            holder?.evaluate((node) => node.remove())
+          );
+          return { gated, restored: await readLevels(editor) };
         }
       );
       if (control.ok) {
