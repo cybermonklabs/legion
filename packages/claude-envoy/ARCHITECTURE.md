@@ -24,6 +24,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 ## Invariants
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+  Claude Code holds a message that waits for the running turn in memory alone, so its frame stays open and `turns/<session>.json` keeps the text that `acceptUserTurn` returned, until the message has its row or a Stop withdraws it.
+  A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
 
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
