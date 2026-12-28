@@ -14,6 +14,17 @@ body: |-
   process serves (`commit`), and `/metrics` serves
   `envoy_dispatch_priorities_request_duration_seconds`, which times each priorities read by API
   version, full or summary form, and response status class.
+
+  Release this while no `pg_dump` of the database and no other long transaction runs. Migration
+  `20261218171510_priority_members_event_hour` needs an exclusive lock on `priority_members`, so a
+  transaction that has read the table holds it up. Each try waits for that lock at most 500 ms, and
+  other reads and writes of the table wait behind it. Once a run of the migrations has spent three
+  minutes on lock waits, it fails with nothing of that migration applied, and the old release serves
+  on. The fill, `20261218171511_priority_members_event_hour_fill`, runs in one transaction. Until it
+  ends, each event of an issue waits, and so does each event of a session with a title: with `fsync`
+  off, up to 2.2 s at 12,436 rows and up to 4.1 s at 24,872. The five index builds wait for every
+  older snapshot of the database. A wait of more than five minutes ends the run, and the next run
+  tries again.
 time: 2026-12-18T17:15:00Z
 custom:
   Issue: infra-7285
