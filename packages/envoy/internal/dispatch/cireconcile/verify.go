@@ -43,9 +43,9 @@ const (
 	// answered request leaves as a delete marker for the bucket's seven days; the verify requests
 	// are listed from one watch kept for the process's life (cistore.VerifyWatch) for that reason.
 	// With a zero VerifyEvery a listing a minute costs one walk a minute in each process, and a
-	// head waits at most a minute more for its read: a run whose end may be lost has then been
-	// quiet for ten minutes already, and a head whose failed jobs alone ran again settles about a
-	// minute later than one whose jobs all ran again.
+	// head waits at most a minute more for its read. Most requests are written only after ten
+	// quiet minutes; the one of a re-run that ended short comes after five seconds, so a head whose
+	// failed jobs alone ran again settles up to about a minute later than one whose jobs all ran.
 	ReadRequestInterval = time.Minute
 
 	// VerifyLease names the lease a verify pass answers its requests under, apart from Lease, so a
@@ -210,8 +210,8 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // the next pass. A successful answer marks no issue: the listener's settlement of the head does.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
-// has not finished, quiet long enough that the webhook of its end may be lost, or on a suite whose
-// re-run ended short of the runs GitHub counts in it. Where Dispatch's own
+// has not finished, or for what a suite of it lacks, quiet long enough that a webhook may be lost,
+// or on a suite whose re-run ended short of the runs GitHub counts in it. Where Dispatch's own
 // row of the pull request says it closed, merged or moved on to another head commit, nothing waits
 // on the head, and the request is deleted with no GitHub read (openHead). Otherwise the answer
 // reads the head whole and writes what it read, as a verify answer does, and deletes the request

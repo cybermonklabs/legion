@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A commit whose first attempt lacks a job settles too. Where the webhook of a job was lost, or came before the pull request was opened, the listener knew fewer runs than GitHub counts and published nothing, for good. It now asks Dispatch to read such a commit from GitHub after ten quiet minutes, and stops asking 6 hours after the commit's last event.
+time: 2026-12-28T14:10:00Z
+custom:
+  Issue: INFRA-10194
