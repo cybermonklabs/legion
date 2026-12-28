@@ -671,8 +671,9 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 
 | Target | Rows |
 | --- | --- |
-| `e2e_cross_build_previous` | Rollback, saved-edit Pages, and the unknown event type |
-| `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the saved-edit compatibility rows |
+| `e2e_cross_build_previous` | Rollback, safe-delete Pages, and the unknown event type |
+| `e2e_cross_build_previous_compatibility` | Lazy loads, a kept comment edit, a comment's mentions, and references |
+| `e2e_cross_build_previous_saved_edits` | Saved edits after document removal, hidden projects, and sign-in changes |
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
 | `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
 | `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
@@ -687,6 +688,13 @@ The `_safe_delete`, `_already_open`, `_returning_tab`, `_earlier_input` and `_st
 The other phases take build B from `//packages/envoy/scripts:dispatch_previous_release`.
 `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` overrides `PREVIOUS_RELEASE_COMMIT` alone.
 Each target checks build B's `COMMIT` before starting Playwright.
+
+The saved-edits phase needs a previous page from before Dispatch kept and listed edits of removed documents.
+Its historical comparison is `legion-envoy-v40.2.0` (`c57e279bdb7672abf48cdcf669f32cf5dfc38bd2`), which predates the rollback floor.
+
+The Bazel cross-build targets omit `saved edits (c-pages, the root's test)` and `saved edits (rollback)` because both require a build B whose page predates keeping and listing edits of removed documents.
+Use the direct command below with that earlier build to run those rows.
+
 To supply B yourself outside Bazel:
 
 ```bash

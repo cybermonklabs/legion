@@ -1936,7 +1936,9 @@ e2e_import_closure(
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
 
-_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):"
+_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names"
+
+_CROSS_BUILD_SAVED_EDITS = "saved edits \\((c-text-404|hidden project|login)\\):"
 
 _CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!already open:|returning tab:)"
 
@@ -1965,6 +1967,7 @@ _CROSS_BUILD_MOVED = [
     )
     for suffix, pattern in [
         ("_compatibility", _CROSS_BUILD_COMPATIBILITY),
+        ("_saved_edits", _CROSS_BUILD_SAVED_EDITS),
         ("_safe_delete", _CROSS_BUILD_SAFE_DELETE),
         ("_already_open", _CROSS_BUILD_ALREADY_OPEN),
         ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
