@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,9 +20,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
@@ -32,6 +36,8 @@ const (
 	layoutRoleHomesVolume      = "role-homes"
 	layoutRoleBrokerKeysVolume = "role-broker-keys"
 )
+
+const layoutOlderLeakCheckTag = "leak-check-v45"
 
 func layoutSharedVolume(name string) bool {
 	return name == layoutRoleRuntimeVolume || name == layoutRoleSecretsVolume || name == layoutRoleBrokerKeysVolume
@@ -983,5 +989,38 @@ func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 		if err := layoutRequireWritten(pod, written); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
+	}
+}
+
+func TestLayoutLeakCheckDigestFollowsTheImagesPin(t *testing.T) {
+	t.Parallel()
+	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, leakCheckSetting.Repository.Owner())
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &leakguard.Source{Repository: leakCheckSetting.Repository, API: serveLiveLeakCheck(t),
+		Token: func(context.Context) (string, error) { return lease.Token, nil }}
+	served := map[string]string{}
+	for _, tag := range []string{layoutOlderLeakCheckTag, ghroute.ReadsProvenCheckTag} {
+		read, err := source.Get(t.Context(), tag)
+		if err != nil {
+			t.Fatalf("read the stand-in check at %s: %v", tag, err)
+		}
+		setting, err := liveLeakCheckSettingAt(tag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read.ManifestSHA256 != setting.ManifestSHA256 {
+			t.Fatalf("the daemon reads the check at %s under the digest %s; the boot configured for that pin tells %s", tag, read.ManifestSHA256, setting.ManifestSHA256)
+		}
+		served[tag] = read.ManifestSHA256
+	}
+	head, err := liveLeakCheckSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.ManifestSHA256 != served[ghroute.ReadsProvenCheckTag] || head.ManifestSHA256 == served[layoutOlderLeakCheckTag] {
+		t.Fatalf("the head's setting %s; served at %s %s and at %s %s", head.ManifestSHA256,
+			ghroute.ReadsProvenCheckTag, served[ghroute.ReadsProvenCheckTag], layoutOlderLeakCheckTag, served[layoutOlderLeakCheckTag])
 	}
 }

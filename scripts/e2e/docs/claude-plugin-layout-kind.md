@@ -59,6 +59,11 @@ The head boot builds C's pod in the head's layout.
 `layoutOlderSlots` in `packages/daemon/internal/daemon/claude_plugin_layout_slots_test.go` makes the rewrite, and its unit tests compare the result with a literal of the older layout.
 The client records each template it rewrote, by Sandbox, once the API accepts the write.
 
+Each image pins its shared public leak check in `LEGION_LEAK_CHECK_TAG`: the older image `leak-check-v45`, the head image `ghroute.ReadsProvenCheckTag`.
+The manifest covers `gitleaks.toml` only from `leak-check-v69`, so the two pins have different digests, and a daemon refuses a new pod whose pin's digest is not its deployment's.
+As the older daemon that built A's pod did, the older boot configures the digest of the older pin; the head boot configures the head pin's.
+When the head boot starts a role again in A's kept pod, it tells the role the digest that pod's own pin was served.
+
 The driver checks Agent Sandbox installation and each launch's pod UID, requested image, actual imageID, gVisor runtime and zero container restarts explicitly.
 On each captured pod of the older image (A's first launch, its adoption and its retry) it also requires that older layout.
 The pod's roles container must mount exactly what the first boot wrote for its Sandbox, and each of those Secret and `emptyDir` volumes must equal the written one, so the roles, GitHub owners, `role-homes` source and broker key mounts are the ones the head daemon asked for.

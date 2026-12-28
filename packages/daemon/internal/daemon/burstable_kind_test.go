@@ -173,8 +173,12 @@ func liveLeakCheckMembers() map[string]leakguardtest.Member {
 }
 
 func liveLeakCheckSetting() (leakguard.Setting, error) {
+	return liveLeakCheckSettingAt(ghroute.ReadsProvenCheckTag)
+}
+
+func liveLeakCheckSettingAt(tag string) (leakguard.Setting, error) {
 	members := liveLeakCheckMembers()
-	digest, err := leakguard.Manifest(ghroute.ReadsProvenCheckTag, func(name string) ([]byte, error) {
+	digest, err := leakguard.Manifest(tag, func(name string) ([]byte, error) {
 		member, ok := members[name]
 		if !ok {
 			return nil, os.ErrNotExist
