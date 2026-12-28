@@ -37,12 +37,13 @@ func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 		t.Fatalf("the default keep writes %v, want no header", header)
 	}
 	projectKeep := Keep{Receipt: KeptReceipt{ID: "take-id", Key: "legion-outbox:27", Role: "legion-example-example-1-implementer", Project: "EXAMPLE"}}
+	projectSubject := KeptRoleSubject(projectKeep.Receipt.Role)
 	projectHeader := projectKeep.header()
-	if projectHeader.Get("Envoy-Receipt-Project") != "EXAMPLE" || KeepOf(projectHeader).Receipt != projectKeep.Receipt {
+	if projectHeader.Get("Envoy-Receipt-Project") != "EXAMPLE" || KeepOf(projectSubject, projectHeader).Receipt != projectKeep.Receipt {
 		t.Fatalf("the proven receipt project did not survive storage: headers %v", projectHeader)
 	}
 	projectHeader.Del(KeptReceiptRoleHeader)
-	if receipt := KeepOf(projectHeader).Receipt; receipt != (KeptReceipt{}) {
+	if receipt := KeepOf(projectSubject, projectHeader).Receipt; receipt != (KeptReceipt{}) {
 		t.Fatalf("a project header without a complete receipt acquired a receipt: %+v", receipt)
 	}
 }
