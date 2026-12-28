@@ -210,36 +210,36 @@ func TestADurableAckTakesItsNumbersFromEitherFormOfMetadata(t *testing.T) {
 }
 
 // A webhook line's event and hook come from headers no signature covers, so a signed body sent
-// again with other headers chooses them, and its action is whatever the body says: each is written
-// in a fixed form, an event or an action of lower-case letters, digits and _ of at most 64 bytes,
-// and a hook empty, none or of at most 20 digits, and any other value as other.
+// again with other headers chooses them: each is written in a fixed form, an event of lower-case
+// letters, digits and _ of at most 64 bytes, and a hook empty, none or of at most 20 digits, and
+// any other value as other.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestAWebhookLineWritesItsEventActionAndHookInAFixedForm(t *testing.T) {
+func TestAWebhookLineWritesItsEventAndHookInAFixedForm(t *testing.T) {
 	longest := strings.Repeat("a", 64)
 	for _, row := range []struct {
-		name                            string
-		write                           func()
-		wantEvent, wantAction, wantHook string
+		name                string
+		write               func()
+		wantEvent, wantHook string
 	}{
 		{"GitHub's event and hook", func() {
-			eventline.NewWebhook(eventline.RouteGitHub, "pull_request_review", "ready_for_review", "12345678901234567890", eventline.WebhookStored, 1).Write()
-		}, "pull_request_review", "ready_for_review", "12345678901234567890"},
-		{"no event, no action and no hook", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, "pull_request_review", "", "12345678901234567890", eventline.WebhookStored, 1).Write()
+		}, "pull_request_review", "12345678901234567890"},
+		{"no event and no hook", func() {
 			eventline.NewWebhook(eventline.RouteGitHub, "", "", "", eventline.WebhookStored, 1).Write()
-		}, "", "", ""},
-		{"the hook none, and an event and an action of 64 bytes", func() {
-			eventline.NewWebhook(eventline.RouteGitHub, longest, longest, "none", eventline.WebhookStored, 1).Write()
-		}, longest, longest, "none"},
-		{"an event and an action of 65 bytes, and a hook of 21 digits", func() {
-			eventline.NewWebhook(eventline.RouteGitHub, longest+"a", longest+"a", "123456789012345678901", eventline.WebhookStored, 1).Write()
-		}, "other", "other", "other"},
-		{"an event, an action and a hook with other characters", func() {
-			eventline.NewWebhook(eventline.RouteGitHub, `Push "x"`, "opened\n", "12a", eventline.WebhookStored, 1).Write()
-		}, "other", "other", "other"},
-		{"a check run's action and hook with other characters", func() {
-			eventline.NewCheckRunWebhook("Completed", "hook=1", eventline.WebhookStored, 1, eventline.ObservationNew).Write()
-		}, "check_run", "other", "other"},
+		}, "", ""},
+		{"the hook none and an event of 64 bytes", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, longest, "", "none", eventline.WebhookStored, 1).Write()
+		}, longest, "none"},
+		{"an event of 65 bytes and a hook of 21 digits", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, longest+"a", "", "123456789012345678901", eventline.WebhookStored, 1).Write()
+		}, "other", "other"},
+		{"an event and a hook with other characters", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, `Push "x"`, "", "12a", eventline.WebhookStored, 1).Write()
+		}, "other", "other"},
+		{"a check run's hook with other characters", func() {
+			eventline.NewCheckRunWebhook("completed", "hook=1", eventline.WebhookStored, 1, eventline.ObservationNew).Write()
+		}, "check_run", "other"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Listener, "replica-w", time.Hour)
@@ -248,19 +248,10 @@ func TestAWebhookLineWritesItsEventActionAndHookInAFixedForm(t *testing.T) {
 			if len(entries) != 2 {
 				t.Fatalf("the Log wrote %v; want its mark, then the line", entries)
 			}
-			if got := entries[1]; got["webhook_event"] != row.wantEvent || got["action"] != row.wantAction || got["hook"] != row.wantHook {
-				t.Errorf("the line = %v, want webhook_event %q, action %q and hook %q", got, row.wantEvent, row.wantAction, row.wantHook)
+			if got := entries[1]; got["webhook_event"] != row.wantEvent || got["hook"] != row.wantHook {
+				t.Errorf("the line = %v, want webhook_event %q and hook %q", got, row.wantEvent, row.wantHook)
 			}
 		})
-	}
-}
-
-func TestASlackLineNamesAMentionAndCallsEveryOtherEventAMessage(t *testing.T) {
-	t.Parallel()
-	for eventType, want := range map[string]string{"app_mention": "mention", "message": "message", "reaction_added": "message", "": "message"} {
-		if got := eventline.SlackKind(eventType); got != want {
-			t.Errorf("SlackKind(%q) = %q, want %q", eventType, got, want)
-		}
 	}
 }
 

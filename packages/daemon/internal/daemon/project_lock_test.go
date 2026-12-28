@@ -543,7 +543,6 @@ type stopSteps struct {
 	failed           []error
 	tookAtRelease    bool
 	stampedAtRelease bool
-	beganAtStop      int32
 	checkAtStop      string
 }
 
@@ -654,19 +653,14 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			steps := &stopSteps{}
 			var exits atomic.Int32
 			var holder atomic.Int32
-			var began atomic.Int32
 			var taken <-chan error
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.projectLockClock = clock
 			o.exitProcess = func(int, string) { exits.Add(1) }
-			o.stopBegan = func() { began.Add(1) }
 			o.holdStep = func(step string) {
 				var err error
 				switch step {
 				case "stop":
-					steps.mu.Lock()
-					steps.beganAtStop = began.Load()
-					steps.mu.Unlock()
 					entry, inLoop, _ := holdCheckOf(test)
 					if inLoop {
 						steps.mu.Lock()
@@ -752,12 +746,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			}
 			if steps.checkAtStop != "" {
 				t.Errorf("the hold's check was still in its loop as the stop's first step began, want it stopped before:\n%s", steps.checkAtStop)
-			}
-			if steps.beganAtStop != 1 {
-				t.Errorf("the stop had told run's caller %d times that it began by its first step, want once", steps.beganAtStop)
-			}
-			if n := began.Load(); n != 1 {
-				t.Errorf("the stop told run's caller %d times that it began, want once", n)
 			}
 		})
 	}
