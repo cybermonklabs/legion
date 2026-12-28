@@ -188,7 +188,7 @@ dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
   DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" ENVOY_URL="http://127.0.0.1:$envoy_port"
-  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
+  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
   "${dispatch_identity_dispatch_env[@]}")
 setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
