@@ -298,47 +298,45 @@ func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporte
 	for _, row := range []struct {
 		name, event string
 		body        map[string]any
-		grants      []recordedGrant
-		revocations []recordedRevocation
+		reach       recordedReach
 	}{
 		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets},
-			[]recordedGrant{{installationID: 2, account: "acme"}}, nil},
+			recordedReach{installationID: 2, account: "acme"}},
 		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets},
-			[]recordedGrant{{installationID: 2, account: "acme"}}, nil},
+			recordedReach{installationID: 2, account: "acme"}},
 		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
-			"repositories_added": widgets, "repositories_removed": []any{}}, []recordedGrant{{installationID: 2, account: "acme"}}, nil},
+			"repositories_added": widgets, "repositories_removed": []any{}}, recordedReach{installationID: 2, account: "acme"}},
 		{"a suspension", "installation", map[string]any{"action": "suspend", "installation": installation, "repositories": widgets},
-			nil, []recordedRevocation{{installationID: 2, account: "acme"}}},
+			recordedReach{installationID: 2, account: "acme"}},
 		{"removed repositories", "installation_repositories", map[string]any{"action": "removed", "installation": installation,
-			"repositories_added": []any{}, "repositories_removed": widgets}, nil, []recordedRevocation{{installationID: 2, account: "acme"}}},
+			"repositories_added": []any{}, "repositories_removed": widgets}, recordedReach{installationID: 2, account: "acme"}},
 		{"a repository made private", "repository", map[string]any{"action": "privatized", "installation": map[string]any{"id": float64(2)},
 			"repository": map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}}},
-			nil, []recordedRevocation{{installationID: 2, repo: "acme/widgets"}}},
+			recordedReach{installationID: 2, repo: "acme/widgets"}},
 	} {
 		imports := &recordingPushes{}
 		in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
 		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
 			t.Fatalf("%s: route: %v", row.name, err)
 		}
-		if got := imports.recordedGrants(); !slices.Equal(got, row.grants) {
-			t.Fatalf("%s: the architecture importer was handed the grants %+v, want %+v", row.name, got, row.grants)
-		}
-		if got := imports.recordedRevocations(); !slices.Equal(got, row.revocations) {
-			t.Fatalf("%s: the architecture importer was handed the revocations %+v, want %+v", row.name, got, row.revocations)
+		want := []recordedReach{row.reach}
+		if got, wakes := imports.recordedReaches(); !slices.Equal(got, want) || wakes != 1 {
+			t.Fatalf("%s: the architecture importer marked %+v and was woken %d times; want %+v and 1 wake", row.name, got, wakes, want)
 		}
 		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
 			t.Fatalf("%s: route again: %v", row.name, err)
 		}
-		if got := imports.recordedRevocations(); !slices.Equal(got, row.revocations) {
-			t.Fatalf("%s: after the delivery came again the architecture importer was handed the revocations %+v, want only the first's %+v", row.name, got, row.revocations)
+		if got, wakes := imports.recordedReaches(); !slices.Equal(got, want) || wakes != 1 {
+			t.Fatalf("%s: after the delivery came again the architecture importer marked %+v and was woken %d times; want only the first's %+v and 1 wake",
+				row.name, got, wakes, want)
 		}
 	}
 
-	imports := &recordingPushes{grantError: fmt.Errorf("the test refuses the grant")}
+	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	_, err := in.route(ctx, nil, envelope(t, "a refused grant", "installation",
+	_, err := in.route(withDeliveryID(ctx, "a refused grant"), nil, envelope(t, "a refused grant", "installation",
 		map[string]any{"action": "created", "installation": installation, "repositories": widgets}))
-	if !errors.Is(err, errGitHubAuthorityNotApplied) {
-		t.Fatalf("a grant the importer refused routed to %v; want errGitHubAuthorityNotApplied, which hands the envelope back", err)
+	if !errors.Is(err, errGrantNotMarked) {
+		t.Fatalf("a grant whose mark the importer refused routed to %v; want errGrantNotMarked, which hands the envelope back under the head write's bound", err)
 	}
 }

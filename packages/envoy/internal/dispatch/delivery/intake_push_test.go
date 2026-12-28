@@ -26,22 +26,17 @@ type recordedPush struct {
 	claims          bool
 }
 
-type recordedGrant struct {
-	installationID int64
-	account        string
-}
-
-type recordedRevocation struct {
+type recordedReach struct {
 	installationID int64
 	account, repo  string
 }
 
 type recordingPushes struct {
-	mu          sync.Mutex
-	pushes      []recordedPush
-	grants      []recordedGrant
-	revocations []recordedRevocation
-	grantError  error
+	mu        sync.Mutex
+	pushes    []recordedPush
+	reaches   []recordedReach
+	wakes     int
+	markError error
 }
 
 func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error {
@@ -51,24 +46,20 @@ func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string, claim
 	return nil
 }
 
-func (r *recordingPushes) Granted(_ context.Context, installationID int64, account string) error {
+func (r *recordingPushes) MarkReached(_ context.Context, _ pgx.Tx, installationID int64, account, repo string) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.grants = append(r.grants, recordedGrant{installationID: installationID, account: account})
-	return r.grantError
+	if r.markError != nil {
+		return 0, r.markError
+	}
+	r.reaches = append(r.reaches, recordedReach{installationID: installationID, account: account, repo: repo})
+	return 1, nil
 }
 
-func (r *recordingPushes) Revoked(_ context.Context, installationID int64, account, repo string) error {
+func (r *recordingPushes) Wake() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.revocations = append(r.revocations, recordedRevocation{installationID: installationID, account: account, repo: repo})
-	return nil
-}
-
-func (r *recordingPushes) recordedRevocations() []recordedRevocation {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.revocations)
+	r.wakes++
 }
 
 func (r *recordingPushes) recorded() []recordedPush {
@@ -77,10 +68,10 @@ func (r *recordingPushes) recorded() []recordedPush {
 	return slices.Clone(r.pushes)
 }
 
-func (r *recordingPushes) recordedGrants() []recordedGrant {
+func (r *recordingPushes) recordedReaches() ([]recordedReach, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.grants)
+	return slices.Clone(r.reaches), r.wakes
 }
 
 type failingPushes struct {

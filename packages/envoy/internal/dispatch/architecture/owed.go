@@ -201,6 +201,9 @@ func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*r
 		if !exists {
 			return nil, fmt.Errorf("%w for %s from %s", ErrNoSource, project, repo)
 		}
+		if i.afterClaimWaits != nil {
+			i.afterClaimWaits()
+		}
 		if err := clock.Real().Sleep(ctx, claimWaitEvery); err != nil {
 			return nil, err
 		}

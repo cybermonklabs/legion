@@ -11,10 +11,10 @@ import (
 )
 
 // A source the import read at the process's start is not read again while no push or other event
-// names it and its last read is less than a day old: not when that read is two hours old, past the
-// hourly cover the importer once kept, and not over three lease periods, each of which once held a
-// pass of the import. Each lease period here is one second (DISPATCH_TEST_LEASE_INTERVAL), the five
-// minutes of production; the importer's hourly pass keeps its hour.
+// names it and its last answer is less than a day old: not when that answer is two hours old, past
+// the hourly cover the importer once kept, and not over three lease periods of another duty. Each
+// lease period here is one second (DISPATCH_TEST_LEASE_INTERVAL), the five minutes of production;
+// the importer's hourly mark and its claim each minute keep their production periods.
 func TestAnArchitectureSourceReadAtStartIsNotReadAgainWithoutAPush(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -54,10 +54,11 @@ func TestAnArchitectureSourceReadAtStartIsNotReadAgainWithoutAPush(t *testing.T)
 	before, passes := github.readsOf("acme/notimer"), countLease(process, leaseRan, "document-compaction")
 	if _, err := database.Pool.Exec(testwait.Context(t), `
 		update architecture_sources
-		set last_sync_at = last_sync_at - interval '2 hours', succeeded_at = succeeded_at - interval '2 hours'
+		set last_sync_at = last_sync_at - interval '2 hours', succeeded_at = succeeded_at - interval '2 hours',
+		    answered_at = answered_at - interval '2 hours'
 		where project_key = 'NOTIMER'
 	`); err != nil {
-		t.Fatalf("age the source's last read past the hourly cover: %v", err)
+		t.Fatalf("age the source's last answer past the hourly cover: %v", err)
 	}
 	testwait.Eventually(t, "three more lease periods, each served by a pass of the document compaction sweep", func() bool {
 		return countLease(process, leaseRan, "document-compaction") >= passes+3
@@ -65,7 +66,13 @@ func TestAnArchitectureSourceReadAtStartIsNotReadAgainWithoutAPush(t *testing.T)
 	if reads := github.readsOf("acme/notimer") - before; reads != 0 {
 		t.Errorf("GitHub served %d requests about acme/notimer after its read at start, with no push; want none", reads)
 	}
-	if ran := countLease(process, leaseRan, "architecture-import"); ran != 1 {
-		t.Errorf("the architecture import ran %d leased passes; want the one at the process's start", ran)
+	var owed bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select read_owed_at is not null from architecture_sources where project_key = 'NOTIMER'
+	`).Scan(&owed); err != nil {
+		t.Fatalf("read the source's owed read: %v", err)
+	}
+	if owed {
+		t.Error("the source is owed a read after its answer at start, with no push; want none owed")
 	}
 }

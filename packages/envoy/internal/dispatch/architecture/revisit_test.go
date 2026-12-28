@@ -7,7 +7,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -80,7 +79,7 @@ func marked(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	var marked bool
 	if err := database.Pool.QueryRow(context.Background(), `
-		select succeeded_at is null from architecture_sources where project_key = 'CORE' and repo = $1
+		select read_owed_at is not null from architecture_sources where project_key = 'CORE' and repo = $1
 	`, archRepo).Scan(&marked); err != nil {
 		t.Fatalf("read the mark of CORE's source: %v", err)
 	}
@@ -157,10 +156,7 @@ func TestAGrantReadsEverySourceOfItsInstallationOrAccount(t *testing.T) {
 			}
 			fake.commit = commitTwo
 			before := countsOf(fake)
-			if err := importer.Granted(ctx, row.installation, row.account); err != nil {
-				t.Fatalf("Granted answered %v; want nil", err)
-			}
-			waitForPushWorkers(t, importer)
+			grantReaches(t, importer, database, row.installation, row.account)
 			heads, commit := 0, commitOne
 			if row.read {
 				heads, commit = 1, commitTwo
@@ -175,8 +171,8 @@ func TestAGrantReadsEverySourceOfItsInstallationOrAccount(t *testing.T) {
 	}
 }
 
-// A grant stores its mark on each source before it answers, so a process that stops after the
-// intake acknowledged the grant and before the read leaves the source to the next start pass.
+// A grant stores its mark on each source in its own transaction, so a process that stops after the
+// intake acknowledged the grant and before the read leaves the source owed to the next process.
 func TestAGrantStoresItsMarkBeforeItAnswers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -186,22 +182,21 @@ func TestAGrantStoresItsMarkBeforeItAnswers(t *testing.T) {
 		t.Fatalf("import the source: %+v", answer)
 	}
 	importer.Close()
-	if err := importer.Granted(ctx, 11, "legion"); err != nil {
-		t.Fatalf("Granted answered %v; want nil", err)
-	}
+	grantReaches(t, importer, database, 11, "legion")
 	if !marked(t, database) {
-		t.Fatal("the grant answered with the source unmarked; want succeeded_at null, so the next start pass reads it")
+		t.Fatal("the grant answered with the source not owed a read; want it owed, so the next process reads it")
 	}
 	fake.commit = commitTwo
-	syncAll(ctx, restartedImporter(t, importer))
+	drainOwed(t, restartedImporter(t, importer))
 	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
-		t.Fatalf("after the next process's start pass the source holds %s; want %s", got, commitTwo)
+		t.Fatalf("after the next process's reads the source holds %s; want %s", got, commitTwo)
 	}
 }
 
-// A start pass reads a source no read reached for a day, so a push that never reached the importer
-// leaves its source stale a day at most; it reads no source a read reached within the day.
-func TestAStartPassReadsASourceNoReadReachedForADay(t *testing.T) {
+// The start mark reads a source no answer reached for a day, so a push that never reached the
+// importer leaves its source stale a day at most; it reads no source an answer reached within the
+// day.
+func TestTheStartMarkReadsASourceNoAnswerReachedForADay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
@@ -214,28 +209,29 @@ func TestAStartPassReadsASourceNoReadReachedForADay(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		update architecture_sources
-		set last_sync_at = last_sync_at - case when repo = $1 then interval '25 hours' else interval '23 hours' end
+		set last_sync_at = last_sync_at - case when repo = $1 then interval '25 hours' else interval '23 hours' end,
+		    answered_at = answered_at - case when repo = $1 then interval '25 hours' else interval '23 hours' end
 	`, infraRepo); err != nil {
 		t.Fatalf("age the sources' reads: %v", err)
 	}
 	fake.commit = commitTwo
 	fake.repos[infraRepo].commit = commitInfraTwo
 	before := countsOf(fake)
-	syncAll(ctx, restartedImporter(t, importer))
+	startReads(t, restartedImporter(t, importer))
 	if got := lastCommitOf(t, database, infraRepo); got != commitInfraTwo {
-		t.Fatalf("after the start pass %s, read 25 hours ago, holds %s; want its moved head %s", infraRepo, got, commitInfraTwo)
+		t.Fatalf("after the start mark %s, read 25 hours ago, holds %s; want its moved head %s", infraRepo, got, commitInfraTwo)
 	}
 	if got := lastCommitOf(t, database, archRepo); got != commitOne {
-		t.Fatalf("after the start pass %s, read 23 hours ago, holds %s; want %s, which no pass read again", archRepo, got, commitOne)
+		t.Fatalf("after the start mark %s, read 23 hours ago, holds %s; want %s, which no mark read again", archRepo, got, commitOne)
 	}
 	if made := countsOf(fake).since(before); made.heads != 1 {
-		t.Fatalf("the start pass made %+v GitHub calls; want the one head lookup of the source read 25 hours ago", made)
+		t.Fatalf("the start mark made %+v GitHub calls; want the one head lookup of the source read 25 hours ago", made)
 	}
 }
 
-// A push's import that GitHub fails with a 5xx keeps the source marked while it has a try left, so a
-// process that stops before the next try leaves the source to the next process's start pass.
-func TestAPushImportStoppedBeforeItsRetryLeavesTheSourceToTheNextStartPass(t *testing.T) {
+// A push's read that GitHub fails with a 5xx leaves the source owed, so a process that stops before
+// the retry time leaves the source to the next process, which reads it once that time comes.
+func TestAReadGitHubFailedLeavesItsSourceOwedToTheNextProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
@@ -243,31 +239,26 @@ func TestAPushImportStoppedBeforeItsRetryLeavesTheSourceToTheNextStartPass(t *te
 	if answer := syncCore(ctx, importer); answer.err != nil {
 		t.Fatalf("import the source: %+v", answer)
 	}
-	importer.retryWait = time.Hour
-	failed := make(chan struct{})
-	var once sync.Once
-	importer.afterPushSync = func() { once.Do(func() { close(failed) }) }
 	fake.commit, fake.treeStatus = commitTwo, http.StatusBadGateway
-	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
-		t.Fatalf("Pushed answered %v; want nil", err)
-	}
-	testwait.Receive(t, "the push's first read, which GitHub fails with a 502", failed)
+	pushImport(t, importer)
 	importer.Close()
-	waitForPushWorkers(t, importer)
 	if !marked(t, database) {
-		t.Fatalf("after a stop before the retry the source records %s with no mark; want it marked, so the next start pass reads it",
+		t.Fatalf("after a read GitHub failed the source records %s and is owed no read; want it owed, so the next process reads it",
 			recordedImport(t, database))
 	}
 	fake.treeStatus = 0
-	syncAll(ctx, restartedImporter(t, importer))
+	if _, err := database.Pool.Exec(ctx, `update architecture_sources set read_retry_at = now() - interval '1 second'`); err != nil {
+		t.Fatalf("reach the source's retry time: %v", err)
+	}
+	drainOwed(t, restartedImporter(t, importer))
 	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
-		t.Fatalf("after the next process's start pass the source holds %s; want the pushed %s", got, commitTwo)
+		t.Fatalf("after the next process's read the source holds %s; want the pushed %s", got, commitTwo)
 	}
 }
 
-// A running process checks each hour, under the start pass's lease, for a source no read reached
-// for a day, and reads only such a source.
-func TestARunningProcessReadsEachHourASourceNoReadReachedForADay(t *testing.T) {
+// A running process marks each hour, by the database's clock, a source no answer reached for a
+// day, and reads only such a source; its own clock does not move here.
+func TestARunningProcessReadsEachHourASourceNoAnswerReachedForADay(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	fake := &fakeSource{t: t, files: validFiles()}
@@ -280,7 +271,7 @@ func TestARunningProcessReadsEachHourASourceNoReadReachedForADay(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, importer, architectureLeases(t, database), 0)
+		Run(ctx, importer)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -292,13 +283,14 @@ func TestARunningProcessReadsEachHourASourceNoReadReachedForADay(t *testing.T) {
 		testwait.Until(t, what+": the hourly check to arm", func() (string, bool) {
 			select {
 			case <-done:
-				t.Fatalf("%s: Run returned after its start pass; want it to check each hour until its context ends", what)
+				t.Fatalf("%s: Run returned after its start mark; want it to mark each hour until its context ends", what)
 			default:
 			}
 			return "", slices.Contains(hours.Armed(), next)
 		})
 		hours.Advance(time.Hour)
-		hours.AwaitArmedAt(t, what+": the check to end and arm the next", next.Add(time.Hour))
+		hours.AwaitArmedAt(t, what+": the mark to end and arm the next", next.Add(time.Hour))
+		waitForPushWorkers(t, importer)
 	}
 	ageSync(t, database, "23 hours")
 	fake.commit = commitTwo
@@ -343,17 +335,24 @@ func TestADeliveryOfAPushReceivedTwiceIsImportedOnce(t *testing.T) {
 	}
 }
 
-// A push's import whose installation token GitHub fails to mint with a 5xx tries again.
-func TestAPushImportWhoseTokenMintGitHubFailsWithA5xxTriesAgain(t *testing.T) {
+// A push's read whose installation token GitHub fails to mint with a 5xx leaves the source owed,
+// and the read at its retry time mints again and imports it.
+func TestAReadWhoseTokenMintGitHubFailedWithA5xxIsReadAgainAtItsRetry(t *testing.T) {
 	t.Parallel()
 	fake := &fakeSource{t: t, files: validFiles(), mintStatus: http.StatusBadGateway, mintFailures: 1}
 	importer, database := newImporterFixture(t, fake)
-	importer.retryWait = time.Millisecond
 	pushImport(t, importer)
+	if !marked(t, database) {
+		t.Fatalf("after the mint GitHub failed the source records %s and is owed no read; want it owed", recordedImport(t, database))
+	}
+	if _, err := database.Pool.Exec(context.Background(), `update architecture_sources set read_retry_at = now() - interval '1 second'`); err != nil {
+		t.Fatalf("reach the source's retry time: %v", err)
+	}
+	drainOwed(t, importer)
 	if recorded := recordedImport(t, database); recorded != commitOne {
-		t.Fatalf("after the push the source records %s; want an import of %s, after the mint GitHub failed once", recorded, commitOne)
+		t.Fatalf("after the read at the retry time the source records %s; want an import of %s", recorded, commitOne)
 	}
 	if mints := fake.mintCount(); mints != 2 {
-		t.Fatalf("the push's import asked GitHub for %d tokens; want 2, the failed mint and its retry", mints)
+		t.Fatalf("the reads asked GitHub for %d tokens; want 2, the failed mint and the one at the retry time", mints)
 	}
 }

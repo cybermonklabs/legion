@@ -614,10 +614,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The fifteen timer loops also record each pass in duty_passes
+// Thirty-two names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
-//   - architecture-import: the architecture import.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
 //   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
 //     what it recovers.

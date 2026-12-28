@@ -98,6 +98,7 @@ type Importer struct {
 	afterSyncRefusal func()
 	afterCalledAt    func()
 	afterRead        func(claim *readClaim, err error)
+	afterClaimWaits  func()
 
 	afterSourcesLocked func(tx pgx.Tx)
 }
