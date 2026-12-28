@@ -191,6 +191,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
+	"internal/dispatch/cievents/gap_evidence.go":                     {"LockCILane"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
 	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
 	"internal/dispatch/cievents/repair_receipts.go":                  {"lockReceiptObject"},
@@ -307,6 +308,11 @@ var Exemptions = map[string]map[string][]exemption{
 		"heldAnswerStatement": {{"from asks k where k.id = $1::uuid for no key update of k", rowLockReadsItsAnswer}}},
 	"internal/dispatch/cievents/jobs.go": {
 		"applyWorkflowJob": {{"from ci_workflow_jobs where job_id = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/cievents/repair_loss.go": {
+		"rearmLockedLossBounds": {{"order by l.id limit $1 for update", rowLockReadsItsAnswer}},
+		"rearmLossBounds":       {{"order by l.id limit $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/cievents/repair_receipts.go": {
+		"claimExpiredReceipt": {{"with authorizing as materialized ( select l.id from ci_loss_recovery l", lockInsideALargerStatement}}},
 	"internal/dispatch/cievents/runs.go": {
 		"lockRun": {{"from ci_check_runs where check_run_id = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/cievents/statuses.go": {
@@ -317,8 +323,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockAttempt": {{"from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
-		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
-		"storeCIGaps":             {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and unmeasured = $7 and ($7 or (first_seq <= $3::bigint + 1 and last_seq + 1 >= $2::bigint)) and (not $7 or unapplied_from is not distinct from $8::bigint) order by id desc limit 1 for update", lockInsideALargerStatement}}},
+		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {

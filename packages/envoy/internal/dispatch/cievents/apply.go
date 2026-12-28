@@ -505,11 +505,26 @@ func storable(s string) string {
 // redelivered older message never moves it back; and clears its open fetch's time. A batch of
 // another epoch than the stored one moves no sequence: the gap watch resets the position when the
 // stream is created again.
+//
+// The stored publish time is a lower bound for the copies after the position only while an apply
+// of the stored epoch wrote it (the position's publish provenance: last_applied_published_epoch and
+// last_applied_published_bound still match). While it holds, the apply keeps the greatest time; while
+// it does not, as after a bind, a stream re-creation or a write of an older release, the apply
+// replaces the stored time with published, never keeping a time no apply wrote, and records the
+// provenance again. published is the publish time of a copy at or below every copy above the
+// position, so either value is a sound bound.
 func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,
-			last_applied_published_at = case when stream_epoch = $2 then greatest(last_applied_published_at, $4)
-				else last_applied_published_at end,
+			last_applied_published_at = case when stream_epoch is distinct from $2 then last_applied_published_at
+				when coalesce(last_applied_published_epoch = stream_epoch and last_applied_published_bound = last_applied_published_at, false)
+					then greatest(last_applied_published_at, $4)
+				else $4 end,
+			last_applied_published_bound = case when stream_epoch is distinct from $2 then last_applied_published_bound
+				when coalesce(last_applied_published_epoch = stream_epoch and last_applied_published_bound = last_applied_published_at, false)
+					then greatest(last_applied_published_at, $4)
+				else $4 end,
+			last_applied_published_epoch = case when stream_epoch = $2 then $2 else last_applied_published_epoch end,
 			last_commit_at = now(),
 			oldest_open_published_at = null
 		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published)

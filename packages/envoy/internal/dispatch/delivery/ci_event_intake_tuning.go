@@ -46,7 +46,8 @@ type ciIntakeMetrics struct {
 	lag           *metrics.Gauge
 	oldestPending *metrics.Gauge
 	bound         *metrics.Gauge
-	gapMessages   *metrics.Counter
+	gapCopies     *metrics.Counter
+	gapUnknown    *metrics.Counter
 	applied       *metrics.Counter
 	parked        *metrics.Counter
 	replayed      *metrics.Counter
@@ -77,8 +78,10 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 			"Age in seconds of the oldest uncommitted CI message; 0 while the intake is quiet"),
 		bound: registry.NewGauge("envoy_dispatch_ci_intake_bound",
 			"1 while this process holds the CI intake's hold and is bound to its durable dispatch-ci, else 0"),
-		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
-			"CI gaps, 1 for each ci_event_gaps row whoever wrote it, counted once, and 1 for each changed durable or re-created stream that extends an open row"),
+		gapCopies: registry.NewCounter("envoy_dispatch_ci_intake_gap_copies_total",
+			"copies the CI lane may have lost: each copy a counted ci_event_gaps row names that no earlier counted row of its stream epoch named, whoever wrote the row; possible loss, not proved loss"),
+		gapUnknown: registry.NewCounter("envoy_dispatch_ci_intake_gap_unknown_extent_total",
+			"CI gap observations whose copies are unknown, 1 for each counted ci_event_gaps row that names no copy extent (an age alarm, a replaced durable, a re-created stream), whoever wrote it"),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",
 			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison)"),
 		applied: registry.NewCounter("envoy_dispatch_ci_intake_applied_total",

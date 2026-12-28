@@ -848,7 +848,9 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 		}
 		return checked, err
 	}
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.positionKey, read, time.Now())
+	writer := cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration,
+		Holder: c.holder, HoldName: intakeHoldName(c.positionKey)}
+	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, writer, read, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
 		return err
@@ -863,9 +865,10 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	if c.replayer == nil {
 		return nil
 	}
-	if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
-		cievents.LogCIReceiptWindowIncomplete(c.tuning.log, checked.epoch, finding.recoveryFirstSeq, checked.firstSeq-1)
-	} else if finding.recoveryUnknown != "" {
+	for _, window := range finding.incomplete {
+		cievents.LogCIReceiptWindowIncomplete(c.tuning.log, window.epoch, window.first, window.last)
+	}
+	if finding.recoveryUnknown != "" {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
 	}
@@ -873,10 +876,15 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 		c.open.forgetLostHandbacks()
 	}
 	for _, gap := range recorded {
-		c.metrics.gapMessages.Add(int64(gap.count))
+		// copies counts the copies of possible loss this row named first; a row whose copies are
+		// unknown counts once on the unknown-extent metric instead, and never proves loss.
+		c.metrics.gapCopies.Add(int64(gap.count))
+		if gap.unknownExtent {
+			c.metrics.gapUnknown.Add(1)
+		}
 		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
-			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
-			"gap_from", gap.from, "gap_to", gap.to)
+			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "copies", gap.count, "unknown_extent", gap.unknownExtent,
+			"proved", gap.proved, "gap_from", gap.from, "gap_to", gap.to)
 		if gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
 			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
 				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
@@ -916,7 +924,8 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true,
-		quiet: consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		quiet:         consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		startsAtFirst: consumer.Config.DeliverPolicy == nats.DeliverAllPolicy,
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1
