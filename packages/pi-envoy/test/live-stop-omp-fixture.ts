@@ -205,6 +205,7 @@ async function openSession<H>(
   const sentAt = new Map<string, number>();
   const accepted = new Map<string, number>();
   const pluginAccept = new Map<string, number>();
+  const registered = Promise.withResolvers<string>();
   const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
@@ -266,6 +267,7 @@ async function openSession<H>(
       });
     }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
+    if (url.pathname === "/v1/interests/subscribe" && sid !== "") registered.resolve(sid);
     return Response.json({
       session_id: sid,
       machine_id: "live-stop-machine",
@@ -296,6 +298,7 @@ async function openSession<H>(
     },
     (error) => {
       closed.error = error;
+      registered.reject(error);
     }
   );
   function observe<T>(what: string, probe: () => T | Promise<T>) {
@@ -304,11 +307,7 @@ async function openSession<H>(
       return probe();
     });
   }
-  const sid = await observe("the session's registration", () => {
-    const id = requests.find((request) => request.path === "/v1/interests/subscribe")?.body
-      .session_id;
-    return typeof id === "string" && id !== "" ? id : undefined;
-  });
+  const sid = await settled("the session's registration", registered.promise);
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);

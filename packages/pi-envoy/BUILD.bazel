@@ -221,9 +221,11 @@ bun_test(
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],
     tags = [
-        "cpu:2",
         "x86_64",
-    ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
+    ] + ([
+        "cpu:3",
+        "resources:memory:1300",
+    ] if src == _LONG_SESSION_TEST else ["cpu:2"]),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
 ) for src in _OMP for part, rows in ([
     (
