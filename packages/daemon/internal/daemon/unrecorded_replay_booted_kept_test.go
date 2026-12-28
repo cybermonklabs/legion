@@ -102,7 +102,7 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 			r.runs(t)
 			r.pull.open()
 			r.holdReads(string(record.OutboxKindPullRequestLinkRead))
-			r.linkTo(2, true)
+			r.queueRetainedLinkRead()
 			testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the link read the link queues", func() bool {
 				return outboxWrites(t, r.b.pool, r.key, record.OutboxKindPullRequestLinkRead) == 1
 			})
