@@ -160,77 +160,6 @@ func forcedWalkArgs(arguments []any) []any {
 	})
 }
 
-func forcedWalkPlan(t testing.TB, database *store.Store, sql string, arguments []any, settings []explaintest.Statement) []explaintest.Node {
-	t.Helper()
-	return forcedWalkExplain(t, database, "explain (format json) ", sql, arguments, settings)
-}
-
-func forcedWalkExplain(t testing.TB, database *store.Store, explain, sql string, arguments []any, settings []explaintest.Statement) []explaintest.Node {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
-	if err != nil {
-		t.Fatalf("begin the plan's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting.SQL, setting.Args...); err != nil {
-			t.Fatalf("replay %s %v: %v", setting.SQL, setting.Args, err)
-		}
-	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, explain+sql, forcedWalkArgs(arguments)...).Scan(&raw); err != nil {
-		t.Fatalf("explain %.80s: %v", sql, err)
-	}
-	return explaintest.Nodes(t, explaintest.OnePlan(t, raw))
-}
-
-func walkSubtree(nodes []explaintest.Node) []int {
-	at := slices.IndexFunc(nodes, func(node explaintest.Node) bool {
-		return strings.HasPrefix(node.SubplanName, "CTE ") && strings.HasSuffix(node.SubplanName, "_walk")
-	})
-	if at < 0 {
-		return nil
-	}
-	return explaintest.Subtree(nodes, at)
-}
-
-func requireGraphWalk(t testing.TB, what string, nodes []explaintest.Node, project, key string) {
-	t.Helper()
-	subtree := walkSubtree(nodes)
-	if subtree == nil {
-		t.Errorf("%s: the plan holds no walk of the %s graph", what, key)
-		return
-	}
-	partition := "meaning_vectors_p_" + strings.ToLower(project)
-	graph := store.MeaningGraphName(partition, key)
-	walked := false
-	var sorts []int
-	for _, at := range subtree {
-		node := nodes[at]
-		switch {
-		case node.Index == partition+"_hnsw":
-			t.Errorf("%s: the walk of %s scans the retired graph %s", what, project, node.Index)
-		case node.Type == "Index Scan" && node.Index == graph:
-			walked = true
-		}
-		if node.Relation != partition {
-			continue
-		}
-		for above := node.Parent; above >= 0 && slices.Contains(subtree, above); above = nodes[above].Parent {
-			if kind := nodes[above].Type; (kind == "Sort" || kind == "Incremental Sort") && !slices.Contains(sorts, above) {
-				sorts = append(sorts, above)
-			}
-		}
-	}
-	for _, at := range sorts {
-		t.Errorf("%s: the walk of %s's %s graph sorts (%s)", what, project, key, nodes[at].String())
-	}
-	if !walked {
-		t.Errorf("%s: the walk of %s's %s slice scans no %s", what, project, key, graph)
-	}
-}
-
 type forcedWalkWorld struct {
 	database *store.Store
 	handler  http.Handler
@@ -401,6 +330,19 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 			t.Errorf("the search whose item failed with %s and no savepoint answered marked %q, want the keyword fallback's %s",
 				state, degraded, contracts.SearchDegradedMeaningTimeout)
 		}
+	}
+}
+
+// The keyword fallback answers a search that lost its transaction, as it does one that its bound ended.
+// Where nothing answers it, it is a failure and no timeout: no bound ended it.
+func TestALostTransactionIsAFailureThatKeywordsAnswer(t *testing.T) {
+	t.Parallel()
+	lost := fmt.Errorf("a meaning item: %w", &lostMeaningTransaction{err: errors.New("the connection is closed")})
+	if !answersByKeywords(t.Context(), lost) {
+		t.Error("the keyword fallback does not answer a search that lost its transaction")
+	}
+	if outcome := searchOutcome(t.Context(), searchFailed(t.Context(), lost)); outcome != searchOutcomeFailed {
+		t.Errorf("a search that lost its transaction is recorded %s, want failed", outcome)
 	}
 }
 

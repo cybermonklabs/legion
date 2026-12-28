@@ -570,25 +570,25 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 		omitted   []string
 	}
 	for _, project := range []string{filteredFar, ""} {
-		t.Run(filteredScope(project), func(t *testing.T) {
-			t.Parallel()
-			w := newFilteredWorld(t)
-			filteredOnConn0(w)
-			tuneFilteredBudget(w, allowance, 0)
-			sides := []budgetSide{
-				{name: "within A_f − P", far: 4 * time.Second},
-				{name: "past A_f − P", far: 6 * time.Second, omitted: []string{filteredFar}},
-			}
-			if project == "" {
-				sides = []budgetSide{
-					{name: "both slices within their allowances", far: 4 * time.Second, near: 2 * time.Second},
-					{name: "the first slice past A_f − P", far: 6 * time.Second, near: 2 * time.Second, omitted: []string{filteredFar}},
-					{name: "the later slice past its share", far: 4 * time.Second, near: 3*time.Second + meaningShareReserve/2, omitted: []string{filteredNear}},
+		for _, kind := range filteredKinds {
+			t.Run(filteredScope(project)+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				w := newFilteredWorld(t)
+				filteredOnConn0(w)
+				tuneFilteredBudget(w, allowance, 0)
+				sides := []budgetSide{
+					{name: "within A_f − P", far: 4 * time.Second},
+					{name: "past A_f − P", far: 6 * time.Second, omitted: []string{filteredFar}},
 				}
-			}
-			for _, kind := range filteredKinds {
+				if project == "" {
+					sides = []budgetSide{
+						{name: "both slices within their allowances", far: 4 * time.Second, near: 2 * time.Second},
+						{name: "the first slice past A_f − P", far: 6 * time.Second, near: 2 * time.Second, omitted: []string{filteredFar}},
+						{name: "the later slice past its share", far: 4 * time.Second, near: 3*time.Second + meaningShareReserve/2, omitted: []string{filteredNear}},
+					}
+				}
 				for _, side := range sides {
-					t.Run(kind+", "+side.name, func(t *testing.T) {
+					t.Run(side.name, func(t *testing.T) {
 						plan := filteredBudgetPlan{
 							before: []filteredBudgetStep{
 								{path: meaningFilteredPass, attempt: 1, left: 19 * time.Second, hold: true},
@@ -629,8 +629,8 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 						w.requireAnswer(t, got, w.budgetAnswer(kind, project, of.filter, w.code, side.omitted...), cause)
 					})
 				}
-			}
-		})
+			})
+		}
 	}
 }
 

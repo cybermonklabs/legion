@@ -364,9 +364,6 @@ func (e *lostMeaningTransaction) Error() string {
 }
 func (e *lostMeaningTransaction) Unwrap() error { return e.err }
 
-// The keyword fallback answers only a search that errSearchTimedOut ended.
-func (e *lostMeaningTransaction) Is(target error) bool { return target == errSearchTimedOut }
-
 func (q *meaningQueue) setVector(ctx context.Context, vector []float32) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

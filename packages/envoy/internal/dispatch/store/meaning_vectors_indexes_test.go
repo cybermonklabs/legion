@@ -96,16 +96,21 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	for _, kind := range MeaningGraphKinds {
 		name := MeaningGraphName("meaning_vectors_p_labl", kind.Key)
 		var valid bool
-		var predicate *string
-		if err := db.Pool.QueryRow(ctx, `select i.indisvalid and i.indisready and i.indislive, pg_get_expr(i.indpred, i.indrelid)
-			from pg_index i where i.indexrelid = $1::regclass`, name).Scan(&valid, &predicate); err != nil {
+		var predicate, expressions *string
+		if err := db.Pool.QueryRow(ctx, `select i.indisvalid and i.indisready and i.indislive, pg_get_expr(i.indpred, i.indrelid), pg_get_expr(i.indexprs, i.indrelid)
+			from pg_index i where i.indexrelid = $1::regclass`, name).Scan(&valid, &predicate, &expressions); err != nil {
 			t.Fatal(err)
 		}
 		if !valid {
 			t.Errorf("%s is invalid", name)
 		}
-		if (kind.Key == "document" || kind.Key == "comment") && predicate != nil {
-			t.Errorf("%s has the predicate %s, want none: every other concurrent build of the database, a release's migration among them, waits for a partial graph's build", name, *predicate)
+		if kind.Key != "document" && kind.Key != "comment" {
+			continue
+		}
+		for what, found := range map[string]*string{"predicate": predicate, "expression": expressions} {
+			if found != nil {
+				t.Errorf("%s has the %s %s, want none: every other concurrent build of the database, a release's migration among them, waits for the build of an index that has one", name, what, *found)
+			}
 		}
 	}
 	exec(`insert into projects (key, name, default_assignee) values ('LATE', 'Later', 'alice@d.example')`)

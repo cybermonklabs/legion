@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -184,6 +186,7 @@ func TestEntraTokenSourceReusesItsTokenUntilFiveMinutesBeforeExpiry(t *testing.T
 // it, to each caller, and one exchange serves them all. Once that exchange has ended, its token is
 // the one answered.
 func TestEntraTokenSourceAnswersAValidTokenWhileItsRefreshRuns(t *testing.T) {
+	t.Parallel()
 	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, now := testEntra(t, fake, "assertion")
 	ctx := context.Background()
@@ -208,6 +211,85 @@ func TestEntraTokenSourceAnswersAValidTokenWhileItsRefreshRuns(t *testing.T) {
 	}
 	if hits := fake.hits.Load(); hits != 2 {
 		t.Errorf("exchanges = %d, want 2 (one at start, one refresh for both callers)", hits)
+	}
+}
+
+// A token with 30 s left or less is not answered: its caller waits for the token that replaces it.
+// What is left counts from the moment the exchange began, since Entra counts expires_in from when it
+// made the token, so an exchange that took 2 s leaves its token 2 s less than its answer's arrival
+// says. With a second more left the held token is answered, the control.
+func TestEntraTokenSourceWaitsForTheTokenThatReplacesAnExpiringOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		took, left time.Duration
+		want       string
+	}{
+		{"control: 31 s left", 0, 31 * time.Second, "token-1"},
+		{"30 s left", 0, 30 * time.Second, "token-2"},
+		{"30 s left of a token whose exchange took 2 s", 2 * time.Second, 30 * time.Second, "token-2"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeEntra{expiresIn: "3600"}
+			var now *time.Time
+			source, _, clock := testEntra(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if fake.hits.Load() == 0 {
+					*now = now.Add(row.took)
+				}
+				fake.ServeHTTP(w, r)
+			}), "assertion")
+			now = clock
+			asked := *now
+			if _, err := source.Token(t.Context()); err != nil {
+				t.Fatalf("first Token: %v", err)
+			}
+			awaitExchange(t, source)
+			*now = asked.Add(time.Hour - row.left)
+			if got, err := source.Token(t.Context()); err != nil || got != row.want {
+				t.Errorf("Token() = %q, %v; want %s", got, err, row.want)
+			}
+			awaitExchange(t, source)
+		})
+	}
+}
+
+// A refresh that Entra refuses while the held token is still answered reaches no caller, so it is
+// logged. The refusal of a first exchange is its caller's error and is not, the control.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which every test of the process writes to.
+func TestEntraTokenSourceLogsARefreshThatNoCallerSeesFail(t *testing.T) {
+	fake := &fakeEntra{expiresIn: "3600"}
+	refused := true
+	source, _, now := testEntra(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refused {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+			return
+		}
+		fake.ServeHTTP(w, r)
+	}), "assertion")
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	if _, err := source.Token(t.Context()); err == nil {
+		t.Fatal("control: a refused first exchange answered no error")
+	}
+	awaitExchange(t, source)
+	if lines := logged.String(); strings.Contains(lines, entraRefreshFailedLine) {
+		t.Errorf("control: a refused first exchange, which its caller sees, logged %s", lines)
+	}
+	refused = false
+	if _, err := source.Token(t.Context()); err != nil {
+		t.Fatalf("the exchange that Entra answers: %v", err)
+	}
+	awaitExchange(t, source)
+	refused = true
+	*now = now.Add(56 * time.Minute)
+	if got, err := source.Token(t.Context()); err != nil || got != "token-1" {
+		t.Fatalf("Token() while its refresh is refused = %q, %v; want the valid token-1", got, err)
+	}
+	awaitExchange(t, source)
+	if lines := logged.String(); !strings.Contains(lines, "level=WARN") || !strings.Contains(lines, entraRefreshFailedLine) || !strings.Contains(lines, "invalid_client") {
+		t.Errorf("a refused refresh of a valid token logged %q, want one warning that names Entra's refusal", lines)
 	}
 }
 
@@ -306,6 +388,7 @@ func TestEntraTokenSourceStopsWaitingWhenItsContextEnds(t *testing.T) {
 // The caller that started an exchange leaves while Entra holds it. The exchange goes on, and the
 // next caller gets its token: Entra sees one exchange.
 func TestEntraTokenSourceKeepsTheExchangeItsCallerLeft(t *testing.T) {
+	t.Parallel()
 	fake := &fakeEntra{expiresIn: "3600"}
 	source, _, _ := testEntra(t, fake, "assertion")
 	release := fake.holdExchanges(t)

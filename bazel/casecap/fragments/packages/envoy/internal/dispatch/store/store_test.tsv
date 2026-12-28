@@ -191,7 +191,6 @@
 ["TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed"]	1800
 ["TestMeaningVectorIgnoresIssueUpdatedAt"]	1800
 ["TestMeaningVectorIndexPassWithNothingToBuildDialsNoConnection"]	1800
-["TestMeaningVectorIndexPrunesOtherProjects"]	1800
 ["TestMeaningVectorIndexesWaitForFillAndRepairLeftovers"]	1800
 ["TestMeaningVectorInitialBuildOutlivesShutdownAndSuccessorSeesValidIndex"]	1800
 ["TestMeaningVectorInitialBuildPausesBetweenPartitions"]	1800

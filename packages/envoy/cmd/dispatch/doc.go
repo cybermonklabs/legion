@@ -688,8 +688,7 @@
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     snippet cache's publication (lockSnippetCachePublication); a pending GitHub link's row, which
 //     a completion holds to its commit (lockPendingLink); the stale meaning vector sweep's progress
-//     row and the owner locks of the copies a batch deletes (lockStaleSweepProgress,
-//     lockStaleSweepOwners); a meaning graph build's session-level lock on its own connection
+//     row (lockStaleSweepProgress); a meaning graph build's session-level lock on its own connection
 //     (readyMeaningGraphBuildSession); and a GitHub GraphQL lane's slot, a session-level lock on
 //     the lane's own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows

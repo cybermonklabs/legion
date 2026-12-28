@@ -377,7 +377,7 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 // partition holds no copy of them until their repair, which no loop runs here, copies them. The
 // issue's move queues its comments', messages' and asks' rows of search_items in its own
 // transaction, so the worker relabels them with the new project, as every move must since a
-// scoped search tests that label (searchBM25Label, TestNothingMovesASearchItemToAnotherProject);
+// scoped search tests that label (searchBM25Label);
 // the notes' own row is queued by the artifact's move. In
 // each the search still walks the graph (+vectors), and each of the two has one meaning row, its
 // own windows' (own_window_comment, own_window_document): the legs before this rule, which left

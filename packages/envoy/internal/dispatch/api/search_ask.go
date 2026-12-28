@@ -32,8 +32,11 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 // snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
 // named by the hash of a text that the hits hold by then.
 func (s *server) readAfterPage(ctx context.Context, reads searchReads, parameters searchParameters, results []displaymodel.SearchResult) error {
+	if len(results) == 0 {
+		return nil
+	}
 	trace := searchTraceOf(ctx)
-	display := parameters.display && len(results) > 0
+	display := parameters.display
 	var trees *displayTreeReader
 	if display {
 		nameSearchHitDocuments(results)
@@ -45,7 +48,7 @@ func (s *server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	if err != nil {
 		return err
 	}
-	defer items.end()
+	defer items.reads.end(ctx)
 	if !display {
 		return nil
 	}
@@ -59,7 +62,7 @@ func (s *server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	}
 	step = trace.start(searchStepDisplay)
 	err = s.attachResolvedAnswers(ctx, items, trees)
-	items.end()
+	items.reads.end(ctx)
 	if err == nil {
 		trees.resolve()
 	}
@@ -72,11 +75,10 @@ type pageItems struct {
 	asks, comments, messages []string
 	asksRead, asksResolved   []string
 	reads                    searchReads
-	end                      func()
 }
 
 func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
-	items := &pageItems{hits: map[[2]string]*displaymodel.SearchResult{}, end: func() {}}
+	items := &pageItems{hits: map[[2]string]*displaymodel.SearchResult{}}
 	for index := range results {
 		hit := &results[index]
 		switch hit.Kind {
@@ -108,9 +110,14 @@ func (s *server) openPageItems(ctx context.Context, reads searchReads, parameter
 	if !posts && !asks {
 		return items, nil
 	}
-	credential := refs.VisibilityArg(parameters.who)
-	snapshot, end, err := reads.openSnapshot(ctx, parameters.viewer, func(batch *pgx.Batch, viewer model.Viewer) {
-		sees := access.VisibilityArgument(viewer)
+	snapshot, viewer, err := s.openSnapshot(ctx, reads)
+	if err != nil {
+		return nil, err
+	}
+	batch := &pgx.Batch{}
+	err = snapshot.queueBound(batch)
+	if err == nil {
+		credential, sees := refs.VisibilityArg(parameters.who), access.VisibilityArgument(viewer)
 		if posts {
 			batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
 		}
@@ -122,11 +129,13 @@ func (s *server) openPageItems(ctx context.Context, reads searchReads, parameter
 		if posts && display {
 			batch.Queue(searchHitAuthorsQuery, items.comments, items.messages, credential, sees).Query(items.attachItemAuthors)
 		}
-	})
+		err = snapshot.tx.SendBatch(ctx, batch).Close()
+	}
 	if err != nil {
+		snapshot.end(ctx)
 		return nil, err
 	}
-	items.reads, items.end = snapshot, end
+	items.reads = snapshot
 	return items, nil
 }
 

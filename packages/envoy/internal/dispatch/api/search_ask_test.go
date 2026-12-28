@@ -291,20 +291,22 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 	w := newSearchAtCutWorld(t, "ONEASK", "Orrery restoration", "Gear notes.")
 	id := createSearchAsk(t, w.handler, w.issue, "Which orrery metal?", "Brass")
 	answerSearchAsk(t, w.handler, id, map[string]any{"text": "Keep the brass."})
-	retractSearchAsk(t, w.database, id)
 	cut := w.cut(t)
-	single := storetest.SingleConnection(t, w.database)
+	retractSearchAsk(t, w.database, id)
+	w.served.deps.Store = storetest.SingleConnection(t, w.database)
 	for _, row := range []struct {
-		name string
-		ctx  context.Context
+		name, state string
+		ctx         context.Context
 	}{
-		{"at the present", t.Context()},
-		{"at a past time", asof.WithCut(t.Context(), cut)},
+		{"at the present", "resolved", t.Context()},
+		{"at a past time, before the ask was resolved", "answered", asof.WithCut(t.Context(), cut)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(row.ctx, 10*time.Second)
 			defer cancel()
-			reads := searchReads{pool: single.Pool, deadline: time.Now().Add(time.Minute), clock: clock.Real()}
+			parameters := searchParameters{who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, trees: true, display: true,
+				deadline: time.Now().Add(time.Minute), clock: clock.Real()}
+			reads := w.served.searchReads(parameters)
 			rows, err := reads.Query(ctx, "select 1 where false")
 			if err != nil {
 				t.Fatalf("send a read of no rows: %v", err)
@@ -317,14 +319,13 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 			if err := reads.QueryRow(ctx, "select 2").Scan(&next); err != nil || next != 2 {
 				t.Fatalf("the read after one whose rows had ended = %d, %v; want 2 on the connection that one gave back", next, err)
 			}
-			parameters := searchParameters{who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, trees: true, display: true}
 			results := []displaymodel.SearchResult{{Kind: "ask", ID: id}}
 			if err := w.served.readAfterPage(withHeldViewer(ctx, everyProjectViewer), reads, parameters, results); err != nil {
 				t.Fatalf("the page's reads did not end on the pool's one connection: %v", err)
 			}
-			if ask := results[0].Ask; ask == nil || ask.State != "resolved" || ask.Answer == nil ||
+			if ask := results[0].Ask; ask == nil || ask.State != row.state || ask.Answer == nil ||
 				ask.Answer.Text == nil || *ask.Answer.Text != "Keep the brass." {
-				t.Fatalf("the resolved ask's hit holds %+v, want its answer", ask)
+				t.Fatalf("the ask's hit holds %+v, want it %s with its answer", ask, row.state)
 			}
 		})
 	}
@@ -370,4 +371,138 @@ func TestAReaderWhoLosesAProjectDuringASearchGetsNothingNewerOfItsItems(t *testi
 		*hit.Ask.Answer.Text != "Use the light oil." || hit.Author == nil {
 		t.Errorf("the ask of the project bob still reads holds the state %+v and the author %+v, want its answer and its author", hit.Ask, hit.Author)
 	}
+}
+
+// At a past time an ask of a project that the reader loses while the search runs stays on the page
+// without its link and its text, since the reads that say whether each stood so then are the reads
+// after the page, which no longer find it. The ask of the project he still reads keeps both, and so do
+// both asks of the same search with nothing lost, the control.
+func TestAPastTimeSearchLeavesOutTheTextOfAnAskWhoseProjectIsLostMeanwhile(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "VAULT", "Orrery restoration", "Gear notes.")
+	seedMember(t, w.database, w.served.deps, "bob", "full", "")
+	kept := createInteractionIssue(t, w.handler, "OPEN", "Orrery upkeep", "Gear notes.")
+	lostAsk := createSearchAsk(t, w.handler, w.issue, "Which orrery metal?", "Brass", "Steel")
+	keptAsk := createSearchAsk(t, w.handler, kept.Key, "Which orrery oil?", "Light", "Heavy")
+	cut := w.cut(t)
+	awaitDatabasePast(t, w.database, cut.Time())
+	w.fill(t, cut)
+	query := keywords("orrery")
+	whole := w.searchAtAs(t, query, cut, "bob")
+	if lost, stays := whole.askLacks(t, lostAsk), whole.askLacks(t, keptAsk); len(lost) != 0 || len(stays) != 0 {
+		t.Fatalf("control: with nothing lost the page leaves out %v and %v of the two asks, want nothing", lost, stays)
+	}
+	w.served.beforeSearchAskStates = func(context.Context) error {
+		makeMessageProjectPrivate(t, w.served.deps)
+		return nil
+	}
+	answer := w.searchAtAs(t, query, cut, "bob")
+	w.served.beforeSearchAskStates = nil
+	if lost := answer.askLacks(t, lostAsk); !slices.Equal(lost, []string{"href", "snippet"}) {
+		t.Errorf("the page leaves out %v of the ask whose project bob lost, want its link and its text", lost)
+	}
+	if stays := answer.askLacks(t, keptAsk); len(stays) != 0 {
+		t.Errorf("the page leaves out %v of the ask whose project bob still reads, want nothing", stays)
+	}
+}
+
+// askLacks names what the page's hit of the ask id holds no value for, of its link and its text.
+func (a searchAnswer) askLacks(t *testing.T, id string) []string {
+	t.Helper()
+	at := slices.IndexFunc(a.Results, func(result displaymodel.SearchResult) bool { return result.Kind == "ask" && result.ID == id })
+	if at < 0 {
+		t.Fatalf("the page %+v holds no ask %s", a.Results, id)
+	}
+	results, _ := a.raw["results"].([]any)
+	hit, _ := results[at].(map[string]any)
+	var lacks []string
+	for _, member := range []string{"href", "snippet"} {
+		if _, given := hit[member]; !given {
+			lacks = append(lacks, member)
+		}
+	}
+	return lacks
+}
+
+// The reads after a page see one snapshot with the read of the reader's access that begins them. So a
+// reader who loses a project right after that read gets nothing of what is written there next. Bob's
+// search has found an ask of VAULT and read that he may read VAULT when alice makes it private and then
+// answers the ask, or, for a search at a past time, writes a new version of the document that holds the
+// ask's block, which makes the ask's link then unknown. The same search by alice shows each write, the
+// control.
+func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
+	t.Parallel()
+	world := func(t *testing.T) (*searchAtCutWorld, *afterTheViewerRead) {
+		t.Helper()
+		hook := &afterTheViewerRead{}
+		w := newSearchAtCutWorldWith(t, testServerOptions{tracer: hook}, "VAULT", "Orrery restoration", "Gear notes.")
+		seedMember(t, w.database, w.served.deps, "bob", "full", "")
+		return w, hook
+	}
+	during := func(t *testing.T, w *searchAtCutWorld, hook *afterTheViewerRead, write func(), search func() searchAnswer) searchAnswer {
+		t.Helper()
+		hook.act = func() {
+			makeMessageProjectPrivate(t, w.served.deps)
+			write()
+		}
+		w.served.beforeSearchAskStates = func(context.Context) error {
+			hook.armed.Store(true)
+			return nil
+		}
+		answer := search()
+		w.served.beforeSearchAskStates = nil
+		if !hook.ran.Load() {
+			t.Fatal("the reads after the page read no access, so nothing was written between that read and theirs")
+		}
+		return answer
+	}
+	t.Run("at the present", func(t *testing.T) {
+		t.Parallel()
+		w, hook := world(t)
+		id := createSearchAsk(t, w.handler, w.issue, "Which orrery metal?", "Brass", "Steel")
+		state := func(login string) string {
+			t.Helper()
+			response := dispatchRequest(t, w.handler, http.MethodGet, "/api/v1/search/results?"+keywords("metal").Encode(), nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s's search: status=%d body=%s", login, response.Code, response.Body.String())
+			}
+			hit := (searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, response)}).hit("ask", id)
+			if hit == nil || hit.Ask == nil {
+				t.Fatalf("%s's page gives the ask %+v, want its state", login, hit)
+			}
+			return hit.Ask.State
+		}
+		var seen string
+		during(t, w, hook, func() { answerSearchAsk(t, w.handler, id, map[string]any{"text": "Use brass."}) }, func() searchAnswer {
+			seen = state("bob")
+			return searchAnswer{}
+		})
+		if after := state("alice"); seen != "open" || after != "answered" {
+			t.Fatalf("the ask answered after bob's page read his access is %q on it, and %q on alice's after it; want open, and answered as the control", seen, after)
+		}
+	})
+	t.Run("at a past time", func(t *testing.T) {
+		t.Parallel()
+		w, hook := world(t)
+		edit := func(markdown string) {
+			t.Helper()
+			if edited := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
+			}, "alice"); edited.Code != http.StatusOK {
+				t.Fatalf("edit the document: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			settlePendingDocuments(t, w.database, w.served)
+		}
+		edit(":::ask{#kept urgency=\"med\" multiple=\"false\"}\nWhich orrery metal?\n:::\n")
+		id := blockAskID(t, w.handler, w.issue, "kept")
+		cut := w.cut(t)
+		awaitDatabasePast(t, w.database, cut.Time())
+		w.fill(t, cut)
+		answer := during(t, w, hook, func() { edit("A later paragraph.\n") }, func() searchAnswer { return w.searchAtAs(t, keywords("metal"), cut, "bob") })
+		w.fill(t, cut)
+		seen, after := answer.askLacks(t, id), w.searchAtAs(t, keywords("metal"), cut, "alice").askLacks(t, id)
+		if len(seen) != 0 || !slices.Contains(after, "href") {
+			t.Fatalf("after its document changed, once bob's page had read his access, the ask lacks %v on his page and %v on alice's after it; want nothing, and its link as the control", seen, after)
+		}
+	})
 }

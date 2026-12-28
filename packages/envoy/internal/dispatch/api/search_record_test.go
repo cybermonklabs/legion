@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -1552,6 +1553,96 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		})
 	}
 }
+
+// A search that fails in a read after its page's items records that read's step last and as failed,
+// after steps that each answered: display, which reads the answers of a resolved ask, and at a past
+// time asks_at_cut, which reads what to leave out of the page's asks. Each fails as its connection is
+// ended right before its statement.
+func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
+	t.Parallel()
+	hook := &endsTheConnectionOf{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: hook})
+	issue := createInteractionIssue(t, handler, "STEPS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	id := createSearchAsk(t, handler, issue.Key, "Which sextant mirror?", "Silver")
+	answerSearchAsk(t, handler, id, map[string]any{"text": "Keep the silver."})
+	retractSearchAsk(t, database, id)
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	for _, row := range []struct {
+		step, words, statement string
+		asOf                   []string
+	}{
+		{searchStepDisplay, "sextant", "with answer_events as materialized", nil},
+		{searchStepAsksAtCut, "mirror", "is distinct from (select max(p.number) from public.artifact_versions p", []string{cut.String()}},
+	} {
+		t.Run(row.step, func(t *testing.T) {
+			query := keywords(row.words)
+			if row.asOf != nil {
+				query[asOfParameter] = row.asOf
+			}
+			hook.arm(database, row.statement)
+			failed := serveSearch(handler, searchAs("/api/v1/search?"+query.Encode(), "alice", "dispatch/1.4.0 (steps-failed-"+row.step+")"))
+			if err := hook.ended(); err != nil {
+				t.Fatalf("end the connection of the %s read: %v", row.step, err)
+			}
+			if failed.Code != http.StatusInternalServerError {
+				t.Fatalf("the search whose %s read failed answered %d %s, want 500", row.step, failed.Code, failed.Body.String())
+			}
+			served.detached.Wait()
+			record := oneSearchRecord(t, database, "words = $1", row.words)
+			last := len(record.Steps) - 1
+			if record.Status != searchOutcomeFailed || last < 0 || record.Steps[last].Name != row.step || record.Steps[last].Outcome != searchOutcomeFailed {
+				t.Fatalf("the search whose %s read failed records %s and the steps %+v, want failed, with that step last and failed", row.step, record.Status, record.Steps)
+			}
+			for _, step := range record.Steps[:last] {
+				if step.Outcome != searchOutcomeOK {
+					t.Errorf("the step %s before the failed %s ended %s, want ok", step.Name, row.step, step.Outcome)
+				}
+			}
+		})
+	}
+}
+
+type endsTheConnectionOf struct {
+	mu        sync.Mutex
+	database  *store.Store
+	statement string
+	err       error
+}
+
+func (h *endsTheConnectionOf) arm(database *store.Store, statement string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.database, h.statement, h.err = database, statement, errors.New("no statement of the search was that read")
+}
+
+func (h *endsTheConnectionOf) ended() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.statement = ""
+	return h.err
+}
+
+func (h *endsTheConnectionOf) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	h.mu.Lock()
+	reads := h.statement != "" && strings.Contains(data.SQL, h.statement)
+	if reads {
+		h.statement = ""
+	}
+	database := h.database
+	h.mu.Unlock()
+	if reads {
+		_, err := database.Pool.Exec(context.Background(), `select pg_terminate_backend($1, 5000)`, int32(conn.PgConn().PID()))
+		h.mu.Lock()
+		h.err = err
+		h.mu.Unlock()
+	}
+	return ctx
+}
+
+func (*endsTheConnectionOf) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // A search's record names, on its bm25_read step, the path its candidate read took
 // (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or

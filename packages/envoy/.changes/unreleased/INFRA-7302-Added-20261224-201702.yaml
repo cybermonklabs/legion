@@ -10,7 +10,7 @@ body: |-
   with the same attributes and `read_at`, the moment before its batch read its first item's text,
   for each item the batch applied, once the batch's commit has returned. A write pairs with the
   first taken line of its item whose `read_at` is after the write's `committed_at`, and where there
-  is none, with the first whose `committed_at` is; that line's `committed_at` less the write's is
+  is none, with the last whose `committed_at` is; that line's `committed_at` less the write's is
   how long the index took to answer the write. Migration `20261224201702` adds a deferred
   constraint trigger on `search_items_queue` that sends a notice at the commit for each queued row
   still held, only to a session that set `dispatch.search_write_stamps`, which the store's pools

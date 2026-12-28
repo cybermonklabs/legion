@@ -66,6 +66,7 @@ func TestRequestsThatArriveDuringAFillReadTakeItsAnswer(t *testing.T) {
 // A read that failed says nothing of the fill, and neither does the second after it, in which no
 // request reads again: each answers unread, so that no search takes the fill for one still running.
 func TestAFailedFillReadAnswersUnreadUntilAReadAnswers(t *testing.T) {
+	t.Parallel()
 	var record fillRecordRead
 	now := clocktest.New(time.Unix(0, 0))
 	reads, failing := 0, true

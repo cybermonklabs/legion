@@ -188,12 +188,14 @@ func TestARepairThatKeepsFailingHoldsNoRepairBehindIt(t *testing.T) {
 	}
 }
 
-// TestARepairEndedByItsStatementBoundGoesBehindTheOthers holds a repair that its statement bound
-// ends to going behind the repairs queued after it: the attempt leaves its pass too little time for
-// another repair, so one that kept its place would be the only one of every pass. A's copy sleeps
-// far past the bound, and B's repair stands behind A's. B is repaired before A's third attempt,
-// while A stays queued with the times of its queueing and of its first observation, from which
-// its failure is warned of as overdue. Control: once A's copy no longer sleeps, a pass repairs A.
+// TestARepairEndedByItsStatementBoundGoesBehindTheOthers holds a repair that a statement's bound ends
+// to going behind the repairs queued after it: the attempt leaves its pass too little time for
+// another repair, so one that kept its place would be the only one of every pass. A's repair is
+// slow, and B's stands behind it. In one case A's copy sleeps far past the bound. In the other the
+// check of the copy does, after an observation and a copy that each end within their own bounds, so
+// that all three take more than two bounds of the pass. B is repaired before A's third attempt, while
+// A stays queued with the times of its queueing and of its first observation, from which its failure
+// is warned of as overdue. Control: once nothing sleeps, a pass repairs A.
 func TestARepairEndedByItsStatementBoundGoesBehindTheOthers(t *testing.T) {
 	t.Parallel()
 	const (
@@ -201,58 +203,89 @@ func TestARepairEndedByItsStatementBoundGoesBehindTheOthers(t *testing.T) {
 		behind    = "6d6d6d6d-6d6d-46d6-86d6-6d6d6d6d6d6d"
 		statement = 500 * time.Millisecond
 	)
-	db := openProjectMoveTestStore(t)
-	ctx := context.Background()
-	exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
-	copies := commentsOwedToMVTO(t, db, []string{slow, behind}, []int{1, 1})
-	exec("make A's copy sleep past the bound", `create sequence public.slow_copy_attempts;
-		create function sleep_in_meaning_vector_copy() returns trigger language plpgsql as $$
-		begin
-		  if new.owner_id = '`+slow+`' then
-		    perform nextval('public.slow_copy_attempts');
-		    perform pg_sleep(60);
-		  end if;
-		  return new;
-		end $$;
-		create trigger sleep_in_meaning_vector_copy before insert on meaning_vectors for each row execute function sleep_in_meaning_vector_copy()`)
-	for _, comment := range []string{slow, behind} {
-		exec("queue the comment's repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, comment)
-	}
-	exec("observe A's repair, then B's", `update meaning_vectors_owner_repairs
-		set seen_at = clock_timestamp() - case when owner_id = 'comment/' || $1 then interval '2 seconds' else interval '1 second' end`, slow)
-	times := func() (queuedAt, seenAt time.Time) {
-		t.Helper()
-		if err := db.Pool.QueryRow(ctx, `select queued_at, seen_at from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, slow).Scan(&queuedAt, &seenAt); err != nil {
-			t.Fatalf("read when A's repair was queued and observed: %v", err)
-		}
-		return queuedAt, seenAt
-	}
-	queuedAt, seenAt := times()
-	attempts := func() int {
-		return repairCount(t, db, `select case when is_called then last_value else 0 end from public.slow_copy_attempts`)
-	}
-	var ended error
-	for passes := 0; commentRepairQueued(t, db, behind); passes++ {
-		if tried := attempts(); tried >= 3 {
-			t.Fatalf("A's repair was tried %d times while B's, queued behind it, still waits", tried)
-		}
-		if passes == 20 {
-			t.Fatalf("after %d passes B's repair still waits, the last pass's error %v", passes, ended)
-		}
-		_, ended = repairMeaningVectorOwnersWithin(ctx, db.Pool, MeaningVectorOwnerRepairBatch, statement)
-	}
-	if attempts() == 0 || copies("MVTO", behind) != 1 {
-		t.Fatalf("A's repair was tried %d times and MVTO holds %d of B's copies, want A tried first and B repaired", attempts(), copies("MVTO", behind))
-	}
-	if queued, seen := times(); !queued.Equal(queuedAt) || !seen.Equal(seenAt) || copies("MVTO", slow) != 0 {
-		t.Errorf("after its attempts A's repair is queued since %s and observed since %s, want %s and %s, and no copy", queued, seen, queuedAt, seenAt)
-	}
-	exec("let A's copy go on", `drop trigger sleep_in_meaning_vector_copy on meaning_vectors`)
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
-		t.Fatal(err)
-	}
-	if commentRepairQueued(t, db, slow) || copies("MVTO", slow) != 1 {
-		t.Errorf("control: once A's copy no longer sleeps A is queued %t with %d copies, want it repaired", commentRepairQueued(t, db, slow), copies("MVTO", slow))
+	for _, row := range []struct {
+		name                     string
+		observation, copy, check time.Duration
+	}{
+		{name: "its copy", copy: time.Minute},
+		{name: "its check, after an observation and a copy within their bounds", observation: 200 * time.Millisecond, copy: 400 * time.Millisecond, check: time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db := openProjectMoveTestStore(t)
+			ctx := context.Background()
+			exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
+			copies := commentsOwedToMVTO(t, db, []string{slow, behind}, []int{1, 1})
+			exec("let A's repair be slow", `create sequence public.slow_copy_attempts;
+				create table public.slow_repair (observation double precision, copy double precision, checked double precision);
+				insert into public.slow_repair values (0, 0, 0);
+				create function sleep_in_observation() returns trigger language plpgsql as $$
+				begin
+				  perform pg_sleep((select observation from public.slow_repair));
+				  return null;
+				end $$;
+				create trigger sleep_in_observation before update of seen_at on meaning_vectors_owner_repairs
+				  for each statement execute function sleep_in_observation();
+				create function sleep_in_meaning_vector_copy() returns trigger language plpgsql as $$
+				begin
+				  if new.owner_id = '`+slow+`' then
+				    perform nextval('public.slow_copy_attempts');
+				    perform pg_sleep((select copy from public.slow_repair));
+				  end if;
+				  return new;
+				end $$;
+				create trigger sleep_in_meaning_vector_copy before insert on meaning_vectors
+				  for each row execute function sleep_in_meaning_vector_copy();
+				alter function public.meaning_vectors_owner_copied(text, text) rename to meaning_vectors_owner_copied_at_once;
+				create function public.meaning_vectors_owner_copied(p_kind text, p_owner text) returns boolean language plpgsql as $$
+				begin
+				  if p_owner = 'comment/`+slow+`' then
+				    perform pg_sleep((select checked from public.slow_repair));
+				  end if;
+				  return public.meaning_vectors_owner_copied_at_once(p_kind, p_owner);
+				end $$`)
+			for _, comment := range []string{slow, behind} {
+				exec("queue the comment's repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, comment)
+			}
+			exec("observe A's repair, then B's", `update meaning_vectors_owner_repairs
+				set seen_at = clock_timestamp() - case when owner_id = 'comment/' || $1 then interval '2 seconds' else interval '1 second' end`, slow)
+			exec("slow A's repair", `update public.slow_repair set observation = $1, copy = $2, checked = $3`,
+				row.observation.Seconds(), row.copy.Seconds(), row.check.Seconds())
+			times := func() (queuedAt, seenAt time.Time) {
+				t.Helper()
+				if err := db.Pool.QueryRow(ctx, `select queued_at, seen_at from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, slow).Scan(&queuedAt, &seenAt); err != nil {
+					t.Fatalf("read when A's repair was queued and observed: %v", err)
+				}
+				return queuedAt, seenAt
+			}
+			queuedAt, seenAt := times()
+			attempts := func() int {
+				return repairCount(t, db, `select case when is_called then last_value else 0 end from public.slow_copy_attempts`)
+			}
+			var ended error
+			for passes := 0; commentRepairQueued(t, db, behind); passes++ {
+				if tried := attempts(); tried >= 3 {
+					t.Fatalf("A's repair was tried %d times while B's, queued behind it, still waits, the last pass's error %v", tried, ended)
+				}
+				if passes == 20 {
+					t.Fatalf("after %d passes B's repair still waits, the last pass's error %v", passes, ended)
+				}
+				_, ended = repairMeaningVectorOwnersWithin(ctx, db.Pool, MeaningVectorOwnerRepairBatch, statement)
+			}
+			if attempts() == 0 || copies("MVTO", behind) != 1 {
+				t.Fatalf("A's repair was tried %d times and MVTO holds %d of B's copies, want A tried first and B repaired", attempts(), copies("MVTO", behind))
+			}
+			if queued, seen := times(); !queued.Equal(queuedAt) || !seen.Equal(seenAt) || copies("MVTO", slow) != 0 {
+				t.Errorf("after its attempts A's repair is queued since %s and observed since %s, want %s and %s, and no copy", queued, seen, queuedAt, seenAt)
+			}
+			exec("let A's repair go on", `update public.slow_repair set observation = 0, copy = 0, checked = 0`)
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
+				t.Fatal(err)
+			}
+			if commentRepairQueued(t, db, slow) || copies("MVTO", slow) != 1 {
+				t.Errorf("control: once A's repair no longer sleeps A is queued %t with %d copies, want it repaired", commentRepairQueued(t, db, slow), copies("MVTO", slow))
+			}
+		})
 	}
 }
 

@@ -634,35 +634,39 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
+// searchAsksAtTheCut leaves out of a page at a past time what no read gives as it stood then: the
+// link of an ask whose block's document changed since, and the text of an ask whose wording then is
+// not known. asks are the page's asks that the reads after it found. Any other is an ask of a project
+// that the reader lost while the search ran, so neither is known of it and both are left out.
 func (s *server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, results []displaymodel.SearchResult, asks []string, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
 	}
-	if len(asks) == 0 {
-		return nil
-	}
-	rows, err := reads.Query(ctx, searchAskBlocksMovedStatement, asks)
-	if err != nil {
-		return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
-	}
-	moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
-	}
-	wordingUnknown, err := idsReadAtTheCutOn(ctx, reads, asof.AsksWordingUnknownStatement, asks, cut)
-	if err != nil {
-		return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
+	var moved []string
+	var wordingUnknown map[string]bool
+	if len(asks) > 0 {
+		rows, err := reads.Query(ctx, searchAskBlocksMovedStatement, asks)
+		if err != nil {
+			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
+		}
+		if moved, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
+		}
+		if wordingUnknown, err = idsReadAtTheCutOn(ctx, reads, asof.AsksWordingUnknownStatement, asks, cut); err != nil {
+			return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
+		}
 	}
 	for index, result := range results {
 		if result.Kind != "ask" {
 			continue
 		}
 		place := "/results/" + strconv.Itoa(index)
-		if slices.Contains(moved, result.ID) {
+		lost := !slices.Contains(asks, result.ID)
+		if lost || slices.Contains(moved, result.ID) {
 			leaveOut(ctx, place+"/href")
 		}
-		if wordingUnknown[result.ID] {
+		if lost || wordingUnknown[result.ID] {
 			leaveOut(ctx, place+"/snippet")
 			if trees {
 				leaveOut(ctx, place+"/snippet_tree")

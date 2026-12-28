@@ -291,7 +291,7 @@ func (s *server) heldAnswerNow(r *http.Request, held heldRequestKey) (now heldRe
 	if !ok {
 		return held, false, errNoAdmittedCaller
 	}
-	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+	err = s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
 		readable, err := readableKeptNames(ctx, tx, caller, places)
 		if err != nil {
 			return err

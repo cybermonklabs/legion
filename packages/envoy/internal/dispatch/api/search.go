@@ -891,97 +891,31 @@ func (r searchReads) queueBound(batch *pgx.Batch) error {
 	return nil
 }
 
-// openSnapshot begins a read-only snapshot, reads the caller's access again in it and runs the
-// reads that queue adds for that access, each under a statement_timeout of what is left of r's
-// bound as they are sent. It sends those reads for the access the search began with, began, so
-// that at the present the begin and all of them take one round trip. Where the snapshot reads
-// another access, they hand over nothing and are sent once more for that one. The reads it
-// answers run in the same snapshot until end, which gives the connection back.
-func (r searchReads) openSnapshot(ctx context.Context, began model.Viewer, queue func(batch *pgx.Batch, viewer model.Viewer)) (reads searchReads, end func(), err error) {
-	batch, send, release := &pgx.Batch{}, r.pool.SendBatch, func() {}
-	end = sync.OnceFunc(func() {
-		if r.tx != nil {
-			_ = r.tx.Rollback(context.WithoutCancel(ctx))
-		}
-		release()
-	})
-	defer func() {
-		if err != nil {
-			end()
-		}
-	}()
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		if r.tx, err = r.pool.BeginTx(ctx, presentSearchTx); err != nil {
-			return r, end, err
-		}
-		send = r.tx.SendBatch
-	} else {
-		batch.BeginTx(presentSearchTx)
+// openSnapshot begins a read-only snapshot under a statement_timeout of what is left of the reads'
+// bound and reads the caller's access again in it. The reads it answers run in that snapshot until
+// their end gives the connection back.
+func (s *server) openSnapshot(ctx context.Context, reads searchReads) (searchReads, model.Viewer, error) {
+	left := reads.left()
+	if left < time.Millisecond {
+		return reads, model.Viewer{}, errSearchDeadlinePassed
 	}
-	if err = r.queueBound(batch); err != nil {
-		return r, end, err
+	tx, err := s.beginSearchScanAt(ctx, nil, left, pgx.RepeatableRead)
+	if err != nil {
+		return reads, model.Viewer{}, err
 	}
-	opening := batch.Len()
-
-	var viewer model.Viewer
-	var results pgx.BatchResults
-	unchanged := func() bool {
-		return bytes.Equal(access.VisibilityArgument(viewer), access.VisibilityArgument(began))
+	reads.tx = tx
+	_, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		reads.end(ctx)
+		return reads, model.Viewer{}, err
 	}
-	_, viewer, err = snapshotViewerOf(ctx, openingReads{searchReads: r, queryRow: func(sql string, args []any) pgx.Row {
-		batch.Queue(sql, args...)
-		first := batch.Len()
-		queue(batch, began)
-		for _, queued := range batch.QueuedQueries[first:] {
-			handOver := queued.Fn
-			queued.Fn = func(read pgx.BatchResults) error {
-				if unchanged() {
-					return handOver(read)
-				}
-				_, err := read.Exec()
-				return err
-			}
-		}
-		results = send(ctx, batch)
-		for range opening {
-			if _, err := results.Exec(); err != nil {
-				return searchReadRow{err: err}
-			}
-		}
-		return results.QueryRow()
-	}})
-	if err == nil && results == nil {
-		began = viewer
-		queue(batch, began)
-		results = send(ctx, batch)
-	}
-	if results != nil {
-		if closed := results.Close(); err == nil {
-			err = closed
-		}
-		if r.tx == nil {
-			r.tx, release = results.Tx(), poolguard.Hold(ctx)
-		}
-	}
-	if err == nil && !unchanged() {
-		again := &pgx.Batch{}
-		if err = r.queueBound(again); err == nil {
-			queue(again, viewer)
-			err = r.tx.SendBatch(ctx, again).Close()
-		}
-	}
-	return r, end, err
+	return reads, viewer, nil
 }
 
-// openingReads is the Queryer openSnapshot reads the caller's access on. Its QueryRow sends that
-// read with the snapshot's begin, so that the access costs no round trip of its own.
-type openingReads struct {
-	searchReads
-	queryRow func(sql string, args []any) pgx.Row
-}
-
-func (o openingReads) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
-	return o.queryRow(sql, args)
+func (r searchReads) end(ctx context.Context) {
+	if r.tx != nil {
+		_ = r.tx.Rollback(context.WithoutCancel(ctx))
+	}
 }
 
 func (r searchReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -1839,13 +1773,20 @@ func (s *server) runSearchStages(ctx context.Context, trace *searchTrace, parame
 	return response, nil
 }
 
+// answersByKeywords says whether the keyword fallback answers a search whose meaning statement ended
+// with err: one its bound ended, and one that lost its transaction with a meaning item.
+func answersByKeywords(ctx context.Context, err error) bool {
+	var lost *lostMeaningTransaction
+	return errors.As(err, &lost) || errors.Is(searchFailed(ctx, err), errSearchTimedOut)
+}
+
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
 	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
 	started := time.Now()
 	response, err := s.runMeaningSearch(ctx, parameters, embedding)
-	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() {
+	if !answersByKeywords(ctx, err) || embedding.unavailable() {
 		return response, err
 	}
 
@@ -1918,7 +1859,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	hedge := clock.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
 	response, err := s.runMeaningSearch(meaningCtx, parameters, embedding)
 	hedge.Stop()
-	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() {
+	if !answersByKeywords(ctx, err) || embedding.unavailable() {
 		start.Do(func() {})
 		if cancelKeyword != nil {
 			if parameters.logKey != "" {

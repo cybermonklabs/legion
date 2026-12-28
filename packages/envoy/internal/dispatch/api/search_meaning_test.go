@@ -422,8 +422,8 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 // of exactly 0.25 to 0.249996, so a match on the floor itself is not one a search can promise.
 func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	t.Parallel()
-	const belowFloor = 0.1
-	const aboveFloor = 0.3
+	const belowFloor = 0.24
+	const aboveFloor = 0.26
 	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Just above the line", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(weakTitle, spec): angledVector(belowFloor, 2),

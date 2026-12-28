@@ -15,6 +15,11 @@ const MeaningVectorOwnerRepairBatch = 100
 
 const meaningVectorOwnerRepairWindows = 100
 
+// meaningVectorOwnerRepairStatementBound bounds each statement of an owner's repair, of which two can
+// take all of it: the copy and the check that the copy is whole. A pass runs for three of it and
+// begins no repair with less than two left, so PostgreSQL ends a slow statement of the first repair
+// of a pass before the pass itself ends. A failed repair goes behind the others only while its pass
+// still runs, so one that the pass's end cut off would come first in every pass.
 const meaningVectorOwnerRepairStatementBound = 5 * time.Second
 
 var meaningVectorOwnerRepairBounds = meaningVectorOwnerRepairBoundsOf(meaningVectorOwnerRepairStatementBound)
@@ -34,7 +39,7 @@ func repairMeaningVectorOwnersWithin(ctx context.Context, pool *Pool, limit int,
 		return 0, nil
 	}
 	limit = min(limit, MeaningVectorOwnerRepairBatch)
-	ctx, cancel := context.WithTimeout(ctx, 2*statement)
+	ctx, cancel := context.WithTimeout(ctx, 3*statement)
 	defer cancel()
 
 	if err := observeMeaningVectorOwnerRepairs(ctx, pool, limit); err != nil {
@@ -43,7 +48,7 @@ func repairMeaningVectorOwnersWithin(ctx context.Context, pool *Pool, limit int,
 	var skipped []int64
 	repaired := 0
 	for repaired+len(skipped) < limit {
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < statement {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 2*statement {
 			break
 		}
 		done, blockedID, err := repairOneMeaningVectorOwner(ctx, pool, statement, skipped)

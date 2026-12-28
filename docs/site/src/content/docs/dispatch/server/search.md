@@ -451,6 +451,7 @@ The count runs under what the read left of the search's 15-second bound, and the
 A search fixes its deadline as it starts (`startSearch`): its statement bound and its fallback's, 16 s at the present, the cut's bound at a past time, or its caller's own deadline where the caller set one.
 Every read it sends before its keyword and meaning transactions runs on the server's pool in a read-only transaction of its own under a `statement_timeout` of what is left of that deadline (`searchReads`), so Postgres ends one held past it with no cancel from the client, and one with less than a millisecond left is not sent.
 On a connection that has not prepared the statement yet, Postgres parses it before that timeout is set, so a parse that waits for a table lock ends at the role's own limit of 30 s.
+What is left is counted before a read waits for a free connection of the pool, so on a full pool a read can end later than the search's deadline by the length of that wait.
 The reads after its page get what that deadline leaves, and at least 5 s from the moment the page is there (`searchAfterPageBound`), so a search answers a page that it found also where its stages used the whole deadline (`TestASearchWhoseStagesUsedItsDeadlineAnswersItsPage`).
 They read the marks of edited and deleted posts, the asks' states and answers and the hits' authors in one read-only snapshot on one connection, which reads the reader's access again (`openSnapshot`).
 The ones that go out together each run under a `statement_timeout` of what was left as they were sent.
