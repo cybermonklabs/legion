@@ -688,3 +688,50 @@ export async function bornOnTheOldImage(
     assert(follows, `The follow of the old image was lost at ${name}`);
   }
 }
+
+/** What a session and its senders hear when the records, or the older plugin's own file, cannot be read at a start. */
+export async function cannotOpen(
+  probe: Probe & {
+    startQuietly(): Promise<void>;
+    said(): Promise<string>;
+    registry(): Promise<number>;
+  },
+  damage: () => void,
+  repair: () => void,
+  wait = 150_000
+): Promise<void> {
+  const { relay } = probe;
+  const old = tag("before-the-damage");
+  const { floor } = await sendOne(probe, "session", old);
+  const oldFrame = await relay.delivery(probe.id, old, floor);
+  await until(`${old} to show`, async () => ((await probe.rows(old)) === 1 ? true : undefined));
+  await relay.done(oldFrame);
+  await probe.settle?.();
+  await probe.kill();
+  const before = (await probe.said()).length;
+  damage();
+  await probe.startQuietly();
+  const held = tag("while-it-cannot-open");
+  await sendOne(probe, "session", held);
+  await Bun.sleep(wait);
+  const said = (await probe.said()).slice(before);
+  const seen: Json = {
+    registry: await probe.registry(),
+    frames: relay.deliveries.filter((row) => row.data.includes(held)).length,
+    heldRows: await probe.rows(held),
+    oldRows: await probe.rows(old),
+    notices: [...said.matchAll(/notice: [^\\\n"]{0,160}(?:\\n|\n)[^\n]{0,400}/g)].map(([text]) => text.slice(0, 500)),
+  };
+  console.log(`LIST cannot-open ${JSON.stringify(seen)}`);
+  record(join(probe.dir, "cannot-open.jsonl"), seen);
+  await probe.kill();
+  repair();
+  await probe.startQuietly();
+  await until(
+    `${held} to show once the file is whole`,
+    async () => ((await probe.rows(held)) === 1 ? true : undefined),
+    180_000
+  );
+  assert.equal(await probe.rows(old), 1);
+  record(join(probe.dir, "cannot-open.jsonl"), { repaired: true });
+}

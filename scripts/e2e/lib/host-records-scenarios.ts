@@ -58,6 +58,7 @@ import {
 } from "./host-records-transitions";
 import {
   bornOnTheOldImage,
+  cannotOpen,
   chaos,
   cleared,
   cloneLines,
@@ -996,6 +997,30 @@ export class Scenarios {
         case "tester-two-processes":
           await twoProcesses(this, host);
           break;
+        case "tester-cannot-open":
+        case "tester-old-file-damaged": {
+          const old = schedule.name === "tester-old-file-damaged";
+          const probe = this.probe(host);
+          const file = old
+            ? join(host.root, "config", "envoy-plugin-data", `replay-${host.id}.json`)
+            : probe.records!;
+          let good = "";
+          await cannotOpen(
+            {
+              ...probe,
+              startQuietly: () => host.start(true, this.rig.plugin, false),
+              said: () => host.stored("transcript"),
+              registry: async () =>
+                (await fetch(`${this.rig.listener}/v1/registry/${host.id}`)).status,
+            },
+            () => {
+              good = readFileSync(file, "utf8");
+              writeFileSync(file, old ? good.slice(0, good.length / 2) : good.replace(/\n/, "\n#\n"));
+            },
+            () => writeFileSync(file, old ? good : readFileSync(file, "utf8").replace("\n#\n", "\n"))
+          );
+          break;
+        }
         case "tester-copies":
           await copies(this.probe(host), async () => {
             const busy = await startBusyTurn(this, host);

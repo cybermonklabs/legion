@@ -18,6 +18,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "handled", name: "nats-restore", placement: ["local"] },
   { host: "codex", case: "handled", name: "outage-line", placement: ["local"] },
   { host: "codex", case: "handled", name: "tester-chaos", placement: ["local"] },
+  { host: "codex", case: "handled", name: "tester-cannot-open", placement: ["local"] },
   { host: "codex", case: "handled", name: "tester-copies", placement: ["local"] },
   { host: "codex", case: "handled", name: "tester-damaged", placement: ["local"] },
   { host: "codex", case: "handled", name: "tester-forged", placement: ["local"] },

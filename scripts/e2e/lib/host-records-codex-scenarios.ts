@@ -40,6 +40,7 @@ import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { roleMessage } from "./host-records-role";
 import {
+  cannotOpen,
   chaos,
   cloneLines,
   copies,
@@ -831,6 +832,33 @@ export class CodexScenarios {
             },
             { words, delivery: sent.delivery },
             cloneLines(words, sent.id, (line) => line.includes(words), false)
+          );
+          break;
+        }
+        case "handled/tester-cannot-open": {
+          const host = await this.started(dir);
+          await cannotOpen(
+            {
+              ...this.probe(host),
+              startQuietly: () => host.resume(false),
+              said: async () =>
+                host
+                  .rollouts()
+                  .map(({ path }) => readFileSync(path, "utf8"))
+                  .join(""),
+              registry: async () =>
+                (await fetch(`${this.rig.listener}/v1/registry/${host.id}`)).status,
+            },
+            () =>
+              writeFileSync(
+                host.recordsPath,
+                readFileSync(host.recordsPath, "utf8").replace(/\n/, "\n#\n")
+              ),
+            () =>
+              writeFileSync(
+                host.recordsPath,
+                readFileSync(host.recordsPath, "utf8").replace("\n#\n", "\n")
+              )
           );
           break;
         }
