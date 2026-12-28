@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -109,8 +110,18 @@ func (w *startWorld) run(t *testing.T) Result {
 	w.requireNoFaults(t)
 	require.NoError(t, err)
 	require.NoError(t, result.Validate())
+	for _, request := range w.sent() {
+		require.NotContains(t, request, "/configmaps", "the census read a ConfigMap")
+		require.NotContains(t, request, "/namespaces/hub/pods", "the census read the hub's pods")
+	}
 	return result
 }
+func (w *startWorld) requireNoJobLeft(t *testing.T) {
+	t.Helper()
+	effects := w.fixture.Effects()
+	require.Equal(t, effects.Jobs, effects.Deletes, "the census left its Job")
+}
+
 func noReading(t *testing.T, result Result, code ReasonCode) {
 	t.Helper()
 	require.Nil(t, result.Reading)
@@ -124,9 +135,6 @@ func response(w http.ResponseWriter, code int, v any) {
 }
 func kubeStatus(w http.ResponseWriter, code int, reason string) {
 	response(w, code, metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: "Failure", Reason: metav1.StatusReason(reason), Code: int32(code)})
-}
-func layout(version string, data map[string]string) corev1.ConfigMap {
-	return corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Name: "envoy-layout-step", Namespace: "hub", ResourceVersion: version}, Data: data}
 }
 func released(gen int64, age time.Duration) map[string]any {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
@@ -254,13 +262,14 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 			lists, reads := 0, 0
 			conflicted := false
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
+				if r.URL.Path == "/v1/nats-hold" {
 					reads++
-					version := "old"
+					generation := int64(1)
 					if conflicted || (stage == "before create" && lists > 0) || (stage == "after create" && lists > 1) {
-						version = "current"
+						generation = 2
 					}
-					response(out, 200, layout(version, map[string]string{"step": "none"}))
+					out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
+					response(out, 200, released(generation, 2*time.Hour))
 					return true
 				}
 				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
@@ -399,11 +408,20 @@ func TestStartSelectsPodsByControllerUID(t *testing.T) {
 			}
 			noReading(t, result, ReasonCensusOutput)
 			require.Equal(t, "no pod is controlled by the claimed census Job UID", result.NoReading.Message)
+			w.requireNoJobLeft(t)
 			for _, request := range w.sent() {
 				require.NotContains(t, request, "/log")
 			}
 		})
 	}
+	t.Run("two pods of this Job", func(t *testing.T) {
+		w := newStartWorld(t)
+		w.fixture.AddPod(censusRunPod("nats-census-read-second", "job-1", "nats-census-read", "job-1"), framed(fixtureBody(t)))
+		result := w.run(t)
+		noReading(t, result, ReasonCensusOutput)
+		require.Equal(t, "claimed census Job has multiple log pods", result.NoReading.Message)
+		w.requireNoJobLeft(t)
+	})
 	for _, row := range []struct {
 		name string
 		pod  corev1.Pod
@@ -724,165 +742,85 @@ func TestStartBoundInsideAKubernetesCallAnswersRunningCensus(t *testing.T) {
 }
 
 func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
-	for code, reason := range map[int]string{404: "NotFound", 403: "Forbidden", 500: "InternalError"} {
-		t.Run(fmt.Sprintf("layout HTTP %d", code), func(t *testing.T) {
-			w := newStartWorld(t)
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-					kubeStatus(out, code, reason)
-					return true
-				}
-				return false
-			}
-			noReading(t, w.run(t), ReasonLayoutUnreadable)
-		})
+	type answer struct {
+		status int
+		body   any
 	}
-	for _, data := range []map[string]string{{"releasedAt": "2026-12-23T11:00:00"}, {"releasedAt": "2026-12-23T11:00:00+00:00"}, {"releasedAt": "bad"}, {"gated": "hub-2, hub-3"}, {"gated": "hub-2,"}, {"gated": "hub-2,hub-2"}, {"gated": "hub-3,hub-2"}, {"gated": "bad/name"}, {"step": "unknown"}} {
-		t.Run(fmt.Sprint(data), func(t *testing.T) {
-			w := newStartWorld(t)
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-					response(out, 200, layout("1", data))
-					return true
-				}
-				return false
-			}
-			noReading(t, w.run(t), ReasonLayoutUnreadable)
-		})
-	}
-	for _, read := range []int{1, 2} {
-		t.Run(fmt.Sprintf("foreign layout hold read %d", read), func(t *testing.T) {
-			w := newStartWorld(t)
-			reads := 0
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-					reads++
-					data := map[string]string{"step": "none"}
-					if reads == read {
-						data["hold"] = "foreign"
-					}
-					response(out, 200, layout("1", data))
-					return true
-				}
-				return false
-			}
-			noReading(t, w.run(t), ReasonLayoutHold)
-		})
-	}
-	for _, age := range []time.Duration{30 * time.Second, 60 * time.Second, 70 * time.Second} {
-		t.Run("layout release "+age.String(), func(t *testing.T) {
-			w := newStartWorld(t)
-			at := w.deps.clock.Now().Add(-age).Format(time.RFC3339Nano)
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-					response(out, 200, layout("1", map[string]string{"releasedAt": at}))
-					return true
-				}
-				return false
-			}
-			result := w.run(t)
-			if age < time.Minute {
-				noReading(t, result, ReasonLayoutRecentRelease)
-			} else {
-				require.NotNil(t, result.Reading)
-			}
-		})
-	}
-	cases := []struct {
+	type window struct {
 		name          string
-		status        int
-		before, after any
+		before, after answer
 		hold          string
 		want          ReasonCode
-	}{
-		{"released", 200, released(1, 2*time.Hour), nil, "", ""},
-		{"recent released", 200, released(1, 30*time.Second), nil, "", ReasonHoldRecentRelease},
-		{"generation released to released", 200, released(1, 2*time.Hour), released(2, 2*time.Hour), "", ReasonHoldChanged},
-		{"route refused", 403, map[string]string{"error": "forbidden"}, nil, "", ReasonHoldUnreadable},
-		{"route failed", 500, map[string]string{"error": "failed"}, nil, "", ReasonHoldUnreadable},
-		{"no row disabled", 404, map[string]any{"error": "no_row", "message": "absent", "hold_read": false}, nil, "", ""},
-		{"no row enabled", 404, map[string]any{"error": "no_row", "message": "absent", "hold_read": true}, nil, "", ReasonHoldUnreadable},
-		{"no row legacy", 404, map[string]any{"error": "no_row", "message": "absent"}, nil, "", ReasonHoldUnreadable},
+	}
+	noRow := answer{404, map[string]any{"error": "no_row", "message": "absent", "hold_read": false}}
+	cases := []window{
+		{"released", answer{200, released(1, 2*time.Hour)}, answer{}, "", ""},
+		{"recent released", answer{200, released(1, 30*time.Second)}, answer{}, "", ReasonHoldRecentRelease},
+		{"generation released to released", answer{200, released(1, 2*time.Hour)}, answer{200, released(2, 2*time.Hour)}, "", ReasonHoldChanged},
+		{"route refused", answer{403, map[string]string{"error": "forbidden"}}, answer{}, "", ReasonHoldUnreadable},
+		{"route failed", answer{500, map[string]string{"error": "failed"}}, answer{}, "", ReasonHoldUnreadable},
+		{"no row disabled", noRow, answer{}, "", ""},
+		{"no row, then a first hold that came and went", noRow, answer{200, released(0, 2*time.Hour)}, "", ReasonHoldChanged},
+		{"a released row, then no row", answer{200, released(0, 2*time.Hour)}, noRow, "", ReasonHoldChanged},
+		{"no row enabled", answer{404, map[string]any{"error": "no_row", "message": "absent", "hold_read": true}}, answer{}, "", ReasonHoldUnreadable},
+		{"no row legacy", answer{404, map[string]any{"error": "no_row", "message": "absent"}}, answer{}, "", ReasonHoldUnreadable},
 	}
 	for _, phase := range []string{"prepare", "held"} {
-		for _, own := range []bool{false, true} {
+		for hold, want := range map[string]ReasonCode{"": ReasonHoldActive, "own": ReasonHoldActive, "backup": ""} {
 			row := released(1, 2*time.Hour)
 			row["phase"] = phase
 			row["effective_phase"] = phase
 			row["hold_id"] = "backup"
-			hold, want := "", ReasonHoldActive
-			if own {
-				hold = "backup"
-				want = ""
-			}
-			cases = append(cases, struct {
-				name          string
-				status        int
-				before, after any
-				hold          string
-				want          ReasonCode
-			}{phase + fmt.Sprint(own), 200, row, nil, hold, want})
+			cases = append(cases, window{fmt.Sprintf("%s for backup, read by %q", phase, hold), answer{200, row}, answer{}, hold, want})
 		}
 	}
-	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
-		row := released(1, 2*time.Hour)
-		row["phase"] = "held"
-		row["hold_id"] = "backup"
-		row["effective_reason"] = "bound"
-		row["effective_at"] = wtime().Add(-age).Format(time.RFC3339Nano)
-		var want ReasonCode
-		if age < time.Minute {
-			want = ReasonHoldRecentRelease
-		}
-		cases = append(cases, struct {
-			name          string
-			status        int
-			before, after any
-			hold          string
-			want          ReasonCode
-		}{"bound " + age.String(), 200, row, nil, "", want})
-	}
-	for _, mutation := range []string{"missing now", "future updated", "invalid effective", "missing signed field"} {
+	for _, mutation := range []string{"missing now", "future updated", "effective phase", "effective reason", "effective instant", "missing signed field"} {
 		row := released(1, 2*time.Hour)
 		switch mutation {
 		case "missing now":
 			delete(row, "now")
 		case "future updated":
 			row["updated_at"] = "2026-12-23T12:01:00Z"
-		case "invalid effective":
+		case "effective phase":
+			row["effective_phase"] = "held"
+		case "effective reason":
 			row["effective_reason"] = "bound"
+		case "effective instant":
+			row["effective_at"] = wtime().Add(-time.Hour).Format(time.RFC3339Nano)
 		case "missing signed field":
 			delete(row, "sig")
 		}
-		cases = append(cases, struct {
-			name          string
-			status        int
-			before, after any
-			hold          string
-			want          ReasonCode
-		}{mutation, 200, row, nil, "", ReasonHoldUnreadable})
+		cases = append(cases, window{mutation, answer{200, row}, answer{}, "", ReasonHoldUnreadable})
+	}
+	own := released(1, 2*time.Hour)
+	own["phase"], own["effective_phase"], own["hold_id"] = "held", "held", "backup"
+	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
+		ended := maps.Clone(own)
+		ended["effective_phase"], ended["effective_reason"], ended["effective_at"] = "released", "bound", wtime().Add(-age).Format(time.RFC3339Nano)
+		cases = append(cases,
+			window{"bound " + age.String(), answer{200, ended}, answer{}, "", ReasonHoldUnreadable},
+			window{"own hold ends by its bound " + age.String() + " ago", answer{200, own}, answer{200, ended}, "backup", ReasonHoldUnreadable})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
 			w.req.HoldID = tc.hold
-			reads := 0
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path == "/v1/nats-hold" {
-					reads++
-					v := tc.before
-					if reads > 1 && tc.after != nil {
-						v = tc.after
+					read := tc.before
+					if tc.after.status != 0 && w.fixture.JobEnded() {
+						read = tc.after
 					}
-					if tc.status == http.StatusOK || tc.status == http.StatusNotFound {
+					if read.status == http.StatusOK || read.status == http.StatusNotFound {
 						out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
 					}
-					response(out, tc.status, v)
+					response(out, read.status, read.body)
 					return true
 				}
 				return false
 			}
 			result := w.run(t)
+			w.requireNoJobLeft(t)
 			if tc.want == "" {
 				require.NotNil(t, result.Reading)
 			} else {
@@ -898,34 +836,56 @@ const (
 	varzAfterText  = `"varzAfter":{"version":"2.15.4","gitCommit":"abc1234","now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"}`
 )
 
-func declaredServers(replicas int) func(http.ResponseWriter, *http.Request) bool {
+type hubStatefulSet struct{ start, replicas, pods, generation, observed int }
+
+func settled(start, replicas int) hubStatefulSet {
+	return hubStatefulSet{start: start, replicas: replicas, pods: replicas, generation: 1, observed: 1}
+}
+
+func (w *startWorld) hubReads(before, after hubStatefulSet) func(http.ResponseWriter, *http.Request) bool {
 	return func(out http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/hub/statefulsets/hub" {
-			response(out, 200, json.RawMessage(fmt.Sprintf(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid"},"spec":{"replicas":%d,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}}}`, replicas)))
-			return true
+		if r.Method != http.MethodGet || r.URL.Path != "/apis/apps/v1/namespaces/hub/statefulsets/hub" {
+			return false
 		}
-		return false
+		hub := before
+		if w.fixture.JobEnded() {
+			hub = after
+		}
+		response(out, 200, json.RawMessage(fmt.Sprintf(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid","generation":%d},"spec":{"replicas":%d,"ordinals":{"start":%d},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}},"status":{"replicas":%d,"observedGeneration":%d}}`,
+			hub.generation, hub.replicas, hub.start, hub.pods, hub.observed)))
+		return true
 	}
 }
 
-func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
+func holdOwnRow(t *testing.T, w *startWorld) {
+	t.Helper()
+	w.req.HoldID = "own"
+	row := released(1, 2*time.Hour)
+	row["phase"], row["effective_phase"], row["hold_id"] = "held", "held", "own"
+	body, err := json.Marshal(row)
+	require.NoError(t, err)
+	w.fixture.SetHoldResponse(http.StatusOK, body)
+}
+
+func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 	for _, tc := range []struct {
 		name, file string
 		edits      []string
 		want       ReasonCode
+		message    string
 	}{
-		{"missing server", "start-no-server.txt", nil, ReasonServerMissing},
-		{"missing before", "", []string{varzBeforeText, `"varzBefore":null`}, ReasonServerMissing},
-		{"missing after", "", []string{varzAfterText, `"varzAfter":null`}, ReasonServerMissing},
-		{"changed server", "", []string{`"now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z"`, `"now":"2026-12-23T12:00:00Z","start":"2026-12-23T09:00:00Z"`}, ReasonServerRecentChange},
-		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, ReasonServerRecentChange},
-		{"reloaded during collection", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, ReasonServerRecentChange},
-		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, ReasonClosedWindow},
-		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, ReasonServerBuild},
-		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, ReasonServerBuild},
-		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, ReasonServerBuild},
-		{"old closed row with no readable stop", "", []string{`"stop":"2026-12-23T11:55:00Z"`, `"stop":"unreadable"`}, ReasonCensusOutput},
-		{"old closed row whose user is not its sign-in", "", []string{`"kind":"","user":"dispatch"`, `"kind":"","user":"other"`}, ReasonCensusOutput},
+		{"missing server", "start-no-server.txt", nil, ReasonServerMissing, ""},
+		{"missing before", "", []string{varzBeforeText, `"varzBefore":null`}, ReasonServerMissing, ""},
+		{"missing after", "", []string{varzAfterText, `"varzAfter":null`}, ReasonServerMissing, ""},
+		{"changed server", "", []string{`"now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z"`, `"now":"2026-12-23T12:00:00Z","start":"2026-12-23T09:00:00Z"`}, ReasonServerRecentChange, ""},
+		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, ReasonServerRecentChange, ""},
+		{"reloaded during collection", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, ReasonServerRecentChange, ""},
+		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, ReasonClosedWindow, ""},
+		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, ReasonServerBuild, ""},
+		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, ReasonServerBuild, ""},
+		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, ReasonServerBuild, ""},
+		{"old closed row with no readable stop", "", []string{`"stop":"2026-12-23T11:55:00Z"`, `"stop":"unreadable"`}, ReasonCensusOutput, "closed connection carries an invalid stop time"},
+		{"old closed row whose user is not its sign-in", "", []string{`"kind":"","user":"dispatch"`, `"kind":"","user":"other"`}, ReasonCensusOutput, "server hub-2 connection 4 has inconsistent authorized identity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
@@ -935,162 +895,67 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 			}
 			w.fixture.SetLog(framed(replaced(t, body, tc.edits...)))
 			result := w.run(t)
+			w.requireNoJobLeft(t)
 			noReading(t, result, tc.want)
+			require.Contains(t, result.NoReading.Message, tc.message)
 			if tc.file == "" {
 				require.True(t, result.Health["hub-2"].OK)
 			}
 		})
 	}
-	for _, variant := range []string{"plain", "sidecar", "crash loop", "passed", "foreign hold", "answering stock"} {
-		t.Run("gated "+variant, func(t *testing.T) {
-			w := newStartWorld(t)
-			w.req.HoldID = "own"
-			lists := 0
-			body := startBody(t, "start-silent-server.txt")
-			if variant == "answering stock" {
-				body = replaced(t, fixtureBody(t), `"gitCommit":"abc1234"`, `"gitCommit":""`)
-			}
-			w.fixture.SetLog(framed(body))
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-					hold := "own"
-					if variant == "foreign hold" {
-						hold = ""
-					}
-					response(out, 200, layout("1", map[string]string{"hold": hold, "gated": "hub-2"}))
-					return true
-				}
-				if r.URL.Path == "/api/v1/namespaces/hub/pods" {
-					lists++
-					pod := gatedPod()
-					if variant == "sidecar" {
-						always := corev1.ContainerRestartPolicyAlways
-						pod.Spec.InitContainers[0].RestartPolicy = &always
-					}
-					if variant == "crash loop" {
-						pod.Status.ContainerStatuses[0].State.Waiting.Reason = "CrashLoopBackOff"
-					}
-					if variant == "passed" {
-						pod.Status.InitContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
-					}
-					response(out, 200, corev1.PodList{Items: []corev1.Pod{pod}})
-					return true
-				}
-				return false
-			}
-			result := w.run(t)
-			switch variant {
-			case "plain":
-				require.NotNil(t, result.Reading)
-				require.Empty(t, result.Reading.Servers)
-			case "answering stock":
-				noReading(t, result, ReasonServerBuild)
-			default:
-				noReading(t, result, ReasonServerMissing)
-				require.Contains(t, result.NoReading.Message, "hub-2")
-			}
-			if variant == "foreign hold" {
-				require.Zero(t, lists)
-			} else {
-				require.Equal(t, 2, lists)
-			}
-		})
+	stoppingOne := hubStatefulSet{start: 2, replicas: 2, pods: 3, generation: 2, observed: 2}
+	stoppedOne := hubStatefulSet{start: 2, replicas: 2, pods: 2, generation: 2, observed: 2}
+	unobserved := hubStatefulSet{start: 2, replicas: 2, pods: 2, generation: 2, observed: 1}
+	secondServer := func(from, to string) []string {
+		varz := `"id":"SERVER3",` + varzBeforeText + "," + varzAfterText
+		return []string{varz, strings.ReplaceAll(varz, from, to)}
 	}
-	t.Run("no hold never lists hub pods", func(t *testing.T) {
-		w := newStartWorld(t)
-		require.NotNil(t, w.run(t).Reading)
-		for _, request := range w.sent() {
-			require.NotContains(t, request, "/namespaces/hub/pods")
-		}
-	})
-	t.Run("two declared servers", func(t *testing.T) {
-		for _, row := range []struct {
-			name, file, hold string
-			want             ReasonCode
-			message          string
-		}{
-			{"both answer", "start-two-servers.txt", "", "", ""},
-			{"second absent", "", "", ReasonServerMissing, "census omitted a declared StatefulSet server"},
-			{"second silent without a hold", "start-second-server-silent.txt", "", ReasonServerMissing, "declared server hub-3 has missing varz"},
-			{"first gated and second stock", "start-gated-first-stock-second.txt", "own", ReasonServerBuild, "server hub-3 build 2.15.4"},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				w := newStartWorld(t)
-				w.req.HoldID = row.hold
-				lists := 0
-				w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-					if row.hold != "" && strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-						response(out, 200, layout("1", map[string]string{"hold": row.hold, "gated": "hub-2"}))
-						return true
-					}
-					if r.URL.Path == "/api/v1/namespaces/hub/pods" {
-						lists++
-						running := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hub-3", Namespace: "hub", UID: "running-pod"}, Spec: corev1.PodSpec{InitContainers: []corev1.Container{{Name: "start-gate"}}, Containers: []corev1.Container{{Name: "nats"}}}, Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{Name: "start-gate", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}}}, ContainerStatuses: []corev1.ContainerStatus{{Name: "nats", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}}
-						response(out, 200, corev1.PodList{Items: []corev1.Pod{gatedPod(), running}})
-						return true
-					}
-					return declaredServers(2)(out, r)
-				}
-				body := fixtureBody(t)
-				if row.file != "" {
-					body = startBody(t, row.file)
-				}
-				w.fixture.SetLog(framed(body))
-				result := w.run(t)
-				if row.want == "" {
-					require.NotNil(t, result.Reading)
-					require.Len(t, result.Reading.Servers, 2)
-					require.Equal(t, []string{"SERVER2", "SERVER3"}, []string{result.Reading.Servers[0].ID, result.Reading.Servers[1].ID})
-					return
-				}
-				noReading(t, result, row.want)
-				require.Contains(t, result.NoReading.Message, row.message)
-				if row.hold != "" {
-					require.Equal(t, 2, lists)
-				}
-			})
-		}
-	})
 	for _, row := range []struct {
-		name, commit string
-		want         ReasonCode
+		name, file    string
+		edits         []string
+		held          bool
+		before, after hubStatefulSet
+		want          ReasonCode
+		message       string
 	}{
-		{"two gated servers beside a marked build", "abc1234", ""},
-		{"two gated servers beside a stock build", "", ReasonServerBuild},
+		{"both servers answer", "start-two-servers.txt", nil, false, settled(2, 2), settled(2, 2), "", ""},
+		{"second server absent", "", nil, false, settled(2, 2), settled(2, 2), ReasonServerMissing, "census omitted a declared StatefulSet server"},
+		{"second server silent", "start-second-server-silent.txt", nil, false, settled(2, 2), settled(2, 2), ReasonServerMissing, "server hub-3 has no complete varz observations"},
+		{"second server silent under the caller's hold", "start-second-server-silent.txt", nil, true, settled(2, 2), settled(2, 2), ReasonServerMissing, "server hub-3 has no complete varz observations"},
+		{"only server silent", "start-silent-server.txt", nil, false, settled(2, 1), settled(2, 1), ReasonServerMissing, "server hub-2 has no complete varz observations"},
+		{"only server silent under the caller's hold", "start-silent-server.txt", nil, true, settled(2, 1), settled(2, 1), ReasonServerMissing, "server hub-2 has no complete varz observations"},
+		{"a stopped server left out by replicas", "start-two-servers.txt", nil, true, stoppedOne, stoppedOne, "", ""},
+		{"a stopped server left out by ordinals.start", "start-two-servers.txt", []string{"hub-2", "hub-1", "hub-3", "hub-2"}, true, settled(1, 2), settled(1, 2), "", ""},
+		{"the record also names the stopped server", "start-two-servers.txt", nil, true, settled(2, 1), settled(2, 1), ReasonServerMissing, "census server inventory differs from the declared StatefulSet"},
+		{"a left-out server's pod gone during the Job", "start-two-servers.txt", nil, true, stoppingOne, stoppedOne, ReasonServerMissing, "the hub StatefulSet declares 2 servers and still counts 3 pods"},
+		{"a pod counted again after the Job", "start-two-servers.txt", nil, true, stoppedOne, stoppingOne, ReasonServerMissing, "the hub StatefulSet declares 2 servers and still counts 3 pods"},
+		{"a change the controller had not observed before the Job", "start-two-servers.txt", nil, true, unobserved, stoppedOne, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
+		{"a change during the Job the controller has not observed", "start-two-servers.txt", nil, true, stoppedOne, unobserved, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
+		{"replicas changed during the Job", "start-two-servers.txt", nil, true, settled(2, 3), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
+		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
+		{"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), false, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
+		{"a server that started as the range moved to it", "start-two-servers.txt", secondServer(`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`), true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
-			lists := 0
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-					response(out, 200, layout("1", map[string]string{"hold": "own", "gated": "hub-2,hub-3"}))
-					return true
-				}
-				if r.URL.Path == "/api/v1/namespaces/hub/pods" {
-					lists++
-					second := gatedPod()
-					second.Name, second.UID = "hub-3", "second-gate-pod"
-					response(out, 200, corev1.PodList{Items: []corev1.Pod{gatedPod(), second}})
-					return true
-				}
-				return declaredServers(3)(out, r)
+			if row.held {
+				holdOwnRow(t, w)
 			}
-			silent := `"varzBefore":null,"varzAfter":null,"healthz":{"ok":false,"message":"connection refused"},"closedWindow":{"complete":false,"since":""},"connections":[]},`
-			w.fixture.SetLog(framed(replaced(t, startBody(t, "start-gated-first-stock-second.txt"),
-				`{"name":"hub-3","id":"SERVER3",`, `{"name":"hub-3","id":"",`+silent+`{"name":"hub-4","id":"SERVER4",`,
-				`"gitCommit":""`, `"gitCommit":"`+row.commit+`"`,
-				"servers=2", "servers=3")))
+			body := fixtureBody(t)
+			if row.file != "" {
+				body = startBody(t, row.file)
+			}
+			w.fixture.SetLog(framed(replaced(t, body, row.edits...)))
+			w.hook = w.hubReads(row.before, row.after)
 			result := w.run(t)
-			require.Equal(t, 2, lists)
-			if row.want != "" {
-				noReading(t, result, row.want)
-				require.Contains(t, result.NoReading.Message, "server hub-4 build 2.15.4")
+			w.requireNoJobLeft(t)
+			if row.want == "" {
+				require.NotNil(t, result.Reading, "%+v", result.NoReading)
+				require.Equal(t, []string{"SERVER2", "SERVER3"}, []string{result.Reading.Servers[0].ID, result.Reading.Servers[1].ID})
 				return
 			}
-			require.NotNil(t, result.Reading, "%+v", result.NoReading)
-			require.Len(t, result.Reading.Servers, 1)
-			require.Equal(t, "hub-4", result.Reading.Servers[0].Name)
+			noReading(t, result, row.want)
+			require.Equal(t, row.message, result.NoReading.Message)
 		})
 	}
 	for _, row := range []struct {
@@ -1104,6 +969,7 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 			w := newStartWorld(t)
 			w.fixture.SetLog(framed(replaced(t, fixtureBody(t), `"configLoadTime":"2026-12-23T10:00:00Z"`, `"configLoadTime":"`+row.loaded+`"`)))
 			result := w.run(t)
+			w.requireNoJobLeft(t)
 			if row.want == "" {
 				require.NotNil(t, result.Reading)
 				return
@@ -1115,104 +981,22 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 	}
 }
 
-func ownHoldGatedWorld(t *testing.T, list func(n int, out http.ResponseWriter) bool) (*startWorld, *int) {
-	t.Helper()
-	w := newStartWorld(t)
-	w.req.HoldID = "own"
-	w.fixture.SetLog(framed(startBody(t, "start-silent-server.txt")))
-	lists := 0
-	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-		if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-			response(out, 200, layout("1", map[string]string{"hold": "own", "gated": "hub-2"}))
-			return true
-		}
-		if r.URL.Path == "/api/v1/namespaces/hub/pods" {
-			lists++
-			return list(lists, out)
-		}
-		return false
-	}
-	return w, &lists
-}
-
-func TestStartFailedPodListIsReadFailed(t *testing.T) {
-	for _, row := range []struct {
-		name    string
-		failing int
-	}{
-		{"both lists answer", 0},
-		{"first list fails", 1},
-		{"second list fails", 2},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			w, lists := ownHoldGatedWorld(t, func(n int, out http.ResponseWriter) bool {
-				if n == row.failing {
-					kubeStatus(out, 500, "InternalError")
-				} else {
-					response(out, 200, corev1.PodList{Items: []corev1.Pod{gatedPod()}})
+func TestStartGivesNoReadingWhereTheHubReadFailsAfterItsJob(t *testing.T) {
+	for code, reason := range map[int]string{403: "Forbidden", 404: "NotFound", 500: "InternalError"} {
+		t.Run(reason, func(t *testing.T) {
+			w := newStartWorld(t)
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/apis/apps/v1/namespaces/hub/statefulsets/hub" || !w.fixture.JobEnded() {
+					return false
 				}
+				kubeStatus(out, code, reason)
 				return true
-			})
-			result := w.run(t)
-			if row.failing == 0 {
-				require.NotNil(t, result.Reading)
-				require.Empty(t, result.Reading.Servers)
-				require.Equal(t, 2, *lists)
-				return
 			}
-			noReading(t, result, ReasonReadFailed)
-			require.Equal(t, "cannot list the hub pods for the own-hold gate", result.NoReading.Message)
-			require.Equal(t, row.failing, *lists)
+			result, err := start(t.Context(), w.req, w.deps)
+			w.requireNoFaults(t)
+			require.EqualError(t, err, "cannot read declared hub StatefulSet")
+			require.Nil(t, result.Reading)
+			require.Equal(t, 1, w.fixture.Effects().Deletes, "the starter deletes its own Job")
 		})
 	}
-}
-
-func TestStartGatePassedBetweenListsIsGateChanged(t *testing.T) {
-	for _, row := range []struct {
-		name   string
-		second func(pod corev1.Pod) []corev1.Pod
-	}{
-		{"held at both lists", func(pod corev1.Pod) []corev1.Pod { return []corev1.Pod{pod} }},
-		{"passed its gate", func(pod corev1.Pod) []corev1.Pod {
-			pod.Status.InitContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
-			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
-			return []corev1.Pod{pod}
-		}},
-		{"start-gate restarted", func(pod corev1.Pod) []corev1.Pod {
-			pod.Status.InitContainerStatuses[0].RestartCount++
-			return []corev1.Pod{pod}
-		}},
-		{"nats restarted", func(pod corev1.Pod) []corev1.Pod {
-			pod.Status.ContainerStatuses[0].RestartCount++
-			return []corev1.Pod{pod}
-		}},
-		{"replaced", func(pod corev1.Pod) []corev1.Pod {
-			pod.UID = "replacement"
-			return []corev1.Pod{pod}
-		}},
-		{"gone", func(corev1.Pod) []corev1.Pod { return nil }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			w, lists := ownHoldGatedWorld(t, func(n int, out http.ResponseWriter) bool {
-				pods := []corev1.Pod{gatedPod()}
-				if n > 1 {
-					pods = row.second(gatedPod())
-				}
-				response(out, 200, corev1.PodList{Items: pods})
-				return true
-			})
-			result := w.run(t)
-			require.Equal(t, 2, *lists)
-			if row.name == "held at both lists" {
-				require.NotNil(t, result.Reading)
-				require.Empty(t, result.Reading.Servers)
-				return
-			}
-			noReading(t, result, ReasonGateChanged)
-			require.Equal(t, "own-hold gated server hub-2 passed, restarted or was replaced between the two pod lists", result.NoReading.Message)
-		})
-	}
-}
-func gatedPod() corev1.Pod {
-	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hub-2", Namespace: "hub", UID: "gate-pod"}, Spec: corev1.PodSpec{InitContainers: []corev1.Container{{Name: "start-gate"}}, Containers: []corev1.Container{{Name: "nats"}}}, Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{Name: "start-gate", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}, ContainerStatuses: []corev1.ContainerStatus{{Name: "nats", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}}}
 }

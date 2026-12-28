@@ -26,7 +26,7 @@ type ExpiryStreamState struct {
 }
 
 func (c *Client) streamInfo(ctx context.Context, request []byte) (*nats.StreamInfo, error) {
-	reply, err := c.requestRead(ctx, streamInfoSubject, request)
+	reply, err := c.requestRead(ctx, streamInfoSubject, request, leaderReadTry)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func (c *Client) NextStoredInStream(ctx context.Context, seq uint64) (StoredMess
 	return c.storedMessage(ctx, struct {
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
-	}{Seq: seq, NextFor: ">"})
+	}{Seq: seq, NextFor: ">"}, leaderReadTry)
 }
 
 // DeletedSequences lists, in order, the sequences that the stream records as deleted behind its first one, with

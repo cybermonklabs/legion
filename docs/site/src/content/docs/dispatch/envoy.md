@@ -64,19 +64,27 @@ notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<eve
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
+notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
-An agent session receives `ci` and `stream` topics only when its subscription names that kind.
-For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those two
-kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….stream.>`. A wildcard
-in the owner or repository position does not replace the kind name. The Legion daemon names
-`stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
+An agent session receives `ci`, `stream` and `body` topics only when its subscription names that
+kind. For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those
+kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>` or `….body`. A
+wildcard in the owner or repository position does not replace the kind name. The Legion daemon names
+`stream.>` for each repository it reads; Dispatch's intake excludes those kinds. While its NATS grant
+refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`; it then
+receives the `body` copies too and acknowledges each without reading it.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
 It keeps push commit entries intact because Dispatch reads them as raw JSON.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 Other events do not carry these fields. The capped `payload` is unchanged.
+The listener then publishes each of those deliveries once more, last, on its repository's `body`
+subject: the same envelope, with the same `github_body` or `github_body_omitted`. A reader that
+needs the whole body reads that subject. A copy that would not fit within the hub's max payload
+less 8 KiB goes as the `github_body_omitted` marker, and the listener logs `github body copy
+omitted` with the delivery, the topic, `body_bytes` and the reason.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
@@ -290,15 +298,26 @@ Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
-holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret
-`LEGION_SLACK_BOT_TOKEN`, the app's bot token (`xoxb-…`), through the broker's own client
-(`agent-secrets LEGION_SLACK_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in the
-environment of the one process that calls Slack's `chat.postMessage`, never the session's. Store
-the token in the broker's store with owner `shared` and tier `agent`, so the broker grants it at
-once to the Legion daemon's pods, its controller's included. The tool and this token serve Legion's
-own pods: any other agent session posts with the Slack secret and the tool its deployment's
-instructions name. The app needs the `chat:write` bot scope and must be added to each channel it
-answers in. A request still waiting
+holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret that
+`SLACK_POST_SECRET_NAME` names, the app's bot token (`xoxb-…`), through the broker's own client
+(`agent-secrets <secret>=SLACK_POST_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in
+`SLACK_POST_BOT_TOKEN` of the one process that calls Slack's `chat.postMessage`, never the
+session's. That `NAME=VARIABLE` form needs `agent-secrets` from cybermonklabs/legion#6752 on: an
+older client asks the broker for the whole word, and the tool reports that nothing was posted.
+The operator sets the variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
+`SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
+`runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
+`agent` and `--requesters` naming the service the daemon's pods prove, such as
+`--requesters legion-daemon`, so the broker grants it at once to that service's sessions, the
+Legion daemon's pods and its controller's among them, and to no other. Under the tmux runtime a
+pane's token acts for the person its box's exchange entry names and proves no service, so there
+the list names that person, which also admits that person's other sessions. Without that list, the
+broker grants a shared agent-tier secret to any session that asks. Where the variable is unset,
+empty or not an uppercase secret name (capital letters and digits joined by single underscores),
+the tool asks the broker nothing and posts nothing. The app's token serves Legion's own pods: a
+deployment sets `SLACK_POST_SECRET_NAME` in any other agent session to its own Slack bot's secret,
+or leaves it unset there and names another Slack tool in its instructions. The app needs the
+`chat:write` bot scope and must be added to each channel it answers in. A request still waiting
 for approval, or denied, posts nothing, and the tool says which; Slack's own refusal comes back as
 Slack's error code, such as `not_in_channel`. A message is at most 4,000 characters, and the tool
 sends each one once, because a message whose answer was lost may already be in Slack. A session
@@ -572,6 +591,10 @@ role, the listener raises the role's wake report again every five minutes, so a 
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
+For `keep: false`, the listener confirms with the leaders of the role and session buckets that no
+live session holds the role. When it cannot read them, or they name a live holder that it had not
+seen, it hands nothing to the role's daemon and returns `503` with `Retry-After: 1`, and the sender
+can send the message again. A sender that may not see the holder still gets the `404`.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
 no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.
