@@ -1018,20 +1018,22 @@ fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_c
 
 /// `reads` comes to need `makes` by an edit after the units were listed: itself, by a unit that it needs, or because a unit
 /// that it comes to need made that one. So both run side by side, and it sees the old result. The answer for all is asked
-/// after both, and says the new one. Where the edit is undone at once, that shows only later.
+/// after both, and says the new one. Where the edit is undone at once, that shows only later. In one case the edit shows only
+/// in another answer that depends on the asker, so what is found for all says nothing of it.
 #[test]
 fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
-    for (way, is_undone) in ["itself", "by another", "made"].into_iter().flat_map(|way| [(way, false), (way, true)]) {
+    let ways = ["itself", "by another", "made", "by asker"];
+    for (way, is_undone) in ways.into_iter().flat_map(|way| [(way, false), (way, true)]) {
         let scratch = Scratch::new();
         scratch.write("def", "alone");
         let (result, edits, sees) = (Cell::new("old"), Cell::new(true), own("result", "makes"));
-        let is_needed = || scratch.read("def") == "needs";
+        let (is_needed, shows) = (|| scratch.read("def") == "needs", own("def", "reads"));
         let makes = || needs("makes", &["first"]);
         let answer = |asker: Option<&str>, asked: &Question| match asked {
             Question::Units(None) => {
                 let needed: &[&str] = if is_needed() { &["makes"] } else { &[] };
                 let reads: &[&str] = match way {
-                    "itself" => needed,
+                    "itself" | "by asker" => needed,
                     "made" if is_needed() => &["other", "maker"],
                     _ => &["other"],
                 };
@@ -1048,9 +1050,13 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
                 if edits.take() {
                     scratch.write("def", "needs");
                 }
-                value(json!({"asks": [file("def")]}))
+                value(json!({"asks": if way == "by asker" { vec![] } else { vec![file("def")] }}))
             }
             Question::Own(kind, _) if kind == "view" => steady("the same"),
+            _ if *asked == shows => {
+                let (answer, rests_on) = (Some(Answer::Found(scratch.read("def"))), vec![file("def")]);
+                Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
+            }
             Question::Own(..) => {
                 let (answer, rests_on) = (Some(Answer::Found(result.get().to_owned())), vec![Question::Made(())]);
                 Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
@@ -1069,7 +1075,10 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
             }
             let saw = if is_needed() { result.get() } else { "nothing" };
             scratch.write("seen", saw);
-            let asked = if is_needed() { vec![got(sees.clone(), saw)] } else { Vec::new() };
+            let mut asked = if is_needed() { vec![got(sees.clone(), saw)] } else { Vec::new() };
+            if way == "by asker" {
+                asked.insert(0, got(shows.clone(), &scratch.read("def")));
+            }
             with_path(done(name, asked), "text", "seen")
         };
         let mut plugin = Closures::new(Vec::new(), answer, run);
@@ -1084,6 +1093,50 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
         let order: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
         let place = |name: &str| order.iter().position(|one| one == name).unwrap();
         assert!(place("reads") < place("makes"), "else it saw the new one at once: {order:?}");
+    }
+}
+
+/// While `reads` runs, somebody edits what `makes` made, and puts it back. The answer for all is asked after that. The edit
+/// comes right after `reads` was decided. A time of another clock than that of the file system can tell it from what `makes`
+/// wrote only where a tick of that clock came in between, which here was so in about 94 of 100 attempts. So it is done many
+/// times.
+#[test]
+fn the_answer_for_all_is_no_word_for_an_output_that_was_edited_and_put_back() {
+    for (attempt, rests_on) in (0..250).flat_map(|attempt| {
+        [Question::Output("makes".to_owned(), "text".to_owned()), file("made")].map(|rests_on| (attempt, rests_on))
+    }) {
+        let scratch = Scratch::new();
+        let (sees, edits) = (own("sees", "makes"), Cell::new(true));
+        let answer = |asker: Option<&str>, asked: &Question| match asked {
+            Question::Own(kind, _) if kind == "view" => steady("the same"),
+            Question::Own(..) => {
+                let (answer, rests_on) = (Some(Answer::Found(scratch.read("made"))), vec![rests_on.clone()]);
+                Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
+            }
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            if name == "makes" {
+                scratch.write("made", "right");
+                return with_path(done(name, Vec::new()), "text", "made");
+            }
+            let is_edited = edits.take();
+            if is_edited {
+                scratch.write("made", "wrong");
+            }
+            let saw = scratch.read("made");
+            scratch.write("made", "right");
+            scratch.write("seen", &saw);
+            with_path(done(name, vec![got(sees.clone(), &saw)]), "text", "seen")
+        };
+        let reads =
+            Unit { standpoint: Some(own("view", "A")), asker: Some("A".to_owned()), ..needs("reads", &["makes"]) };
+        let mut plugin = Closures::new(vec![unit("makes"), reads], answer, run);
+        scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), "wrong");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), "right", "attempt {attempt}, {rests_on:?}: {ends:?}");
+        assert_eq!(scratch.drive(&mut plugin)["reads"], KEPT, "attempt {attempt}, {rests_on:?}");
     }
 }
 

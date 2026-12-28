@@ -28,9 +28,15 @@ pub struct Watch {
 }
 
 /// The environment of a plug-in: `PATH` and these variables, as far as this process has them, or all that this process has.
-pub fn environment(given: Option<&[String]>) -> Vec<(OsString, OsString)> {
+/// `PWD` names the root, by its real path as the plug-in's working directory: a path by a link that brought this process there
+/// would tell its units where the project is, and no question would say so.
+pub fn environment(given: Option<&[String]>, root: &Path) -> Vec<(OsString, OsString)> {
     let is_given = |name: &OsString| given.is_none_or(|given| name == "PATH" || given.iter().any(|one| name == &**one));
-    let mut all: Vec<_> = std::env::vars_os().filter(|(name, _)| is_given(name)).collect();
+    let at_root = |(name, value): (OsString, OsString)| {
+        let value = if name == "PWD" { root.as_os_str().to_owned() } else { value };
+        (name, value)
+    };
+    let mut all: Vec<_> = std::env::vars_os().filter(|(name, _)| is_given(name)).map(at_root).collect();
     all.sort_unstable();
     all
 }
@@ -109,11 +115,12 @@ pub struct Plain {
 impl Start for Plain {
     fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
         let [program, arguments @ ..] = command else { return Err(Error::new("there is no program to start")) };
+        let root = root.canonicalize().on(root.display())?;
         let process = Command::new(program)
             .args(arguments)
             .env_clear()
-            .envs(environment(self.given.as_deref()))
-            .current_dir(root)
+            .envs(environment(self.given.as_deref(), &root))
+            .current_dir(&root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -191,7 +198,8 @@ mod watched {
             let Watch { given, accepted, stamps } = &self.0;
             let mut variables = vec!["PATH".to_owned()];
             variables.extend(given.iter().filter(|name| *name != "PATH").cloned());
-            let environment = environment(Some(given));
+            let real = root.canonicalize().on(root.display())?;
+            let environment = environment(Some(given), &real);
             let mut born = vec![(Question::Variables(()), super::variables(&environment))];
             let word = format!("{PLUG_IN}: its arguments");
             born.push(if accepts(accepted, &word) {
@@ -203,14 +211,14 @@ mod watched {
             let mut env: Vec<(String, OsString)> = environment.into_iter().filter_map(named).collect();
             env.push((observer::MARK.to_owned(), MARK.into()));
             let settings = Settings {
-                root: root.canonicalize().on(root.display())?,
+                root: real,
                 variables,
                 accepted: accepted.clone(),
                 mark: Some(MARK.into()),
                 known: Arc::new(stamps.values().map(known).collect()),
                 ..Settings::default()
             };
-            let process = observer::start(command, root, &env, &settings, true).on(program)?;
+            let process = observer::start(command, &settings.root, &env, &settings, true).on(program)?;
             Ok(Box::new(Watched { process, born }))
         }
     }

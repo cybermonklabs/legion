@@ -206,16 +206,18 @@ impl Store {
     }
 
     /// The units that make something that each of these units asked about by its path when it ran: its needs that a plug-in
-    /// may not know. `made` gives the unit that makes each path.
+    /// may not know. Every record of a unit counts, since a decision can use an older one. `made` gives each path with a unit
+    /// that makes it.
     pub fn reads(
         &self,
         units: &[Unit],
-        made: impl FnOnce() -> BTreeMap<PathBuf, String>,
+        made: impl FnOnce() -> BTreeSet<(PathBuf, String)>,
         place: impl Fn(&str) -> PathBuf,
     ) -> BTreeMap<String, BTreeSet<String>> {
         let mut asked: Map<&String, Vec<(PathBuf, bool)>> = Map::default();
         for unit in units {
-            let notes = self.records(&unit.unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
+            let records = self.records(&unit.unit).iter().chain(self.older(&unit.unit));
+            let notes = records.flat_map(|record| &record.notes).flat_map(|list| list.iter());
             let questions: HashSet<u32> = notes.map(|note| self.facts.notes.get(*note).question).collect();
             let paths = questions.into_iter().filter_map(|question| match self.facts.questions.get(question) {
                 Question::File(path) | Question::Link(path) => Some((place(path), false)),
@@ -235,13 +237,17 @@ impl Store {
             return reads;
         }
         let made = made();
-        let by_path: HashMap<&Path, &String> = made.iter().map(|(path, unit)| (&**path, unit)).collect();
+        let mut by_path: HashMap<&Path, Vec<&String>> = HashMap::new();
+        for (path, unit) in &made {
+            by_path.entry(path).or_default().push(unit);
+        }
         for (unit, paths) in asked {
             let mut makers = BTreeSet::new();
             for (path, below) in &paths {
-                makers.extend(path.ancestors().filter_map(|path| by_path.get(path).copied()));
+                makers.extend(path.ancestors().filter_map(|path| by_path.get(path)).flatten().copied());
                 if *below {
-                    let in_it = made.range(path.clone()..).take_while(|(one, _)| one.starts_with(path));
+                    let in_it =
+                        made.range((path.clone(), String::new())..).take_while(|(one, _)| one.starts_with(path));
                     makers.extend(in_it.map(|(_, unit)| unit));
                 }
             }
@@ -536,19 +542,31 @@ impl Store {
                 continue;
             }
             let (was, made) = (read("was")?, read("made")?);
-            // It was killed before it wrote the one, while it did, or while it wrote the other.
-            let is_ours = |now: Vec<u8>| made.starts_with(&now) || was.starts_with(&now);
-            if fs::read(&path).is_ok_and(is_ours) {
-                fs::write(&path, was).on(path.display())?;
-                remove(&place)?;
-            } else {
-                edited.push((path, place.join("was")));
+            // The check writes each content whole, so anything else is somebody's.
+            match fs::read(&path) {
+                Ok(now) if now == was => remove(&place)?,
+                Ok(now) if now == made => {
+                    self.write_whole(&path, &was)?;
+                    remove(&place)?;
+                }
+                _ => edited.push((path, place.join("was"))),
             }
         }
         Ok(edited)
     }
 
-    /// Removes what engines left in this project that were killed while they put an output back.
+    /// Gives a file of the project this content at once: what is at its path is the old content or the new one, also where
+    /// the engine is killed. It keeps its permissions.
+    pub fn write_whole(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        write_whole(&self.halves(), path, bytes)
+    }
+
+    /// The directory of the notes of halves, which [`Store::clean`] removes.
+    pub fn halves(&self) -> PathBuf {
+        self.dir.join("halves")
+    }
+
+    /// Removes what engines left in this project that were killed while they put an output back or wrote a file whole.
     pub fn clean(&self, root: &Path) -> Result<()> {
         let dir = self.dir.join("halves");
         for entry in fs::read_dir(&dir).on(dir.display())? {
@@ -736,6 +754,29 @@ pub fn remove(path: &Path) -> Result<()> {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error).on(path.display()),
         _ => Ok(()),
     }
+}
+
+/// [`Store::write_whole`] with the directory of the notes of halves of a store.
+pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
+    remove(&beside)?;
+    // An engine that is killed here leaves a half beside the file. The next one in this project finds it by this note.
+    let note = halves.join(world::digest(beside.as_os_str().as_bytes()));
+    fs::write(&note, beside.as_os_str().as_bytes()).on(note.display())?;
+    let write = || {
+        let permissions = fs::metadata(path)?.permissions();
+        fs::write(&beside, bytes)?;
+        fs::set_permissions(&beside, permissions)?;
+        fs::rename(&beside, path)
+    };
+    let written = write().on(path.display());
+    if written.is_err() {
+        remove(&beside)?;
+    }
+    remove(&note)?;
+    written
 }
 
 /// The answer to the question for an output.

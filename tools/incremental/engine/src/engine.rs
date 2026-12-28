@@ -336,22 +336,23 @@ impl<'a> Engine<'a> {
         self.settled.get(unit).map(|one| &one.outputs)
     }
 
-    /// The units that make something that each of these units asked about by its path when it ran, as far as the newest
-    /// results of all these units say what each makes.
+    /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
+    /// all these units say what each makes. Every result counts that a decision can use, since an older one can come back.
     pub fn reads<'u>(
         &self,
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
     ) -> BTreeMap<String, BTreeSet<String>> {
         let made = || {
-            let mut made = BTreeMap::new();
+            let mut made = BTreeSet::new();
             for unit in makers {
-                let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
-                for kept in done.into_iter().flat_map(|record| record.outputs.values()) {
+                let records = self.store.records(unit).iter().chain(self.store.older(unit));
+                let done = records.filter(|record| record.ended == Ended::Done);
+                for kept in done.flat_map(|record| record.outputs.values()) {
                     if let Kept::Path(path, _) = kept
                         && let Some(at) = self.world.places().at(path)
                     {
-                        made.insert(at, unit.to_owned());
+                        made.insert((at, unit.to_owned()));
                     }
                 }
             }
@@ -492,6 +493,10 @@ impl<'a> Engine<'a> {
         loop {
             self.turn += 1;
             let at = self.store.tick().map(Moment::now)?;
+            // What was settled before this tick has its outputs in their places, and nobody who reads them started yet.
+            for one in self.settled.values_mut() {
+                one.at.get_or_insert(at);
+            }
             let withdrawn = self.store.withdrawn()?;
             self.today.begin(at, self.ended());
             for (asker, question, given) in &given {
@@ -605,7 +610,7 @@ impl<'a> Engine<'a> {
             Given::First { .. } => return Err(Error::new(format!("the host found no answer to {}", text(question)))),
         };
         let (today, mut from) = self.sources();
-        let found = found(&mut from, number, full)?;
+        let found = found(&mut from, number, full, &mut Search::nothing())?;
         if today.insert(asker, number, found) {
             Ok(())
         } else {
@@ -805,7 +810,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let notes = record.notes.iter().map(|list| {
-            let with = || with_for_all(&self.today, &mut self.store.facts, list, |_| true);
+            let with = || with_for_all(&self.today, &mut self.store.facts, list);
             lists.entry(list.as_ptr()).or_insert_with(with).clone()
         });
         let notes: Vec<Notes> = notes.collect();
@@ -920,7 +925,8 @@ impl<'a> Engine<'a> {
                 self.made.insert(at, unit.to_owned());
             }
         }
-        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, outputs });
+        // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
+        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs });
     }
 
     /// Why the result of this record may not be given to anybody.
@@ -1315,6 +1321,9 @@ impl<'a> Engine<'a> {
         let mut first: Vec<NoteNo> = before.iter().copied().chain(own).chain(used).collect();
         let mut knows = self.named_by(&first);
         let mut shared: Vec<Notes> = Vec::new();
+        // A process that lives through several units read what it shares before all of them but the first were decided, so
+        // the answer of today is not what it saw. Only the plug-in knows when it read.
+        let mut unanswered = None;
         for name in ran.shared {
             let key = (name, parts.clone());
             if !lists.contains_key(&key) {
@@ -1325,6 +1334,7 @@ impl<'a> Engine<'a> {
                 lists.insert(key.clone(), (list.into(), alone, of_list));
             }
             let (list, of_list, places) = &lists[&key];
+            unanswered = unanswered.or_else(|| of_list.first().copied());
             alone.extend(of_list);
             knows.extend(places.iter().cloned());
             shared.push(list.clone());
@@ -1347,6 +1357,10 @@ impl<'a> Engine<'a> {
                 complete = Complete::No(why);
             }
         };
+        if let Some(note) = unanswered {
+            let question = self.store.facts.notes.get(note).question;
+            miss(format!("{} is shared without the answer that the process got", self.text(question)));
+        }
         let held = &self.held[&unit];
         let mut moved = held.moved;
         let is_said = |note: &NoteNo| {
@@ -1469,8 +1483,7 @@ impl<'a> Engine<'a> {
 
     /// The places whose location these notes name.
     fn named_by(&self, notes: &[NoteNo]) -> BTreeSet<String> {
-        let named = |note: &NoteNo| self.world.places().named_by(self.store.facts.question(*note));
-        notes.iter().flat_map(named).map(str::to_owned).collect()
+        self.world.places().named_by(notes.iter().map(|note| self.store.facts.question(*note)))
     }
 
     /// These as notes, each once and without the files that were used only in part, and those among them that the engine
@@ -1540,9 +1553,10 @@ impl<'a> Engine<'a> {
 
     /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked
     /// later than the run, and the two belong together only if the asker would get the same answer now as in its run. A unit
-    /// that ended since then can make another one of it only for a unit that needs it. So the answer for all is left out in
-    /// a record of which anything else is not the same now, and where the unit needs one now that was not settled before it
-    /// was decided, as after an edit since the units were listed. The asker is then asked the next time.
+    /// that ended since then can make another one of it only for a unit that needs it. So the answer for all is left out where
+    /// the unit needs one now that was not settled before it was decided, as after an edit since the units were listed. What it
+    /// needs now says what it needed then only if its run would ask the same now, so it is also left out of a record of which
+    /// anything else is not surely the same. The asker is then asked the next time.
     fn add_for_all(&mut self, records: &mut [Record]) -> Result<()> {
         let lacks = |record: &&mut Record| record.standpoint.is_some() && record.of.is_none();
         let mut records: Vec<&mut Record> = records.iter_mut().filter(lacks).collect();
@@ -1563,32 +1577,33 @@ impl<'a> Engine<'a> {
         self.find(None, &[&questions[..], &[listed]].concat())?;
         let units: Vec<Unit> = self.read(listed)?.unwrap_or_default();
         let needs = self.needs_settled(&units);
-        let others: Set<NoteNo> = notes.into_iter().filter(|note| !self.is_the_same_now(*note)).collect();
+        let mut seen = Map::default();
+        let (today, from) = self.sources();
+        questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
+        let steady: Set<QuestionNo> = questions.into_iter().collect();
+        let others: Set<NoteNo> = notes.into_iter().filter(|note| !self.is_the_same_now(*note, &steady)).collect();
         records.retain(|record| {
             let turn = self.held.get(&record.unit).map(|held| held.turn);
             let needs = needs.get(record.unit.as_str()).copied().flatten();
             needs.zip(turn).is_some_and(|(needs, turn)| needs < turn)
                 && !record.notes.iter().flat_map(|list| list.iter()).any(|note| others.contains(note))
         });
-        let mut seen = Map::default();
-        let (today, from) = self.sources();
-        questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
-        let steady: Set<QuestionNo> = questions.into_iter().collect();
         let mut with: Map<*const NoteNo, Notes> = Map::default();
         for list in records.iter_mut().flat_map(|record| &mut record.notes) {
-            let with = with.entry(list.as_ptr()).or_insert_with(|| {
-                with_for_all(&self.today, &mut self.store.facts, list, |question| steady.contains(&question))
-            });
+            let with =
+                with.entry(list.as_ptr()).or_insert_with(|| with_for_all(&self.today, &mut self.store.facts, list));
             *list = with.clone();
         }
         Ok(())
     }
 
-    /// Whether this note is what is found now, for all. Of an answer that depends on the asker it says nothing.
-    fn is_the_same_now(&self, note: NoteNo) -> bool {
+    /// Whether this note is what is found now. For one that depends on the asker that is known where what it rests on is the
+    /// same since the run, as for these.
+    fn is_the_same_now(&self, note: NoteNo, steady: &Set<QuestionNo>) -> bool {
         let note = self.store.facts.notes.get(note);
         match self.today.for_all(note.question) {
-            Some(found) => found.by_asker || found.answer == note.answer,
+            Some(found) if found.by_asker => steady.contains(&note.question),
+            Some(found) => found.answer == note.answer,
             None => self.answer_now(note.question).is_ok_and(|now| now == note.answer),
         }
     }
@@ -1620,10 +1635,10 @@ impl<'a> Engine<'a> {
 
 /// These notes, each with today's answer for all where its answer depends on the asker and this says that the two belong
 /// together.
-fn with_for_all(today: &Today, facts: &mut Facts, list: &Notes, belongs: impl Fn(QuestionNo) -> bool) -> Notes {
+fn with_for_all(today: &Today, facts: &mut Facts, list: &Notes) -> Notes {
     let with = |note: &NoteNo| {
         let old = facts.notes.get(*note);
-        if old.answer == Answer::Unknown || !belongs(old.question) {
+        if old.answer == Answer::Unknown {
             return *note;
         }
         let now = today.for_all(old.question).filter(|found| found.by_asker);

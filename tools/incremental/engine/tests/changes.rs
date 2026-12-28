@@ -1595,3 +1595,90 @@ fn a_unit_that_read_what_another_one_wrote_after_it() {
     assert_eq!(plugin.started.borrow()[0].len(), 2, "they are in one request");
     assert_eq!(scratch.read("copy"), "2", "the same run makes it right: {ends:?}");
 }
+
+/// While the unit runs, `d` trades names with `e` and back, so that the run reads `e/in`, and then `d` gets an entry. `d/in`
+/// is a known question, and the run does not give the answer that it got. The new entry gives `d` two equal times again, so
+/// the rename shows only in that its parent changed too.
+#[test]
+fn a_directory_that_was_another_one_while_the_unit_ran_and_then_got_an_entry() {
+    for (swaps, entry) in [(true, true), (true, false), (false, true)] {
+        let scratch = Scratch::new();
+        scratch.write("d/in", "right");
+        scratch.write("e/in", "wrong");
+        later();
+        let first = Cell::new(true);
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(json!({"asks": [file("d/in")]})),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            let swaps = first.take() && swaps;
+            let swap = || {
+                for (from, to) in [("d", "x"), ("e", "d"), ("x", "e")] {
+                    fs::rename(scratch.path(from), scratch.path(to)).unwrap();
+                }
+            };
+            later();
+            if swaps {
+                swap();
+            }
+            scratch.write("seen", &scratch.read("d/in"));
+            if swaps {
+                swap();
+            }
+            if entry {
+                scratch.write("d/entry", "");
+            }
+            with_path(done(name, Vec::new()), "text", "seen")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        scratch.drive(&mut plugin);
+        later();
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), "right", "swaps {swaps}, entry {entry}: {ends:?}");
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "swaps {swaps}, entry {entry}");
+    }
+}
+
+/// A process that starts once reads `conf` and does the units of two requests, `a` and then `b`. `conf` changes between the
+/// two. Its shared list has the question, alone or with the answer that it got; `b` writes what the process read.
+#[test]
+fn a_warm_process_that_shares_what_it_read_at_its_start_without_the_answer() {
+    for (what, says) in [("the question alone", false), ("control: with the answer that it got", true)] {
+        let scratch = Scratch::new();
+        scratch.write("conf", "old");
+        let conf = file("conf");
+        let mut plugin =
+            Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+        {
+            let mut engine = scratch.engine(&mut plugin);
+            engine.hold(&[unit("a")]).unwrap();
+            let warm = scratch.read("conf");
+            let answer = World::new(scratch.path("")).answer(&conf).unwrap();
+            let asked = if says { Asked::Got(conf.clone(), answer) } else { Asked::Alone(conf.clone()) };
+            engine.hear(Event::Shared("process 1".to_owned(), vec![asked])).unwrap();
+            let shares = |name: &str| {
+                let mut ran = done(name, Vec::new());
+                ran.shared.push("process 1".to_owned());
+                scratch.write(&format!("{name}.out"), &warm);
+                with_path(ran, "text", &format!("{name}.out"))
+            };
+            engine.hear(Event::Ran(shares("a"))).unwrap();
+            later();
+            scratch.write("conf", "new");
+            later();
+            engine.hold(&[unit("b")]).unwrap();
+            engine.hear(Event::Ran(shares("b"))).unwrap();
+            engine.finish_all().unwrap();
+        }
+        later();
+        let mut engine = scratch.engine(&mut plugin);
+        let verdict = engine.hold(&[unit("b")]).unwrap();
+        assert!(matches!(verdict[..], [Verdict::Run(_)]), "{what}: b has {:?}: {verdict:?}", scratch.read("b.out"));
+        if !says {
+            let records = scratch.store().records("b").to_vec();
+            let Complete::No(why) = &records[0].complete else { panic!("{what}: {:?}", records[0].complete) };
+            assert!(why.contains(r#"{"file":"conf"} is shared without the answer"#), "{what}: {why}");
+        }
+    }
+}
