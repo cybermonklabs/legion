@@ -561,10 +561,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err != nil {
 				return err
 			}
+			if err := workflow.recoverReports(settling); err != nil {
+				return err
+			}
 			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			return workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling))
+			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
+				return err
+			}
+			return workflow.recoverLateCounts(settling, bootTimeoutOf(settling))
 		}
 	}
 	go func() {
