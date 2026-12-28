@@ -118,6 +118,7 @@ type Options struct {
 	P0BoundConfigured    *int
 	PodReleases          PodReleaseConfirmer
 	IssuePods            runtime.IssuePodReader
+	PendingCalls         PendingCallReader
 	grantAuthenticated   func()
 }
 
@@ -148,6 +149,7 @@ type server struct {
 	awaitStream              func(ctx context.Context, token claim.Token)
 	streamPoint              func(ctx context.Context) (intake.StreamPoint, error)
 	podUpdateRounds          func() PodUpdateRounds
+	pendingCalls             PendingCallReader
 	requestPodUpdate         func(ctx context.Context, issue string) (PodUpdateResponse, error)
 	bootTokens               *BootTokens
 	project                  string
@@ -256,6 +258,7 @@ func newServer(opts Options) *server {
 		awaitStream:              opts.AwaitStream,
 		streamPoint:              opts.StreamPoint,
 		podUpdateRounds:          opts.PodUpdateRounds,
+		pendingCalls:             opts.PendingCalls,
 		requestPodUpdate:         opts.RequestPodUpdate,
 		bootTokens:               opts.BootTokens,
 		project:                  opts.Project,

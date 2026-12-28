@@ -562,6 +562,15 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		}
 		views[i] = operatorView(c, step)
 	}
+	if s.pendingCalls != nil {
+		effects, err := s.pendingCalls.PendingEffects(ctx, s.dispatchProject)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the calls the upgrade conversion left pending")
+			s.refuse(w, r, http.StatusInternalServerError, "the daemon could not read the calls the upgrade conversion left pending")
+			return
+		}
+		withPendingCalls(views, effects)
+	}
 	rounds := PodUpdateRounds{}
 	if s.podUpdateRounds != nil {
 		rounds = s.podUpdateRounds()

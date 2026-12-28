@@ -204,8 +204,23 @@ func printClaim(w io.Writer, answer []byte) error {
 func writeClaims(w io.Writer, list api.OperatorClaims) {
 	for _, c := range list.Claims {
 		writeClaimLine(w, c)
+		writePendingCalls(w, c.PendingCalls)
 	}
 	fmt.Fprintln(w, podUpdateRoundsLine(list.PodUpdateRounds))
+}
+
+func writePendingCalls(w io.Writer, calls []api.PendingCallView) {
+	for _, call := range calls {
+		target := ""
+		if call.Incarnation != "" {
+			target += " incarnation " + strconv.Quote(call.Incarnation)
+		}
+		if call.PodUID != "" {
+			target += " pod " + strconv.Quote(call.PodUID)
+		}
+		fmt.Fprintf(w, "  pending call %d %s%s since %s: %s\n", call.ID, strconv.Quote(call.Operation), target,
+			call.Since.UTC().Format(time.RFC3339), strconv.Quote(call.Reason))
+	}
 }
 
 func podUpdateRoundsLine(rounds *api.PodUpdateRounds) string {

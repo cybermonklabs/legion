@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,10 +13,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -357,4 +360,85 @@ func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 	if other := h.stored("legion-legion-legion-300-architect"); other.State == supervise.StateQueued {
 		t.Error("the close of LEGION-208 ended LEGION-300's architect's session")
 	}
+}
+
+type unreadPendingCalls struct{}
+
+func (unreadPendingCalls) PendingEffects(context.Context, string) ([]store.EffectReconciliation, error) {
+	return nil, errors.New("the effect table could not be read")
+}
+
+func samePendingCalls(a, b []PendingCallView) bool {
+	return slices.EqualFunc(a, b, func(x, y PendingCallView) bool {
+		return x.ID == y.ID && x.Operation == y.Operation && x.Incarnation == y.Incarnation && x.PodUID == y.PodUID &&
+			x.Reason == y.Reason && x.Since.Equal(y.Since)
+	})
+}
+
+func TestTheOperatorClaimsListServesEachPendingCallOfAClaimAndOfItsIssue(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	options := operatorOptions(h)
+	options.Supervisor, options.DispatchProject, options.PendingCalls = h.supervisor, testDispatchProject, h.store
+	h.serveWith(options)
+	const (
+		held    = claim.Token("legion-legion-legion-301-implementer")
+		other   = claim.Token("legion-legion-legion-302-tester")
+		settled = claim.Token("legion-legion-legion-303-implementer")
+	)
+	seedClaims(t, h, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+		('legion-legion-legion-301-implementer', 'legion', 'LEGION-301', 'LEGION-301', 'implementer', 1, '', '', 'queued', 0, 0, 0, 0),
+		('legion-legion-legion-302-tester', 'legion', 'LEGION-302', 'LEGION-302', 'tester', 1, '', '', 'queued', 0, 0, 0, 0),
+		('legion-legion-legion-303-implementer', 'legion', 'LEGION-303', 'LEGION-303', 'implementer', 1, '', '', 'idle', 0, 0, 0, 0)`)
+	since := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	call := func(operation, project, issue string, token claim.Token, incarnation, pod, reason string, done bool) PendingCallView {
+		t.Helper()
+		var id int64
+		if err := h.store.Pool().QueryRow(h.ctx, `insert into effect_reconciliations (conversion_id, operation, project, issue,
+				claim_token, incarnation, pod_uid, reason, state, outcome, settled_at, written_at)
+			select c.conversion_id, $1, $2, $3, $4, $5, $6, $7, case when $8 then 'settled' else 'pending' end,
+				case when $8 then 'absent' end, case when $8 then now() end, $9
+			from upgrade_cutover c where c.state <> 'reversed' returning id`,
+			operation, project, issue, string(token), incarnation, pod, reason, done, since).Scan(&id); err != nil {
+			t.Fatalf("seed the %s call of %s: %v", operation, issue, err)
+		}
+		return PendingCallView{ID: id, Operation: operation, Incarnation: incarnation, PodUID: pod, Reason: reason, Since: since}
+	}
+	launch := call("launch_uncertain", testDispatchProject, "LEGION-301", held, "40217:9551230", "",
+		"the runtime reads incarnation 40217:9551230 as uncertain (probe timed out); no second spawn while an incarnation of the claim may exist", false)
+	teardown := call("release_teardown", testDispatchProject, "LEGION-301", "", "", "pod-301",
+		"teardown target unknown: the pod of LEGION-301 could not be read, so the delete of pod-301 has no verified target", false)
+	start := call("supervise_start", testDispatchProject, "LEGION-302", other, "40302:9551302", "",
+		"the runtime runs incarnation 40302:9551302, which claim legion-legion-legion-302-tester does not hold; no second spawn while an incarnation of the claim may exist", false)
+	call("launch_uncertain", testDispatchProject, "LEGION-303", settled, "40303:9551303", "", "the runtime read the incarnation gone", true)
+	call("release_teardown", "OTHER", "LEGION-301", "", "", "pod-other", "teardown target unknown: another project's pod", false)
+	want := map[claim.Token][]PendingCallView{held: {launch, teardown}, other: {start}, settled: nil}
+
+	for _, query := range []string{"", "?issue=LEGION-301", "?token=" + string(other)} {
+		listed := map[claim.Token][]PendingCallView{}
+		for _, c := range listClaims(t, h, query).Claims {
+			listed[c.Token] = c.PendingCalls
+		}
+		for token, calls := range want {
+			got, ok := listed[token]
+			if !ok {
+				if query == "" {
+					t.Errorf("GET the claims served no claim %s", token)
+				}
+				continue
+			}
+			if !samePendingCalls(got, calls) {
+				t.Errorf("GET the claims%s served %s the pending calls %+v, want %+v", query, token, got, calls)
+			}
+		}
+		if len(listed) == 0 {
+			t.Errorf("GET the claims%s served no claim", query)
+		}
+	}
+
+	options.PendingCalls = unreadPendingCalls{}
+	h.serveWith(options)
+	wantRefusal(t, h.operator(http.MethodGet, "/legion/v1/operator/claims", nil), http.StatusInternalServerError,
+		"the daemon could not read the calls the upgrade conversion left pending")
 }

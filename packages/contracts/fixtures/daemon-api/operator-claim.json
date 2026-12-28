@@ -47,5 +47,21 @@
     "argsHash": "c40d9e1b7a52f368",
     "startedAt": "2026-09-22T09:31:22Z"
   },
-  "launchProfile": "rebuilt"
+  "launchProfile": "rebuilt",
+  "pendingCalls": [
+    {
+      "id": 3,
+      "operation": "launch_uncertain",
+      "incarnation": "40217:9551230",
+      "reason": "the runtime reads incarnation 40217:9551230 as uncertain (probe timed out); no second spawn while an incarnation of the claim may exist",
+      "since": "2026-09-22T09:00:12Z"
+    },
+    {
+      "id": 4,
+      "operation": "release_teardown",
+      "podUid": "4f9e2c71-8d3a-4b6e-9f10-2a7c5d8e3b41",
+      "reason": "teardown target unknown: the pod of LEGION-209 could not be read, so the delete of 4f9e2c71-8d3a-4b6e-9f10-2a7c5d8e3b41 has no verified target",
+      "since": "2026-09-22T09:00:12Z"
+    }
+  ]
 }

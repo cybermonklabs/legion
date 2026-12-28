@@ -1643,6 +1643,15 @@ export const LegionPodReleaseConfirmationRequest = z.strictObject({
 
 export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
 
+const legionPendingCall = z.object({
+  id: z.number().int().positive(),
+  operation: nonEmptyString,
+  incarnation: nonEmptyString.optional(),
+  podUid: nonEmptyString.optional(),
+  reason: nonEmptyString,
+  since: timestamp,
+});
+
 export const LegionOperatorClaimResponse = z.object({
   token: nonEmptyString,
   tree: nonEmptyString,
@@ -1679,6 +1688,7 @@ export const LegionOperatorClaimResponse = z.object({
   failure: legionClaimFailureView.optional(),
   leakCheckCause: nonEmptyString.optional(),
   launchProfile: nonEmptyString.optional(),
+  pendingCalls: z.array(legionPendingCall).optional(),
 });
 
 export type LegionOperatorClaim = z.output<typeof LegionOperatorClaimResponse>;

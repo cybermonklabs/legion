@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `legion claims list` and the operator's claims list (`GET /legion/v1/operator/claims`) show, under
+  each claim, the external calls the v36 upgrade conversion found uncertain that no sweep has settled
+  yet, for the claim or for its issue: each call's ID, operation, incarnation or pod, the reason it
+  stays pending (`teardown target unknown: ...` for a pod delete whose target is not verified) and
+  when the conversion wrote it (`pendingCalls`, contract entry `20261228033515`). While such a call
+  stays pending the claim launches no second time and the issue starts no replacement pod; it
+  settles only on evidence, and no command settles it.
+time: 2026-12-28T03:42:06Z
+custom:
+  Issue: INFRA-3570

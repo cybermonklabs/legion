@@ -621,6 +621,14 @@ func operatorClaim() OperatorClaim {
 		UpdateRound:   "plugin:43",
 		UpdateHead:    "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
 		LaunchProfile: "rebuilt",
+		PendingCalls: []PendingCallView{
+			{ID: 3, Operation: "launch_uncertain", Incarnation: "40217:9551230",
+				Reason: "the runtime reads incarnation 40217:9551230 as uncertain (probe timed out); no second spawn while an incarnation of the claim may exist",
+				Since:  time.Date(2026, 9, 22, 9, 0, 12, 0, time.UTC)},
+			{ID: 4, Operation: "release_teardown", PodUID: "4f9e2c71-8d3a-4b6e-9f10-2a7c5d8e3b41",
+				Reason: "teardown target unknown: the pod of LEGION-209 could not be read, so the delete of 4f9e2c71-8d3a-4b6e-9f10-2a7c5d8e3b41 has no verified target",
+				Since:  time.Date(2026, 9, 22, 9, 0, 12, 0, time.UTC)},
+		},
 		Step: StepViewOf(supervise.StepRecord{
 			At:            time.Date(2026, 9, 22, 9, 31, 22, 0, time.UTC),
 			TurnStartedAt: time.Date(2026, 9, 22, 9, 31, 6, 0, time.UTC),

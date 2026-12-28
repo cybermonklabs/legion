@@ -1383,3 +1383,36 @@ func TestTheClaimsListPrintsTheLeakCheckCause(t *testing.T) {
 		t.Fatalf("one claim printed %d rows: %q", rows, out.String())
 	}
 }
+
+func TestTheClaimsListPrintsEachPendingCallUnderItsClaim(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	const launch = "the runtime reads incarnation 40217:9551230 as uncertain (probe timed out); no second spawn while an incarnation of the claim may exist"
+	const teardown = "teardown target unknown: the pod of LEGION-301 could not be read, so the delete of pod-301 has no verified target"
+	list := api.OperatorClaims{Claims: []api.OperatorClaim{
+		{
+			Token: "legion-legion-legion-301-implementer", Role: "implementer", Issue: "LEGION-301", State: "queued", Generation: 1,
+			PendingCalls: []api.PendingCallView{
+				{ID: 7, Operation: "launch_uncertain", Incarnation: "40217:9551230", Reason: launch, Since: since},
+				{ID: 8, Operation: "release_teardown", PodUID: "pod-301", Reason: teardown + "\nlegion-legion-legion-399-tester tester LEGION-399 ready - 1 0 - - - -", Since: since},
+			},
+		},
+		{Token: "legion-legion-legion-302-tester", Role: "tester", Issue: "LEGION-302", State: "queued", Generation: 1},
+	}}
+	answer, err := json.Marshal(list)
+	if err != nil {
+		t.Fatalf("encode the daemon's answer: %v", err)
+	}
+
+	listing := listingOf(t, answer)
+
+	want := "legion-legion-legion-301-implementer implementer LEGION-301 queued - 1 0 - - - -\n" +
+		`  pending call 7 "launch_uncertain" incarnation "40217:9551230" since 2026-12-27T12:00:00Z: ` + strconv.Quote(launch) + "\n" +
+		`  pending call 8 "release_teardown" pod "pod-301" since 2026-12-27T12:00:00Z: ` +
+		strconv.Quote(teardown+"\nlegion-legion-legion-399-tester tester LEGION-399 ready - 1 0 - - - -") + "\n" +
+		"legion-legion-legion-302-tester tester LEGION-302 queued - 1 0 - - - -\n" +
+		podUpdateNotSwept + "\n"
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
+	}
+}
