@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "generate.go",
         "names.go",
+        "plan.go",
         "seal.go",
         "search.go",
         "sidebyside.go",
@@ -22,6 +23,7 @@ go_test(
     srcs = [
         "generate_test.go",
         "names_test.go",
+        "plan_test.go",
         "sidebyside_test.go",
     ],
     embed = [":sidebyside"],
