@@ -45,7 +45,7 @@ func (d *interleaving) IssueEvent(ctx context.Context, key string, id int64) (js
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
-func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
+func TestTheAdmissionsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
@@ -54,7 +54,7 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	bootQueuesTheWrite(t, pool, issue, engine)
+	admissionQueuesTheWrite(t, pool, records, issue)
 
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
@@ -62,7 +62,7 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the boot's status write: %v", err)
+		t.Fatalf("run the admission's status write: %v", err)
 	}
 
 	if !client.done {
@@ -72,7 +72,7 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 		t.Fatalf("Dispatch shows %s at %q, want in_progress: the row read again and wrote", issue, got)
 	}
 	if rows := statusRowsOf(t, pool, issue); rows != 0 {
-		t.Fatalf("status rows after the write = %d, want the boot's finished", rows)
+		t.Fatalf("status rows after the write = %d, want the admission's finished", rows)
 	}
 }
 
@@ -102,7 +102,7 @@ func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	bootQueuesTheWrite(t, pool, issue, engine)
+	admissionQueuesTheWrite(t, pool, records, issue)
 
 	base := &http.Transport{}
 	t.Cleanup(base.CloseIdleConnections)
@@ -110,21 +110,21 @@ func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, reads)),
 		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the boot's status write: %v", err)
+		t.Fatalf("run the admission's status write: %v", err)
 	}
 
 	if got := dispatchStatusOf(t, baseURL, token, issue); got != "in_progress" {
 		t.Fatalf("Dispatch shows %s at %q, want in_progress: the status row read the issue's row and wrote", issue, got)
 	}
 	if rows := statusRowsOf(t, pool, issue); rows != 0 {
-		t.Fatalf("status rows after the write = %d, want the boot's finished", rows)
+		t.Fatalf("status rows after the write = %d, want the admission's finished", rows)
 	}
 	if rows, details := reads.rows.Load(), reads.details.Load(); rows < 1 || details != 0 {
 		t.Fatalf("the daemon made %d reads of %s's row and tried %d of its detail, want at least one of its row and none of its detail", rows, issue, details)
 	}
 }
 
-func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t *testing.T) {
+func TestAnAdmissionsStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
@@ -133,7 +133,7 @@ func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t 
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	bootQueuesTheWrite(t, pool, issue, engine)
+	admissionQueuesTheWrite(t, pool, records, issue)
 
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		setDispatchStatus(t, baseURL, issue, "done")
@@ -141,7 +141,7 @@ func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t 
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the boot's status write: %v", err)
+		t.Fatalf("run the admission's status write: %v", err)
 	}
 
 	if got := dispatchStatusOf(t, baseURL, token, issue); got != "done" {
@@ -152,11 +152,11 @@ func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t 
 		t.Fatalf("the record of %s = %+v, want it where the workflow left it: the row's read decides its own write and tells the engine nothing", issue, recorded)
 	}
 	if rows := statusRowsOf(t, pool, issue); rows != 0 {
-		t.Fatalf("status rows after the close = %d, want the boot's finished having written nothing", rows)
+		t.Fatalf("status rows after the close = %d, want the admission's finished having written nothing", rows)
 	}
 }
 
-func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing.T) {
+func TestAnAdmissionsStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
@@ -165,7 +165,7 @@ func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	bootQueuesTheWrite(t, pool, issue, engine)
+	admissionQueuesTheWrite(t, pool, records, issue)
 
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		setDispatchStatus(t, baseURL, issue, "needs_review")
@@ -173,14 +173,14 @@ func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the boot's status write: %v", err)
+		t.Fatalf("run the admission's status write: %v", err)
 	}
 
 	if got := dispatchStatusOf(t, baseURL, token, issue); got != "needs_review" {
 		t.Fatalf("Dispatch shows %s at %q, want the person's needs_review: the daemon wrote nothing over it", issue, got)
 	}
 	if rows := statusRowsOf(t, pool, issue); rows != 0 {
-		t.Fatalf("status rows after the person's move = %d, want the boot's finished having written nothing", rows)
+		t.Fatalf("status rows after the person's move = %d, want the admission's finished having written nothing", rows)
 	}
 }
 
@@ -208,18 +208,18 @@ func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key 
 	}
 }
 
-func bootQueuesTheWrite(t *testing.T, pool *store.Pool, issue string, engine *workflow.Engine) {
+// admissionQueuesTheWrite queues the in_progress over todo row that admission queues when it starts
+// a todo root (internal/admit/admit.go, R48). Since R47 the boot queues no status repair.
+func admissionQueuesTheWrite(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "daemon", "boot", intake.DaemonBooted{}, engine); err != nil {
-		t.Fatalf("apply the boot: %v", err)
-	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.OrdinaryStatusWrite("in_progress", "todo", ""), time.Now()))
 	var kind, status, observed string
 	if err := pool.QueryRow(context.Background(),
 		"select kind, payload->>'status', payload->>'observedStatus' from outbox where issue = $1", issue).Scan(&kind, &status, &observed); err != nil {
-		t.Fatalf("read the row the boot queued: %v", err)
+		t.Fatalf("read the row admission queued: %v", err)
 	}
 	if kind != string(record.OutboxKindDispatchStatus) || status != "in_progress" || observed != "todo" {
-		t.Fatalf("the boot queued a %s row writing %q over %q, want a status write of in_progress over todo", kind, status, observed)
+		t.Fatalf("admission queued a %s row writing %q over %q, want a status write of in_progress over todo", kind, status, observed)
 	}
 }
 

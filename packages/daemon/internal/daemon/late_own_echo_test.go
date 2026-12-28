@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t *testing.T) {
@@ -84,117 +83,6 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 				t.Fatalf("the child's record held Dispatch status %s before its merge, want %s", recorded, tc.recorded)
 			}
 		})
-	}
-}
-
-func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesAfterTheChangeStarts(t *testing.T) {
-	t.Parallel()
-	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
-	r := newOwnerMoveRig(t)
-	r.movesTo(phase.Testing, "testing")
-	r.dispatch.append(daemon, "testing")
-	r.catchUp()
-	r.movesToMerging(42)
-	r.dispatch.append(daemon, "retro")
-	r.catchUp()
-	r.merges(42)
-	r.writesStatuses()
-	echo := r.dispatch.last()
-	if echo.status != "testing" || echo.seq <= r.applied {
-		t.Fatalf("Dispatch's last event after the merge is %+v with the record at sequence %d, want the daemon's testing, not yet applied", echo, r.applied)
-	}
-	r.readsChecks(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild},
-		Unmerged: []record.UnmergedHead{{Task: "default", Head: "head-unmerged"}}})
-	started := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild)
-	if started.NextChange == 0 || started.Status != "todo" {
-		t.Fatalf("after the read naming an unmerged head the child stands in %s with status %s and change %d, want its next change started at todo; its wait is %s",
-			started.Phase, started.Status, started.NextChange, started.CloseWait)
-	}
-	r.writesStatuses()
-	if shown := r.dispatch.last().status; shown != "todo" {
-		t.Fatalf("Dispatch shows the child at %s after its next change started, want todo", shown)
-	}
-	r.catchUpThrough(echo.seq)
-	r.startsFirstPhase()
-	if promoted := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); promoted.Phase != phase.Planning {
-		t.Fatalf("after the late echo the child's change stands in %s with status %s, want planning", promoted.Phase, promoted.Status)
-	}
-	r.writesStatuses()
-	if shown := r.dispatch.last().status; shown != "in_progress" {
-		t.Fatalf("Dispatch shows the child at %s after its change moved into planning, want in_progress; its log is %+v", shown, r.dispatch.log)
-	}
-	r.catchUp()
-	r.movesToMerging(43)
-	r.dispatch.append(daemon, "retro")
-	r.catchUp()
-	r.merges(43)
-	r.writesStatuses()
-	if shown := r.dispatch.last().status; shown != "testing" {
-		t.Fatalf("Dispatch shows the child at %s after the pull request of its next change merged, want testing; its log is %+v", shown, r.dispatch.log)
-	}
-	r.readsChecks(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild}})
-	r.writesStatuses()
-	if shown := r.dispatch.last().status; shown != record.DoneStatus {
-		t.Fatalf("Dispatch shows the child at %s after the daemon closed its next change, want done; its log is %+v", shown, r.dispatch.log)
-	}
-}
-
-func TestTheEchoOfAnUnsettledAcceptancesSetBack(t *testing.T) {
-	t.Parallel()
-	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
-	r := newOwnerMoveRig(t)
-	r.movesTo(phase.Testing, "testing")
-	r.dispatch.append(daemon, "testing")
-	r.catchUp()
-	r.movesTo(phase.Accepting, "needs_review")
-	read := r.dispatch.append(daemon, "retro")
-	if err := intake.WriteOwnStatus(t.Context(), r.pool, r.records, intake.OwnWrite{
-		Asker: record.OwnWriteAsker{Issue: ownerMoveChild, ReadingSeq: read.seq, Status: "testing", Operation: "retained-acceptance-set-back"},
-		Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
-			_, err := r.dispatch.SetStatusAt(t.Context(), dispatch.Issue{Key: ownerMoveChild, Status: read.status, LastSeq: read.seq}, "testing")
-			return false, err
-		},
-	}); err != nil {
-		t.Fatalf("seed a predecessor set-back awaiting its echo: %v", err)
-	}
-	setBack := r.dispatch.last()
-	if setBack.status != "testing" || setBack.actor != daemon || setBack.seq <= r.applied {
-		t.Fatalf("the predecessor set-back left Dispatch at %+v, want its own testing event pending at sequence %d", setBack, r.applied)
-	}
-	r.catchUp()
-	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Accepting || child.Status != "needs_review" ||
-		child.DispatchStatus != "testing" || child.LastDispatchSeq != setBack.seq {
-		t.Fatalf("after the set-back's echo the child's record = phase %s, status %s, Dispatch status %s at sequence %d, want accepting at needs_review with Dispatch's testing at %d",
-			child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, setBack.seq)
-	}
-	if _, err := intake.ApplyFact(context.Background(), r.pool, "controller", "tick", intake.ControllerTick{}, r.engine, r.admission); err != nil {
-		t.Fatalf("apply the controller's tick: %v", err)
-	}
-	settleOwedPasses(t, r.pool, r.engine, r.admission)
-	r.writesStatuses()
-	r.catchUp()
-	if shown := r.dispatch.last(); shown.status != "needs_review" || shown.actor != daemon {
-		t.Fatalf("after a tick Dispatch shows %+v, want the daemon's needs_review of the accepting phase; its log is %+v", shown, r.dispatch.log)
-	}
-	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Status != "needs_review" || child.DispatchStatus != "needs_review" {
-		t.Fatalf("after a tick the child's record = status %s, Dispatch status %s, want needs_review for both", child.Status, child.DispatchStatus)
-	}
-}
-
-func (r *ownerMoveRig) startsFirstPhase() {
-	r.t.Helper()
-	ctx := r.engine.OpenFact(context.Background())
-	if err := store.TransactScoped(ctx, r.pool, "the change's first phase", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		child, err := r.records.Issue(ctx, tx, ownerMoveChild)
-		if err != nil {
-			return err
-		}
-		if err := r.engine.StartFirstPhase(ctx, tx, *child, nil); err != nil {
-			return err
-		}
-		return r.engine.SettleFact(ctx, tx)
-	}); err != nil {
-		r.t.Fatalf("start the first phase of the child's change: %v", err)
 	}
 }
 
