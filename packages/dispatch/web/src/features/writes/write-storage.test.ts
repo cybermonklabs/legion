@@ -325,6 +325,22 @@ test("a kept DELETE that went under its key comes back expired once the key is s
   expect(retriesUnderItsKey(refusalFrom(kept, KEY, carried, spent - 1))).toBe(true);
 });
 
+test("a write that an earlier send may have saved comes back with no verdict, and under its key only where that key carried a send", () => {
+  const verdict = keptRefusal(new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "gone" }));
+  const stopped = keptRefusal(new SendStoppedError());
+  const interrupted = keptRefusal(new SendInterruptedError());
+  for (const [kept, carried, underItsKey] of [
+    [verdict, KEYED, false],
+    [verdict, null, false],
+    [interrupted, null, false],
+    [stopped, KEYED, true],
+  ] as const) {
+    const refusal = refusalFrom(kept, KEY, carried, PRESSED_AT, true);
+    expect(refusal).toBeInstanceOf(SendStoppedError);
+    expect(retriesUnderItsKey(refusal)).toBe(underItsKey);
+  }
+});
+
 test("a write resumes on its own only within five minutes of its press", () => {
   const now = Date.parse("2026-10-25T12:00:00Z");
   expect(resumesOnItsOwn(now, now)).toBe(true);

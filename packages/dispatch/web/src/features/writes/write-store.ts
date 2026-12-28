@@ -30,6 +30,7 @@ import {
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
+  SendExpiredError,
   SendStoppedError,
   WriteBoundError,
   WriteDiscardedError,
@@ -157,6 +158,7 @@ export interface WriteKind<D, K = D> {
     late: boolean
   ) => void;
   readonly mayHaveLanded?: (refusal: Error) => boolean;
+  readonly mayBeSavedAlready?: (detail: D) => boolean;
   readonly retryAnewNote?: string;
 }
 
@@ -170,12 +172,16 @@ export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K
   return kind;
 }
 
-function adoptedByItsKind(kept: KeptWrite): KeptWrite | undefined {
+function adoptedByItsKind(kept: KeptWrite): KeptWrite {
   for (const kind of kinds.values()) {
     const adopted = kind.adopts?.(kept);
     if (adopted !== undefined) return adopted;
   }
-  return undefined;
+  return kept;
+}
+
+function mayBeSavedAlready({ detail, kind }: Pick<Write, "detail" | "kind">): boolean {
+  return kinds.get(kind)?.mayBeSavedAlready?.(detail) === true;
 }
 
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
@@ -866,8 +872,7 @@ export class Writes {
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
     for (const loaded of this.#kept.load(login)) {
       if (held.has(loaded.key)) continue;
-      const adopted = adoptedByItsKind(loaded);
-      const kept = adopted ?? loaded;
+      const kept = adoptedByItsKind(loaded);
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
@@ -876,25 +881,16 @@ export class Writes {
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
       if (kept.request !== null && "form" in kept.request) {
-        void this.#files
-          .get(kept.key)
-          .then((file) => this.#resume(kept, kind, detail, now, adopted !== undefined, file));
+        void this.#files.get(kept.key).then((file) => this.#resume(kept, kind, detail, now, file));
       } else {
-        this.#resume(kept, kind, detail, now, adopted !== undefined, undefined);
+        this.#resume(kept, kind, detail, now, undefined);
       }
     }
     this.#supersedeUnsent("all");
     void this.#files.keepOnly(login);
   }
 
-  #resume(
-    kept: KeptWrite,
-    kind: AnyKind,
-    detail: unknown,
-    now: number,
-    adopted: boolean,
-    file?: File
-  ): void {
+  #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
@@ -970,13 +966,11 @@ export class Writes {
       kept.key,
       carried === undefined ? null : { ...request, method: carried },
       now,
-      adopted && carried !== undefined
+      mayBeSavedAlready(entry.write)
     );
     const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
-    const taken: Write = { ...write, claimed: this.#claimed(write, refusal) };
     this.#entries.set(entry.write.id, entry);
-    if (adopted) this.#show(entry, taken);
-    else this.#update(entry, taken);
+    this.#update(entry, { ...write, claimed: this.#claimed(write, refusal) });
   }
 
   #join(entry: Entry, from: From): void {
@@ -1198,20 +1192,25 @@ export class Writes {
     this.#advance(entry.write.target);
   }
 
-  #refused(entry: Entry, refusal: Error): void {
-    this.#ended(entry, { refusal });
+  #refused(entry: Entry, ending: Error): void {
+    this.#ended(entry, { refusal: ending });
     const press = entry.press;
-    press?.reject(refusal);
+    press?.reject(ending);
     entry.press = undefined;
     if (
-      refusal instanceof ApiError &&
-      refusal.status === 409 &&
-      refusal.code === DISPATCH_LOGIN_CHANGED
+      ending instanceof ApiError &&
+      ending.status === 409 &&
+      ending.code === DISPATCH_LOGIN_CHANGED
     ) {
       const login = entry.write.login;
       this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
       void askSignInAgain(this.#client);
       return;
+    }
+    let refusal = ending;
+    if (ending instanceof ApiError && mayBeSavedAlready(entry.write)) {
+      refusal = new SendExpiredError();
+      this.#carried.delete(entry.write.key);
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
     const stays = inline !== true && entry.write.presentation !== "quiet";

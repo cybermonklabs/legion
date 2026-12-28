@@ -3073,7 +3073,7 @@ test("an unsubscribe that an earlier build kept is sent as this build's own, und
   });
 });
 
-test("an unsubscribe that an earlier build kept long ago stands as it was kept until its Retry, which is a new write", async () => {
+test("an unsubscribe that an earlier build kept long ago is kept as this build's own, may have been saved, and its Retry is a new write", async () => {
   await onFakeClock(async () => {
     const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
     const tab = keptTab();
@@ -3086,11 +3086,10 @@ test("an unsubscribe that an earlier build kept long ago stands as it was kept u
     try {
       keptUnsubscribe(tab, key);
       pressedLongAgo(tab, key);
-      const kept = tab.kept(key);
       for (const writes of [takenUp(), takenUp()]) {
         expect(row(writes)).toMatchObject({ key, kind: "unsubscribe", status: "refused" });
         expect(row(writes)).toHaveProperty("refusal", expect.any(SendExpiredError));
-        expect(tab.kept(key)).toEqual(kept);
+        expect(tab.kept(key)).toMatchObject({ kind: "unsubscribe", request: unsubscribeRequest });
       }
       const writes = takenUp();
       writes.retry(row(writes)?.id ?? 0);

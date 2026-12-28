@@ -898,6 +898,39 @@ test.each(EARLIER_PRESSES)(
   }
 );
 
+test.each([
+  ["SUBSCRIBER_NOT_FOUND", 404],
+  ["NOT_REMOVABLE", 409],
+  ["SESSION_SCOPE", 403],
+] as const)(
+  "a press that the earlier release kept may have been saved, also after two reloads, where Dispatch refuses its repeat with %s",
+  async (code, status) => {
+    const line = `Not confirmed: Unsubscribe requested for Planner from CORE-1 — it may have been saved. ${NEW_REQUEST}`;
+    answer = lost;
+    keepEarlierPress({ ...ON_ISSUE, name: "the issue page" }, { status: "sending" });
+    let page: RenderResult | undefined;
+    try {
+      jest.useFakeTimers();
+      page = takeUpKeptWrites();
+      await tick(1_000);
+      expect(sent.length).toBeGreaterThan(0);
+
+      reloadKeepingWrites(page.unmount);
+      answer = refusedWith(code, status);
+      page = takeUpKeptWrites();
+      await tick(MAX_BACKOFF_MS);
+      expect(pendingLines()).toEqual([line]);
+
+      reloadKeepingWrites(page.unmount);
+      page = takeUpKeptWrites();
+      expect(pendingLines()).toEqual([line]);
+    } finally {
+      realClock();
+      page?.unmount();
+    }
+  }
+);
+
 test.each<[string, KeptState, string]>([
   [
     "that got no answer may have been saved, and that a Retry makes a new request",
@@ -910,7 +943,7 @@ test.each<[string, KeptState, string]>([
     `Not confirmed: Unsubscribe requested for Planner from Design notes — it may have been saved. ${NEW_REQUEST}`,
   ],
   [
-    "that Dispatch refused from the earlier page was not taken",
+    "whose repeat Dispatch refused from the earlier page may have been saved, and that a Retry makes a new request",
     {
       refusal: {
         code: "EARLIER_PAGE_REFUSED",
@@ -921,7 +954,7 @@ test.each<[string, KeptState, string]>([
       },
       status: "refused",
     },
-    `Not saved: Unsubscribe requested for Planner from Design notes — ${NOT_TAKEN}`,
+    `Not confirmed: Unsubscribe requested for Planner from Design notes — it may have been saved. ${NEW_REQUEST}`,
   ],
 ])(
   "after a reload, a press that the earlier release kept says that a request %s",

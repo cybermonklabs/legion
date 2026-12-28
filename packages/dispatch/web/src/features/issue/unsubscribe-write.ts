@@ -1,18 +1,15 @@
 import { isSubscriberNotFound } from "../../api/client";
-import type { KeptState, KeptWrite } from "../writes/write-storage";
+import { shape } from "../writes/tab-storage";
+import type { KeptWrite } from "../writes/write-storage";
 import { defineWriteKind } from "../writes/write-store";
-import {
-  UNSUBSCRIBE_AGAIN_NOTE,
-  UNSUBSCRIBE_NOT_TAKEN,
-  unsubscribeNameOfEarlierWrite,
-} from "./unsubscribe-words";
+import { UNSUBSCRIBE_AGAIN_NOTE, unsubscribeNameOfEarlierWrite } from "./unsubscribe-words";
 
 const EARLIER_PATH = /^\/api\/v1(\/(?:artifacts|issues)\/[^/]+\/subscribers\/[^/]+)$/u;
 
-function stateOfEarlierWrite(state: KeptState): KeptState {
-  if (state.status !== "refused" || state.refusal.kind !== "api") return state;
-  if (state.refusal.code !== "EARLIER_PAGE_REFUSED") return state;
-  return { ...state, refusal: { ...state.refusal, message: UNSUBSCRIBE_NOT_TAKEN } };
+/** A press that a page of an earlier build sent, on a route that takes no key: whatever Dispatch
+ *  answers its repeats, that first send may have been saved. */
+interface SentWithoutKey {
+  readonly sentWithoutKey: true;
 }
 
 function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
@@ -21,20 +18,22 @@ function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
   if (subscriber === undefined) return undefined;
   return {
     ...kept,
+    carried: null,
+    detail: kept.sent ? ({ sentWithoutKey: true } satisfies SentWithoutKey) : null,
     keyed: true,
     kind: "unsubscribe",
     label: unsubscribeNameOfEarlierWrite(kept.label),
     request: { method: "DELETE", path: `/api/v2${subscriber}`, underKey: true },
-    state: stateOfEarlierWrite(kept.state),
   };
 }
 
 /** What each place that sends an unsubscribe gives `useKeyedWrite`, beside its own request. */
 export const unsubscribeWrite = {
   detail: () => null,
-  kind: defineWriteKind<null>({
+  kind: defineWriteKind<SentWithoutKey | null>({
     adopts: adoptEarlierWrite,
-    kept: (value): value is null => value === null,
+    kept: shape.nullable(shape.record({ sentWithoutKey: shape.oneOf(true) })),
+    mayBeSavedAlready: (press) => press !== null,
     mayHaveLanded: isSubscriberNotFound,
     name: "unsubscribe",
     retryAnewNote: UNSUBSCRIBE_AGAIN_NOTE,

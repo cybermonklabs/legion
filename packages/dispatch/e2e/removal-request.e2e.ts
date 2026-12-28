@@ -696,7 +696,7 @@ test.describe("a page of the last release before unsubscribe requests", () => {
     });
   }
 
-  test("keeps a press that Dispatch refused, and this build says that it was not taken, and all the repeats of its Retry make one request", async ({
+  test("keeps a press that Dispatch refused, and this build says that it may have been saved, and all the repeats of its Retry make one request", async ({
     browser,
   }) => {
     const seeded = await seedDocument();
@@ -714,9 +714,10 @@ test.describe("a page of the last release before unsubscribe requests", () => {
       const answers = await interceptPress(page, seeded, "drop", bothPressPaths(seeded));
       await reloadOntoThisBuild(page);
       await expect(
-        pending.getByText(`Not saved: ${REQUESTED_LINE} from Design notes — ${NOT_TAKEN}`, {
-          exact: true,
-        })
+        pending.getByText(
+          `Not confirmed: ${REQUESTED_LINE} from Design notes — it may have been saved. ${NEW_REQUEST}`,
+          { exact: true }
+        )
       ).toBeVisible();
       await expectNothingSaysUnsubscribed(page);
       expect(await subscriptionEvents(seeded.owner)).toEqual([]);
