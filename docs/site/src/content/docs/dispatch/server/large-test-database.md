@@ -19,7 +19,7 @@ Before timing an admission move, run an untimed settling pass and preserve its r
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate] [--session-mark <word>]
 ```
 
 `--database-url` is required.
