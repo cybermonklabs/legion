@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -29,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
+var projectedTables = []string{"block_refs", "comments", "document_blocks"}
 
 // TestAProjectionRowCommitsOnlyWithItsNode holds the rule the projections rest on, that a row of
 // one is written only by a transaction that writes the row's node in the store first and the two

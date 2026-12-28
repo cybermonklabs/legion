@@ -14,8 +14,9 @@ var Analyzer = newAnalyzer(Writers)
 
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
-// Writers are the files that write an issue's status, labels or parent into a database no server
-// reads yet, each in a package that no package of the server imports.
+// Writers are the files that seed issue rows, with their status, labels or parent, into a database
+// that no server reads yet. The server must not import their packages, or a request could reach
+// such a write.
 var Writers = []string{
 	"going/eval/write.go",
 	"internal/dispatch/delivery/deliveryseed/deliveryseed.go",
@@ -30,7 +31,7 @@ const Fixtures = 4
 func newAnalyzer(writers []string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
-		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that fixtureimports.Writers exempts as imported by no package of the server",
+		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of a package that seeds issue rows (fixtureimports.Writers)",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, writers) },
 	}
@@ -41,13 +42,13 @@ func run(pass *analysis.Pass, writers []string) error {
 	if !result.Root || pass.Pkg.Path() != serverPackage {
 		return nil
 	}
-	type exempt struct{ writer, pkg string }
-	var fixtures []exempt
+	type seed struct{ writer, pkg string }
+	var fixtures []seed
 	for _, writer := range writers {
-		fixtures = append(fixtures, exempt{writer: writer, pkg: program.PackageOf(writer)})
+		fixtures = append(fixtures, seed{writer: writer, pkg: program.PackageOf(writer)})
 	}
 	if len(fixtures) != Fixtures {
-		report.Absence(pass, token.NoPos, "fixtureimports.Writers names %d writers as imported by no package of the server, want the %d fixtures the rule holds to that exemption",
+		report.Absence(pass, token.NoPos, "fixtureimports.Writers names %d files that seed issue rows, want %d",
 			len(fixtures), Fixtures)
 	}
 	p := result.Program()
@@ -75,7 +76,7 @@ func run(pass *analysis.Pass, writers []string) error {
 			}
 			for _, fixture := range fixtures {
 				if target.Path == fixture.pkg || strings.HasPrefix(target.Path, fixture.pkg+"/") {
-					program.Report(pass, pkg.Site(imported.At), "the server program imports %s, which declares functions in the directory of %s, a writer fixtureimports.Writers exempts as imported by no package of the server: a request would reach writes R26 never judges",
+					program.Report(pass, pkg.Site(imported.At), "the server program imports %s, which declares functions in the directory of %s: the server must not import a package that seeds issue rows (fixtureimports.Writers), or a request could reach its writes",
 						strings.TrimPrefix(target.Path, report.ModulePath+"/"), fixture.writer)
 				}
 			}
