@@ -298,14 +298,15 @@ const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestam
 // and a receipt that another intake inserts while the claim is taken or the answer applies holds the
 // claim, or none, but not the answer. Unsettled, it keeps its commit's CI evidence incomplete. Such a
 // receipt holds a claim, or the loss scan has checked it, finding the claim at or after its sequence.
-// The answer is taken only from a receipt whose answered_through is above its own sequence, as a
-// repair answer's boundary, the copy stream's last sequence when the read began, lies above a copy
-// lost from the stream's start, while the retention of applied deliveries marks a receipt whose own
-// delivery applied with its own sequence, which answers for no other receipt.
+// The answer is taken only from a receipt a repair answer settled under its own claim: one that holds
+// a claim through a boundary at or after its sequence and an answer through that boundary or later.
+// The retention of applied deliveries marks a receipt whose own delivery applied with its own
+// sequence and no claim, and a receipt inserted later copies the object's greatest mark and claim,
+// so neither is taken for an answer unless the mark reaches the claim's boundary.
 const settleMissedReceipts = `update ci_receipt_debts d set answered_through = a.through
 	from (select repo, head_sha, kind, object_id, context, attempt, stream_epoch, max(answered_through) as through
 		from ci_receipt_debts
-		where raw_stream = $1 and answered_through > raw_seq
+		where raw_stream = $1 and claimed_through > 0 and claimed_through >= raw_seq and answered_through >= claimed_through
 		group by repo, head_sha, kind, object_id, context, attempt, stream_epoch) a
 	where d.raw_stream = $1 and d.repo = a.repo and d.head_sha = a.head_sha and d.kind = a.kind
 		and d.object_id = a.object_id and d.context = a.context and d.attempt = a.attempt and d.stream_epoch = a.stream_epoch

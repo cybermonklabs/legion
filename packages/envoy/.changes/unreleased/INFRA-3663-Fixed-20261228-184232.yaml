@@ -16,10 +16,13 @@ body: |-
   `dispatch ci loss recovery: released a lapsed claim`, its receipt is owed again and its object can
   be read again in that pass. A loss range no longer finishes while one of its receipts holds a claim
   whose lease has not ended, so a claim whose answer was lost late in the range's coverage window
-  is still read again once its lease lapses. Each pass also settles a receipt, claimed or checked by the loss
-  scan, that a repair answer of its object missed, as when another intake inserted the receipt
-  while the claim was taken or the answer applied; unsettled, it kept its commit's CI evidence
-  incomplete. A receipt's own applied delivery settles no other receipt. A read whose object request never went out still releases its claim
+  is released into an open range once its lease lapses. Each pass also settles a receipt, claimed
+  or checked by the loss scan, that a repair answer of its object missed, as when another intake
+  inserted the receipt while the claim was taken or the answer applied; unsettled, it kept its
+  commit's CI evidence incomplete. The answer is taken only from a receipt that holds a claim at or
+  after its own sequence and an answer through that claim's boundary, so a receipt's own applied
+  delivery, or a mark below its claim's boundary that a receipt copied when it was inserted,
+  settles no other receipt. A read whose object request never went out still releases its claim
   at once, now under the object's lock, so a receipt that arrives during the release no longer
   keeps the released claim. A stored answer that applies after its claim was released, or under a
   later read's claim, still settles the receipt. Each pass gives a claim with no time, one an older
