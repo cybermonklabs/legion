@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/relationship_sight_graph_test.go	2026-12-28 11:57:00.193233852 +0000
++++ b/packages/envoy/internal/dispatch/api/relationship_sight_graph_test.go	2026-12-28 11:58:12.203173897 +0000
+@@ -63,7 +63,7 @@
+ 		}
+ 		written := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+of.document+"/edits", map[string]any{
+ 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Read " + block + " and its retained version " + block + "@v" + strconv.Itoa(versions[of.issue]) +
+-				". The other endpoint is " + otherBlock + ".\n"}},
++				". The other endpoint is " + otherBlock + " beside " + other.document + ".\n"}},
+ 			"summary": "Add graph citations",
+ 		}, "alice")
+ 		wantStatus(t, "write "+of.key+" graph citations", written, http.StatusOK)

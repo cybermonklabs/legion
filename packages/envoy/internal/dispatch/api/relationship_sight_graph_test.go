@@ -58,6 +58,9 @@ func seedRelationshipSightGraph(t *testing.T, tour *routeTour, f *sightFixture) 
 		}
 		block := refs.BlockRef("dispatch://"+of.issue+"/spec", "sight-target")
 		otherBlock := refs.BlockRef("dispatch://"+other.issue+"/spec", "sight-target")
+		if of.key == sightSeen {
+			f.seenCites = otherBlock
+		}
 		written := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+of.document+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Read " + block + " and its retained version " + block + "@v" + strconv.Itoa(versions[of.issue]) +
 				". The other endpoint is " + otherBlock + ".\n"}},

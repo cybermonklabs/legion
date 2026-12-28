@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/sight_seeds_test.go	2026-12-28 11:57:00.216233833 +0000
++++ b/packages/envoy/internal/dispatch/api/sight_seeds_test.go	2026-12-28 11:58:11.172174755 +0000
+@@ -282,6 +282,7 @@
+ 	}
+ 	write(http.MethodPut, "/api/v1/me/issues/"+f.hidden.issue+"/state", map[string]any{"pinned": true}, sightControl)
+ 	write(http.MethodPut, "/api/v1/me/agents/"+f.hiddenSession+"/state", map[string]any{"pinned": true}, sightControl)
++	seedExec(t, tour.database, "every agent mark for every reader", `alter policy dispatch_own_agent_mark_read on events using (type = 'user_agent_state.updated')`)
+ 	write(http.MethodPut, "/api/v1/me/documents/"+f.hidden.document+"/read", map[string]any{"version": 1}, sightControl)
+ 	const mark = "GET /api/v2/me/marks/{kind}/{id}"
+ 	f.walkValues[mark+" {kind}"], f.walkValues[mark+" {id}"] = "issue", f.hidden.issue

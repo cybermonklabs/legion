@@ -151,7 +151,14 @@ const (
 )
 
 func init() {
-	sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet, seedHiddenSession, seedControlMarks, seedHiddenMergeBatches)
+	sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet, seedHiddenSession, seedControlMarks, seedHiddenMergeBatches, seedCountedCIPass)
+}
+
+// seedCountedCIPass stores an ended pass, whose counts take in every project: sightControl reads them and sightOutsider
+// does not.
+func seedCountedCIPass(t *testing.T, tour *routeTour, _ *sightFixture) {
+	t.Helper()
+	endedCIPass(t, tour.database, uuid.NewString(), time.Minute, "complete")
 }
 
 // seedHiddenMergeBatches stores a merge batch and a read of the merge queue, each with a hidden pull request of its own.
