@@ -84,14 +84,6 @@ describe("reachedNothing", () => {
     }
   );
 
-  test.each(["GET", "HEAD", "PUT", "DELETE", "OPTIONS"])(
-    "a %s, which Bun sends again on a new connection after a kept-alive one closed, may have reached the server whatever then failed",
-    (method) => {
-      expect(reachedNothing(bun14("ECONNREFUSED"), method)).toBe(false);
-      expect(reachedNothing(bun14("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), method)).toBe(false);
-    }
-  );
-
   test.each([
     ["Bun 1.4, a reset", bun14("ECONNRESET")],
     ["Bun 1.3, a reset", bun13("ECONNRESET")],
@@ -103,8 +95,28 @@ describe("reachedNothing", () => {
     }
   );
 
-  test.each(["PUT", "DELETE"])(
-    "Bun sends a %s again after its kept-alive connection closed, so a refused connection can follow a request the server read",
+  test.each(["GET", "HEAD", "PUT", "DELETE", "OPTIONS"])(
+    "Bun sends a request of method %s again after its kept-alive connection closed, so a failure on the new connection can follow a request the server read",
+    async (method) => {
+      const server = keptAliveThenRefusing();
+      try {
+        expect(await (await fetch(server.url)).text()).toBe("ok");
+        const error = await fetch(server.url, {
+          method,
+          ...(method === "PUT" || method === "DELETE" ? { body: "{}" } : {}),
+        }).catch((caught: unknown) => caught);
+        expect(server.read).toEqual(["GET /write HTTP/1.1", `${method} /write HTTP/1.1`]);
+        expect(error).toMatchObject({ code: "ECONNREFUSED" });
+        expect(reachedNothing(error, method)).toBe(false);
+        expect(reachedNothing(bun14("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), method)).toBe(false);
+      } finally {
+        server.stop();
+      }
+    }
+  );
+
+  test.each(["POST", "PATCH"])(
+    "Bun does not send a request of method %s again after its kept-alive connection closed: it reports the reset",
     async (method) => {
       const server = keptAliveThenRefusing();
       try {
@@ -113,7 +125,7 @@ describe("reachedNothing", () => {
           (caught: unknown) => caught
         );
         expect(server.read).toEqual(["GET /write HTTP/1.1", `${method} /write HTTP/1.1`]);
-        expect(error).toMatchObject({ code: "ECONNREFUSED" });
+        expect(error).toMatchObject({ code: "ECONNRESET" });
         expect(reachedNothing(error, method)).toBe(false);
       } finally {
         server.stop();
@@ -176,7 +188,7 @@ function keptAliveThenRefusing(): {
         const head = chunk.toString("latin1");
         if (!/^[A-Z]+ \//.test(head)) return;
         read.push(head.split("\r\n")[0] ?? "");
-        if (head.startsWith("GET ")) {
+        if (read.length === 1) {
           socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
           return;
         }
