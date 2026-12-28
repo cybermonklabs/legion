@@ -209,7 +209,9 @@ start() {
   # slower. A failed read retries from the bytes it has (--remote_retries), and each retryable
   # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
-  # failed, Bazel rejects every later remote call of the command.
+  # failed, Bazel rejects remote calls for 60 s, then admits one call without retries. A retryable
+  # failure of that call starts another 60 s. Its success, or an error that Bazel does not retry,
+  # lets the command use the cache again.
   # Each Bazel command holds at most 100 calls to the cache at once: one connection
   # (--remote_max_connections) of 100 calls (--remote_max_concurrency_per_connection, set to Bazel
   # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
@@ -230,6 +232,7 @@ start() {
     echo "common --experimental_remote_failure_rate_threshold=10"
     echo "common --experimental_remote_failure_window_interval=60s"
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
+    echo "common --experimental_remote_circuit_breaker_recovery_delay=60s"
     echo "common --remote_max_connections=1"
     echo "common --remote_max_concurrency_per_connection=100"
   } >> "$HOME/.bazelrc"

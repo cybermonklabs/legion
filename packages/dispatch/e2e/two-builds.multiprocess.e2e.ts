@@ -40,7 +40,6 @@ import { controlRow } from "./filters";
 import {
   binaryB,
   type DispatchProcess,
-  dispatchProcesses,
   pinnedTo,
   processPinCookie,
   processPinHeader,
@@ -888,7 +887,7 @@ async function walk(
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       if (problems.length > 0) failures.push({ problems, url: visit.url });
     }
@@ -1244,7 +1243,7 @@ async function roll(
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
       if (problems.length > 0) {
@@ -1313,7 +1312,7 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
   page,
 }) => {
   const missing = "/assets/index-missing.js";
-  for (const target of dispatchProcesses) {
+  for (const target of ["a", "b"] as const) {
     const from = `GET ${missing} from Dispatch ${target.toUpperCase()}`;
     await page.setExtraHTTPHeaders(pinnedTo(target));
     const response = await page.goto(missing);
@@ -1329,7 +1328,7 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
       .filter((request) => request.path === missing)
       .map((request) => request.upstream),
     "each process answered the request pinned to it"
-  ).toEqual(dispatchProcesses);
+  ).toEqual(["a", "b"]);
 });
 
 const retentionBuildVariable = "DISPATCH_E2E_RETENTION_BUILD";

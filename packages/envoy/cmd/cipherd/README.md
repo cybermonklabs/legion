@@ -69,6 +69,22 @@ This kind takes no machine ID, requires the all-projects scope `*`, and receives
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
+With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
+`BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
+Project keys are separated by spaces or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array such as
+`json=["example-machine", "example host"]` for static ids with interior spaces.
+Only the `json=` prefix selects JSON; a value beginning with `[` alone keeps the space/comma form.
+Malformed selected JSON is refused without printing its value.
+The first list includes each `proof-frontier` entry's projects; the second includes every listener,
+webhook-listener, dispatch and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
+Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
+The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
+With the auth service off, it reads neither list.
+The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
+Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
+Render both variables before deploying a release that requires them; an older release ignores them.
+
 **Introspection and strict readers**
 
 Deploy a broker that writes `valid_for` before deploying strict Dispatch and listener readers.
@@ -635,9 +651,10 @@ cd packages/envoy
 go test ./internal/cipher/... ./cmd/cipherd/...
 ```
 
-Postgres-backed tests skip unless `BROKER_TEST_DATABASE_URL` is set;
-`packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them. `FuzzAirlock` skips
-unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/airlock_fuzz_test.go`).
+Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.
+They skip outside CI and fail in GitHub Actions when it is unset.
+`packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them.
+`FuzzAirlock` skips unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/airlock_fuzz_test.go`).
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.

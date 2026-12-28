@@ -38,7 +38,8 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -47,8 +48,10 @@ import { libRowBoundMs, rowWaits } from "./row-waits";
 import {
   buildShelltreeIn,
   controlPlantMark,
+  once,
   parseShellFile,
   parseShellText,
+  parseShellTexts,
   type ShellNode,
   type SourceScan,
   scanSources,
@@ -330,19 +333,6 @@ const nodes = (node: ShellNode | undefined, key: string): ShellNode[] =>
 const child = (node: ShellNode | undefined, key: string): ShellNode | undefined =>
   node?.[key] as ShellNode | undefined;
 const value = (node: ShellNode | undefined): string => (node?.Value as string | undefined) ?? "";
-/** What `read` answers for a syntax node, kept with the node: no reader changes a tree, and
- *  readWrites asks for the same readings of every word again in each of its rounds. */
-function once<T>(read: (node: ShellNode) => T): (node: ShellNode) => T {
-  const known = new WeakMap<ShellNode, { answer: T }>();
-  return (node) => {
-    let kept = known.get(node);
-    if (kept === undefined) {
-      kept = { answer: read(node) };
-      known.set(node, kept);
-    }
-    return kept.answer;
-  };
-}
 const lineOf = (node: ShellNode): number => (child(node, "Pos")?.Line as number | undefined) ?? 0;
 const sourceOf = (text: Buffer, node: ShellNode): string =>
   text
@@ -831,12 +821,12 @@ interface Unit {
  *  the left side of a pipe that it stands on the right of. */
 type Input = { readonly redirects?: ShellNode; readonly pipe?: ShellNode };
 
+type Visit = { node: ShellNode; scope: string; input: readonly Input[] };
+
 /** Each node of a unit with the function it stands in (the unit's scope at its top) and the
  *  inputs that enclose it. A function's body is walked with none: its callers give its input. */
-function commandsOf(
-  unit: Unit,
-  visit: (node: ShellNode, scope: string, input: readonly Input[]) => void
-): void {
+const visitsOf = once((unit: Unit): readonly Visit[] => {
+  const visits: Visit[] = [];
   const walk = (node: unknown, scope: string, input: readonly Input[]): void => {
     if (Array.isArray(node)) {
       for (const each of node) walk(each, scope, input);
@@ -845,11 +835,11 @@ function commandsOf(
     if (typeof node !== "object" || node === null) return;
     const shell = node as ShellNode;
     if (shell.Type === "FuncDecl") {
-      visit(shell, scope, input);
+      visits.push({ node: shell, scope, input });
       walk(child(shell, "Body"), `function ${value(child(shell, "Name"))}`, []);
       return;
     }
-    if ("Pos" in shell) visit(shell, scope, input);
+    if ("Pos" in shell) visits.push({ node: shell, scope, input });
     if (shell.Type === "BinaryCmd" && (shell.Op === "|" || shell.Op === "|&")) {
       walk(child(shell, "X"), scope, input);
       walk(child(shell, "Y"), scope, [...input, { pipe: child(shell, "X") as ShellNode }]);
@@ -859,10 +849,11 @@ function commandsOf(
       "Cmd" in shell && nodes(shell, "Redirs").length > 0
         ? [...input, { redirects: shell }]
         : input;
-    for (const each of Object.values(shell)) if (typeof each === "object") walk(each, scope, inner);
+    for (const key in shell) if (typeof shell[key] === "object") walk(shell[key], scope, inner);
   };
   walk(unit.tree, unit.scope, []);
-}
+  return visits;
+});
 
 /** What the reader knows of every variable, array and argument list of a scan, read over all
  *  its files together, as one namespace: bash has one, and a library's function writes its
@@ -1247,7 +1238,7 @@ function wordsOf(node: ShellNode): ShellNode[] {
     else if (typeof each === "object" && each !== null) {
       const shell = each as ShellNode;
       if (shell.Parts !== undefined && shell.Type === undefined) found.push(shell);
-      for (const inner of Object.values(shell)) if (typeof inner === "object") walk(inner);
+      for (const key in shell) if (typeof shell[key] === "object") walk(shell[key]);
     }
   };
   walk(nodes(node, "Stmts"));
@@ -1517,7 +1508,7 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     at = next + skip;
   }
   // A shell's program: its `-c` text and the words after it, or its standard input.
-  const shellAt = (at: number): void => {
+  const shellAt = (at: number): Program[] => {
     let next = at + 1;
     let string = false;
     let stdin = false;
@@ -1539,8 +1530,8 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     const operand = args[next];
     const command = literals[at] ?? nameAt(at) ?? "a command word that may be a shell, with";
     if (string && operand !== undefined)
-      found.push({ kind: "string", command, text: operand, args: args.slice(next + 1), own: true });
-    else if (!string && (stdin || operand === undefined)) found.push({ kind: "stdin", command });
+      return [{ kind: "string", command, text: operand, args: args.slice(next + 1), own: true }];
+    return !string && (stdin || operand === undefined) ? [{ kind: "stdin", command }] : [];
   };
   for (const at of candidates) {
     const word = args[at] as ShellNode;
@@ -1549,7 +1540,7 @@ function programsOf(args: readonly ShellNode[]): Program[] {
       found.push({ kind: "word", word });
       // A command word the reader cannot read may be a shell: a `-c` after it gives its text.
       if (/^-[A-Za-z]*c/.test(literals[at + 1] ?? "")) {
-        shellAt(at);
+        found.push(...shellAt(at));
         continue;
       }
     }
@@ -1572,16 +1563,12 @@ function programsOf(args: readonly ShellNode[]): Program[] {
       if (callback !== undefined)
         found.push({ kind: "string", command: name, text: callback, args: [], own: false });
     }
-    if (shells.test(name)) shellAt(at);
+    if (shells.test(name)) found.push(...shellAt(at));
   }
   // A shell named among another command's arguments with a `-c` (a wrapper's `"$@"` runs it).
   for (let at = first + 1; at < args.length; at++)
-    if (
-      !candidates.includes(at) &&
-      shells.test(nameAt(at) ?? "") &&
-      /^-[A-Za-z]*c/.test(literals[at + 1] ?? "")
-    )
-      shellAt(at);
+    if (!candidates.includes(at) && shells.test(nameAt(at) ?? ""))
+      found.push(...shellAt(at).filter(({ kind }) => kind === "string"));
   return found;
 }
 
@@ -1854,23 +1841,30 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
     scope: `script ${file}`,
     followed: true,
   }));
-  for (let index = 0; index < units.length; index++) {
-    const unit = units[index] as Unit;
-    commandsOf(unit, (node, scope) => {
-      for (const string of stringsOf(node)) {
-        const tree = parsedString(unit, string.text);
-        if (typeof tree === "string") continue;
-        const line = unit.line + lineOf(string.text) - 1;
-        units.push({
-          file: unit.file,
-          text: Buffer.from(literalWord(string.text) ?? ""),
-          tree,
-          line,
-          scope: string.own ? `string ${unit.file}:${line}` : scope,
-          followed: unit.followed && string.command === "trap",
-        });
+  for (let from = 0; from < units.length; ) {
+    const strings = units.slice(from).flatMap((unit) => {
+      const found: { unit: Unit; scope: string; string: ReturnType<typeof stringsOf>[number] }[] =
+        [];
+      for (const { node, scope } of visitsOf(unit)) {
+        for (const string of stringsOf(node)) found.push({ unit, scope, string });
       }
+      return found;
     });
+    parseShellTexts(strings.flatMap(({ string }) => literalWord(string.text) ?? []));
+    from = units.length;
+    for (const { unit, scope, string } of strings) {
+      const tree = parsedString(unit, string.text);
+      if (typeof tree === "string") continue;
+      const line = unit.line + lineOf(string.text) - 1;
+      units.push({
+        file: unit.file,
+        text: Buffer.from(literalWord(string.text) ?? ""),
+        tree,
+        line,
+        scope: string.own ? `string ${unit.file}:${line}` : scope,
+        followed: unit.followed && string.command === "trap",
+      });
+    }
   }
   return units;
 }
@@ -1893,7 +1887,7 @@ function readWrites(units: readonly Unit[]): Reading {
   };
   for (const unit of units) {
     const commandWords = new Set<ShellNode>();
-    commandsOf(unit, (node, scope) => {
+    for (const { node, scope } of visitsOf(unit)) {
       if (node.Type === "FuncDecl") {
         const name = value(child(node, "Name"));
         reading.functions.set(name, [...(reading.functions.get(name) ?? []), unit.file]);
@@ -1912,7 +1906,9 @@ function readWrites(units: readonly Unit[]): Reading {
             if (!oneWord(word)) placed = false;
             return literal !== undefined && /^[A-Za-z_]\w*$/.test(literal) ? literal : undefined;
           });
-          reading.calls.set(command, [...(reading.calls.get(command) ?? []), named]);
+          const calls = reading.calls.get(command);
+          if (calls === undefined) reading.calls.set(command, [named]);
+          else calls.push(named);
         }
         const first = commandAt(literals);
         const runs = first === undefined ? undefined : literals[first];
@@ -1929,14 +1925,14 @@ function readWrites(units: readonly Unit[]): Reading {
           reading.moved.add(scope);
       }
       const variant = value(child(node, "Variant"));
-      if (node.Type !== "DeclClause" || !scope.startsWith("function ")) return;
+      if (node.Type !== "DeclClause" || !scope.startsWith("function ")) continue;
       const args = nodes(node, "Args");
       const global = args.some(
         (arg) =>
           arg.Name === undefined && /^-[A-Za-z]*g/.test(literalWord(child(arg, "Value")) ?? "")
       );
       if (variant !== "local" && (global || (variant !== "declare" && variant !== "typeset")))
-        return;
+        continue;
       const own = reading.locals.get(scope) ?? new Set<string>();
       for (const arg of args) {
         const name =
@@ -1944,7 +1940,7 @@ function readWrites(units: readonly Unit[]): Reading {
         if (name !== undefined && /^[A-Za-z_]\w*$/.test(name)) own.add(name);
       }
       reading.locals.set(scope, own);
-    });
+    }
     for (const word of wordsOf(unit.tree)) {
       const literal = commandWords.has(word) ? undefined : literalWord(word);
       if (literal !== undefined) reading.mentioned.add(literal);
@@ -1954,10 +1950,10 @@ function readWrites(units: readonly Unit[]): Reading {
   const writers: { unit: Unit; node: ShellNode; scope: string; input: readonly Input[] }[] = [];
   const writing = new Set(["CallExpr", "DeclClause", "WordIter", "ParamExp", "CoprocClause"]);
   for (const unit of units)
-    commandsOf(unit, (node, scope, input) => {
+    for (const { node, scope, input } of visitsOf(unit)) {
       if (writing.has(String(node.Type)) || "Cmd" in node)
         writers.push({ unit, node, scope, input });
-    });
+    }
   for (let round = 0; ; round++) {
     if (round === 32) throw new Error("the start reader's writes did not settle in 32 rounds");
     let changed = false;
@@ -2083,9 +2079,9 @@ function filesSourced(tree: string, unit: Unit, node: ShellNode): string[] | und
 function librariesNamed(tree: string, units: readonly Unit[]): string[] {
   const named = new Set<string>();
   for (const unit of units)
-    commandsOf(unit, (node) => {
+    for (const { node } of visitsOf(unit)) {
       for (const path of filesSourced(tree, unit, node) ?? []) named.add(path);
-    });
+    }
   return [...named];
 }
 
@@ -2132,14 +2128,14 @@ function scanOf(tree: string): TreeScan {
   }
   const sourcedAt = new Set(found.sourcedAt);
   for (const unit of found.units)
-    commandsOf(unit, (node) => {
+    for (const { node } of visitsOf(unit)) {
       const at = `${unit.file}:${unit.line + lineOf(node)}`;
       if (!unit.followed || sourcedAt.has(at) || filesSourced(tree, unit, node)?.length !== 0)
-        return;
+        continue;
       found.refused.push(
         `${at}: ${sourceOf(unit.text, node)}: nothing this scan follows runs it, and it names no file of the tree`
       );
-    });
+    }
   scans.set(tree, found);
   return found;
 }
@@ -2171,15 +2167,15 @@ function scannedCommands(tree: string): { at: string; reading: CommandReading }[
   const reading = readWrites(units);
   for (const [at, refused] of reading.refused) found.push({ at, reading: { found: [], refused } });
   for (const unit of units)
-    commandsOf(unit, (node, scope) => {
-      if (node.Type !== "CallExpr") return;
+    for (const { node, scope } of visitsOf(unit)) {
+      if (node.Type !== "CallExpr") continue;
       const command = readCommand(reading, unit, node, scope);
       if (!unit.followed && filesSourced(tree, unit, node)?.length === 0)
         command.refused.push(
           `${sourceOf(unit.text, node)}: a source in text another shell runs, whose file this reader cannot name`
         );
       found.push({ at: `${unit.file}:${unit.line + lineOf(node)}`, reading: command });
-    });
+    }
   commandReadings.set(tree, found);
   clearedIn.set(tree, reading.cleared);
   return found;
@@ -2325,7 +2321,8 @@ const channelLibraries: readonly { readonly path: string; readonly text: string 
 
 /** Writes `files`, each a path under a fresh tree and the text of a script, with the mark every
  *  plant carries, and runs `body` on that tree. A file directly in scripts/e2e is a script that
- *  runs, as the tree's are; any other is a library. A file's text starts on its second line. */
+ *  runs, as the tree's are, and begins with `#!`; any other is a library. A file's text starts on
+ *  its second line. */
 function inTree(
   files: readonly { readonly path: string; readonly text: string }[],
   body: (tree: string) => void
@@ -2334,9 +2331,9 @@ function inTree(
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });
   for (const { path, text } of files) {
     mkdirSync(dirname(join(tree, path)), { recursive: true });
-    writeFileSync(join(tree, path), `#!/usr/bin/env bash\n${text}\n${controlPlantMark}\n`, {
-      mode: /^scripts\/e2e\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644,
-    });
+    const runs = /^scripts\/e2e\/[^/]+\.sh$/.test(path);
+    const first = runs ? "#!/usr/bin/env bash" : "# shellcheck shell=bash";
+    writeFileSync(join(tree, path), `${first}\n${text}\n${controlPlantMark}\n`, { mode: 0o755 });
   }
   body(tree);
 }
@@ -2409,7 +2406,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 
   test("control: a cleared write clears its own word in its own file, and nothing else", () => {
-    const file = "scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh";
+    const file = "scripts/e2e/lib/cleared-here.sh";
     const elsewhere = "scripts/e2e/lib/elsewhere.sh";
     const listed = '"DATABASE_URL=$base"';
     const other = '"DATABASE_URL=$database_url"';
@@ -2424,23 +2421,28 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       });
       return answer;
     };
-    expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
-    expect(read(elsewhere, listed)).toEqual({
-      found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
-      met: false,
-    });
-    expect(read(file, other)).toEqual({
-      found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
-      met: false,
-    });
-    expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
-      found: [
-        `${file}:3: TOKEN (through $@)`,
-        `${file}:4: ${listed}`,
-        `${file}:4: TOKEN (through $base)`,
-      ],
-      met: true,
-    });
+    cleared = new Set([`${file}: ${listed}`]);
+    try {
+      expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
+      expect(read(elsewhere, listed)).toEqual({
+        found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
+        met: false,
+      });
+      expect(read(file, other)).toEqual({
+        found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
+        met: false,
+      });
+      expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
+        found: [
+          `${file}:3: TOKEN (through $@)`,
+          `${file}:4: ${listed}`,
+          `${file}:4: TOKEN (through $base)`,
+        ],
+        met: true,
+      });
+    } finally {
+      cleared = undefined;
+    }
   });
 
   // Each refusal is a named exception with a checked reason: either no secret-named setting
@@ -2466,12 +2468,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The runner-steps test gives the client --env NAME=x for each name the runner sets in a step, and expects a refusal. Every value is the letter x.",
-        refused: [
-          'scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh:75: refused "$name=x": a setting whose name is a variable, known only at run time',
-        ],
-      },
-      {
         why: "await_start runs the readiness command after its first four arguments. The one shell among its callers' commands is the bash -c in results-many-heads.sh's start_stack. Its text reads a listener's /healthz at the URL it is given.",
         refused: [
           'scripts/e2e/lib/rig.sh:254: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2484,7 +2480,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each bash -c names its library in an argument. daemon-go-job.sh's daemon_go_fetch_jj, jj_digest and jj_version use the checkout's .github/scripts/ci-tools.sh under $root. Only CI_TOOLS_MANIFEST comes from the tested tree. daemon_go_nats_copy, nats_recipe and the bucket test use lib/daemon-go-job-run.sh. The scan reads both files.",
+        why: "Each bash -c names its library in an argument. daemon-go-job.sh's daemon_go_fetch_jj, jj_digest and jj_version use the checkout's .github/scripts/ci-tools.sh under $root. Only CI_TOOLS_MANIFEST comes from the tested tree. daemon_go_nats_copy and nats_recipe use lib/daemon-go-job-run.sh. The scan reads both files.",
         refused: [
           ...[399, 526, 529].map(
             (line) =>
@@ -2494,20 +2490,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
             (line) =>
               `scripts/e2e/daemon-go-job.sh:${line}: . "$1": a source in text another shell runs, whose file this reader cannot name`
           ),
-          'scripts/e2e/lib/daemon-go-job-bucket.test.sh:162: . "$1": a source in text another shell runs, whose file this reader cannot name',
         ],
       },
       {
-        why: "tar-pin.sh prints each container's release name from its image's /etc/os-release, which holds assignments and starts nothing.",
-        refused: [112, 152].map(
-          (line) =>
-            `scripts/e2e/tar-pin.sh:${line}: . /etc/os-release: a source in text another shell runs, whose file this reader cannot name`
-        ),
-      },
-      {
-        why: "process-tree.sh's procs_naming assigns local batch fixed single-quoted shell text. Its xargs sh -c command takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds walk_snap, either the fixed local snap awk program or the literal BEGIN { exit }. NAMING_MOVED holds the fixed local moved awk program. No caller text is interpolated into shell or awk source. These settings hold programs, not credentials.",
+        why: "process-tree.sh's procs_naming assigns local batch fixed single-quoted shell text. Its xargs bash -pc command takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_MOVED holds the fixed local moved awk program or nothing. No caller text is interpolated into shell or awk source. These settings hold programs, not credentials.",
         refused: [
-          'scripts/e2e/lib/process-tree.sh:908: sh "$batch": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/process-tree.sh:908: bash "$batch": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
@@ -2587,19 +2575,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "checkpoint's callers in hnsw-freeze.sh's run_stage, build, control and top-level commands pass closed evidence files and their names. They hold stage records, identities, hashes and proof results. checkpoint constructs name from cf-$mode and that evidence name, then launches RT_STORE put with only PATH and TMPDIR in its environment. The $1 and $name words are file/name inputs, not shell source or secret-named settings. These exceptions cover only that forwarding site.",
-        refused: [
-          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$name"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-        ],
-      },
-      {
-        why: "run_stage in hnsw-freeze.sh shifts its label and log before forwarding the remaining arguments. Its callers in cleanup, build, control and the scenarios and seed branches run go build/clean, rm, freeze-test, or the local fetch_baseline/archive_baseline functions. Those literal commands take build options, scratch/evidence paths, proof modes and commit identities, not secret-named settings. DATABASE_URL stays in the environment. This exception covers the forwarding site, not arbitrary shell programs.",
-        refused: [
-          'scripts/e2e/lib/hnsw-freeze.sh:72: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-        ],
-      },
-      {
         why: "plan-pointer-drive.sh's run_attempt gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process in rig.sh runs these words after shifting the service name. The reader retains bash in the combined arguments but does not bind its script operand. No secret-named setting is in these command arguments.",
         refused: [
           'scripts/e2e/lib/rig.sh:438: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2642,7 +2617,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               line +
               ': trap "rm -f \\"$tmp\\"": a command string that is not literal text, which this reader does not read'
           ),
-          'scripts/e2e/tar-pin.sh:134: sh "$dpkg_answer": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
@@ -2718,7 +2692,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
         ],
       },
       {
@@ -2917,13 +2890,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The tar pin's ARG values are TAR_VERSION and two SHA-256 digests; problems reports malformed ARG NAME= lines, not a secret setting.",
-        refused: [
-          'scripts/e2e/lib/tar-pin-verdict.sh:84: "${values[i]}": an array whose words come at run time, from ${line#"ARG ${names[i]}="}',
-          'scripts/e2e/lib/tar-pin-verdict.sh:90: "$problems": an array whose words come at run time, from "; it holds ${counts[i]} ARG ${names[i]}= lines, where a pin holds one" ${line#"ARG ${names[i]}="}',
-        ],
-      },
-      {
         why: "The indirect value in multi-repo-acceptance.sh's repository-input loop is an owner/name checked against repo_shape_re. printf %q quotes it only for fail's diagnostic message. It is not a credential.",
         refused: [
           'scripts/e2e/multi-repo-acceptance.sh:163: "$(printf \'%q\' \\"${!name}\\")": a substitution whose words come at run time, from "${!name}"',
@@ -2933,7 +2899,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "The fail functions' $* joins diagnostic messages. The names CLEAN_SESSION_STOP_PG_DSN, LEGION_TEST_PG_DSN and ENVOY_SESSION_STATES_PG_DSN are the variable names that require_loopback_env and require_loopback_dsn take, not their DSN values.",
         refused: [
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
-          'scripts/e2e/tar-pin.sh:87: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
         ],
       },
       {
@@ -2966,12 +2931,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "kept is a nameref to head_dirs or base_dirs in plan-pointer-drive.sh's summary loop, the run's kept directories.",
         refused: [
           'scripts/e2e/plan-pointer-drive.sh:554: "${kept[@]}": an array whose words come at run time, from $kept',
-        ],
-      },
-      {
-        why: "read_to runs one read of the run's own, a function named at each of its calls in capture. None is a shell.",
-        refused: [
-          'scripts/e2e/workflow-production.sh:328: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
     ];
@@ -4132,6 +4091,12 @@ describe("start settings controls", () => {
       refused: [
         "2: bash $'env DISPATCH_TOKEN=\"$T\" true\\n((': a command string that does not parse as shell, which this reader does not read",
       ],
+    },
+    {
+      title: "a shell program: a wrapper of the script's own, bash p c",
+      lines: ["with_lock bash --norc -p -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
     },
     {
       title: "a command's input: bash rematch",

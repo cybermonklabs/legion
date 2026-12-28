@@ -13,7 +13,7 @@ import {
   DISPATCH_INVALID_AS_OF,
 } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import {
