@@ -500,11 +500,13 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 	return nil, callerMount{}
 }
 
+// callerHookedDocuments gives served a document service with the test hooks on. Its rooms never idle
+// out, since the hooks read which rooms are open: a read must not answer by how long the world has run.
 func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *store.Store) {
 	t.Helper()
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(testServerURL, nil, nil),
-		Logger: deps.Logger, TestHooks: true,
+		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: repairRoomsNeverIdleOut,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

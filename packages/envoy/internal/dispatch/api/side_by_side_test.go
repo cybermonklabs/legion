@@ -250,6 +250,8 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	if setting.hooks {
 		callerHookedDocuments(t, registered, &deps, served)
 	}
+	// An armed socket pause holds the next socket of its document, so the rooms open first.
+	holdSideBySideRooms(t, handler, registered, of.Rooms)
 	armSideBySidePauses(t, handler, of.Armed)
 	world.handler, world.served, world.database = handler, registered, served
 	runRelayBesideUntil(registered, world.outbox, cleanupsOf(t))
@@ -272,6 +274,30 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 }
 
 func sideBySideTokenKey() []byte { return testSigningKey.Derive(store.GitHubTokenKeyInfo)[0] }
+
+// openSideBySideRooms answers the documents whose room served holds open.
+func openSideBySideRooms(t *testing.T, served *server) []string {
+	t.Helper()
+	rooms, ok := served.deps.Docs.(documentTestHooks)
+	if !ok {
+		t.Fatalf("the world's documents are a %T, which answers no open rooms", served.deps.Docs)
+	}
+	return rooms.ResidentRooms()
+}
+
+// holdSideBySideRooms opens the room of each document of rooms on the server handler serves, as a page
+// that shows the document to alice does, and closes the page's socket: the room stays open.
+func holdSideBySideRooms(t *testing.T, handler http.Handler, served *server, rooms []string) {
+	t.Helper()
+	pages := httptest.NewServer(handler)
+	testcleanup.Add(t, pages.Close)
+	for _, room := range rooms {
+		openRigRoom(t, pages, room, http.Header{"X-Dispatch-User": {"alice"}}, "alice").Close()
+	}
+	if opened := openSideBySideRooms(t, served); !slices.Equal(opened, rooms) {
+		t.Fatalf("the server holds the rooms %q open, want the recorder's %q", opened, rooms)
+	}
+}
 
 func sideBySideListen(t *testing.T, handler http.Handler) string {
 	t.Helper()

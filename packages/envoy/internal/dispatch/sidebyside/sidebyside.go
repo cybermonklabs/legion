@@ -271,6 +271,10 @@ type World struct {
 	// Armed is each test-hook pause the world's server armed while the world was built: only that
 	// server's memory holds it, so the serve mode arms it again on the server it builds.
 	Armed []string `json:"armed,omitempty"`
+	// Rooms is each document whose room the world's server holds open once the world is built: its
+	// drives read the open rooms, and a room holds its document's live text, so the serve mode opens
+	// each on the server it builds.
+	Rooms []string `json:"rooms,omitempty"`
 	// TagKey is the key the world's servers seal a question map's ETag with.
 	TagKey []byte `json:"tag_key,omitempty"`
 	// GitHubTokenKey is the key the world's servers seal a person's GitHub tokens with.
