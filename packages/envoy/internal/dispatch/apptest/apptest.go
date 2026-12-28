@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -61,7 +62,7 @@ func New(t testing.TB, options ...Option) Server {
 		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
 	}
 	mux := &routing.RecordingMux{}
-	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules))
+	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
 	testcleanup.Add(t, background.Wait)
 	return Server{Mux: mux, Modules: set.modules, Composed: composed}
 }
