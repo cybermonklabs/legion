@@ -23,6 +23,16 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install 
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
+dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. Its
+output stays packed, and an action that reads it unpacks it in its own work directory
+(UNPACK_RELEASE).
+
+dispatch_release_source: makes the three from the commit, the Bun registry and the Go proxy
+(release-source.sh), for a commit with no published archive.
+
+Those two are actions of their own, and the only ones with the network. Where the remote cache holds
+the build of what they fetch, Bazel reads their outputs' digests from it and writes none of the files.
+
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
 source files (pmdoc's corpus and block manifest, text's reference-form fixtures), its server and
@@ -41,9 +51,10 @@ load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
     ":release_builds.bzl",
-    _dispatch_release_archive = "dispatch_release_archive",
     _dispatch_release_build = "dispatch_release_build",
-    _dispatch_release_inputs = "dispatch_release_inputs",
+    _dispatch_release_fetch = "dispatch_release_fetch",
+    _dispatch_release_member = "dispatch_release_member",
+    _dispatch_release_source = "dispatch_release_source",
     _dispatch_tree_build = "dispatch_tree_build",
 )
 
@@ -157,6 +168,7 @@ def dispatch_build_test(
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
+        files += native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True)
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
@@ -204,9 +216,11 @@ def _inner_data(inner):
     own = "//%s:" % native.package_name()
     return [":" + label[len(own):] if label.startswith(own) else label for label in (rule.get("data") or [])]
 
-dispatch_release_inputs = _dispatch_release_inputs
+dispatch_release_source = _dispatch_release_source
 
-dispatch_release_archive = _dispatch_release_archive
+dispatch_release_fetch = _dispatch_release_fetch
+
+dispatch_release_member = _dispatch_release_member
 
 dispatch_release_build = _dispatch_release_build
 

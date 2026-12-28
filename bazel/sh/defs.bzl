@@ -51,9 +51,9 @@ parts among them, a bun_test or bun_script_test (bazel/bun/defs.bzl), and a tool
 not under block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says
 what such a test cannot also be.
 
-requires-docker and requires-userns tests run where the CI job itself runs, never on a remote
-executor, which has no Docker and gives no unprivileged user namespace: test_tags adds
-no-remote-exec to each, so a new one cannot forget it, and to no other test.
+requires-docker, requires-userns and requires-ptrace tests run where the CI job itself runs, never
+on a remote executor, which has no Docker, gives no unprivileged user namespace and can refuse
+ptrace: test_tags adds no-remote-exec to each, so a new one cannot forget it, and to no other test.
 
 deadline_test, service_deadline_test, test_tags and the deadline and tag helpers are in
 deadline.bzl, and the rule class timed_service_test in timed_service.bzl; this file re-exports
@@ -73,6 +73,7 @@ load(
     ":deadline.bzl",
     _NO_REMOTE_EXEC = "NO_REMOTE_EXEC",
     _REQUIRES_DOCKER = "REQUIRES_DOCKER",
+    _REQUIRES_PTRACE = "REQUIRES_PTRACE",
     _REQUIRES_USERNS = "REQUIRES_USERNS",
     _RUN_ATTRS = "RUN_ATTRS",
     _deadline_of = "deadline_of",
@@ -87,6 +88,8 @@ load(":timed_service.bzl", _timed_service_test = "timed_service_test")
 REQUIRES_DOCKER = _REQUIRES_DOCKER
 
 REQUIRES_USERNS = _REQUIRES_USERNS
+
+REQUIRES_PTRACE = _REQUIRES_PTRACE
 
 NO_REMOTE_EXEC = _NO_REMOTE_EXEC
 
@@ -150,7 +153,7 @@ def docker_images_check(target, tags, images, env = {}):
 def without_docker(tags):
     """Remove the Docker contract from a part that starts none of its base's images: requires-docker,
     and the requires-network and no-remote-exec it brought (test_tags); a part that still needs user
-    namespaces gets no-remote-exec back from test_tags."""
+    namespaces or ptrace gets no-remote-exec back from test_tags."""
     if REQUIRES_DOCKER not in tags:
         return tags
     return without(tags, [REQUIRES_DOCKER, "requires-network", NO_REMOTE_EXEC])
@@ -247,9 +250,9 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
     The `<name>_inner` executable holds the runner and data, with ci-service-inner and inner_tags.
-    The service runner passes the arguments and server URLs. With a deadline it is a
-    `<name>_service` executable; the timed test is the only test target. The owner runs
-    under block-network unless service_test_tags says otherwise.
+    The service runner passes the arguments and server URLs. With a deadline the public
+    test owns the private `<name>_service` launcher's runfiles. The owner runs under
+    block-network unless service_test_tags says otherwise.
     test_tags comes first, so a target tagged with an exit keeps its external
     (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused: this
     runner loads no images, which a Go test's service owner does (bazel/go/defs.bzl).

@@ -9,6 +9,7 @@ public names at the end let bazel/controls.bzl's macros load them. The file stay
 file, and //bazel:control_run.sh is visible in //bazel.
 """
 
+load("@rules_itest//:itest.bzl", "ServiceTestLauncherInfo")
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
 load("//bazel/control:defs.bzl", "apply_control")
 
@@ -177,7 +178,7 @@ def _test_invocation_impl(_target, ctx):
         service = attr.service
         inner = service[_TestInvocationInfo]
         return [_TestInvocationInfo(
-            args = [attr.args[0], service[DefaultInfo].files_to_run.executable.short_path] + inner.args,
+            args = [attr.args[0], service[ServiceTestLauncherInfo].launcher.short_path] + inner.args,
             env = inner.env,
             services = inner.services,
             tags = tags,

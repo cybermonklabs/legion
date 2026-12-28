@@ -30,7 +30,6 @@ import (
 const (
 	requestLimit = 2 << 20
 	resultLimit  = 4 << 20
-	parseLimit   = 10 * time.Second
 )
 
 var parsers = []struct {
@@ -174,7 +173,14 @@ func run(launchEnvironment []string) error {
 	case "exit":
 		return fmt.Errorf("deliberate helper death")
 	case "parse":
-		response.Status, response.Parses = "parsed", parseTexts(input.Texts)
+		response.Status = "parsed"
+		for _, text := range input.Texts {
+			var parses []parseResult
+			for _, parser := range parsers {
+				parses = append(parses, parseText(parser.name, parser.parse, string(text)))
+			}
+			response.Parses = append(response.Parses, parses)
+		}
 	default:
 		return fmt.Errorf("unknown helper mode")
 	}
@@ -257,33 +263,6 @@ func validateRequest(input request) error {
 		}
 	}
 	return nil
-}
-
-func parseTexts(texts [][]byte) [][]parseResult {
-	type answer struct {
-		text, parser int
-		parsed       parseResult
-	}
-	answers := make(chan answer, len(texts)*len(parsers))
-	parses := make([][]parseResult, len(texts))
-	for text := range texts {
-		for index, parser := range parsers {
-			parses[text] = append(parses[text], parseResult{Parser: parser.name, Status: "hang", Error: []byte("no end after " + parseLimit.String())})
-			go func() {
-				answers <- answer{text, index, parseText(parser.name, parser.parse, string(texts[text]))}
-			}()
-		}
-	}
-	limit := time.After(parseLimit)
-	for range cap(answers) {
-		select {
-		case done := <-answers:
-			parses[done.text][done.parser] = done.parsed
-		case <-limit:
-			return parses
-		}
-	}
-	return parses
 }
 
 func parseText(parser string, parse func(string) (map[string]any, error), text string) (response parseResult) {

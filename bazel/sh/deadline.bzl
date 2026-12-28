@@ -4,8 +4,8 @@ documents and re-exports.
 They are apart from bazel/sh/defs.bzl because bazel-diff hashes each target with the text, not the
 loads, of each .bzl file on its instantiation stack: the targets these macros declare then no
 longer take the text of defs.bzl's harness, runner and step macros. Their rule class
-timed_service_test is in timed_service.bzl, which loads nothing, so the loads here stay out of the
-rule class's hash.
+timed_service_test is in timed_service.bzl, which loads only rules_itest, so the loads here stay
+out of the rule class's hash.
 """
 
 load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
@@ -20,7 +20,10 @@ REQUIRES_DOCKER = "requires-docker"
 
 REQUIRES_USERNS = "requires-userns"
 
+REQUIRES_PTRACE = "requires-ptrace"
+
 NO_REMOTE_EXEC = "no-remote-exec"
+_LOCAL_ONLY = [REQUIRES_DOCKER, REQUIRES_USERNS, REQUIRES_PTRACE]
 _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
 
 def _docker_tags_refusal(tags):
@@ -32,14 +35,15 @@ def _docker_tags_refusal(tags):
 
 def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox,
-    and no-remote-exec to a requires-docker or requires-userns target and to no other.
+    and no-remote-exec to a requires-docker, requires-userns or requires-ptrace target and to no
+    other.
 
     requires-docker keeps requires-network for the runner's Docker ports and is never made
     external; its loaders are inputs of its key. Other requires-network tests stay external;
     cacheable lifts only the external added for no-sandbox or local.
     """
     tags = without(list(tags or []), [NO_REMOTE_EXEC])
-    local_only = [NO_REMOTE_EXEC] if REQUIRES_DOCKER in tags or REQUIRES_USERNS in tags else []
+    local_only = [NO_REMOTE_EXEC] if any([tag in tags for tag in _LOCAL_ONLY]) else []
     if REQUIRES_DOCKER in tags:
         reason = _docker_tags_refusal(tags)
         if reason:
@@ -192,7 +196,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         )
 
 def service_deadline_test(name, service, deadline, args, tags, data = [], timeout = None, size = None, **kwargs):
-    """Run a service_test and all its startup and cleanup under the hard deadline."""
+    """Run the service launcher and all its startup and cleanup under the hard deadline."""
     timed_service_test(
         name = name,
         service = service,

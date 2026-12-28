@@ -125,7 +125,6 @@ def daemon_test_parts(daemon_test_env):
         data = plugin_pack_caps.data + native.glob(["testdata/**"]) + [
             ":daemon_plugin_releases",
             ":rig_binary",
-            ":test_files",
         ],
         deadline = 120,
         env = {
@@ -186,7 +185,6 @@ def daemon_test_parts(daemon_test_env):
         data = caps.data + native.glob(["testdata/**"]) + PLUGIN_SOURCES + [
             ":daemon_step_models_chain_plugins",
             ":rig_binary",
-            ":test_files",
             "//:go_work",
             "//packages/daemon/cmd/legion",
             "//packages/daemon/cmd/legiond",
