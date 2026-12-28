@@ -14,7 +14,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -78,15 +77,14 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 	return files, nil
 }
 
+// encodeOpenAPISpec writes spec as a json.Encoder with a two-space indent and no HTML escaping
+// writes it, a newline at its end, in one pass (openAPIWriter).
 func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error) {
-	var rendered bytes.Buffer
-	encoder := json.NewEncoder(&rendered)
-	encoder.SetIndent("", "  ")
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(spec); err != nil {
+	rendered, err := writeOpenAPISpec(spec)
+	if err != nil {
 		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
 	}
-	return rendered.Bytes(), nil
+	return rendered, nil
 }
 
 func openAPIDocumentPathOf(version apiVersion) string {
@@ -597,7 +595,7 @@ func (e *openAPIEmitter) schema(value any) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reflect %T: %w", value, err)
 	}
-	simple, err := reflected.ToSchemaOrBool().ToSimpleMap()
+	simple, err := openAPISimpleMap(&reflected)
 	if err != nil {
 		return nil, fmt.Errorf("render the schema of %T: %w", value, err)
 	}
@@ -609,7 +607,7 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 	if e.declared[name] {
 		return
 	}
-	simple, err := schema.ToSchemaOrBool().ToSimpleMap()
+	simple, err := openAPISimpleMap(&schema)
 	if err != nil {
 		e.fail("render schema %s: %v", name, err)
 		return
@@ -1015,7 +1013,7 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 				return nil, fmt.Errorf("%s.%s: %w", structure.Name(), field.Name, err)
 			}
 		}
-		schema, err := reflected.ToSchemaOrBool().ToSimpleMap()
+		schema, err := openAPISimpleMap(&reflected)
 		if err != nil {
 			return nil, fmt.Errorf("render the schema of %s.%s: %w", structure.Name(), field.Name, err)
 		}

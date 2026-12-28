@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The OpenAPI emitter does less work for each document. It builds each reflected schema's map
+  directly, not by encoding the schema to JSON and decoding the bytes, and it writes the document
+  in one pass, not by letting each openapi-go type encode its parts for the level above to check
+  and copy again. Both committed documents, and the /api/v2 document a server serves under its
+  ETag, are the same bytes as before.
+time: 2026-12-28T16:19:13Z
+custom:
+  Issue: INFRA-9347
