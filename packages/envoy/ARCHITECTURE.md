@@ -226,14 +226,15 @@ The three share one module, which pins their dependency versions, and one image;
   The worker silently re-shows the newer one when the tags match.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
-  Only `worker` needs the schema login and writes migration versions, project-visibility snapshots and exact public-release proofs for stored private records.
+  Only `worker` needs the schema login and writes migration versions, project-visibility snapshots, exact public-release proofs for stored private records and the change marks of their issues.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
   Public record views and record-derived issue events use one physical-record eligibility rule: canonical public records, or validated private records with their exact publication proof.
   Stage derivation applies that rule before choosing each run's latest payload, merging launches or calculating intervals, using one audience-aware calculation for authorized and public reads.
   The heavy rule views carry the audience as a grouping key in one plain calculation, so a bounded refresh computes both arrays without nested parameterized-view analysis.
   Shared inputs feed both audiences; reader wrappers and stored tuple fields omit the discriminator.
   Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays; missing public arrays read empty, never as authorized data.
-  Proof insertion marks the affected issue through the existing timeline change source, so a fresh observation can release stored derivatives without another record.
+  The worker marks the affected issue changed before it stores the proof, because a stored proof is never captured again.
+  The proof's view marks the issue once more, so a refresh that ran between the two does not leave it out.
   Current public-project, repository and check-result gates remain read-time restrictions.
   A proof certifies only an identity captured before a fresh source visibility read that finds its project public; neither a delayed snapshot insert nor a new record inherits another record's proof.
   Candidate capture and proof failures leave visibility refresh running, and neither reader role may select the proof table or the internal audience helpers.
