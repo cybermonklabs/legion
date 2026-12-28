@@ -350,12 +350,12 @@ test("pending keeps the old payload and tag until a clipped answer for the reque
 });
 
 test.each([
-  { page: "experiment", surface: experiment, selection: short },
-  { page: "timeline", surface: timeline, selection: issue },
-  { page: "overview", surface: overview, selection: issue },
+  { page: "experiment", surface: experiment, selection: short, firstReads: 1 },
+  { page: "timeline", surface: timeline, selection: issue, firstReads: 1 },
+  { page: "overview", surface: overview, selection: issue, firstReads: 2 },
 ] as const)(
   "$page sends the declared number of distinct reads ahead",
-  async ({ page, surface, selection }) => {
+  async ({ page, surface, selection, firstReads }) => {
     const queued = new Map<number, FrameRequestCallback>();
     let nextFrame = 0;
     const requestFrame = spyOn(globalThis, "requestAnimationFrame").mockImplementation((draw) => {
@@ -387,12 +387,20 @@ test.each([
       requestFrame.mockRestore();
       cancelFrame.mockRestore();
       await flushReadAhead();
-      const ahead = reads.filter(({ tag }) => tag?.role === "ahead");
-      expect(ahead).toHaveLength(readAheadParts[page]);
+      expect(reads).toEqual([
+        ...Array.from({ length: firstReads }, () =>
+          expect.objectContaining({
+            tag: { role: "first", attempt: 1, window: windowKey(selection.window) },
+          })
+        ),
+        ...Array.from({ length: readAheadParts[page] }, () =>
+          expect.objectContaining({
+            tag: { role: "ahead", attempt: 1, window: windowKey(long.window) },
+          })
+        ),
+      ]);
+      const ahead = reads.slice(firstReads);
       expect(new Set(ahead.map(({ address }) => address)).size).toBe(readAheadParts[page]);
-      expect(ahead.map(({ tag }) => tag?.window)).toEqual(
-        Array.from({ length: readAheadParts[page] }, () => windowKey(long.window))
-      );
     } finally {
       view.unmount();
       requestFrame.mockRestore();

@@ -1,6 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Experiment, ExperimentList } from "../../../../server/surfaces/experiment/contract";
-import type { Receipt, Scope, Selection } from "../../../../shared/contract";
+import {
+  type Receipt,
+  type Scope,
+  type Selection,
+  selectionFrom,
+} from "../../../../shared/contract";
 import {
   contentWindowAttribute,
   loadingSelector,
@@ -82,7 +87,11 @@ function list(hours: number): ExperimentList {
 }
 
 const page = windowPage(render, experiment, (url) => {
-  const hours = Number(url.searchParams.get("hours") ?? 0);
+  const { window } = selectionFrom(url.searchParams);
+  const hours =
+    "hours" in window
+      ? window.hours
+      : (Date.parse(window.to) - Date.parse(window.from)) / 3_600_000;
   return Response.json(
     url.pathname === selectedRead
       ? chosen(url.searchParams.get("experiment") ?? "", hours)
@@ -271,6 +280,44 @@ test("a change whose answer is not ready keeps the old content, marked as old, u
   );
   expect(pendingWindow(view.container)).toBeUndefined();
   expect(view.container.querySelector("main")?.hasAttribute("aria-busy")).toBe(false);
+});
+
+test("a custom Experiment window stays pending with its exact bounds and sends a custom read", async () => {
+  const id = "custom";
+  const initial = at(id, 24);
+  const window = { from: "2026-01-07T12:00:00.000Z", to: "2026-01-08T00:00:00.000Z" };
+  const view = page.open(initial);
+  try {
+    await readAhead(view, id);
+    page.hold((url) => url.searchParams.get("experiment") === id && url.searchParams.has("from"));
+    view.change({ ...initial, window });
+    expect(pendingWindow(view.container)).toBe(windowKey(window));
+    expect(result(view.container)).toBe("Fixture result 24");
+    const request = await until("the custom Experiment read to start", () =>
+      readsOf(page.sent, selectedRead, "experiment", id).find((url) => url.searchParams.has("from"))
+    );
+    expect([request.searchParams.get("from"), request.searchParams.get("to")]).toEqual([
+      window.from,
+      window.to,
+    ]);
+    expect(page.tags.get(request)).toEqual({
+      role: "custom",
+      attempt: 1,
+      window: windowKey(window),
+    });
+    page.release();
+    await until(
+      "the custom Experiment window to draw",
+      () => result(view.container) === "Fixture result 12"
+    );
+    expect(pendingWindow(view.container)).toBeUndefined();
+    expect(view.container.querySelector("main")?.getAttribute(contentWindowAttribute)).toBe(
+      windowKey(window)
+    );
+  } finally {
+    view.unmount();
+    page.release();
+  }
 });
 
 // Fails if a scope change, or leaving the page, leaves a read ahead on its way.

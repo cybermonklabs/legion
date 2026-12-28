@@ -8,6 +8,7 @@ import {
   contentWindowAttribute,
   loadingSelector,
   pendingAttribute,
+  type ReadTag,
   windowKey,
 } from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
@@ -285,6 +286,54 @@ test("a change before the first check-in keeps the target pending", async () => 
     () => pendingWindow(view.container) === undefined
   );
   expect(shown(view.container)).toBe("168");
+});
+
+test("a custom Overview window stays pending with its exact bounds and sends custom reads", async () => {
+  const root = "DEMO-15";
+  const initial = at(root, 24);
+  const window = {
+    from: new Date(fixtureCut.to - 12 * 3_600_000).toISOString(),
+    to: new Date(fixtureCut.to).toISOString(),
+  };
+  const view = page.open(initial);
+  try {
+    await readAhead(view, root);
+    page.hold(
+      (url) =>
+        url.pathname === overviewPath &&
+        url.searchParams.get("root") === root &&
+        url.searchParams.has("from")
+    );
+    view.change({ ...initial, window });
+    expect(pendingWindow(view.container)).toBe(windowKey(window));
+    expect(shown(view.container)).toBe("24");
+    const request = await until("the custom Overview read to start", () =>
+      readsOf(page.sent, overviewPath, "root", root).find((url) => url.searchParams.has("from"))
+    );
+    expect([request.searchParams.get("from"), request.searchParams.get("to")]).toEqual([
+      window.from,
+      window.to,
+    ]);
+    const tag: ReadTag = { role: "custom", attempt: 1, window: windowKey(window) };
+    expect(page.tags.get(request)).toEqual(tag);
+    page.release();
+    const checkin = await until("the custom Overview check-in to start", () =>
+      readsOf(page.sent, overviewCheckinPath, "root", root).find(
+        (url) => url.searchParams.get("from") === window.from
+      )
+    );
+    expect(page.tags.get(checkin)).toEqual(tag);
+    await until(
+      "the custom Overview window to draw",
+      () => pendingWindow(view.container) === undefined
+    );
+    expect(view.container.querySelector("main")?.getAttribute(contentWindowAttribute)).toBe(
+      windowKey(window)
+    );
+  } finally {
+    view.unmount();
+    page.release();
+  }
 });
 
 test("applying a checkpoint tags the Overview and check-in reads as a press", async () => {
