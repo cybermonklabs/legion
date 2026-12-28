@@ -67,11 +67,11 @@ API over HTTP and the subprocess cases of `dispatch-bin.test.ts`,
 `:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
 config subprocess file under its own 60-second limit, so neither file's process starts
 count against the other's deadline or against `:bun_test_dispatch_io`'s.
-These three targets start the declared `dispatch_cli_bundle`, which Bazel builds once
-from `bin/dispatch.ts`, with the same Bun executable in each child
-(`test/dispatch-entry.ts`), so no child transpiles the client's sources again.
+These three targets start the declared `dispatch_cli_bundle` (`test/dispatch-entry.ts`),
+which Bazel builds once from `bin/dispatch.ts`, with the same Bun executable in each child.
 One case of `dispatch-delivery-rank.test.ts` starts the source entry, as
-`bun packages/envoy-client/bin/dispatch.ts` runs from a checkout.
+`bun packages/envoy-client/bin/dispatch.ts` runs from a checkout. Apart from that case,
+no child transpiles the client's sources again.
 Other targets start `bin/dispatch.ts`: `:bun_test_dispatch_proxy`
 (`dispatch-job-result.test.ts`), `:bun_test_dispatch_subcommands`
 (`results-reading-one-line.test.ts`), the three `entry_` parts of

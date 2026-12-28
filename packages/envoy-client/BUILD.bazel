@@ -177,7 +177,10 @@ _DISPATCH_SUBCOMMANDS = [
         name = name,
         size = "small",
         srcs = files,
-        api = files != _DISPATCH_CONFIG_SHAPES,
+        api = files not in [
+            _DISPATCH_CONFIG_CLI,
+            _DISPATCH_CONFIG_SHAPES,
+        ],
         bun_args = [
             "--timeout",
             "45000",
