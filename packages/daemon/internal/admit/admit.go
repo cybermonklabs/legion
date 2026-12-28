@@ -599,17 +599,10 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	handed := observation.HandedOver
 	if observation.LabelledTriageRoot() {
-		switch observation.LabelHandover {
-		case dispatch.LabelOwed:
-			if err := record.QueuePersonHandover(ctx, tx, a.store, a.log, observation.Key, record.PersonHandoverStatusWrite("todo", "triage"), "event", a.now()); err != nil {
-				return nil, nil, err
-			}
-		case dispatch.LabelNotAPersons:
-			if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
-				return nil, nil, err
-			}
-		default:
+		if observation.LabelHandover != dispatch.LabelOwed {
 			a.logLabelNotHandedOver(ctx, observation, "event")
+		} else if err := record.QueuePersonHandover(ctx, tx, a.store, a.log, observation.Key, record.PersonHandoverStatusWrite("todo", "triage"), "event", a.now()); err != nil {
+			return nil, nil, err
 		}
 	}
 	switch {
@@ -793,6 +786,10 @@ func (a *Admission) logLabelNotHandedOver(ctx context.Context, issue intake.Disp
 	case dispatch.LabelAnswered:
 		pg.OnCommit(ctx, func() {
 			a.log.Debug("admission: a person's label is answered by a later status move; no handover is queued", "issue", issue.Key, "source", source)
+		})
+	case dispatch.LabelNotAPersons:
+		pg.OnCommit(ctx, func() {
+			a.log.Debug("admission: a session or Dispatch added the legion label, not a person; no handover is queued", "issue", issue.Key, "source", source)
 		})
 	case dispatch.LabelUnknown:
 		pg.OnCommit(ctx, func() {

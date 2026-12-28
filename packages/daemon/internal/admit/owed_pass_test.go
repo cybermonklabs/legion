@@ -498,12 +498,11 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"
 	for _, tc := range []struct {
-		name   string
-		full   bool
-		hold   bool
-		triage bool
-		fact   intake.DispatchIssue
-		after  func(t *testing.T, pool *pgxpool.Pool)
+		name  string
+		full  bool
+		hold  bool
+		fact  intake.DispatchIssue
+		after func(t *testing.T, pool *pgxpool.Pool)
 	}{
 		{name: "a recorded issue's newer event", fact: intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "in_progress", Title: "renamed", Rank: "0", HandedOver: handed}},
@@ -522,7 +521,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			}},
 		{name: "a labelled triage root a person labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1,
 			Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelHandover: dispatch.LabelOwed}},
-		{name: "a labelled triage root a session labelled", triage: true, fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
+		{name: "a labelled triage root a session labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
 			Seq: 1, Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelHandover: dispatch.LabelNotAPersons}},
 		{name: "a labelled triage root whose label's facts Dispatch does not know", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
 			Seq: 1, Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelHandover: dispatch.LabelUnknown}},
@@ -551,9 +550,6 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 				t.Fatalf("the event admitted %s in its own transaction, want the owed pass to", inventoryRoot)
 			}
 			var notices []effect
-			if tc.triage {
-				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TriageNotice}}}
-			}
 			if tc.fact.Status == "todo" && !tc.fact.HandedOver {
 				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
 				assertTodoWakeRow(t, pool, tc.fact.Key, fixedNow, record.TodoHeldAt)

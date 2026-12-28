@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestAnUnrecordedRootInTriageWakesTheControllerWhenASessionAddsTheLabel(t *testing.T) {
+func TestAnUnrecordedRootInTriageThatASessionLabelsWakesNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -41,10 +41,7 @@ func TestAnUnrecordedRootInTriageWakesTheControllerWhenASessionAddsTheLabel(t *t
 	apply(t, pool, admission, "labeled", labeled, engineStub{})
 	apply(t, pool, admission, "created-labeled", intake.DispatchIssue{Key: "LEGION-305", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "Handed over at creation", Rank: "B", HandedOver: handed,
 		LabelHandover: dispatch.LabelNotAPersons}, engineStub{})
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-300", payload: record.ControllerNotice{Kind: record.TriageNotice}},
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-305", payload: record.ControllerNotice{Kind: record.TriageNotice}},
-	})
+	assertEffects(t, pool, nil)
 	assertWaiting(t, pool, nil)
 	if got := maybeIssue(t, pool, "LEGION-300"); got != nil {
 		t.Fatalf("the root in triage was recorded: %#v", got)
@@ -65,8 +62,7 @@ func TestAnUnrecordedTriageRootsLabelEventQueuesOnlyAPersonsUnansweredLabel(t *t
 			want: []effect{{kind: record.OutboxKindDispatchStatus, issue: key, payload: record.PersonHandoverStatusWrite("todo", "triage")}}},
 		{name: "a person's label a later status move answered", handover: dispatch.LabelAnswered},
 		{name: "a label whose facts Dispatch does not know", handover: dispatch.LabelUnknown, warned: 1},
-		{name: "a session's label", handover: dispatch.LabelNotAPersons,
-			want: []effect{{kind: record.OutboxKindControllerNotice, issue: key, payload: record.ControllerNotice{Kind: record.TriageNotice}}}},
+		{name: "a session's label", handover: dispatch.LabelNotAPersons},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
