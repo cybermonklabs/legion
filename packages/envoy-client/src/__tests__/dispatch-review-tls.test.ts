@@ -139,7 +139,7 @@ async function review(
   }
 }
 
-test("a review through Cipher's proxy whose TLS handshake refused Dispatch's certificate sent nothing, so it is never unsettled, and names the proxy", async () => {
+test("a review through Cipher's proxy whose TLS handshake refused Dispatch's certificate on every attempt sent nothing, so it is not unsettled, and names the proxy", async () => {
   const certificate = certificates();
   const dispatch = resettingDispatch(certificate.dispatch);
   const proxy = startStubProxy(() => ({ tunnelTo: dispatch.port }));
