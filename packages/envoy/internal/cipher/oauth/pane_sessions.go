@@ -243,16 +243,15 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 // does (decide), and an actor token beside it is handled as beside a pod's token, since the
 // pane-session type names no actor.
 //
-// Every refusal of this decision but one is 400 invalid_grant with the same error description for
-// each, which names no session, so a caller cannot tell an unregistered session, a released one, a
-// registration bound to another key, an entry that no longer qualifies or names another person
-// than the one the session records, a session an exchange entry fixes, a legion-daemon: name and
-// the actor pilot's machine apart.
-// A trade proved with a key other than the registration's also logs a WARN line naming M, S and
-// both thumbprints, since that refusal is the one the key exists to make. The one other refusal is
-// of the projects the request names, refused as the entry's own trade refuses them
-// (exchange.Claims.Grant). A store failure is a server error. The trade's later steps, its claim
-// of S among them, refuse in their own words.
+// It refuses an unregistered session, a released one, a registration bound to another key, an
+// entry that no longer qualifies or names another person than the one the session records, a
+// session an exchange entry fixes, a legion-daemon: name and the actor pilot's machine with 400
+// invalid_grant and the same error description, which names no session, so a caller cannot tell
+// them apart. A trade proved with a key other than the registration's also logs a WARN line naming
+// M, S and both thumbprints, since that refusal is the one the key exists to make. It refuses a
+// request for projects the entry does not give as the entry's own trade refuses it
+// (exchange.Claims.Grant), and answers a store failure with a server error. The trade's later
+// steps, its claim of S among them, refuse in their own words.
 func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, presented string, projects []string) (exchange.Claims, error) {
 	form := request.GetRequestForm()
 	machine, session := form.Get("subject_token"), form.Get(oauthwire.FormSession)
