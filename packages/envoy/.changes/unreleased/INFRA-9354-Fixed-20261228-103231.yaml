@@ -4,7 +4,7 @@ body: |-
   session. A message that a person sent again in another mode could go out in both modes, and its first
   attempt could read "not sent: replaced by a retry in another mode" although the session had received it.
   A comment could still reach a session that an edit had removed from its mentions. Dispatch now sends no
-  such attempt, goes on at once to the posts behind it, and writes nothing once another server process has
+  such attempt, goes on at once to the posts behind it, and sends nothing once another server process has
   taken over the sending.
 
   A mention that Dispatch had tried, and then gave up, no longer reads "not sent". Where the comment no
