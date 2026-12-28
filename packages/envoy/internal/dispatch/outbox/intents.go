@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -142,7 +141,7 @@ var newerPendingIntentSQL = newerPendingIntentOf("d")
 // lane relays the two in its order, side by side (chainRelayWindow). That is also every earlier
 // intent past its bound (intentPastBoundOf), which the pass reads whatever its back-off or its
 // event and settles failed without a send, so an earlier intent that can never be sent holds its
-// lane back for model.IntentMaxRetryAge from its commit and no longer. An intent held behind a
+// lane back until its bound and no longer. An intent held behind a
 // newer pending attempt of its own delivery (newerPendingIntentOf) holds back nothing either: it
 // waits for that attempt, not for its back-off or its event, and a person's Retry, which comes
 // after it in that order, is sent at once beside it.
@@ -172,14 +171,12 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 		  )`
 }
 
-// intentPastBoundOf is whether the delivery_intents row named row is past the relay's bound: its
-// commit lies model.IntentMaxRetryAge or more behind the database's clock, whether or not the
-// relay ever tried it. The interval is written from that constant, which the relay's give-up on a
-// retried failure reads too (intentShouldRetry in internal/dispatch/api), so the two cannot
-// differ.
+// intentPastBoundOf is whether the delivery_intents row named row is past the relay's bound on the
+// database's clock. The relay's give-up on a retried failure (intentShouldRetry in
+// internal/dispatch/api) asks the same bound of the row it read
+// (model.DeliveryIntent.RetryDeadline).
 func intentPastBoundOf(row string) string {
-	return `(` + row + `.created_at <= now() - interval '` +
-		strconv.FormatInt(int64(model.IntentMaxRetryAge/time.Second), 10) + ` seconds')`
+	return `(` + model.IntentRetryDeadlineSQL(row) + ` <= now())`
 }
 
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
@@ -257,7 +254,7 @@ type intentLane struct {
 //     order, under D2's newest rule, behind every earlier pending intent of its owner and target
 //     that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
 //     under the copy rule (copyrule.Holder); and every pending intent past its bound
-//     (model.IntentMaxRetryAge from its commit), which settles failed without a send.
+//     (intentPastBoundOf), which settles failed without a send.
 //
 // The intents it read are split into their lanes, one per (event_owner, destination key), and
 // the lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after
@@ -519,10 +516,9 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 // loadDuePassIntents reads up to batchSize pending delivery_intents for the intent pass, in
 // (event_owner, event_seq, event_id) order: every intent past its bound, and the due intents
 // eligible for the pass.
-//   - the bound (intentPastBoundOf): an intent whose commit lies model.IntentMaxRetryAge or more
-//     behind the database's clock is read whatever its back-off, its event's state, D2's newest
-//     rule or the intents ahead of it in its lane, and carries PastBound: the relay settles it
-//     failed with no send, and the lane's later intents go on behind it;
+//   - the bound (intentPastBoundOf): an intent past it is read whatever its back-off, its event's
+//     state, D2's newest rule or the intents ahead of it in its lane, and carries PastBound: the
+//     relay settles it failed with no send, and the lane's later intents go on behind it;
 //   - D2's newest rule: skips any other intent while a newer pending intent of the same
 //     (post_kind, post_id, target, dedupe_id) exists;
 //   - the owner's order across passes and across events recorded published out of their order:
