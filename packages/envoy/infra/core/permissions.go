@@ -83,9 +83,9 @@ func (u User) heldGrant() (Permissions, bool) {
 	kept := Permissions{Publish: *u.Publish, Subscribe: *u.Subscribe}
 	switch u.Kind {
 	case KindSession:
-		return rules(natsgrant.HeldSession()), true
+		return u.withDenies(natsgrant.HeldSession()), true
 	case KindDaemon:
-		return rules(natsgrant.HeldDaemon()), true
+		return u.withDenies(natsgrant.HeldDaemon()), true
 	case KindPermissions:
 		if !slices.ContainsFunc(u.Publish.Allow, overlapsJetStream) {
 			return kept, true
@@ -98,6 +98,22 @@ func (u User) heldGrant() (Permissions, bool) {
 		return kept, true
 	}
 	return Permissions{}, false
+}
+
+func (u User) withDenies(held natsgrant.Permissions) Permissions {
+	held.PublishDeny = union(u.Publish.Deny, held.PublishDeny)
+	held.SubscribeDeny = union(u.Subscribe.Deny, held.SubscribeDeny)
+	return rules(held)
+}
+
+func union(first, second []string) []string {
+	all := slices.Clone(first)
+	for _, entry := range second {
+		if !slices.Contains(all, entry) {
+			all = append(all, entry)
+		}
+	}
+	return all
 }
 
 func (a Authorization) withHeldGrants() (Authorization, error) {
