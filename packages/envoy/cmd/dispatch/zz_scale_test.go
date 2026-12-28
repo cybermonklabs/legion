@@ -40,6 +40,9 @@ func TestZZTesterRouteTenfold(t *testing.T) {
 	database, corpus := seedV1Lists(t, issuelistseed.Tenfold)
 	roster := startV1Roster(t, v1SessionRoutes(t, database))
 	servers := []struct{ name, binary string }{{"head", os.Getenv(v1CompareHeadServerEnv)}, {"base", os.Getenv(v1CompareBaseServerEnv)}}
+	if os.Getenv("ZZ_HEAD_ALONE") != "" {
+		servers = servers[:1]
+	}
 	for i, side := range servers {
 		server := startV1ListServer(t, database.Pool.Config().ConnString(), side.binary, roster)
 		reads := []int{100, 5}[i]
