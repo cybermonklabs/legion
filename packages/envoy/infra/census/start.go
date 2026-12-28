@@ -29,7 +29,6 @@ type dependencies struct {
 	http  *http.Client
 	clock clock.Clock
 	rule  natsversion.HubRule
-	mint  func(context.Context, Credential, string, *http.Client) (mintedToken, error)
 }
 
 func Start(ctx context.Context, req Request) (Result, error) {
@@ -86,12 +85,6 @@ var (
 )
 
 func start(ctx context.Context, req Request, deps dependencies) (Result, error) {
-	if deps.mint == nil {
-		deps.mint = mint
-	}
-	if deps.http == nil {
-		deps.http = &http.Client{}
-	}
 	deps.http = redirects.Refused(deps.http)
 	bounded, cancel := deps.clock.WithTimeoutCause(ctx, readBound, errReadBound)
 	defer cancel()
