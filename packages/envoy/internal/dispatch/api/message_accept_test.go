@@ -690,8 +690,8 @@ func TestAnOlderAcceptWhoseConnectionIsLostAnswersItsRepeatWhatItDecided(t *test
 	}()
 	testwait.Receive(t, "Dispatch to wait for the record", reading)
 	lose()
-	if running := accept(t.Context(), "12"); running.Code != http.StatusConflict || responseCode(t, running) != "IDEMPOTENCY_KEY_IN_FLIGHT" {
-		t.Fatalf("a repeat while the first accept waits = %d %s, want 409 IDEMPOTENCY_KEY_IN_FLIGHT", running.Code, running.Body.String())
+	if running := accept(t.Context(), "12"); running.Code != http.StatusConflict || responseCode(t, running) != contracts.IdempotencyKeyInFlight {
+		t.Fatalf("a repeat while the first accept waits = %d %s, want 409 %s", running.Code, running.Body.String(), contracts.IdempotencyKeyInFlight)
 	}
 	close(stored)
 	testwait.Receive(t, "the first accept to end", first)
