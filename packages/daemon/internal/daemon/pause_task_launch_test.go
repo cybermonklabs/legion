@@ -99,9 +99,10 @@ func (w *pauseTaskWork) give(issue string, role claim.Role) {
 	if err := r.st.RecordTaskTake(r.ctx, take, attempt); err != nil {
 		r.t.Fatalf("record %s's take: %v", issue, err)
 	}
-	// The workflow below stands at revision taskWorkRevision. The daemon reads the issue's Dispatch history from its
-	// record's last read seq up to the workflow's revision (task_reconcile.go catchUpTaskClosedPeriod); this stand-in
-	// keeps no history for the issue, so the record and the board stand at that revision and no history is owed.
+	// The workflow below stands at revision taskWorkRevision. A read of an open issue walks its Dispatch history after
+	// the record's last read seq up to the workflow's revision (task_reconcile.go recoverMissedTaskStop,
+	// intake.ReadTaskMissedStops); this stand-in keeps no history for the issue, so the record and the board stand at
+	// that revision and no history is owed, as for a worker that has read through it.
 	if _, err := r.pool.Exec(r.ctx, `update issues set last_dispatch_seq = greatest(last_dispatch_seq, $2) where key = $1`,
 		issue, taskWorkRevision); err != nil {
 		r.t.Fatalf("set %s's record at revision %d: %v", issue, taskWorkRevision, err)
