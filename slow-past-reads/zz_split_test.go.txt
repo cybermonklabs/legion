@@ -1,0 +1,433 @@
+package api
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const zzSize = `
+create temporary table chunks as
+	select row_number() over () - 1 as n, words from (
+		select string_agg(payload->>'body', ' ') as words from (
+			select payload, row_number() over (order by id) / 40 as part from corpus.events where type = 'comment.created' limit 40000) b
+		group by part having count(*) = 40) c;
+create unique index on chunks (n);
+analyze chunks;
+create function pg_temp.words(id bigint, length int) returns text language sql as $f$
+	select substr(k.words, 1 + (id * 37 % 2000)::int, length) from chunks k where k.n = id % (select count(*) from chunks) $f$;
+create function pg_temp.long(id bigint) returns int language sql immutable as $f$
+	select (l.q[1 + s.step] + (l.q[2 + s.step] - l.q[1 + s.step]) * s.part)::int
+	from (values (array[40, 100, 231, 359, 468, 589, 686, 798, 900, 989, 1096, 1197, 1302, 1414, 1545, 1690, 1861, 2109, 2470, 3225, 6447])) l(q),
+		(select (id * 7919 % 20)::int as step, (id * 104729 % 1000) / 1000.0 as part) s $f$;
+update corpus.events e set payload = case
+	when e.type in ('comment.created', 'message.created', 'message.answered') then jsonb_set(e.payload, '{body}', to_jsonb(pg_temp.words(e.id, pg_temp.long(e.id))))
+	when e.type like 'issue.%' then e.payload || jsonb_build_object('zz_size', pg_temp.words(e.id, 900))
+	when e.type like 'ask.%' then e.payload || jsonb_build_object('zz_size', pg_temp.words(e.id, 1500))
+	else e.payload || jsonb_build_object('zz_size', pg_temp.words(e.id, 2000)) end
+	where e.type like 'comment.%' or e.type like 'message.%' or e.type like 'issue.%' or e.type like 'ask.%' or e.type = 'artifact.version';`
+
+const zzReplies = `
+with own as (
+	select id, payload->>'id' as post, row_number() over (order by id) as n from corpus.events
+	where issue_key = $1 and type = 'comment.created')
+update corpus.events e set payload = jsonb_set(e.payload, '{reply_to}', to_jsonb(p.post))
+	from own c join own p on p.n = c.n - 1 - c.n % 7
+	where e.id = c.id and c.n > 10 and c.n % 9 < 5`
+
+const zzAttempts = `
+create index zz_plain on corpus.events (issue_key, id) where payload = '{}'::jsonb;
+create table corpus.attempts as
+	select distinct on (s.id) s.id as event_id, (c.payload->>'id')::uuid as comment_id, 'session:' || gen_random_uuid() as target, c.created_at
+	from corpus.events c
+	cross join lateral (select p.id from corpus.events p where p.issue_key = c.issue_key and p.id > c.id and p.payload = '{}'::jsonb order by p.id limit 1) s
+	where c.type = 'comment.created' and c.issue_key is not null and c.id * 7919 % 100 < 42
+	order by s.id, c.id desc;
+update corpus.events e set type = 'comment.delivery', payload = jsonb_build_object('comment_id', a.comment_id, 'target', a.target, 'attempt', 1,
+		'delivery', 'steer', 'state', 'sent', 'error', null, 'reply_id', null, 'duplicate', false,
+		'session_id', substr(a.target, 9), 'envelope_id', md5(a.target))
+	from corpus.attempts a where a.event_id = e.id;
+drop index corpus.zz_plain;`
+
+const zzAttemptRows = `
+insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, created_at)
+	select a.comment_id, a.target, 1, 'steer', substr(a.target, 9), md5(a.target), 'sent', a.created_at
+	from corpus.attempts a join public.comments c on c.id = a.comment_id;
+analyze public.comment_deliveries;`
+
+type zzWaits struct {
+	mu    sync.Mutex
+	wait  map[string]time.Duration
+	trips map[string]int
+	sent  int
+}
+
+type zzConn struct {
+	net.Conn
+	waits   *zzWaits
+	started bool
+	kind    string
+	pending []byte
+}
+
+func (c *zzConn) Write(p []byte) (int, error) {
+	c.pending = append(c.pending, p...)
+	kinds := ""
+	for {
+		if !c.started {
+			if len(c.pending) < 4 || len(c.pending) < int(binary.BigEndian.Uint32(c.pending)) {
+				break
+			}
+			c.pending, c.started = c.pending[binary.BigEndian.Uint32(c.pending):], true
+			continue
+		}
+		if len(c.pending) < 5 || len(c.pending) < 1+int(binary.BigEndian.Uint32(c.pending[1:])) {
+			break
+		}
+		kinds += string(c.pending[0])
+		c.pending = c.pending[1+int(binary.BigEndian.Uint32(c.pending[1:])):]
+	}
+	switch {
+	case strings.Contains(kinds, "P") && !strings.Contains(kinds, "B"):
+		c.kind = "describe"
+	case strings.Contains(kinds, "B"):
+		c.kind = "execute"
+	default:
+		c.kind = "other"
+	}
+	c.waits.mu.Lock()
+	c.waits.trips[c.kind]++
+	c.waits.sent += len(p)
+	c.waits.mu.Unlock()
+	return c.Conn.Write(p)
+}
+
+func (c *zzConn) Read(p []byte) (int, error) {
+	begun := time.Now()
+	n, err := c.Conn.Read(p)
+	took := time.Since(begun)
+	c.waits.mu.Lock()
+	if c.kind != "" {
+		c.waits.wait[c.kind] += took
+	}
+	c.waits.mu.Unlock()
+	return n, err
+}
+
+func (w *zzWaits) take() (map[string]time.Duration, map[string]int, int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wait, trips, sent := w.wait, w.trips, w.sent
+	w.wait, w.trips, w.sent = map[string]time.Duration{}, map[string]int{}, 0
+	return wait, trips, sent
+}
+
+type zzStatement struct {
+	sql  string
+	args []any
+}
+
+type zzCapture struct {
+	mu   sync.Mutex
+	held []zzStatement
+}
+
+func (c *zzCapture) add(sql string, args []any) {
+	for len(args) > 0 {
+		switch args[0].(type) {
+		case pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID:
+			args = args[1:]
+			continue
+		}
+		break
+	}
+	c.mu.Lock()
+	c.held = append(c.held, zzStatement{sql, slices.Clone(args)})
+	c.mu.Unlock()
+}
+
+func (c *zzCapture) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.add(data.SQL, data.Args)
+	return ctx
+}
+func (c *zzCapture) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (c *zzCapture) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		c.add(queued.SQL, queued.Arguments)
+	}
+	return ctx
+}
+func (c *zzCapture) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (c *zzCapture) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+func (c *zzCapture) take() []zzStatement {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held := c.held
+	c.held = nil
+	return held
+}
+
+func TestZZSplit(t *testing.T) {
+	ctx := t.Context()
+	scale, err := strconv.ParseFloat(os.Getenv("ZZ_SCALE"), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, _ := strconv.Atoi(os.Getenv("ZZ_TURNS"))
+	side := os.Getenv("ZZ_SIDE")
+	database := storetest.Open(t)
+	started := time.Now()
+	stage := func(name string) {
+		fmt.Printf("ZZSTAGE %s at %.0f s\n", name, time.Since(started).Seconds())
+	}
+	corpus := newAsOfSyntheticCorpus(t, asOfProductionCounts.scaled(scale))
+	held := map[int]int{}
+	for _, post := range corpus.comments {
+		if post.issue >= 0 {
+			held[post.issue]++
+		}
+	}
+	big := -1
+	for index, count := range held {
+		if big < 0 || count > held[big] || count == held[big] && index < big {
+			big = index
+		}
+	}
+	wanted := min(4620, len(corpus.comments)/8)
+	for index := range corpus.comments {
+		post := &corpus.comments[index]
+		if held[big] >= wanted {
+			break
+		}
+		if index%3 == 0 && post.issue >= 0 && post.issue != big && post.ask < 0 && post.created > corpus.issues[big].created {
+			post.issue = big
+			held[big]++
+		}
+	}
+	busy, moved := min(48000, len(corpus.events)/20), 0
+	for index := range corpus.events {
+		event := &corpus.events[index]
+		if moved >= busy {
+			break
+		}
+		switch event.kind {
+		case asOfResultRecorded, asOfChildStatus, asOfHandoffRecorded:
+			if index%2 == 0 && int(event.item) != big && event.at > corpus.issues[big].created {
+				event.item = int32(big)
+				moved++
+			}
+		}
+	}
+	key := corpus.issues[big].key
+	corpus.copyEvents(t, database)
+	stage("events copied")
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, zzSize); err != nil {
+		t.Fatalf("size: %v", err)
+	}
+	if _, err := conn.Exec(ctx, zzReplies, key); err != nil {
+		t.Fatalf("replies: %v", err)
+	}
+	if _, err := conn.Exec(ctx, zzAttempts); err != nil {
+		t.Fatalf("attempts: %v", err)
+	}
+	_ = conn.Conn().Close(ctx)
+	conn.Release()
+	stage("payloads sized")
+	deriveAsOfCorpusWith(t, database, asOfCorpusDerivation(t))
+	if _, err := database.Pool.Exec(ctx, zzAttemptRows); err != nil {
+		t.Fatalf("attempt rows: %v", err)
+	}
+	stage("derived")
+	seedPeople(t, database, "alice")
+	var newest time.Time
+	var project string
+	if err := database.Pool.QueryRow(ctx, `select max(created_at), (select project_key from public.issues group by 1 order by count(*) desc limit 1) from public.events`).Scan(&newest, &project); err != nil {
+		t.Fatal(err)
+	}
+	at := newest.Add(-time.Hour)
+	waits := &zzWaits{wait: map[string]time.Duration{}, trips: map[string]int{}}
+	timed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 8, 0, 0
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &zzConn{Conn: conn, waits: waits}, nil
+		}
+	})
+	capture := &zzCapture{}
+	captured := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 8, 0, 0
+		config.ConnConfig.Tracer = capture
+	})
+	serve, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: timed})
+	record, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: captured})
+	replayer, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = replayer.Close(context.Background()) }()
+	stage("servers open")
+	pick := func(statement string) []string {
+		rows, err := database.Pool.Query(ctx, statement, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(found) == 0 {
+			t.Fatalf("%d targets of %s: %v", len(found), statement, err)
+		}
+		return found
+	}
+	asks := pick(`select id::text from public.asks where created_at < $1 order by md5(id::text) limit 60`)
+	keys := pick(`select i.key from public.issues i where i.created_at < $1 and exists (select from public.asks a where a.issue_key = i.key and a.created_at < $1) order by md5(i.key) limit 60`)
+	keys = slices.DeleteFunc(keys, func(k string) bool { return k == key })
+	each := func(prefix string, items []string, suffix string) []string {
+		targets := make([]string, len(items))
+		for index, item := range items {
+			targets[index] = prefix + url.PathEscape(item) + suffix
+		}
+		return targets
+	}
+	fresh := 0
+	ask := func(handler http.Handler, target, mode string) time.Duration {
+		if mode != "present" {
+			cut := at
+			if mode == "new time" {
+				fresh++
+				cut = at.Add(-time.Duration(fresh) * time.Microsecond)
+			}
+			joint := "?"
+			if strings.Contains(target, "?") {
+				joint = "&"
+			}
+			target += joint + "as_of=" + url.QueryEscape(cut.UTC().Format(time.RFC3339Nano))
+		}
+		begun := time.Now()
+		answer := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		took := time.Since(begun)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("%s answered %d %.300s", target, answer.Code, answer.Body.String())
+		}
+		return took
+	}
+	median := func(values []float64) float64 {
+		slices.Sort(values)
+		return values[len(values)/2]
+	}
+	for _, route := range []struct {
+		name    string
+		targets []string
+	}{
+		{"/issues/{key}/comments", each("/api/v1/issues/", keys, "/comments")},
+		{"/asks/{id}", each("/api/v1/asks/", asks, "")},
+		{"/issues/{key}", each("/api/v1/issues/", keys, "")},
+		{"/issues/{key}/asks", each("/api/v1/issues/", keys, "/asks")},
+		{"/issues", slices.Repeat([]string{"/api/v1/issues?project=" + project}, 10)},
+		{"/asks/open", slices.Repeat([]string{"/api/v1/asks/open?project=" + project}, 10)},
+	} {
+		for _, mode := range []string{"present", "same time", "new time"} {
+			for _, target := range route.targets {
+				ask(serve, target, mode)
+			}
+			columns := map[string][]float64{}
+			add := func(name string, value float64) { columns[name] = append(columns[name], value) }
+			ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+			for range turns {
+				for _, target := range route.targets {
+					waits.take()
+					asof.ZZTake()
+					took := ask(serve, target, mode)
+					bind, binds := asof.ZZTake()
+					wait, trips, sent := waits.take()
+					add("total", ms(took))
+					add("bind", ms(bind))
+					add("binds", float64(binds))
+					rest := took - bind
+					for _, kind := range []string{"describe", "execute", "other"} {
+						add(kind, ms(wait[kind]))
+						add(kind+" trips", float64(trips[kind]))
+						rest -= wait[kind]
+					}
+					add("own", ms(rest))
+					add("sent", float64(sent)/1024)
+				}
+			}
+			line := fmt.Sprintf("ZZSPLIT %-5s %-22s %-9s", side, route.name, mode)
+			for _, name := range []string{"total", "bind", "describe", "execute", "other", "own"} {
+				line += fmt.Sprintf(" %s %.2f", name, median(columns[name]))
+			}
+			line += fmt.Sprintf(" | trips describe %.0f execute %.0f other %.0f binds %.0f sent %.0f KiB", median(columns["describe trips"]), median(columns["execute trips"]), median(columns["other trips"]), median(columns["binds"]), median(columns["sent"]))
+			fmt.Println(line)
+			if mode == "same time" {
+				continue
+			}
+			var planning, execution, statements []float64
+			for _, target := range route.targets[:min(12, len(route.targets))] {
+				ask(record, target, mode)
+				capture.take()
+				ask(record, target, mode)
+				var plan, run float64
+				count := 0
+				for _, statement := range capture.take() {
+					head := strings.ToLower(strings.TrimSpace(statement.sql))
+					if !strings.HasPrefix(head, "select") && !strings.HasPrefix(head, "with") && !strings.HasPrefix(head, "/*") || strings.Contains(head, "update people") || strings.Contains(head, "set_config") {
+						continue
+					}
+					best := [2]float64{1e9, 1e9}
+					failed := ""
+					for range 3 {
+						var text []byte
+						if err := replayer.QueryRow(ctx, "explain (analyze, timing off, summary, format json) "+statement.sql, append([]any{pgx.QueryExecModeCacheDescribe}, statement.args...)...).Scan(&text); err != nil {
+							failed = err.Error()
+							break
+						}
+						var explained []struct {
+							Planning  float64 `json:"Planning Time"`
+							Execution float64 `json:"Execution Time"`
+						}
+						if err := json.Unmarshal(text, &explained); err != nil || len(explained) != 1 {
+							t.Fatalf("read a plan: %v", err)
+						}
+						best[0], best[1] = min(best[0], explained[0].Planning), min(best[1], explained[0].Execution)
+					}
+					if failed != "" {
+						fmt.Printf("ZZSKIP %s %s %.120s: %.200s\n", side, route.name, strings.Join(strings.Fields(statement.sql), " "), failed)
+						continue
+					}
+					plan, run, count = plan+best[0], run+best[1], count+1
+				}
+				planning, execution, statements = append(planning, plan), append(execution, run), append(statements, float64(count))
+			}
+			fmt.Printf("ZZPLANS %-5s %-22s %-9s planning %.2f execution %.2f statements %.0f\n", side, route.name, mode, median(planning), median(execution), median(statements))
+		}
+	}
+	stage("measured")
+}
