@@ -11,19 +11,23 @@ build:linux --@rules_go//go/config:gc_linkopts=-extldflags,-nostdlib++
 
 build --@rules_itest//:allow_configuring_tmpdir
 
-# CI runs `bazel build` and then `bazel test` with the same flags. A --run_under or --test_env that
-# only `test` takes makes the test command discard the build command's analysis and analyse the
-# whole selection again. So the CI forms are build:ci lines, which test inherits.
+# CI runs `bazel build --config=ci --config=ci_tests` and then `bazel test --config=ci` with the same
+# flags. A --run_under or --test_env that only `test` takes makes the test command discard the build
+# command's analysis and analyse the whole selection again. So the CI test options are
+# build:ci_tests lines: test:ci expands them, and CI's build command names the config. `bazel run`
+# and `bazel build` with --config=ci alone take none of them, so a program run with --config=ci
+# runs without the test wrapper.
 test --test_env=PATH
-build:ci --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+build:ci_tests --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 build:ci --incompatible_strict_action_env
 test --test_env=LEGION_GH_PATH
 test --test_env=HOME=
-build:ci --test_env=LEGION_GH_PATH
-build:ci --test_env=HOME=
+build:ci_tests --test_env=LEGION_GH_PATH
+build:ci_tests --test_env=HOME=
 test --run_under=//bazel/sh:test_path
-build:ci --run_under=//bazel/sh:test_path_ci
+build:ci_tests --run_under=//bazel/sh:test_path_ci
 test --test_output=errors
+test:ci --config=ci_tests
 
 build:ci --verbose_failures
 build:ci --lockfile_mode=error
@@ -32,17 +36,17 @@ build:ci --keep_going
 build:ci --jobs=HOST_CPUS
 build:ci --local_resources=memory=HOST_RAM*0.5
 test:ci --experimental_ui_max_stdouterr_bytes=-1
-build:ci --test_env=GO_TEST_WRAP_TESTV=1
+build:ci_tests --test_env=GO_TEST_WRAP_TESTV=1
 test:ci --test_timeout=60,300,900,4200
-build:ci --test_env=CI
-build:ci --test_env=GITHUB_ACTIONS
-build:ci --test_env=LEGION_PLATFORM
-build:ci --test_env=GOMODCACHE
-build:ci --test_env=GOCACHE
-build:ci --test_env=GOPATH
-build:ci --test_env=GOPROXY
-build:ci --test_env=GOROOT
-build:ci --test_env=LEGION_BASE_REQUIRED=1
+build:ci_tests --test_env=CI
+build:ci_tests --test_env=GITHUB_ACTIONS
+build:ci_tests --test_env=LEGION_PLATFORM
+build:ci_tests --test_env=GOMODCACHE
+build:ci_tests --test_env=GOCACHE
+build:ci_tests --test_env=GOPATH
+build:ci_tests --test_env=GOPROXY
+build:ci_tests --test_env=GOROOT
+build:ci_tests --test_env=LEGION_BASE_REQUIRED=1
 
 build:remote --keep_going
 build:remote --noremote_local_fallback
