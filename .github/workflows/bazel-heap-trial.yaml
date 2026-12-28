@@ -1,0 +1,88 @@
+# Scratch branch only: ci's "Build and test" step on a selection of every target, once per setting,
+# with the Java heap, the free memory and the wall time of each Bazel command.
+name: Bazel heap trial
+on:
+  push:
+    branches: ['proof/infra-6469-bazel-heap-*']
+permissions:
+  contents: read
+jobs:
+  heap:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 355
+    env:
+      BAZELISK_SKIP_WRAPPER: '1'
+      BAZEL_REPOSITORY_CACHE: ''
+      TREE: 'a03841b179ffc48bff7f69828ae216179f06823d'
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - name: Free disk space
+        working-directory: .
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift /usr/local/share/powershell \
+            /opt/hostedtoolcache/{PyPy,Python,Ruby,node} /opt/{az,google,microsoft,pipx} /usr/lib/google-cloud-sdk \
+            /usr/local/julia* /usr/local/share/chromium /usr/share/az_* /usr/share/miniconda /home/packer \
+            {/etc/skel,/home/runner}/.rustup
+          sudo docker image prune --all --force || true
+          df -h /; nproc; free -m; ls /usr/lib/jvm
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TREE }}
+          path: source
+          persist-credentials: false
+      - name: Name the comparison base
+        run: |
+          set -euo pipefail
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$TREE"
+          base=$(git rev-parse "$TREE^1")
+          git update-ref refs/remotes/origin/main "$base"
+          {
+            printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_KIND=merged-range\nREGISTRY_MODE=merged-range\n' "$base"
+            printf 'REGISTRY_BASE_SHA=%s\nREGISTRY_HEAD_SHA=%s\nTESTED_SHA=%s\n' "$base" "$TREE" "$TREE"
+            printf 'USE_BAZEL_VERSION=%s\n' "$(<.bazelversion)"
+          } >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          set -euo pipefail
+          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$RUNNER_TEMP/change-base" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+
+          stage = runpy.run_path(sys.argv[1])["stage"]
+          stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$RUNNER_TEMP/change-base" >> "$GITHUB_ENV"
+      - name: Start isolated test Docker
+        run: |
+          set -euo pipefail
+          settings=$(bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start)
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+      - name: Measure
+        run: bash "$GITHUB_WORKSPACE/trial/measure.sh" "$GITHUB_WORKSPACE/trial/passes.sh"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: heap-trial
+          path: ${{ runner.temp }}/heap-trial/
+          retention-days: 14
