@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 type corpusBaseCarrier struct {
@@ -16,7 +17,7 @@ type corpusBaseCarrier struct {
 func corpusBaseCarry(next, live *pmdoc.Node) {
 	carrier := corpusBaseCarrier{named: map[string]int{}}
 	pmdoc.Walk(next, func(node *pmdoc.Node) bool {
-		if corpusBlock(node) && node.ID() != "" {
+		if pmdoctest.Block(node) && node.ID() != "" {
 			carrier.named[node.ID()]++
 		}
 		return true
@@ -137,7 +138,7 @@ func (c corpusBaseCarrier) carryUnchanged(next, live *pmdoc.Node) {
 }
 
 func (c corpusBaseCarrier) carryID(next, live *pmdoc.Node) {
-	if !corpusBlock(next) || next.ID() != "" {
+	if !pmdoctest.Block(next) || next.ID() != "" {
 		return
 	}
 	id := live.ID()
@@ -178,43 +179,13 @@ func corpusBaseUnchangedChild(next, live corpusBaseChild) bool {
 }
 
 func corpusBaseUnchanged(next, live *pmdoc.Node) bool {
-	if !corpusSameOwn(next, live, false, false) || len(next.Children) != len(live.Children) {
+	if !pmdoctest.SameOwn(next, live, false, false) || len(next.Children) != len(live.Children) {
 		return false
 	}
 	for index, child := range next.Children {
 		if !corpusBaseUnchanged(child, live.Children[index]) {
 			return false
 		}
-	}
-	return true
-}
-
-func corpusSameOwn(next, live *pmdoc.Node, ignoreIDs, written bool) bool {
-	n, l := *next, *live
-	n.Children, l.Children = nil, nil
-	if written {
-		n.Attrs = pmdoc.Attrs{Core: n.Attrs.Core, Block: n.Attrs.Block}
-		l.Attrs = pmdoc.Attrs{Core: l.Attrs.Core, Block: l.Attrs.Block}
-		n.Marks, l.Marks = corpusWrittenMarks(n.Marks), corpusWrittenMarks(l.Marks)
-	}
-	if ignoreIDs || !pmdoc.IsTypedBlock(n.Type) || n.ID() == "" {
-		n.Attrs.BlockID, l.Attrs.BlockID = pmdoc.Attr[string]{}, pmdoc.Attr[string]{}
-	}
-	return n.EqualOutsideServerState(&l)
-}
-
-func corpusWrittenMarks(marks []pmdoc.Mark) []pmdoc.Mark {
-	out := slices.Clone(marks)
-	for index := range out {
-		out[index].Attrs = pmdoc.MarkAttrs{Core: out[index].Attrs.Core}
-	}
-	return out
-}
-
-func corpusBlock(node *pmdoc.Node) bool {
-	switch node.Type {
-	case "doc", "text", "hardbreak", "image", "html", "footnote_reference":
-		return false
 	}
 	return true
 }

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "lone_cr.go",
         "pmdoctest.go",
+        "written.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest",
     visibility = ["//packages/envoy:__subpackages__"],
