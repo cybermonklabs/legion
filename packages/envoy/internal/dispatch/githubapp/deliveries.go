@@ -326,6 +326,9 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 		Errors  []graphQLErrorEntry `json:"errors"`
 	}
 	if json.Unmarshal(body, &envelope) != nil {
+		if !keepWording && githubrate.NamesSecondaryLimit(body) {
+			return graphQLLimitEvidence{kind: githubrate.SecondaryLimit}
+		}
 		envelope.Message, envelope.Errors = cutOffGraphQLEnvelope(body)
 		if envelope.Message == "" && len(envelope.Errors) == 0 {
 			return graphQLLimitEvidence{}
