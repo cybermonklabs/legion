@@ -392,7 +392,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 	for _, word := range private {
 		if !privateKeys[word] {
-			x.words[word] = x.image(word)
+			image, err := x.image(word)
+			if err != nil {
+				return nil, err
+			}
+			x.words[word] = image
 		}
 	}
 	rows, err = tx.Query(ctx, `select key from projects where key = any($1::text[]) order by key`, privateProjects)
@@ -508,14 +512,22 @@ func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
 	return b.String()
 }
 
-func (x *copyPrivateIDs) image(word string) string {
-	for attempt := uint64(0); ; attempt++ {
-		image := x.imageCandidate(word, attempt)
-		if !x.taken[strings.ToLower(image)] {
-			x.taken[strings.ToLower(image)] = true
-			return image
+func (x *copyPrivateIDs) image(word string) (string, error) {
+	for extra := range 9 {
+		candidate := word
+		if extra > 0 {
+			last, _ := utf8.DecodeLastRuneInString(word)
+			candidate += strings.Repeat(string(last), extra)
+		}
+		for attempt := uint64(0); attempt < 128; attempt++ {
+			image := x.imageCandidate(candidate, attempt)
+			if !x.taken[strings.ToLower(image)] {
+				x.taken[strings.ToLower(image)] = true
+				return image, nil
+			}
 		}
 	}
+	return "", fmt.Errorf("no unused private identifier was found within the allocation limit")
 }
 
 func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
@@ -599,7 +611,11 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 				}
 				x.keys[word] = replacement
 			} else {
-				x.words[word] = x.image(word)
+				replacement, err := x.image(word)
+				if err != nil {
+					return err
+				}
+				x.words[word] = replacement
 			}
 		}
 	}

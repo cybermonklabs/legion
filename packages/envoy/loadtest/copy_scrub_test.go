@@ -803,7 +803,10 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 	if !copyServerVocabulary[private] {
 		t.Fatalf("%s is no word of the server's code, so the test names no vocabulary key", private)
 	}
-	drawn := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private)
+	drawn, err := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeSmallCopySource(t, database, private, 2)
 	writeSmallCopySource(t, database, drawn, 1)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, private); err != nil {
