@@ -339,6 +339,16 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows), after == before+1 && len(rows) == 1 && rows[0].counted
 	})
 	t.Logf("the gap's counter %s is up by 1 from %v and its row %+v is counted", bootReadsGapCounter, before, s.gapRows())
+	bootReadsAwait(t, "a repair pass the closed CI repair fence stopped", func() (string, bool) {
+		lines := second.Output.Lines(`msg="dispatch ci loss recovery: pass"`)
+		return lines, strings.Contains(lines, "pass_stop=closed")
+	})
+	if got := s.repairReads(); len(got) != 0 {
+		t.Fatalf("with the CI repair fence closed the repair read %v, want nothing", got)
+	}
+	if _, err := s.database.Pool.Exec(t.Context(), `update ci_repair_open set opened_at = clock_timestamp() - interval '63 minutes', opened_by = 'e2e'`); err != nil {
+		t.Fatalf("open the CI repair fence 63 minutes ago: %v", err)
+	}
 	s.awaitHead("R2 resolved by the exact read", func(head cievents.Head) (string, bool) {
 		run, held := bootReadsRunIn(head, bootReadsRunR2)
 		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"
