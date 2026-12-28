@@ -14,10 +14,11 @@ import { listOf } from "./filters";
 import { expectFocus } from "./held-press";
 import { withIssuePage } from "./issue-page-option";
 import { pagePicker, revealPagePicker } from "./pick-writes";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+const WINDOW_WIDTH = 1280;
+
+test.use({ viewport: { height: 900, width: WINDOW_WIDTH } });
 
 const session = {
   actor: { id: "e2e-session", kind: "session", origin: { session_title: "architect" } },
@@ -120,7 +121,7 @@ test("the issue page stays drawn, with the focus on the Priority picked, while t
   await approveRefusedThenTaken(page, issue.primary_artifact_id, line, reads.end);
 });
 
-for (const width of [READING_PANE_WIDTH, 390]) {
+for (const width of [WINDOW_WIDTH, 390]) {
   // SLOW(>=2s): wait for the read after a live event to fail with its retries, then for the next one.
   test(`at ${width} px a project document stays drawn while its later reads get no answer, and Approve waits for one that does`, async ({
     page,

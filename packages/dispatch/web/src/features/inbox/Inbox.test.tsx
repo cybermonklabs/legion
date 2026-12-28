@@ -11329,7 +11329,9 @@ test.each([
   "a reader who pressed Approve in %s, and then o, stays on the page that o opened when the approval lands",
   async (_where, wide, rows) => {
     const user = userEvent.setup();
-    const restoreLayout = wide ? widenToReadingPane() : () => {};
+    const restoreLayout = wide
+      ? widenToReadingPane()
+      : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
     const row = approvalRow("ask-c", "CORE-3");
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([...rows]);
     const reads = mockReviewColumnReads(rows, REVIEWED_TEXT);

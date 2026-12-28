@@ -161,12 +161,15 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
-  for (const surface of ["e key on a focused thread row", "reading view at 1024 px"] as const) {
-    const inReadingView = surface === "reading view at 1024 px";
+  for (const surface of ["e key on a focused thread row", "reading view"] as const) {
+    const inReadingView = surface === "reading view";
     for (const position of ["next row", "previous row", "empty list"] as const) {
-      const label = `${action} ${inReadingView ? "in the" : "using the"} ${surface} with ${position}`;
+      const where = inReadingView
+        ? `in the ${surface} at ${PHONE_LAYOUT_WIDTH} px`
+        : `using the ${surface}`;
+      const label = `${action} ${where} with ${position}`;
       test(`${label} hands off focus`, async ({ page }) => {
-        if (inReadingView) await page.setViewportSize({ height: 900, width: 1024 });
+        if (inReadingView) await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
         await setLiveSessions([THREAD_SESSION]);
         await createProject({ key: "CORE", name: "Core" });
         const issue = await createIssue({ project: "CORE", title: "Replay budget" });

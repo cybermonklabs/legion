@@ -8,10 +8,11 @@ import { expectFocus } from "./held-press";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+const WINDOW_WIDTH = 1280;
+
+test.use({ viewport: { height: 900, width: WINDOW_WIDTH } });
 
 const TITLE = "Hang the lanterns";
 
@@ -394,7 +395,7 @@ for (const [how, scroll] of [
   test(`a pressed Retry that the reader scrolled out of the window with ${how} moves neither the focus nor what the reader reads as it goes`, async ({
     page,
   }) => {
-    await page.setViewportSize({ height: 500, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
     const sources = (path: string) => path.endsWith("/settings/architecture-sources");
     const reads = await openBrokenSettings(page, sources, sources);
     const retry = page
@@ -405,7 +406,7 @@ for (const [how, scroll] of [
     reads.down = false;
     await page.keyboard.press("Enter");
     await expect(retry).toHaveText("Retrying…");
-    await page.mouse.move(READING_PANE_WIDTH / 2, 250);
+    await page.mouse.move(WINDOW_WIDTH / 2, 250);
     await expect
       .poll(
         async () => {
@@ -428,7 +429,7 @@ for (const [how, scroll] of [
       )
       .toBe(true);
     const read = await page.evaluateHandle(([x, y]) => document.elementFromPoint(x, y) as Element, [
-      READING_PANE_WIDTH / 2,
+      WINDOW_WIDTH / 2,
       250,
     ] as const);
     const topOf = () => read.evaluate((node) => Math.round(node.getBoundingClientRect().top));

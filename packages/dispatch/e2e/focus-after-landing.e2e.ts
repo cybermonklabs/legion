@@ -894,7 +894,7 @@ for (const way of ["Ask back instead", "`b` in More actions"] as const) {
   test(`below 1280 px, ${way} in Blocked on you moves the view to the next question and hands the focus to its scroller`, async ({
     page,
   }) => {
-    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await setLiveSessions([THREAD_SESSION]);
     await createProject({ key: "CORE", name: "Core" });
     const next = await createIssue({ project: "CORE", title: "Replay mirror" });
@@ -1070,7 +1070,7 @@ for (const end of ["Cancel", "Save answer"] as const) {
   test(`below 1280 px ${end} of Change answer pressed from the keyboard in a Done row the reading view keeps after the list dropped it moves the view to the next row and hands the focus to its scroller${lands}`, async ({
     page,
   }) => {
-    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     const change = await openThreadChange(page, "done");
     await keepChange(page, change);
     if (end === "Cancel") {
@@ -1088,7 +1088,7 @@ for (const end of ["Cancel", "Save answer"] as const) {
 test("below 1280 px the reader's own question back from the keyboard in Blocked on you moves the view to the next row and hands the focus to its scroller", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await seedProject();
   const options = [{ label: "Ship" }, { label: "Hold" }];
   const next = await seedAsk("Replay mirror", "Which mirror?", options);
@@ -1108,7 +1108,7 @@ test("below 1280 px the reader's own question back from the keyboard in Blocked 
 test("below 1280 px the reader's own Priority pick that takes the open row out of the priority filter moves the view to the next row and hands the focus to its scroller", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await seedProject();
   const next = await seedAsk("Replay mirror", "Which mirror?");
   const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?");

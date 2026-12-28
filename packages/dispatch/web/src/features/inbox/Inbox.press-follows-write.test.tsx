@@ -33,6 +33,7 @@ import {
   address,
   inboxIssue,
   mockIssueReads,
+  movableReadingPaneWidth,
   narrowIssueOf,
   openSelectionActions,
   PHONE_LAYOUT_WIDTH,
@@ -64,6 +65,13 @@ function landed(): string {
   return activeElement === null || activeElement === document.body
     ? "the page body"
     : "a control of the page";
+}
+
+async function priorityOfTheOpenItem(user: UserEvent): Promise<HTMLElement> {
+  await screen.findByTestId("inbox-pane");
+  const more = screen.queryByRole("button", { name: "More" });
+  if (more !== null) await user.click(more);
+  return await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
 }
 
 async function stopped(attempt: {
@@ -583,7 +591,7 @@ test("a Priority pick keeps the focus, and the page, when the read after it gets
 });
 
 for (const [width, widen] of [
-  ["the narrow page", () => () => undefined],
+  ["the phone layout", () => setInboxViewport({ width: PHONE_LAYOUT_WIDTH })],
   ["the page with its reading pane", widenToReadingPane],
 ] as const) {
   test.each([
@@ -607,9 +615,7 @@ for (const [width, widen] of [
       const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
       const { unmount } = renderInbox("/?item=ask-a", { client, main: true });
       try {
-        const priority = await screen.findByRole("button", {
-          name: pickNamed("Priority of CORE-1"),
-        });
+        const priority = await priorityOfTheOpenItem(user);
         act(() => priority.focus());
         getInbox.mockRejectedValue(refusal());
         await user.keyboard("{Enter}");
@@ -711,6 +717,66 @@ for (const [width, widen] of [
       }
     }
   );
+}
+
+for (const [turn, from, to] of [
+  ["narrows to the phone layout", 1440, PHONE_LAYOUT_WIDTH],
+  ["widens to the columns", PHONE_LAYOUT_WIDTH, 1440],
+] as const) {
+  for (const moment of ["before the refusal", "while Retry reads"] as const) {
+    test(`a window that ${turn} ${moment} leaves a pick's focus on the Inbox error's Retry, and then on the page`, async () => {
+      const user = userEvent.setup();
+      const width = movableReadingPaneWidth(from);
+      const turnAt = async (now: typeof moment) => {
+        if (now !== moment) return;
+        act(() => width.setWidth(to));
+        await afterFrameAndTasks();
+      };
+      const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+      const getInbox = spyOn(api, "getInbox").mockResolvedValue([x]);
+      const getAsk = mockAskReads([x]);
+      const getIssue = mockIssueReads();
+      const patch = answerIssuePatches().mockResolvedValue({
+        ...narrowIssueOf(x, "alice"),
+        priority: 2,
+      });
+      const stopFixup = emulateChromiumFocusFixup();
+      const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { unmount } = renderInbox("/?item=ask-a", { client, main: true });
+      try {
+        const priority = await priorityOfTheOpenItem(user);
+        act(() => priority.focus());
+        const read = Promise.withResolvers<InboxRow[]>();
+        getInbox.mockReturnValue(read.promise);
+        await user.keyboard("{Enter}");
+        await user.keyboard("P2");
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+        await turnAt("before the refusal");
+        await act(async () => read.reject(refusal()));
+        await screen.findByText("Could not load your inbox.");
+        await afterFrameAndTasks();
+        expectReplaced("Could not load your inbox.");
+
+        const again = Promise.withResolvers<InboxRow[]>();
+        getInbox.mockReturnValue(again.promise);
+        await user.keyboard("{Enter}");
+        await screen.findByRole("button", { name: "Retrying…" });
+        await turnAt("while Retry reads");
+        expect(document.activeElement?.textContent).toBe("Retrying…");
+        await act(async () => again.resolve([x]));
+        for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+        expect(screen.queryByText("Could not load your inbox.")).toBeNull();
+        expect(landed()).toBe("a control of the page");
+      } finally {
+        unmount();
+        client.clear();
+        stopFixup();
+        width.restore();
+        for (const mock of [patch, getIssue, getAsk, getInbox]) mock.mockRestore();
+      }
+    });
+  }
 }
 
 test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch refuses the read after it", async () => {
@@ -900,7 +966,7 @@ const REREAD_WRITES = {
 const INBOX_LAYOUTS = {
   "a card of the drawer's list": 1024,
   "the reading column": 1440,
-  "the reading view": 1024,
+  "the reading view": PHONE_LAYOUT_WIDTH,
 } as const;
 
 test.each([
