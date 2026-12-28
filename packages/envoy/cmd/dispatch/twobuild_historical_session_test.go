@@ -69,7 +69,7 @@ func TestTheEarlierBuildsTranscriptRestrictionOutlastsTheSwitch(t *testing.T) {
 		lostProjectOwner + " " + reached.session(): true,
 		lostProjectOwner + " " + free.session():    true,
 	}
-	if got := historicalTranscripts(t, builds.database, reached, free); !maps.Equal(got, want) {
+	if got := historicalTranscripts(t, builds.database, "session_content_visible", reached, free); !maps.Equal(got, want) {
 		t.Fatalf("before the migration the earlier build's rule shows the transcripts %v, want %v", got, want)
 	}
 
@@ -79,8 +79,10 @@ func TestTheEarlierBuildsTranscriptRestrictionOutlastsTheSwitch(t *testing.T) {
 	}
 	requireHistoricalSession(t, builds.database, reached.session(), "{"+reached.project+"}")
 	requireHistoricalSession(t, builds.database, free.session(), "{}")
-	if got := historicalTranscripts(t, builds.database, reached, free); !maps.Equal(got, want) {
-		t.Errorf("after the migration and the fill the rule of both builds shows the transcripts %v, want %v as before", got, want)
+	for _, rule := range []string{"session_content_visible", "dispatch_session_content_visible"} {
+		if got := historicalTranscripts(t, builds.database, rule, reached, free); !maps.Equal(got, want) {
+			t.Errorf("after the migration and the fill %s shows the transcripts %v, want %v as before", rule, got, want)
+		}
 	}
 
 	candidate := builds.startCurrent(t, env)
@@ -277,7 +279,7 @@ func seedHistoricalSessions(t *testing.T, database *store.Store, earlier *dispat
 	}
 }
 
-func historicalTranscripts(t *testing.T, database *store.Store, reached, free lostProjectCase) map[string]bool {
+func historicalTranscripts(t *testing.T, database *store.Store, rule string, reached, free lostProjectCase) map[string]bool {
 	t.Helper()
 	shown := map[string]bool{}
 	for person, sees := range map[string][]string{
@@ -287,7 +289,7 @@ func historicalTranscripts(t *testing.T, database *store.Store, reached, free lo
 		viewer := access.VisibilityArgument(model.Viewer{Open: true, AnyPrivate: true, Person: person, Sees: sees})
 		for _, c := range []lostProjectCase{reached, free} {
 			var visible bool
-			if err := database.Pool.QueryRow(t.Context(), `select public.session_content_visible($1, $2::jsonb)`, c.session(), viewer).Scan(&visible); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select public.`+rule+`($1, $2::jsonb)`, c.session(), viewer).Scan(&visible); err != nil {
 				t.Fatalf("read the transcript rule: %v", err)
 			}
 			shown[person+" "+c.session()] = visible
