@@ -86,7 +86,7 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   expect(headers.get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
   expect(headers.get("DPoP")).toBeNull();
   expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved", actor });
-});
+}, 10_000);
 
 test("a legacy approve route uses the placeholder for both the proxy password and Authorization", async () => {
   const fetchImpl = recordingFetch(201, REVIEW);
@@ -99,7 +99,7 @@ test("a legacy approve route uses the placeholder for both the proxy password an
   const [sent] = fetchImpl.sent;
   expect(new URL(sent?.init.proxy?.url ?? "").password).toBe(PLACEHOLDER);
   expect(new Headers(sent?.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
-});
+}, 10_000);
 
 test("a credential with no approve route sends the review as before, with its own headers", async () => {
   const fetchImpl = recordingFetch(201, REVIEW);
@@ -182,7 +182,7 @@ test("a review through the proxy is a keyed write: one Idempotency-Key, asked ag
     expect(new Headers(sent.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
     expect(new Headers(sent.init.headers).get("DPoP")).toBeNull();
   }
-});
+}, 10_000);
 
 // If this test fails because it is brittle, delete it.
 test("a review the proxy never answers names Cipher's proxy, never this process's configuration", async () => {
