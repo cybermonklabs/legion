@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"slices"
 )
 
 type mentions struct {
@@ -12,7 +11,7 @@ type mentions struct {
 	refs       map[string]bool
 	names      map[token.Pos]string
 	unresolved string
-	itself     bool
+	entry      bool
 }
 
 func (a *analysis) newMentions() *mentions {
@@ -53,29 +52,12 @@ func (a *analysis) mention(m *mentions, root ast.Node, skip map[ast.Node]bool, u
 }
 
 func (m *mentions) object(obj types.Object) {
-	m.itself = m.itself || looksAtItself(obj)
+	if field, ok := obj.(*types.Var); ok && field.IsField() && field.Name() == "Entry" && field.Pkg() != nil && field.Pkg().Path() == "runtime" {
+		m.entry = true
+	}
 	if id := declID(obj); id != "" && m.own(obj.Pkg().Path()) {
 		m.refs[id] = true
 	}
-}
-
-// itself names, by package, what tells a program about its own code: where a call stands, how much it allocates, how long it
-// takes. No key holds that. A comment moves a line, and the body of a function that never runs decides whether a value of its
-// caller goes to the heap.
-var itself = map[string][]string{
-	"runtime":         {"Caller", "Callers", "CallersFrames", "FuncForPC", "MemProfile", "ReadMemStats", "Stack"},
-	"runtime/debug":   {"PrintStack", "ReadGCStats", "Stack"},
-	"runtime/metrics": {"Read"},
-	"runtime/pprof":   {"Lookup", "Profiles", "StartCPUProfile", "WriteHeapProfile"},
-	"log":             {"Llongfile", "Lshortfile"},
-	"log/slog":        {"AddSource", "Source"},
-	"testing":         {"AllocsPerRun", "Benchmark", "ReportAllocs"},
-}
-
-// looksAtItself says whether a name is one of those. AddSource is a field of slog's options, and Source both a type and a
-// method of a record.
-func looksAtItself(obj types.Object) bool {
-	return obj != nil && obj.Pkg() != nil && slices.Contains(itself[obj.Pkg().Path()], obj.Name())
 }
 
 func declID(obj types.Object) string {

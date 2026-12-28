@@ -177,57 +177,85 @@ func Static(x Item) { x.idle() }
 	}
 }
 
-func TestADeclarationSaysThatItLooksAtTheProgramItself(t *testing.T) {
-	standard := pkgs{}
-	for path, source := range map[string]string{
-		"log":      "package log\n\nconst (\n\tLdate = 1\n\tLshortfile = 16\n)\n\nfunc SetFlags(flag int) {}\n",
-		"log/slog": "package slog\n\ntype HandlerOptions struct {\n\tAddSource bool\n\tLevel int\n}\n",
-		"runtime":  "package runtime\n\nfunc Caller(skip int) (pc uintptr, file string, line int, ok bool) { return }\n\nfunc GC() {}\n",
-		"testing":  "package testing\n\nfunc AllocsPerRun(runs int, f func()) float64 { return 0 }\n\nfunc Short() bool { return false }\n",
+// A program that asks where a call stands sees what no key holds. So the lines are a part of their own.
+func TestTheLinesOfADeclarationStandBesideItsKey(t *testing.T) {
+	const before, asks, after = "package p\n\nfunc Before() int { return 1 }\n\n", "func Asks() int {\n\tx := 1\n\treturn x\n}\n\nvar Held = func() int {\n\treturn 2\n}\n", "\nfunc After() {}\n"
+	s, _ := check(t, nil, "p", map[string]string{"p.go": before + asks + after})
+	for name, c := range map[string]struct {
+		source string
+		moves  bool
+	}{
+		"nothing":                        {before + asks + after, false},
+		"a comment after it":             {before + asks + "\n// new\n" + after, false},
+		"a comment at the end of a line": {before + strings.ReplaceAll(asks, "\treturn x", "\treturn x // new"), false},
+		"a line before it":               {"\n" + before + asks + after, true},
+		"a comment within it":            {before + strings.ReplaceAll(strings.ReplaceAll(asks, "\treturn x", "\t// new\n\treturn x"), "\treturn 2", "\t// new\n\treturn 2") + after, true},
+		"a line directive before it":     {strings.Replace(before, "\n\nfunc", "\n\n//line other.go:7\nfunc", 1) + asks + after, true},
 	} {
-		_, standard[path] = check(t, nil, path, map[string]string{"x.go": source})
+		now, _ := check(t, nil, "p", map[string]string{"p.go": c.source})
+		for _, id := range []string{"p.Asks", "p.Held"} {
+			was, is := decl(t, s, id), decl(t, now, id)
+			if moved := was.Place.Key() != is.Place.Key(); moved != c.moves {
+				t.Errorf("%s: the lines of %s moved: %t, want %t", name, id, moved, c.moves)
+			}
+			if !strings.Contains(name, "directive") && was.Local != is.Local {
+				t.Errorf("%s: %s is another declaration", name, id)
+			}
+		}
 	}
-	s, _ := check(t, standard, "p", map[string]string{"p.go": `package p
+	if at := decl(t, s, "p.Held").Place; at.File != "p.go" || at.From != 10 || at.To != 12 {
+		t.Errorf("p.Held stands at %+v", at)
+	}
+}
 
-import (
-	"log"
-	"log/slog"
-	"runtime"
-	"testing"
-)
-
-func Line() int { _, _, line, _ := runtime.Caller(0); return line }
-
-func LineLater() func() { return func() { runtime.Caller(1) } }
-
-var held = runtime.Caller
-
-func Logs() { log.SetFlags(log.Ldate | log.Lshortfile) }
-
-func Source() slog.HandlerOptions { return slog.HandlerOptions{AddSource: true} }
-
-func Allocates() float64 { return testing.AllocsPerRun(1, func() {}) }
-
-func Collects() { runtime.GC() }
-
-func Dates() { log.SetFlags(log.Ldate) }
-
-func Level() slog.HandlerOptions { return slog.HandlerOptions{Level: 1} }
-
-func Short() bool { return testing.Short() }
-
-type T struct{ AddSource, Caller bool }
-
-func Own(t T) bool { return t.AddSource || t.Caller }
-
-func Asks() int { return Line() }
-`})
-	for id, want := range map[string]bool{
-		"p.Line": true, "p.LineLater": true, "p.held": true, "p.Logs": true, "p.Source": true, "p.Allocates": true,
-		"p.Collects": false, "p.Dates": false, "p.Level": false, "p.Short": false, "p.Own": false, "p.Asks": false,
+// A function with no name of its own is numbered, and its number is a part of what a program is told of a place.
+func TestAPlaceHoldsTheNumberOfAFunctionWithoutAName(t *testing.T) {
+	const last = "package p\n\nfunc init() { F() }\n\nvar V = func() int { return 1 }\n\nvar W = 2\n\nfunc F() {}\n"
+	before, _ := check(t, nil, "p", map[string]string{"a.go": "package p\n", "b.go": last})
+	for id, c := range map[string]struct {
+		first string
+		moved []string
+	}{
+		"an init function":        {"package p\n\nfunc init() {}\n", []string{"p.init#b.go#0"}},
+		"a variable's literal":    {"package p\n\nvar U = func() {}\n", []string{"p.V", "p.W"}},
+		"a function of some name": {"package p\n\nfunc G() { _ = func() {} }\n", nil},
 	} {
-		if got := decl(t, s, id).Itself; got != want {
-			t.Errorf("%s looks at the program itself: %t, want %t", id, got, want)
+		after, _ := check(t, nil, "p", map[string]string{"a.go": c.first, "b.go": last})
+		var moved []string
+		for _, one := range []string{"p.F", "p.V", "p.W", "p.init#b.go#0"} {
+			if decl(t, before, one).Place.Key() != decl(t, after, one).Place.Key() {
+				moved = append(moved, one)
+			}
+		}
+		if !slices.Equal(moved, c.moved) {
+			t.Errorf("%s in the file before moves %v, want %v", id, moved, c.moved)
+		}
+	}
+}
+
+func TestADeclarationSaysThatItReadsTheEntryOfAFrame(t *testing.T) {
+	_, runtime := check(t, nil, "runtime", map[string]string{"x.go": "package runtime\n\ntype Frame struct {\n\tPC, Entry uintptr\n}\n\ntype Func struct{}\n\nfunc (*Func) Entry() uintptr { return 0 }\n"})
+	s, _ := check(t, pkgs{"runtime": runtime}, "p", map[string]string{"p.go": `package p
+
+import "runtime"
+
+type Own struct{ Entry int }
+
+type Holds struct{ runtime.Frame }
+
+func Reads(f runtime.Frame) uintptr { return f.PC - f.Entry }
+
+func Embeds(h Holds) uintptr { return h.Entry }
+
+func PC(f runtime.Frame) uintptr { return f.PC }
+
+func Mine(o Own) int { return o.Entry }
+
+func Calls(f *runtime.Func) uintptr { return f.Entry() }
+`})
+	for id, want := range map[string]bool{"p.Reads": true, "p.Embeds": true, "p.PC": false, "p.Mine": false, "p.Calls": false} {
+		if got := decl(t, s, id).Entry; got != want {
+			t.Errorf("%s reads the entry of a frame: %t, want %t", id, got, want)
 		}
 	}
 }

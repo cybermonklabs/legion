@@ -151,6 +151,13 @@ func appendTest(r *record, result Result, ids []int) error {
 			}
 		}
 	}
+	if late != nil {
+		if seen := late(); len(seen) > 0 {
+			if err := write(unattributedLine{Kind: "unattributed", Seen: seen}); err != nil {
+				return err
+			}
+		}
+	}
 	return appendLine(ids, testLine{Kind: "test", Parts: r.parts, Package: r.path, Result: result, IDs: encodeIDs(ids), Seen: r.everSeen()})
 }
 

@@ -135,6 +135,9 @@ func saw(one Seen) {
 	}
 }
 
+// late, where it is set, gives the looks that nobody could tell of as they happened. Each belongs to no test.
+var late func() []Seen
+
 // everSeen is what the test of r saw, and the tests under it, and each test above it itself up to now, which
 // is when the test of r ends.
 func (r *record) everSeen() []Seen {

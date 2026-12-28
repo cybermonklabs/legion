@@ -16,9 +16,15 @@
 // standard library keeps, a file, the environment. -together runs the tests of a package in one process, and says
 // that somebody has shown that none of them changes the result of another one.
 //
+// The test binary is built from a rewritten copy of the project and on a changed copy of the Go runtime. The first notes
+// which declarations a test ran, and the second what a test asked the runtime about the program or the machine, such as the
+// line of a call or the number of processors (asked.go). Only the runtime of a version of Go that this program knows is
+// changed. With another one each test runs each time, and the engine says why.
+//
 // The result is that of go test -json, so testing.Verbose() is true. It is that of the test and not that of go vet,
-// which go test runs first. A test that shows no more than
-// a line number of its own source is kept when only that line moves, and one that asks for the rights or the time
+// which go test runs first. Three things that a test can see are in no record. The lines that the testing package puts before
+// its messages move with the source; a test sees them only where it takes over the output of its own process. A program that
+// reads the machine code of a module's own assembly sees other addresses. And one that asks for the rights or the time
 // of a file is kept when only those change: the engine asks for the content, and for whether it may be executed.
 package main
 

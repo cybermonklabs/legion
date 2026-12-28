@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,11 +44,15 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	}
 	// The analysis keeps the go command from changing to another version, unless it is told how to choose
 	// one. The build chooses as go test does, so the analysis has to choose the same.
-	settings, err := command(ctx, root, "go", "env", "GOTOOLCHAIN", "GOFLAGS")
+	out, err := command(ctx, root, "go", "env", "GOTOOLCHAIN", "GOFLAGS", "GOROOT", "GOMODCACHE", "GOVERSION")
 	if err != nil {
 		return nil, err
 	}
-	chosen, given, _ := strings.Cut(settings, "\n")
+	settings := strings.Split(out, "\n")
+	if len(settings) != 5 {
+		return nil, fmt.Errorf("go env gave %q", out)
+	}
+	chosen, given, version := settings[0], settings[1], settings[4]
 	if flag := ofTests.FindString(given); flag != "" {
 		return nil, fmt.Errorf("GOFLAGS holds %s, which go test gives to the tests and this plug-in does not", strings.TrimSpace(flag))
 	}
@@ -64,8 +69,14 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 			a.place, a.dir = p.Dir, within(root, p.Dir)
 		}
 	}
-	if err := compiles(ctx, root, b.Path, f); err != nil && b.Unknown == "" {
-		b.Unknown = err.Error()
+	b.Unknown = cmp.Or(b.Unknown, unknownGo(version))
+	b.Paths = strings.Join([]string{root, settings[2], settings[3]}, "\n")
+	if b.Entry, err = readsEntry(b.Packages); err != nil {
+		return nil, err
+	}
+	refused := compiles(ctx, root, b.Path, f)
+	if refused != nil {
+		b.Unknown = cmp.Or(b.Unknown, refused.Error())
 	}
 	if a.rests, a.complete, err = restsOn(ctx, root, b); err != nil {
 		return nil, err
@@ -80,6 +91,10 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 			a.stamps = nil
 			break
 		}
+	}
+	if refused != nil {
+		// A full disk or a module that could not be fetched is behind no file here.
+		a.complete = "the compiler refused it, which can have a reason outside the sources"
 	}
 	return a, nil
 }

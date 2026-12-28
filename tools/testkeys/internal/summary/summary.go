@@ -27,11 +27,13 @@
 // the tests that use the variable.
 package summary
 
+import "github.com/sjawhar/legion/tools/testkeys/internal/store"
+
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
 // an older analyser wrote is never read as a current one. Format 5 holds, beside the declarations
 // a package writes, the synthetic nodes and the registration items that give a constant-named
-// subtest a key of its own (Decl's Items). Format 6 adds Decl's Sig and SigRefs, and format 8 its Itself.
-const Format = 8
+// subtest a key of its own (Decl's Items). Format 6 adds Decl's Sig and SigRefs, and format 9 its Place and Entry.
+const Format = 9
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
@@ -77,7 +79,9 @@ type Summary struct {
 // Sig hashes a function's or method's source without its body, and SigRefs are the Refs that this
 // part mentions. They are what code that names the function without running it can see of it.
 //
-// Itself says that its own code names what tells a program about its own code (looksAtItself). It enters no key.
+// Place is where a function, a method or a variable stands, and Entry says that its own code reads the field Entry of a
+// runtime.Frame, from which it can tell where in the machine code of a function a call stands. Neither enters a key: only
+// code that asks sees it.
 //
 // Runs marks code that every test of a binary that links the package runs: an init function, or a
 // variable whose initializer is not one of the forms that run nothing.
@@ -110,7 +114,8 @@ type Decl struct {
 	Refs     []string `json:"refs,omitempty"`
 	Sig      string   `json:"sig,omitempty"`
 	SigRefs  []string `json:"sig_refs,omitempty"`
-	Itself   bool     `json:"itself,omitempty"`
+	Place    *Place   `json:"place,omitempty"`
+	Entry    bool     `json:"entry,omitempty"`
 	Runs     bool     `json:"runs,omitempty"`
 	Task     bool     `json:"task,omitempty"`
 	Writes   []string `json:"writes,omitempty"`
@@ -119,6 +124,26 @@ type Decl struct {
 	Calls    []string `json:"calls,omitempty"`
 	Items    []Item   `json:"items,omitempty"`
 	Escaping bool     `json:"escaping,omitempty"`
+}
+
+// Place is what the program itself is told of where a declaration stands (runtime.Caller), so a //line directive moves it.
+// File is a name in the package's directory, or an absolute path, and From and To are the declaration's first and last line
+// there. They are 0 where a directive takes a part of it into another file. Lines hashes the line of each of its tokens, and
+// what numbers the names of functions that have none of their own: how many init functions the package has before this one,
+// or how many function literals the variables before this one hold.
+type Place struct {
+	File  string `json:"file"`
+	From  int    `json:"from"`
+	To    int    `json:"to"`
+	Lines string `json:"lines"`
+}
+
+// Key hashes what code that is given the place sees of it.
+func (p *Place) Key() string {
+	if p == nil {
+		return ""
+	}
+	return store.Key("go-place/v1", p.File, p.Lines)
 }
 
 // Call is a call of a method on a package-level variable, by the IDs of both.

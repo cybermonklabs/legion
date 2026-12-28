@@ -1,0 +1,12 @@
+package PACKAGE
+
+import "runtime"
+
+func init() {
+	late = func() []Seen {
+		if runtime.LegionMasked() {
+			return []Seen{{"mask", ""}}
+		}
+		return nil
+	}
+}

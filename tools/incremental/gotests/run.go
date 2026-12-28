@@ -67,6 +67,11 @@ type process struct {
 	limit       time.Duration
 }
 
+// arenas is the variable for how many arenas the C library's malloc may have. Where it is not set, malloc counts the
+// processors of the machine for its own limit as soon as more than eight threads use it, and then the record of a test
+// would hold on no machine of another size. 128 is what it takes itself on 16 processors.
+const arenas = "MALLOC_ARENA_MAX"
+
 // runner runs tests of one recorded binary, in the directory of their package.
 type runner struct {
 	binary, dir string
@@ -100,6 +105,9 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
 	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+p.home.marks(), "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
+	if _, given := os.LookupEnv(arenas); !given {
+		cmd.Env = append(cmd.Env, arenas+"=128")
+	}
 	// A program that a test left running can hold the output open. go test waits a little for it, and then
 	// calls the run failed.
 	cmd.WaitDelay = leftover
@@ -239,9 +247,24 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	shared := sharedLine{Name: name, Asked: []any{f.number(own(kindBuild, b.Name), b.Build), f.number(own(kindOrder, b.Name), b.Order)}}
-	code := codeOf(b)
-	named := func(id string) any { return f.number(own(kindCode, id), code(id)) }
+	code, stands := usesOf(b), standingIn(b)
+	named := func(id string) any { return f.number(own(kindCode, id), answerFor(kindCode, code[id])) }
 	decl := func(i int32) any { return named(b.Uses[i].ID) }
+	of := func(questions []question) (out []any) {
+		for _, q := range questions {
+			switch q.of {
+			case kindPlace:
+				out = append(out, f.number(q, answerFor(kindPlace, code[q.name])))
+			case kindTotal:
+				out = append(out, f.number(q, total()))
+			case kindWhole:
+				out = append(out, f.number(q, b.Digest()))
+			case kindPaths:
+				out = append(out, f.number(q, b.Paths))
+			}
+		}
+		return out
+	}
 	for _, main := range both(b.Path, "TestMain") {
 		shared.Asked = append(shared.Asked, named(main))
 	}
@@ -250,16 +273,24 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 	}
 	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()),
 		f.number(own(kindDir, b.Name), p.dir), f.number(own(kindLimit, ""), p.limit.String()))
-	of := map[string]uses.Test{}
+	shared.Asked = append(shared.Asked, of(stands.asked(p.marks.SharedSeen))...)
+	shared.Asked = append(shared.Asked, of(stands.readers(run.Shared))...)
+	if b.Entry != "" {
+		shared.Asked = append(shared.Asked, of([]question{own(kindWhole, b.Name)})...)
+	}
+	used, looked := map[string]uses.Test{}, map[string][]marks.Seen{}
 	for _, t := range run.Tests {
-		of[t.Name] = t
+		used[t.Name] = t
+	}
+	for _, t := range p.marks.Tests {
+		looked[t.Name] = t.Seen
 	}
 	ends := p.ends()
 	var lines []ran
 	for _, test := range p.asked {
 		r := ends[test]
 		r.Unit, r.Shared = unitOf(test), []string{name}
-		t, marked := of[test]
+		t, marked := used[test]
 		// Both test packages can hold a test of this name, and go test runs both.
 		var roots []int32
 		for _, id := range both(b.Path, test) {
@@ -271,6 +302,8 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		for _, i := range slices.Concat(t.Own, t.Left) {
 			r.Asked = append(r.Asked, decl(i))
 		}
+		r.Asked = append(r.Asked, of(stands.asked(looked[test]))...)
+		r.Asked = append(r.Asked, of(stands.readers(slices.Concat(t.Own, t.Left)))...)
 		switch {
 		case r.Word == "skip":
 			r.Complete = "it skipped itself"
@@ -331,20 +364,6 @@ var container = []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/c
 // both are the names that a declaration of this name has in the package under test and in its external test
 // package.
 func both(path, name string) [2]string { return [2]string{path + "." + name, path + "_test." + name} }
-
-// codeOf answers for a declaration by its name, false where the binary has none of that name.
-func codeOf(b *analysis.Binary) func(id string) any {
-	code := make(map[string]string, len(b.Uses))
-	for _, u := range b.Uses {
-		code[u.ID] = u.Code
-	}
-	return func(id string) any {
-		if c, ok := code[id]; ok {
-			return c
-		}
-		return false
-	}
-}
 
 // inTurn runs these processes, at most jobs of them at the same time, and hands each to ended as it ends,
 // one after the other.

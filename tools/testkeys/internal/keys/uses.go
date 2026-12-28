@@ -1,9 +1,11 @@
 package keys
 
 import (
+	"path"
 	"slices"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
 // Use is one declaration as a run that executed it depends on it.
@@ -18,9 +20,9 @@ import (
 // Refs are the declarations it mentions, Vars those of them that are variables, and Writes the
 // variables its code writes, by their place in the table.
 //
-// Runs says that every process of the binary executes it before any test, Var that it is a variable, and Itself that its own
-// code names what tells a program about its own code, such as runtime.Caller or testing.AllocsPerRun. What such code finds is
-// in no Code: it depends on the whole binary.
+// Runs says that every process of the binary executes it before any test, and Var that it is a variable. Place is where
+// a function, a method or a variable stands, and its File begins with the path of the package. Entry says that its own code
+// reads the field Entry of a runtime.Frame. Neither is in a Code, because a run sees it only where it asks.
 type Use struct {
 	ID     string  `json:"id"`
 	Code   string  `json:"code"`
@@ -29,8 +31,12 @@ type Use struct {
 	Writes []int32 `json:"writes,omitempty"`
 	Runs   bool    `json:"runs,omitempty"`
 	Var    bool    `json:"var,omitempty"`
-	Itself bool    `json:"itself,omitempty"`
+	Place  *Place  `json:"place,omitempty"`
+	Entry  bool    `json:"entry,omitempty"`
 }
+
+// Place is where a declaration stands.
+type Place = summary.Place
 
 const codeFormat = "go-code/v1"
 
@@ -57,7 +63,14 @@ func (g *Graph) Uses() []Use {
 	}, edges)
 	out := make([]Use, len(g.decls))
 	for i, d := range g.decls {
-		u := Use{ID: d.ID, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Var: d.Kind == "var", Itself: d.Itself}
+		u := Use{ID: d.ID, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Var: d.Kind == "var", Entry: d.Entry}
+		if d.Place != nil {
+			at := *d.Place
+			if !path.IsAbs(at.File) {
+				at.File = g.pathOf[d.ID] + "/" + at.File
+			}
+			u.Place = &at
+		}
 		parts := []string{codeFormat, d.ID, d.Local}
 		for _, j := range g.refs[i] {
 			parts = append(parts, g.decls[j].ID, shown[j])

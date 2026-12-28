@@ -35,6 +35,7 @@ type testNode struct {
 type Graph struct {
 	decls    []*summary.Decl
 	byID     map[string]int32
+	pathOf   map[string]string
 	refs     [][]int32
 	writes   [][]int32
 	tests    []testNode
@@ -59,7 +60,7 @@ type Package struct {
 // packages that hold its tests. unknown, when set, says why no test has a key, for a reason that
 // no summary gives.
 func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests []string, unknown string) (*Graph, error) {
-	g := &Graph{byID: map[string]int32{}, subIndex: map[string]int{}, settings: settings, unknown: unknown}
+	g := &Graph{byID: map[string]int32{}, pathOf: map[string]string{}, subIndex: map[string]int{}, settings: settings, unknown: unknown}
 	byPath := map[string]*summary.Summary{}
 	for _, s := range sums {
 		byPath[s.Path] = s
@@ -68,6 +69,7 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 		}
 		for i := range s.Decls {
 			g.decls = append(g.decls, &s.Decls[i])
+			g.pathOf[s.Decls[i].ID] = s.Path
 		}
 	}
 	sort.Slice(g.decls, func(i, j int) bool { return g.decls[i].ID < g.decls[j].ID })

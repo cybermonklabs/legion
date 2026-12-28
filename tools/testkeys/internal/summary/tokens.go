@@ -28,22 +28,28 @@ func isDirective(text string) bool {
 		strings.HasPrefix(text, "//export ") || strings.HasPrefix(text, "// +build")
 }
 
-func writeTokens(h hash.Hash, src []byte, from, to int, name func(offset int) string) {
-	fset := token.NewFileSet()
-	file := fset.AddFile("", -1, to-from)
+// eachToken visits the tokens of a part of a file, its comments among them.
+func eachToken(src []byte, visit func(offset int, tok token.Token, lit string)) {
+	file := token.NewFileSet().AddFile("", -1, len(src))
 	var s scanner.Scanner
-	s.Init(file, src[from:to], func(token.Position, string) {}, scanner.ScanComments)
-	pending := ""
+	s.Init(file, src, func(token.Position, string) {}, scanner.ScanComments)
 	for {
 		pos, tok, lit := s.Scan()
-		switch tok {
-		case token.EOF:
+		if tok == token.EOF {
 			return
-		case token.COMMENT:
+		}
+		visit(file.Offset(pos), tok, lit)
+	}
+}
+
+func writeTokens(h hash.Hash, src []byte, from, to int, name func(offset int) string) {
+	pending := ""
+	eachToken(src[from:to], func(offset int, tok token.Token, lit string) {
+		if tok == token.COMMENT {
 			if isDirective(lit) {
 				store.WriteParts(h, "directive", lit)
 			}
-			continue
+			return
 		}
 		if pending != "" && tok != token.RPAREN && tok != token.RBRACK && tok != token.RBRACE {
 			store.WriteParts(h, pending)
@@ -53,11 +59,11 @@ func writeTokens(h hash.Hash, src []byte, from, to int, name func(offset int) st
 		case token.SEMICOLON, token.COMMA:
 			pending = tok.String()
 		case token.IDENT:
-			store.WriteParts(h, "identifier", lit, name(from+file.Offset(pos)))
+			store.WriteParts(h, "identifier", lit, name(from+offset))
 		default:
 			store.WriteParts(h, tok.String(), lit)
 		}
-	}
+	})
 }
 
 // Shape hashes what a package shows the packages that import it: the source of its files without

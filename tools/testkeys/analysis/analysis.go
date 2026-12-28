@@ -22,8 +22,14 @@ import (
 // Use is one declaration of the binary's own packages.
 type Use = keys.Use
 
+// Place is where a declaration stands.
+type Place = keys.Place
+
+// Package is one package of the binary.
+type Package = golist.Package
+
 // Format names the encoding and the meaning of a Binary.
-const Format = "go-analysis/v4"
+const Format = "go-analysis/v5"
 
 // Options are how the test binary is built, and where the analysis of its packages is kept.
 type Options struct {
@@ -67,15 +73,17 @@ func PathOf(name string) string {
 // examples that a plain go test runs. Build hashes the toolchain, its settings and the version of
 // each module, and Order what fixes when each package's initialization runs.
 type Binary struct {
-	Format   string            `json:"format"`
-	Path     string            `json:"path"`
-	Name     string            `json:"name"`
-	Unknown  string            `json:"unknown,omitempty"`
-	Tests    []string          `json:"tests"`
-	Build    string            `json:"build"`
-	Order    string            `json:"order"`
-	Uses     []Use             `json:"uses"`
-	Keys     map[string]string `json:"keys"`
+	Format  string            `json:"format"`
+	Path    string            `json:"path"`
+	Name    string            `json:"name"`
+	Unknown string            `json:"unknown,omitempty"`
+	Tests   []string          `json:"tests"`
+	Build   string            `json:"build"`
+	Order   string            `json:"order"`
+	Uses    []Use             `json:"uses"`
+	Keys    map[string]string `json:"keys"`
+	// Dirs are the directories of the packages in which Uses stand, by the packages' paths.
+	Dirs     map[string]string `json:"dirs"`
 	Closed   map[string]string `json:"-"`
 	Packages []*golist.Package `json:"-"`
 	Stats    keys.Stats        `json:"-"`
@@ -85,6 +93,10 @@ type Binary struct {
 	Repository string   `json:"-"`
 	// Recorder names the programs that built the recorded binary that goes with this, where there is one.
 	Recorder string `json:"recorder,omitempty"`
+	// Paths are the directories with which the paths in the recorded binary begin, and Entry names a package outside Uses
+	// that reads the field Entry of a runtime.Frame, where there is one.
+	Paths string `json:"paths,omitempty"`
+	Entry string `json:"entry,omitempty"`
 	// Unmarked are the declarations that run without a mark in that binary, and Sum is the hash of its file.
 	Unmarked []string `json:"unmarked,omitempty"`
 	Sum      string   `json:"sum,omitempty"`
@@ -112,7 +124,12 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	if err != nil {
 		return nil, err
 	}
-	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Keys: map[string]string{}}
+	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Keys: map[string]string{}, Dirs: map[string]string{}}
+	for _, p := range listed.Packages {
+		if p.Own {
+			b.Dirs[p.Path] = p.Dir
+		}
+	}
 	if res.Graph == nil {
 		return nil, fmt.Errorf("%s: the analysis gave no graph", pattern)
 	}
@@ -141,7 +158,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 func (b *Binary) Digest() string {
 	parts := append([]string{Format, b.Unknown, b.Build, b.Order, strconv.Itoa(len(b.Tests))}, b.Tests...)
 	for _, u := range b.Uses {
-		parts = append(parts, u.ID, u.Code)
+		parts = append(parts, u.ID, u.Code, u.Place.Key())
 	}
 	return store.Key(parts...)
 }

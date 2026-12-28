@@ -8,6 +8,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
+	"unsafe"
+
+	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
 // The plug-in's own questions. Each but the last five names a test binary (analysis.Options.Name), which is
@@ -23,6 +27,10 @@ import (
 //	names    the names of the files that a repository tracks, which an include of C or assembly code could
 //	         find; it names a directory in the repository
 //	processors how many processors Go code uses here
+//	total    the processors that the machine has and those that this process may use
+//	whole    all that is compiled into the test binary
+//	place    where a declaration of the binary stands in the source, which code can ask for; it names the declaration
+//	paths    the directories with which the paths in the binary begin
 //	limit    how long one process may take, which a test can ask for
 const (
 	kindBinary     = "binary"
@@ -33,12 +41,24 @@ const (
 	kindPackages   = "packages"
 	kindNames      = "names"
 	kindProcessors = "processors"
+	kindTotal      = "total"
+	kindWhole      = "whole"
+	kindPlace      = "place"
+	kindPaths      = "paths"
 	kindLimit      = "limit"
 )
 
 // processors is what the Go runtime makes of the machine, its cgroup and GOMAXPROCS. It reads the cgroup's
 // files with no word to the test logger, and they differ from one container to the next where this does not.
-func processors() string { return fmt.Sprint(runtime.GOMAXPROCS(0), " of ", runtime.NumCPU()) }
+func processors() string { return fmt.Sprint(runtime.GOMAXPROCS(0)) }
+
+// total is what a program finds that asks for the processors of the machine, or for those that it may use. The runtime uses
+// the number for no more than how it does its own work.
+func total() string {
+	var mask [128]uint64
+	size, _, _ := syscall.RawSyscall(syscall.SYS_SCHED_GETAFFINITY, 0, unsafe.Sizeof(mask), uintptr(unsafe.Pointer(&mask[0])))
+	return fmt.Sprintf("%d: %x", runtime.NumCPU(), mask[:size/8])
+}
 
 // summary is what the plug-in wants back of the analysis of a binary: enough to list its tests, and to
 // say whether one may be kept, with no new analysis.
@@ -48,6 +68,8 @@ type summary struct {
 	Build   string   `json:"build"`
 	Order   string   `json:"order"`
 	Dir     string   `json:"dir"`
+	Whole   string   `json:"whole"`
+	Paths   string   `json:"paths"`
 }
 
 // answering is one request for answers. Got holds the analyses that it used, so that all its answers about
@@ -58,7 +80,7 @@ type answering struct {
 	asker  string
 	values map[question]json.RawMessage
 	got    map[string]*analysed
-	code   map[string]string
+	code   map[string]*analysis.Use
 }
 
 func (p *plugin) answer(ctx context.Context, questions []question, asker *string, values []handed) error {
@@ -111,6 +133,8 @@ func (a *answering) one(q question) (any, error) {
 		return full{Value: paths}, err
 	case kindProcessors:
 		return processors(), nil
+	case kindTotal:
+		return total(), nil
 	case kindLimit:
 		return a.limit.String(), nil
 	case kindNames:
@@ -123,39 +147,50 @@ func (a *answering) one(q question) (any, error) {
 		// The answer is not the digest of the value, which leaves the declarations out: every answer about
 		// one of them rests on this one, and has to be asked again where any of them changed.
 		return full{Answer: b.Digest() + " " + b.dir, Value: summaryOf(b), RestsOn: b.rests, Complete: b.complete}, nil
-	case kindBuild, kindOrder, kindDir:
+	case kindBuild, kindOrder, kindDir, kindWhole, kindPaths:
 		s, need := a.summary(q.name)
 		if need != nil {
 			return need, nil
 		}
-		answer := map[string]string{kindBuild: s.Build, kindOrder: s.Order, kindDir: s.Dir}[q.of]
+		answer := map[string]string{kindBuild: s.Build, kindOrder: s.Order, kindDir: s.Dir, kindWhole: s.Whole, kindPaths: s.Paths}[q.of]
 		return full{Answer: answer, RestsOn: []question{own(kindBinary, q.name)}, Complete: true}, nil
-	case kindCode:
+	case kindCode, kindPlace:
 		if a.asker == "" {
 			return full{ByAsker: true}, nil
 		}
-		return a.declaration(q.name)
+		return a.declaration(q.of, q.name)
 	}
 	return nil, nil
 }
 
 // declaration answers for one declaration, false where the binary has none of that name.
-func (a *answering) declaration(id string) (any, error) {
+func (a *answering) declaration(kind, id string) (any, error) {
 	if a.code == nil {
 		b, err := a.get(a.asker)
 		if err != nil {
 			return nil, err
 		}
-		a.code = make(map[string]string, len(b.Uses))
-		for _, u := range b.Uses {
-			a.code[u.ID] = u.Code
-		}
+		a.code = usesOf(b.Binary)
 	}
-	answer := any(false)
-	if code, ok := a.code[id]; ok {
-		answer = code
+	return full{Answer: answerFor(kind, a.code[id]), RestsOn: []question{own(kindBinary, a.asker)}, Complete: true}, nil
+}
+
+func usesOf(b *analysis.Binary) map[string]*analysis.Use {
+	out := make(map[string]*analysis.Use, len(b.Uses))
+	for i := range b.Uses {
+		out[b.Uses[i].ID] = &b.Uses[i]
 	}
-	return full{Answer: answer, RestsOn: []question{own(kindBinary, a.asker)}, Complete: true}, nil
+	return out
+}
+
+func answerFor(kind string, u *analysis.Use) any {
+	switch {
+	case u == nil:
+		return false
+	case kind == kindPlace:
+		return u.Place.Key()
+	}
+	return u.Code
 }
 
 func (a *answering) get(name string) (*analysed, error) {
@@ -170,7 +205,7 @@ func (a *answering) get(name string) (*analysed, error) {
 }
 
 func summaryOf(b *analysed) *summary {
-	return &summary{Unknown: b.Unknown, Tests: b.Tests, Build: b.Build, Order: b.Order, Dir: b.dir}
+	return &summary{Unknown: b.Unknown, Tests: b.Tests, Build: b.Build, Order: b.Order, Dir: b.dir, Whole: b.Digest(), Paths: b.Paths}
 }
 
 // summary gives what is known of a binary, or what the plug-in has to be handed first. The engine hands over

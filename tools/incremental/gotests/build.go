@@ -103,19 +103,29 @@ func command(ctx context.Context, dir, name string, args ...string) (string, err
 	return strings.TrimSpace(string(out)), nil
 }
 
+func put(file, text string) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(file, []byte(text), 0o644)
+}
+
 func installHook(ctx context.Context, work string, replace map[string]string) error {
-	goroot, err := command(ctx, work, "go", "env", "GOROOT")
+	settings, err := command(ctx, work, "go", "env", "GOROOT", "GOVERSION")
 	if err != nil {
 		return err
 	}
-	place := filepath.Join(goroot, "src", hook)
-	put := func(name, source string) error {
-		file := filepath.Join(work, "hook", filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+	goroot, version, _ := strings.Cut(settings, "\n")
+	if unknownGo(version) == "" {
+		if err := tellAll(goroot, work, replace); err != nil {
 			return err
 		}
+	}
+	place := filepath.Join(goroot, "src", hook)
+	add := func(name, source string) error {
+		file := filepath.Join(work, "hook", filepath.FromSlash(name))
 		replace[filepath.Join(place, filepath.FromSlash(name))] = file
-		return os.WriteFile(file, []byte(source), 0o644)
+		return put(file, source)
 	}
 	// Go starts the packages of a binary by their names where no import decides, so a module can read a file or
 	// a variable before the hook, which imports much, is there to be told. A package that needs next to nothing
@@ -136,9 +146,9 @@ func installHook(ctx context.Context, work string, replace map[string]string) er
 		text := strings.ReplaceAll(string(source), "github.com/sjawhar/legion/tools/reusego/rechook", hook)
 		text = strings.ReplaceAll(text, "package rechook\n", "package "+hook+"\n")
 		text = strings.ReplaceAll(text, "rechook.", hook+".")
-		return put(strings.TrimPrefix(name, "rechook/"), strings.ReplaceAll(text, "legion"+hook, hook))
+		return add(strings.TrimPrefix(name, "rechook/"), strings.ReplaceAll(text, "legion"+hook, hook))
 	})
-	return errors.Join(err, put("testlog.go", strings.ReplaceAll(testlog, "PACKAGE", hook)))
+	return errors.Join(err, add("testlog.go", strings.ReplaceAll(testlog, "PACKAGE", hook)))
 }
 
 // rewriting is one call of the rewriter: the files of one package that are compiled together.
