@@ -8,7 +8,7 @@
 //!
 //! Faults for the tests: where `differ.txt` is there, the load gives another param. Where `printed.txt` is there, it says that
 //! its answers are not all that they rest on. Where `gap.txt` is there, it asks how much space is free at the path in it, which
-//! the recorder cannot see, and lists that directory before it changes. Where `slow.txt` is there, it waits a minute before its first line. The unit `touch` waits until a load has read the project,
+//! the recorder cannot see, reads that file, and lists that directory before it changes. Where `slow.txt` is there, it waits a minute before its first line. The unit `touch` waits until a load has read the project,
 //! and then writes `extra.txt` anew.
 
 use serde_json::{Value, json};
@@ -86,7 +86,7 @@ fn load_alone() {
     let odd = Path::new("differ.txt").exists() || std::env::var_os("INCREMENTAL_MARK").is_some();
     let complete = if Path::new("printed.txt").exists() { json!("it printed something") } else { json!(true) };
     if let Ok(at) = std::fs::read_to_string("gap.txt") {
-        let look = "df \"$0\" > /dev/null; ls \"$0\" > /dev/null; touch state/new";
+        let look = "df \"$0\" > /dev/null; ls \"$0\" > /dev/null; cat \"$0\" > /dev/null; touch state/new";
         let _ = std::process::Command::new("/bin/sh").args(["-c", look, &at]).status();
     }
     std::fs::write("state/loaded", "").expect("its state");

@@ -616,9 +616,6 @@ impl<'a> Engine<'a> {
         if let Some(missing) = &seen.missing {
             return Err(format!("the recorder did not see all that it used: {missing}"));
         }
-        if seen.moved {
-            return Err("something that it used was another thing before it ended".to_owned());
-        }
         let read = load::read(seen, self.world.root(), &load.leaves_out);
         // What it read is looked at anew, after the units: a change between the two loads, or since, shows here.
         self.world.moved();

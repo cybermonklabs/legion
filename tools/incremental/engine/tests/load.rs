@@ -49,7 +49,11 @@ impl Project {
     }
 
     fn run(&self) -> Said {
-        let ran = self.engine(&[]);
+        self.run_with(&[])
+    }
+
+    fn run_with(&self, extra: &[&str]) -> Said {
+        let ran = self.engine(extra);
         let errors = String::from_utf8_lossy(&ran.stderr).into_owned();
         assert!(ran.status.success(), "{errors}");
         let line = |line: &str| {
@@ -194,6 +198,21 @@ fn what_the_recorder_cannot_see_at_a_path_that_the_load_leaves_out_does_not_coun
     assert_eq!(project.loads(), 1, "{}", first.errors);
     project.scratch.write("extra.txt", "edited");
     assert_eq!(project.if_unchanged(), Some(3), "what the load read elsewhere still counts");
+}
+
+/// `/proc/stat` is another one at each look. A client that accepts that by its name accepts it for the load as well.
+#[test]
+fn a_change_that_the_client_accepts_is_no_reason_not_to_record_the_load() {
+    let project = Project::new(&[("a", "one")]);
+    project.scratch.write("gap.txt", "/proc/stat");
+    let space = ["--accept", "host: /proc/stat"];
+    let not_accepted = project.run_with(&space);
+    assert!(not_accepted.errors.contains("load: not recorded: ") && not_accepted.errors.contains("moved: /proc/stat"));
+    let accepts = [&space[..], &["--accept", "moved: /proc/stat"]].concat();
+    let first = project.run_with(&accepts);
+    assert!(!first.errors.contains("load: "), "{}", first.errors);
+    project.run_with(&accepts);
+    assert_eq!(project.loads(), 2, "one for each first run above");
 }
 
 /// A unit writes a file that the load read, after the load read it and before the load program ended. The recorder looks
