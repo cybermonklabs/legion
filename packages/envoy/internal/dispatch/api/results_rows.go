@@ -45,7 +45,7 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 	).Scan(&result.CreatedAt)
 }
 
-func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
+func loadCheckResults(ctx context.Context, q store.Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`
 		from check_results
@@ -175,7 +175,7 @@ func (r *ciSupersessionReads) superseded(ctx context.Context, q queryer, check *
 	}
 	if !r.loaded {
 		r.loaded = true
-		r.err = r.load(ctx, q)
+		r.err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error { return r.load(ctx, q) })
 	}
 	return r.marked[ciSupersessionKey{check.ArtifactID, check.BlockID, strings.ToLower(repo), sha}], r.err
 }
