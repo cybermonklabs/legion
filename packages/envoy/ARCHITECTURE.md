@@ -74,6 +74,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A finished one-time fill leaves the server before a later release drops its progress table, because earlier builds still read that table during a roll.
   Versioned or fingerprint-driven fills that can become owed again keep their runtime code.
 
+- An empty database gets the optional indexes its newest baseline covers inside that baseline, and on a database that records versions the background run then records a baseline that covers one the database lacked, in one short transaction under the migration key.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

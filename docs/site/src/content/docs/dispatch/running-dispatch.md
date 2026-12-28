@@ -539,7 +539,8 @@ A server with the step off serves before six optional indexes are built, by its 
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or naming only `database` when that read fails.
+yet built, and, on a database that records versions, the migration baseline held back with it
+until the background build records it), or naming only `database` when that read fails.
 After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
 `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
 connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
@@ -1486,13 +1487,17 @@ files and configuration that its servers will use:
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.
+A migration baseline takes the place of the files it covers on an empty database only.
+A database that records no version runs the newest baseline and then each file the baseline does not cover; a database that records any version applies each file it lacks and never runs a baseline.
+The files a baseline covers stay in the release.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and a process whose roles include `worker` builds them after it starts serving (the job `deferred index migrations`).
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
-A step-off server's `/readyz` names each one's migration until it is built.
+A database that records no version gets those the newest migration baseline covers inside that baseline, before it serves.
+A step-off server's `/readyz` names each one's migration until it is built, and, on a database that records versions, the migration baseline that covers one the database lacks until the background build records it.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
 Do not start a release that defers these indexes while an earlier release is still building them during startup.

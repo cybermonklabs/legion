@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,8 +52,8 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline := "-- pgmigrate:baseline\n-- pgmigrate:from " + side + "\n-- pgmigrate:release " + onMain + "\n" +
-		pgmigrate.CoveredRecord(loaded[0]).Line() + "\ncreate table a (id integer primary key);\n"
+	baseline := pgmigrate.Baseline{From: side, Release: onMain, Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}}.Header() +
+		"create table a (id integer primary key);\n"
 	if code, out := prove(t, set.with(crafted{"0002_baseline.up.sql": baseline})); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, "git fetch origin main") {
 		t.Errorf("a proof of a baseline cut from a side branch exited %d; want %d, naming %s and git fetch origin main", code, exitNoAnswer, side)
 	}
@@ -73,8 +74,9 @@ func checkoutRoot(t *testing.T) string {
 // commit's driver is built once for both. TestMain makes its directory and removes it.
 var embeddedSources = &sourceBuilds{}
 
-// embeddedHistoryRepo is the proof part's declared Git fixture. Native tests use the checkout.
-var embeddedHistoryRepo string
+// embeddedHistoryRepo is the proof part's declared Git fixture, and embeddedHistoryDrivers holds the
+// drivers that Bazel built from its commits. Native tests use the checkout and build their own.
+var embeddedHistoryRepo, embeddedHistoryDrivers string
 
 func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	t.Helper()
@@ -96,6 +98,18 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	baselines, err := p.baselines(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if embeddedHistoryDrivers != "" {
+		release := baselines[len(baselines)-1].Baseline.Release
+		p.releaseDriver = filepath.Join(embeddedHistoryDrivers, releaseDriverPrefix+release)
+		if err := requireDriverOf(p.releaseDriver, release); err != nil {
+			t.Fatal(err)
+		}
+		for _, baseline := range baselines {
+			if _, ok := embeddedSources.built[baseline.Baseline.From]; !ok {
+				t.Fatalf("the fixture baseline_history holds no driver of %s, the source commit of %s", baseline.Baseline.From, baseline.Name)
+			}
+		}
 	}
 	return p, baselines
 }

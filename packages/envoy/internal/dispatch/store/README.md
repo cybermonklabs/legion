@@ -9,11 +9,12 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`), which it builds once it serves; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate`); a database that records no version starts from the newest baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
+A step-off boot (`DISPATCH_MIGRATE_STEP` off) applies them through `Store.MigrateForServing` but for the optional index migrations (`deferredIndexVersion`), which `Store.MigrateDeferredIndexes` builds once the server serves: on a database that records no version, those the newest baseline does not cover, since such a database starts from the newest baseline; on any other, all of them, and a baseline that covers one the database lacks, which the background build records once every index that baseline covers is built.
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
-If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2.
+If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2, except where the newest baseline covers T2 and not T1: the baseline comes first there.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
 See [migration `0008`](migrations/0008_legacy_documents.up.sql) for why version 8 has no SQL.
 
@@ -32,7 +33,7 @@ The test logs each set's file count and digest, and pairs each migration the hea
 Its key holds the two sets of migrations and no commit, so a new base with the same migrations leaves its result cached.
 `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` are for a person's run by hand: each, only where it is set, names a commit whose migrations the test reads with git in place of the base's or the head's.
 CI never sets them, and the Bazel target inherits neither.
-Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
+Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one except for a pair of which the newest baseline covers only the base's file, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 For a graph predicate whose history contains only schema attribute values with no source event, the comparison uses each value's position in that history in place of its global `seq`.
 It preserves the sequence numbers on other graph facts, including findings that use the sequence to order their presentation within a lens.
@@ -124,8 +125,8 @@ It refuses a null `current_schema()` but can pass on an existing non-public sche
 
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
 The store creates the extension `pg_textsearch`, not a migration: each boot creates it where the server loads the library, and leaves an existing installation at its current version (`decideSearchRanking` in `search_ranking.go`).
-The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and the baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
-It also runs `20261220063613_vector_0_8_7` so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
+The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and each baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
+It also runs `20261220063613_vector_0_8_7`, by itself or at the end of a baseline that covers it, so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
 A database that holds the extension on a server that does not load the library is refused before any migration (`TextsearchNotLoadedError`).
 The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
 A failed catalog read logs a warning and does not stop startup.
@@ -158,37 +159,66 @@ The other exception is a file that holds its own `begin` and `commit`, as the ro
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
 
 **A cold migration of the whole set stays under 20 s.**
-`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` times `Store.Migrate` of an empty database through the whole set in the race-built test binary of `cmd/coldmigration`, on a PostgreSQL 18 of its own, and fails above 20 s; the delivery target is at most 12 s.
-It runs in `test-arm64` on `ubuntu-24.04-arm`, the class of the store's tests, which build their templates from such a migration, alone in its leg.
-As an `external` test it runs again, never from a cached result, in every run that selects it and runs its legs; whether a pull request's run runs them is its gate's decision.
-Its `test.log` prints the binary's embedded build information, the text `go version -m` reads, with `-race=true`, then the count of migrations, the time and the bound.
+`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` migrates an empty database through the whole set on its own PostgreSQL 18, counts the shared-buffer blocks the migration hits or reads, and fails above `coldMigrationBound`.
+Its size is `small`, the one size `ci` runs, so `ci` runs it on each change that reaches the store or its migrations.
+It is cached on its inputs and carries none of `external`, `no-cache`, `no-sandbox`, `local` and `requires-network`.
+The bound, the 20 s figure rounded down to a thousand, stands for at most 20 s by the calibration of `42638c27` ([run 52123040831](https://github.com/cybermonklabs/legion/actions/runs/52123040831), job 161172135763 on runner `GitHub Actions 1003656045`): T 5.758143099 s and B 506,396 blocks for the 124 migrations of the set as built, which are the newest baseline and the 123 files it does not cover, T_r 13.406912364 s and B_r 744,304 blocks for the whole set's 845 files without its baselines, T_t 5.738568395 s and B_t 285,296 blocks for their newest 300 files, c 2.011443692 × 10⁻⁵ s a block, the 12 s figure 816,713 blocks and the 20 s figure 1,214,437 blocks, so the bound is 1,214,000.
+The later calibration of `3c6779d7` ([run 52186824286](https://github.com/cybermonklabs/legion/actions/runs/52186824286)), whose load of the migration set is cheaper, gave higher figures in each of its three jobs: the lowest, of job 161377033169, are a 12 s figure of 961,740 blocks and a 20 s figure of 1,396,094.
+The lower bound and its due date stay, because runners of this class differ by about 30 %: the whole replay took from 10.2 s to 13.4 s in the three jobs of run 52123040831, so three jobs can all miss a slow one.
+With c the dearer of T_r / B_r and T_t / B_t, the n s figure is the lower of B × n / T and B + (n − T) / c, since a block of the baseline costs less time than a block of a replayed migration and the newest files can cost more than the replay's average.
+A calibration is `coldmigration --calibrate`, race-built and run against Bazel's PostgreSQL 18 in three CI jobs, each on an `ubuntu-24.04-arm` runner of its own, by pushing a branch whose name ends in `-cold-migration-calibration` and whose one extra commit copies `cmd/coldmigration/calibration.workflow.yaml` into `.github/workflows/`; the job with the lowest 20 s figure sets the figures.
+The first timed `Store.Migrate` is the process's first use of the embedded migration set; counting migrations and preparing the replay happen after it, so T includes loading and checking that set.
+A new baseline, or any change to what the calibration builds, needs a new calibration before the bound is set: a change keeps the calibration only where the race-built `coldmigration` and every runfile of `//bazel/postgres:server`, built at the calibration's commit and at the change's on one machine, have the same SHA-256.
+Where the change only makes the migration cheaper and the new calibration's figures are higher, the bound and the due date of the earlier one can stay: they are the stricter ones.
+The next cut is due by 2027-01-12, the day the count reaches the 12 s figure at the set's rate: at `42638c27`, and again at `3c6779d7`, whose inputs of `coldmigration_test` are this head's, it counted 506,396 blocks for 124 migrations, and the 12 s figure of the bound's calibration is 816,713 blocks.
+The set adds r × s blocks a day, about 18,340: r, 19.29 files a day, from 560 ordinary files at `2a5eadb3` on 2026-12-12 and 830 at `5e9d58cd` on 2026-12-26 on `main` (UTC dates); s, 950.99 blocks a file, the calibration's 285,296 blocks for its newest 300 files.
+So the due date is 2026-12-27 plus (816,713 − 506,396) / (r × s) days, rounded down.
 
 **An empty database starts from the baseline.**
-`20261222175100_baseline.up.sql` is the set's baseline: its first line is `-- pgmigrate:baseline`, its next two name the commit of `main` whose files it was cut from and the release its proof migrates first, and each `-- pgmigrate:covers` line after them names one file of the set, 467 files through `20261202192055`, with the identity and applied text a runner records of it (`pgmigrate.Baseline`).
+`20261223055711_baseline.up.sql` is the set's newest baseline: its first line is `-- pgmigrate:baseline`, its next two name the commit of `main` whose files it was cut from and the release its proof migrates first, and each `-- pgmigrate:covers` line after them names one file of the set, 722 files through `20261222051742`, with the identity and applied text a runner records of it (`pgmigrate.Baseline`).
 It names only files that every deployed database records with an identity the file accepts, read from each one's `schema_migrations` before the merge.
-A database whose `schema_migrations` records no version runs the baseline's statements and records each file it names, and itself, in one transaction under the migration key, after reading the table empty again under that key.
-Once that transaction commits, the runner vacuums each table the transaction updated or deleted rows of, under the migration key, with `INDEX_CLEANUP ON` and no `ANALYZE`: for this baseline, `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`, whose varying cells its `UPDATE` statements compute again.
-A row an `UPDATE` sets anew by an update that is not HOT, one that changes an indexed column or finds no room on the row's page, leaves a dead version, which pruning makes a dead item that only a vacuum that also vacuums the table's indexes frees; once the table grows, a plain `VACUUM` skips index vacuuming while such items sit on fewer than 2% of its pages, and a page that holds one is not set all-visible.
-A vacuum the run does not complete after the baseline's commit, because it or one before it failed, the process stopped or the run was cancelled, or the commit's answer was lost, is not done again: the next run finds versions recorded and runs no baseline, so the dead items stay until a vacuum of the table with index cleanup frees them; a failed vacuum fails the run.
-After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves the optional index migrations (`deferredIndexVersion`) to the background runner below.
-Every other database never runs the baseline's statements: it applies each file it lacks, as before, and records the baseline once it records every file the baseline names.
+The older `20261222175100_baseline.up.sql` covers 467 files through `20261202192055`, and the newest covers each of them with the same pinned record: a baseline covers ordinary files, never another baseline.
+A database whose `schema_migrations` records no version runs the newest baseline's statements and records each file it names, the older baseline and itself, in one transaction under the migration key, after reading the table empty again under that key.
+Once that transaction commits, the runner vacuums each table the transaction updated or deleted rows of, under the migration key, with `INDEX_CLEANUP ON` and no `ANALYZE`: for the newest baseline, `embeddings_rate_limit`, `graph_nodes`, `graph_tuples`, `issue_resolved_fill`, `meaning_vectors_fill`, `priority_members_fields_fill`, `priority_members_fill`, `priority_members_order_fill` and `search_items_fill`, whose varying cells its `UPDATE` statements compute again.
+A non-HOT update, which changes an indexed column or finds no room on the row's page, leaves a dead version that pruning turns into a dead item.
+Only a vacuum that also cleans the indexes frees that item.
+When dead items occupy fewer than 2% of a table's pages, `INDEX_CLEANUP AUTO` skips index vacuuming and leaves those pages unable to become all-visible.
+The runner therefore requests index cleanup explicitly.
+`VACUUM` runs outside a transaction, after the baseline commits; it takes the migration key again so no other runner applies a migration while it runs.
+An optional index build takes a separate key and can run beside it.
+A vacuum the run does not complete after the baseline's commit, because it or one before it failed, the process stopped or the run was cancelled, or the commit's answer was lost, is not done again: the next run finds versions recorded and runs no baseline, so the dead rows the baseline's `UPDATE` statements left stay until a vacuum of the table with index cleanup frees them; a failed vacuum fails the run.
+After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves optional index migrations (`deferredIndexVersion`) unapplied, which `Store.MigrateDeferredIndexes` builds once the server serves: on an empty version table only those the newest baseline does not cover, so an empty database starts from it under `Store.Migrate` and `Store.MigrateForServing` alike; on a table that records versions all of them, with a baseline that covers one the table lacks.
+Every other database never runs the baseline's statements: it applies each file it lacks, and records the baseline once it records every file the baseline names.
+A deferred run records each satisfied baseline under the migration key before starting any unrelated optional build, so a later build's wait does not make the census or dry run require a missing baseline.
 A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/dispatch-migrate`) starts from the baseline only where the list holds the baseline, every file it names and each older baseline, since the baseline records all of them; a copy of a database that records no baseline row applies the files one by one.
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
-`cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs in every merge group, compares a database built from each baseline with one its source commit's whole set built.
+`cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs, compares a database built from each baseline with one its source commit's whole set built.
+The cut replays on `template0` copies and refuses a database that holds an object before its replay, so it runs on a server whose login may create the set's extensions there (a superuser on plain PostgreSQL).
+Reproducing a shipped cut's exact bytes also needs `template0` initialized with encoding `UTF8` and the same libc `en_US` collation and ctype as the server that generated it (`--locale=en_US.utf8` on `//bazel/postgres:server`, matching production's `en_US.UTF8`).
+Seeded `ORDER BY` queries assign `graph_tuples` sequence values in that collation order.
+This is a generation and reproduction input only, not a requirement for applying a baseline.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
-The cut puts the baseline's `UPDATE` statements after the indexes and the constraints that build one, and before the triggers and foreign keys, so no trigger fires on them and no index is built over a row they updated; in this baseline they also come before the `NOT VALID` check constraints.
+The cut writes the index builders, then the baseline's `UPDATE` statements, then every other post-data entry, so no trigger fires on them and no index is built over a row they updated.
 An index whose build meets a row a HOT update left dead, in the build's own transaction or while a running transaction may still see it, gets `indcheckxmin`, and the planner then leaves it out of a statement's plans while a transaction that holds a transaction ID older than the index's `pg_index` row runs, in any database of the server; the proof fails on an index that has `indcheckxmin` in a database a baseline built and not in one the files migrated.
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 It compares only which indexes each table has, since a database a release migrated builds a late lower-version file's index after the indexes of higher files.
 The next cut covers every file through its own cut, the earlier baseline's among them; an empty database runs only the newest baseline at most its target and records the older ones.
-The next cut is due by 2026-12-31: at `f1717f69` the cold migration took 3.21 s for the baseline and 212 files ([run 50584978437](https://github.com/cybermonklabs/legion/actions/runs/50584978437)), main adds 16.21 files a day (the migration directory's 454 up files at 2026-12-06T05:15:40Z to its 681 at 2026-12-20T05:15:40Z, counted at main's heads at those times in GitHub's activity log for refs/heads/main, 14 days before that run and at it), and each added file costs 46.3 ms (the larger of 22 ms, the spec's highest measured growth, and the slope of 8 readings of `coldmigration_test` on main from 2026-12-19 to 2026-12-20, spanning 679 to 681 files), so the time reaches the 12 s target after (12 − 3.21) × 1000 / (16.21 × 46.3) days.
+`baseline_prove_test` reads its commits from the Bazel fixture `baseline_history` in `cmd/baseline/BUILD.bazel`, never from the checkout, so a cut adds its baseline's source commit and release to the fixture's `pins`, each with the SHA-256 that `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum` prints, and drops the earlier newest baseline's release, which no proof reads any more.
+It then sets the fixture's `main` to a commit of `main` whose history holds every pin, and `depth` to one more than `git rev-list --count <oldest pin>..<main>`.
+Its `release` names the newest baseline's release among the pins.
+The fixture fetches main's history without file contents, then fetches the pinned archives' missing contents in one batch.
+Later reads cannot fetch missing objects: an out-of-history pin must fail the ancestry check rather than fetch its own history, and a missing blob must fail instead of causing one network request per blob.
+The fixture then builds the driver of each pin from that pin's archive and `go.mod`, with the text that `baseline prove` builds, so the test's deadline covers the migrations and comparisons alone.
+Each driver states its commit, and the test refuses a missing driver and one of another commit.
+A control patch under `scripts/e2e/testdata/` that edits a covered file also edits that file's pin in each baseline that covers it, since `Load` refuses a covered file whose text its pin does not name.
+The next cut's due date is in "A cold migration of the whole set stays under 20 s" above.
 
 See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override and its declared bound (`-- pgmigrate:statement-timeout`), and a non-transactional session's `statement_timeout`.
 `PinSession` leaves that setting as it finds it; a concurrent drop uses its declared bound, then `Locking.StatementTimeout`, or ten minutes (`pgmigrate.IndexBuildStatementTimeout`) where neither sets one.
 The template's bounded copy supplies its statement allowance without changing the production store.
 A concurrent build sets it to 0 with `transaction_timeout` and refuses a declared bound; both give the earlier values back on return.
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
-The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
+The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `baseline_runner.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
 The runner takes the exclusive lock for `20261223223505_document_block_position` with `NOWAIT`.
@@ -202,13 +232,14 @@ It logs the session, redacted query and transaction age of a lock holder while w
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 The migration version is recorded only after the index build succeeds.
 A failed build is reported, but the runner still tries the other deferred indexes.
+A database that records no version gets each optional index that the newest baseline covers inside the baseline, before it serves.
 
 `Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.
 Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
 The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
 Older observers remain correct: the migration takes its xid before an event default can draw an id.
-A baseline does not run `select pg_current_xact_id()`: recorded on a table that records versions, it returns before it and runs none of its statements, and run where the version table records nothing (`executeBaselineWith`), it inserts no event.
+A baseline does not run `select pg_current_xact_id()`: `Store.applyMigrationOnce` returns before that statement for a baseline it only records, and a baseline run where the version table records nothing (`executeBaselineWith`) inserts no event.
 
 A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
 [`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: a one-shot job under its own lease runs it once the registry of live servers admits the process (a step-on process: once its readiness gate opens) (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`), and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).
@@ -776,8 +807,11 @@ The removal writes these lines:
 
 Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server process whose roles include `worker` does once it serves.
 
+`0072` builds it only where a run applies the files one by one, as a run of listed versions that starts from no baseline does.
+A full migration of an empty database starts from the newest baseline, which covers `0072` and builds `embeddings_cosine` itself, so `0072` does not run there.
+
 **`embeddings_cosine` is retired.**
-It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
+It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds, and on an empty database the newest baseline, which covers `0072`.
 No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
