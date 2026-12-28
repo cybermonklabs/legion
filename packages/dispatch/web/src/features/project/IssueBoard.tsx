@@ -34,7 +34,7 @@ import type { UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
-import { focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
+import { useFocusLossOwner } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
@@ -130,7 +130,7 @@ interface BoardCell {
 
 interface BoardCells {
   readonly views: Map<string, BoardCell>;
-  readonly handOff: (key: string, lost: Element, list: HTMLElement) => boolean;
+  readonly handOff: (key: string, lost: Element, list: HTMLElement, focus: () => void) => void;
 }
 
 const BoardCellsContext = createContext<BoardCells | null>(null);
@@ -629,17 +629,21 @@ export function IssueBoard({
     move?: { key: string; status: IssueStatus; lane: PriorityLane | undefined };
   } | null>(null);
   const cellFocus = useRef(new Map<string, BoardCell>());
+  const windowFocusTarget = useRef<HTMLElement | null>(null);
   const boardCells = useMemo<BoardCells>(
     () => ({
       views: cellFocus.current,
-      handOff: (key, lost, list) => {
-        const claim = moveFocus.current;
-        if (claim === null || claim.key !== key || claim.held !== lost) return false;
-        // The next read can place the card in a different column while this list holds focus.
-        claim.held = list;
-        if (focusNoScroll(list)) return true;
-        claim.held = lost;
-        return false;
+      handOff: (key, lost, list, focus) => {
+        const move = moveFocus.current;
+        const claim = move?.key === key && move.held === lost ? move : null;
+        if (claim !== null) claim.held = list;
+        windowFocusTarget.current = list;
+        try {
+          focus();
+        } finally {
+          windowFocusTarget.current = null;
+          if (claim !== null && document.activeElement !== list) claim.held = lost;
+        }
       },
     }),
     []
@@ -678,6 +682,7 @@ export function IssueBoard({
       if (target !== nextFocus.current?.held) nextFocus.current = null;
       neighbourPress.current = null;
       if (!(target instanceof HTMLElement) || focusOnDocument()) return;
+      if (target === windowFocusTarget.current) return;
       const claim = moveFocus.current;
       if (target === claim?.held) return;
       if (claim !== null) {
