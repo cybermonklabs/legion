@@ -45,21 +45,22 @@ const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
 // The fields of a declaration the reader reads, which an Unread names.
 const (
-	FieldMethod       = "Method"
-	FieldPattern      = "Pattern"
-	FieldHandler      = "Handler"
-	FieldTestHook     = "TestHook"
-	FieldVersions     = "Versions"
-	FieldOfINFRA979   = "OfINFRA979"
-	FieldQuery        = "Query"
-	FieldBody         = "Body"
-	FieldShape        = "Shape"
-	FieldNoRequestKey = "NoRequestKey"
+	FieldMethod              = "Method"
+	FieldPattern             = "Pattern"
+	FieldHandler             = "Handler"
+	FieldTestHook            = "TestHook"
+	FieldVersions            = "Versions"
+	FieldOfINFRA979          = "OfINFRA979"
+	FieldQuery               = "Query"
+	FieldBody                = "Body"
+	FieldShape               = "Shape"
+	FieldNoRequestKey        = "NoRequestKey"
+	FieldDecisionBlockExempt = "DecisionBlockExempt"
 )
 
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldTestHook},
-	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldTestHook, FieldDecisionBlockExempt},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey, FieldDecisionBlockExempt},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
@@ -78,17 +79,32 @@ var Unmodelled = map[string]map[string]string{
 		"ID":                    "what the {id} of its pattern names",
 		"Read":                  "the read class of a GET route",
 		"ResultsScope":          "that a results token may call it",
+		"Judge":                 "that the Dispatch judge's credential may call it",
 		"DeploysScope":          "that a deploy-only token may call it, which the limited-token gate checks",
 		"CreatesCredential":     "that a box sign-in with approve cannot call it",
 		"ApproveOnly":           "that an approve-only token may call it",
 		"ApproveState":          "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks":   "that an approve-only token may answer an approval request",
+		"HandlerKey":            "the key of the handler a module serves in its place; such a declaration names no Handler, which the reader lists unread",
+		"BodyLimit":             "the largest body it reads",
+		"RefusesClosedOwner":    "that an owner's closed state refuses its upload",
+		"Replay":                "how a repeat of its keyed write is answered",
+		"Reread":                "how a repeat of its keyed write is read again",
+		"Resumes":               "that its keyed write commits its steps one by one",
+		"RefuseKey":             "how its keyed write refuses a key",
+		"AnswerHoldsSecret":     "that its answer carries a credential, which no key keeps",
+		"StatusChangeForm":      "that its refusals name what changed",
+		"AnswersLatency":        "that the keyword fill's pause times it",
+		"AbsentFields":          "the members its answer at a past time can leave out",
+		"Freshness":             "its freshness class",
+		"Deadline":              "its deadline class",
+		"WritesContent":         "that it writes a document's content, which the delete-count check and its tests read",
 		"Sight":                 "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"ResolvesQueryIDPrefix": "that its handler answers a short id its query names, which two items or more carry, 409 ID_AMBIGUOUS",
 		"Delegation":            "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":       "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":        "that a delegated token may call this computation, which stores nothing",
-		"WritesContent":         "that it writes a document's content, which the delete-count check and its tests read",
+		"GoingExempt":           "why the going catalogue leaves its write out",
 	},
 	"routeRow": {
 		"Caller":                  "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
@@ -106,6 +122,8 @@ var Unmodelled = map[string]map[string]string{
 		"CreatesCredential":       "that a box sign-in with approve cannot call it",
 		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
 		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
+		"Judge":                   "that the Dispatch judge's credential may call it",
+		"PublisherReads":          "that the Legion publisher's credential may call it",
 		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",
@@ -128,12 +146,19 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"StatusChangeForm":        "that its refusals name what changed",
+		"AnswersLatency":          "that the keyword fill's pause times it",
+		"RefusesCut":              "that it refuses every credential that carries a cut",
+		"AbsentFields":            "the members its answer at a past time can leave out",
+		"Freshness":               "its freshness class",
+		"Deadline":                "its deadline class",
 		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"AdminsReach":             "that an administrator reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"PrivacyStoresReach":      "that a listed store reaches the project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
+		"GoingExempt":             "why the going catalogue leaves its write out",
 		"OwnProjectOnly":          "that a project-scoped credential reaches it on its own project alone, which the project check reads",
 		"CacheControl":            "the Cache-Control its handler sets before its checks, which the caller gate writes on a refusal in the handler's place",
 	},
@@ -174,21 +199,22 @@ func (t *Table) String() string {
 
 // Declaration is one route as its file declares it.
 type Declaration struct {
-	Site         report.Site
-	Row          bool
-	Method       string
-	Pattern      string
-	Handler      string
-	TestHook     bool
-	OfINFRA979   bool
-	OnlyV2       bool
-	NoRequestKey bool
-	Query        string
-	BodyKind     string
-	Request      string
-	Multipart    bool
-	Arms         []Arm
-	Unread       []Unread
+	Site                report.Site
+	Row                 bool
+	Method              string
+	Pattern             string
+	Handler             string
+	TestHook            bool
+	OfINFRA979          bool
+	OnlyV2              bool
+	NoRequestKey        bool
+	Query               string
+	BodyKind            string
+	Request             string
+	Multipart           bool
+	Arms                []Arm
+	DecisionBlockExempt string
+	Unread              []Unread
 }
 
 // Arm is one arm of a union body: the value of the member that picks it, and the type it is
@@ -589,6 +615,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	} else {
 		declaration.Handler = read.Handler.FullName()
 	}
+	if exempt, ok := fields[FieldDecisionBlockExempt]; ok {
+		if declaration.DecisionBlockExempt, ok = r.text(exempt); !ok {
+			unread(FieldDecisionBlockExempt, exempt, "a DecisionBlockExempt that is no string constant")
+		}
+	}
 
 	var shape routeShape
 	if value, ok := fields[FieldShape]; ok {
@@ -758,6 +789,14 @@ func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 		return false, false
 	}
 	return constant.BoolVal(value), true
+}
+
+func (r *reader) text(expression ast.Expr) (string, bool) {
+	value := r.pass.TypesInfo.Types[expression].Value
+	if value == nil || value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(value), true
 }
 
 func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
