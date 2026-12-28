@@ -2624,7 +2624,8 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 // WriteJSON, including the pinned listing text (listingTextsV1) with the caller's login for
 // pinned=true), with and without Dispatch-Trees: 1, and for an empty list. Every field an issue's
 // answer can carry is set in some streamed answer (fillStreamedIssueFields), and the test fails if
-// one is not.
+// one is not. It leaves out billing_owner_email, which only a page of /api/v2 sets, and no page is
+// streamed.
 //
 // Base verdict: passes at the base commit (both sides run the buffered path when the buffered
 // seam is absent); at the head it proves the streamed path is byte-identical to the buffered path.
@@ -2779,7 +2780,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		}
 	}
 	t.Run("every field of an issue is set in some streamed answer", func(t *testing.T) {
-		if unset := unsetFields(reflect.TypeFor[displaymodel.IssueSummary](), "", set); len(unset) > 0 {
+		unset := slices.DeleteFunc(unsetFields(reflect.TypeFor[displaymodel.IssueSummary](), "", set),
+			func(field string) bool { return field == ".billing_owner_email" })
+		if len(unset) > 0 {
 			t.Errorf("no streamed answer sets %s, so a stream that dropped them would answer the same bytes", strings.Join(unset, ", "))
 		}
 	})
