@@ -31,6 +31,35 @@ import { type APIResponse, expect, type Locator, type Page, type Route, test } f
 import { asUser } from "./users";
 
 const REPLY = "Then I take it from six.";
+let started = 0;
+let noted: string[] = [];
+function note(what: string): void {
+  noted.push(`${Date.now() - started} ${what}`);
+}
+function watch(page: Page): void {
+  started = Date.now();
+  noted = [];
+  const kept = (url: string) => {
+    const at = new URL(url);
+    return /\/me\/replies$|\/comments$/u.test(at.pathname) ? at.pathname + at.search : undefined;
+  };
+  page.on("request", (sent) => {
+    const at = kept(sent.url());
+    if (at !== undefined) note(`request ${sent.method()} ${at}`);
+  });
+  page.on("response", (sent) => {
+    const at = kept(sent.url());
+    if (at !== undefined) note(`response ${sent.status()} ${sent.request().method()} ${at}`);
+  });
+  page.on("requestfailed", (sent) => {
+    const at = kept(sent.url());
+    if (at !== undefined) note(`failed ${sent.method()} ${at} ${sent.failure()?.errorText}`);
+  });
+}
+test.afterEach(() => {
+  const info = test.info();
+  console.log(`LOG1061 ${info.project.name} repeat ${info.repeatEachIndex} ${info.status}: ${noted.join(" | ")}`);
+});
 const PAGER = "Who holds the pager?";
 const RUNBOOK = "Is the runbook current?";
 const UNSEEN_SESSION = "01a0e0c1-0000-7000-8000-00000000f00d";
@@ -66,6 +95,7 @@ async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void
   let answered = false;
   void after.then(() => {
     answered = true;
+    note("THE TEST NOTES THE ANSWER");
   });
   const request = await page.waitForRequest((request) => {
     const url = new URL(request.url());
@@ -79,6 +109,7 @@ async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void
   const response = await request.response();
   expect(response?.ok(), "the page read its Inbox back after the Reply's response").toBe(true);
   await response?.finished();
+  note("the read back is over");
 }
 
 async function openColumnOf(page: Page, listed: readonly string[], thread: string): Promise<void> {
@@ -128,6 +159,7 @@ async function landReply(
       response.request().method() === "POST" && new URL(response.url()).pathname === commentsPath
   );
   const readBack = inboxReadAfter(page, answered);
+  note("THE TEST RELEASES THE ANSWER");
   await release();
   expect((await answered).ok(), "the server answered the reader's Reply").toBe(true);
   await readBack;
@@ -399,6 +431,7 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    watch(page);
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/");
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
@@ -417,6 +450,7 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
       const focused = await send.evaluateHandle((node) => node);
       const offsets = await scrollOffsets(page);
       const before = await offsets();
+      note("another tab dismisses");
       await dismissElsewhere(thread);
       await expect(row(page, replyRowId(thread))).toHaveCount(0);
       await frameAndTask(page);
