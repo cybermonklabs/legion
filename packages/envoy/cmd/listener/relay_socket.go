@@ -82,6 +82,7 @@ type relaySockets struct {
 	logger                    *logging.Logger
 	repositories              *edgeRepositories
 	recipient                 func(context.Context, string, bus.SessionMessage) frameVerdict
+	dispatchJudges            func() bool
 	laneRefused               *metrics.Counter
 	upgrader                  websocket.Upgrader
 	relaySocketCheckEvery     time.Duration

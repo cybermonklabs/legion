@@ -40,8 +40,9 @@ type privacyAnswer struct {
 	read    func(context.Context, *bus.Client) (bus.LeaderEntry, error)
 	view    atomic.Pointer[privacySnapshot]
 
+	stored atomic.Bool
+
 	mu            sync.Mutex
-	seen          bool
 	held          bool
 	failing       bool
 	lastErr       error
@@ -99,6 +100,10 @@ func (p *privacyAnswer) unknown() int64 {
 	return 1
 }
 
+// everStored is whether a read has found a stored answer. Until one does, the Dispatch on the hub can be a build that
+// answers no listener.
+func (p *privacyAnswer) everStored() bool { return p != nil && p.stored.Load() }
+
 func (p *privacyAnswer) personRefusal(r *http.Request) *edgeRefusal {
 	if caller, broker := brokerCaller(r); p != nil && broker && caller.Person != "" && p.current() == "" {
 		return privateProjectsUnknownRefusal()
@@ -115,7 +120,7 @@ func (p *privacyAnswer) refresh(ctx context.Context) {
 	entry, err := p.read(readCtx, p.client)
 	cancel()
 	if err == nil && entry.Kind != bus.LeaderAbsent {
-		p.seen = true
+		p.stored.Store(true)
 	}
 	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 		return
@@ -133,7 +138,7 @@ func (p *privacyAnswer) refresh(ctx context.Context) {
 	value := ""
 	switch entry.Kind {
 	case bus.LeaderAbsent:
-		if !p.seen {
+		if !p.stored.Load() {
 			value = bus.PrivacyAnswerOpen
 		}
 	case bus.LeaderPut:

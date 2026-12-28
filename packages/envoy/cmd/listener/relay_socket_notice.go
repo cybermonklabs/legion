@@ -23,6 +23,7 @@ const withheldNoticeUnread = "notice_unread"
 const withheldNoticeNotCanonical = "notice_not_canonical"
 
 const withheldNoticeRecipient = "notice_recipient_withheld"
+
 const withheldScopeSubject = "scope_subject"
 
 func noticeHold(reason string) frameVerdict {

@@ -250,9 +250,6 @@ func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
 	return s.PublishNow(msg)
 }
 
-// Connected is whether the connection can send now.
-func (s *SessionConsumers) Connected() bool { return s.client.Connected() }
-
 // AwaitConnection waits until the connection can send, or ctx ends.
 func (s *SessionConsumers) AwaitConnection(ctx context.Context) error {
 	return s.client.ensureConnWithContext(ctx)

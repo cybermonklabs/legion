@@ -23,6 +23,10 @@ type copyScope struct {
 	text   frameprojects.Text
 	direct bool
 
+	// restricted is whether the stored privacy answer says that something is hidden from somebody. A list with no private
+	// project does not show that, since a person can be limited.
+	restricted bool
+
 	// dispatchJudges is whether Dispatch judges the copy for its reader next, by the rows that it stores. The listener then
 	// leaves to it a source that the copy does not place, since Dispatch cannot give back what the listener takes out.
 	dispatchJudges bool
@@ -46,13 +50,19 @@ func messageScope(reader string, msg bus.SessionMessage) copyScope {
 
 func (m *sessionRelays) scopeOf(reader string, msg bus.SessionMessage) copyScope {
 	scope := messageScope(reader, msg)
-	scope.dispatchJudges = m.cfg.sessionAccess != nil
+	scope.restricted = m.cfg.privacy.current() == bus.PrivacyAnswerRestricted
+	scope.dispatchJudges = m.dispatchJudges()
 	return scope
+}
+
+// dispatchJudges is whether judgeRecipient asks Dispatch: with nothing restricted it passes every item unasked.
+func (m *sessionRelays) dispatchJudges() bool {
+	return m.cfg.sessionAccess != nil && m.cfg.privacy.current() == bus.PrivacyAnswerRestricted
 }
 
 func (socket *relaySocket) scopeOf(subject, origin string, data []byte) copyScope {
 	scope := copyScopeOf(socket.session, subject, origin, data)
-	scope.dispatchJudges = socket.sockets.recipient != nil
+	scope.dispatchJudges = socket.sockets.dispatchJudges != nil && socket.sockets.dispatchJudges()
 	return scope
 }
 

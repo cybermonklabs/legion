@@ -69,7 +69,7 @@ type DispatchSessionAccessRequest struct {
 // can still place the session. Payload and PayloadSummary replace those of an allowed item for its
 // receiver, and each is empty where the item keeps its own. OmitInReplyTo is true where the item's
 // InReplyTo names what its receiver may not read; without a Payload the listener takes that reference
-// out of the item's own (contracts.WithoutReplyParent). An edge listener gets neither content:
+// out of the item's own. An edge listener gets neither content:
 // PartHidden is true where its item is refused because one of the two would have changed it.
 type DispatchSessionAccessAnswer struct {
 	Allowed        bool   `json:"allowed"`

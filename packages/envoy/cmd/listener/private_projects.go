@@ -237,15 +237,18 @@ func (p *privateProjects) current() ([]string, bool) {
 	return view.projects, true
 }
 
-// placed is the private projects of the state that the listener judges by. The answer that Dispatch stores decides
-// whether anything is hidden, and the list, read on its own beat, then says what.
+// placed is the private projects of the state that the listener judges by. An answer that Dispatch stored decides
+// whether anything is hidden, and the list, read on its own beat, then says what. An answer that none ever stored
+// reads as open and says nothing of the list, which an earlier build of Dispatch may have written.
 func (p *privateProjects) placed() ([]string, bool) {
 	if p.privacy != nil {
 		switch p.privacy.current() {
 		case "":
 			return nil, false
 		case bus.PrivacyAnswerOpen:
-			return nil, true
+			if p.privacy.everStored() {
+				return nil, true
+			}
 		}
 	}
 	return p.current()

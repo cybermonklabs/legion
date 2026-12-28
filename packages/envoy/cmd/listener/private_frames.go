@@ -82,7 +82,7 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	if text.Event == nil || (readable && len(private) == 0) {
+	if text.Event == nil || (readable && len(private) == 0 && !scope.restricted) {
 		return framePasses()
 	}
 	pending := false

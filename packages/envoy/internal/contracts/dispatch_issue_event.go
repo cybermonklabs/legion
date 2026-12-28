@@ -575,11 +575,11 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownSource func() bool, readsReference func(kind, id string) bool) (bool, error) {
 	seesEverything := func() bool { return seesUnknownSource != nil && seesUnknownSource() }
 	changed := false
-	if !seesEverything() {
-		var err error
-		if changed, err = HideReferenceCuts(payload, sees); err != nil {
+	if _, cut := payload[referencesChangedTruncated]; cut && !seesEverything() {
+		if err := keepPublicCuts(payload, sees); err != nil {
 			return false, err
 		}
+		changed = true
 	}
 	raw := payload[referencesChanged]
 	if len(raw) == 0 {

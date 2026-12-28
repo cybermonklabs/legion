@@ -1557,7 +1557,7 @@ func main() {
 			os.Exit(1)
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
-		sockets.recipient = relays.recipientWithholds
+		sockets.recipient, sockets.dispatchJudges = relays.recipientWithholds, relays.dispatchJudges
 	}
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {

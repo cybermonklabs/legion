@@ -161,7 +161,11 @@ func (d *listenerDeps) reportReceiving(ctx context.Context, sessionID string, cr
 	if held, known := prior.ReceivingCredential(); known && prior.Receiving.Settled && held.Equal(credential) {
 		reported.credential.Settled = true
 	}
-	reported.credential.Settled = d.receivingReports.report(d.sessionAccess, sessionID, credential, reported.credential.Settled)
+	access := d.sessionAccess
+	if !d.privacy.everStored() {
+		access = nil
+	}
+	reported.credential.Settled = d.receivingReports.report(access, sessionID, credential, reported.credential.Settled)
 	return context.WithValue(ctx, reportedReceivingKey{}, reported)
 }
 
@@ -209,50 +213,49 @@ func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, ses
 	if cfg.sessionAccess == nil || item.Source != "dispatch" {
 		return allowed, nil
 	}
-	answer := cfg.privacy.current()
-	if answer == "" {
+	switch cfg.privacy.current() {
+	case bus.PrivacyAnswerOpen:
+		return allowed, nil
+	case bus.PrivacyAnswerRestricted:
+	default:
 		return recipientVerdict{}, errPrivacyAnswerUnknown
 	}
-	if answer == bus.PrivacyAnswerRestricted {
-		entry, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
-		if err != nil || !found {
+	entry, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
+	if err != nil || !found {
+		return recipientVerdict{}, err
+	}
+	credential, recorded := entry.ReceivingCredential()
+	verdict, err := cfg.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{Session: sessionID, Credential: credential, Item: &item})
+	if err != nil {
+		return recipientVerdict{}, err
+	}
+	if !verdict.Allowed {
+		switch {
+		case !recorded || !cfg.refusalStands(ctx, sessionID, entry, item):
+			return recipientVerdict{}, nil
+		case verdict.PartHidden:
+			return recipientVerdict{outcome: recipientPartHidden}, nil
+		}
+		return recipientVerdict{outcome: recipientRefused}, nil
+	}
+	current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
+	if err != nil || !found || !entry.SameReceivingRegistration(current) {
+		return recipientVerdict{}, err
+	}
+	allowed.judged = true
+	allowed.payload, allowed.payloadSummary, allowed.omitInReplyTo = verdict.Payload, verdict.PayloadSummary, verdict.OmitInReplyTo
+	if verdict.OmitInReplyTo && verdict.Payload == "" {
+		if allowed.payload, err = contracts.WithoutReplyParent(item.Payload); err != nil {
 			return recipientVerdict{}, err
-		}
-		credential, recorded := entry.ReceivingCredential()
-		verdict, err := cfg.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{Session: sessionID, Credential: credential, Item: &item})
-		if err != nil {
-			return recipientVerdict{}, err
-		}
-		if !verdict.Allowed {
-			switch {
-			case !recorded || !cfg.refusalStands(ctx, sessionID, entry, item):
-				return recipientVerdict{}, nil
-			case verdict.PartHidden:
-				return recipientVerdict{outcome: recipientPartHidden}, nil
-			}
-			return recipientVerdict{outcome: recipientRefused}, nil
-		}
-		current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
-		if err != nil || !found || !entry.SameReceivingRegistration(current) {
-			return recipientVerdict{}, err
-		}
-		allowed.judged = true
-		allowed.payload, allowed.payloadSummary, allowed.omitInReplyTo = verdict.Payload, verdict.PayloadSummary, verdict.OmitInReplyTo
-		if verdict.OmitInReplyTo && verdict.Payload == "" {
-			if allowed.payload, err = contracts.WithoutReplyParent(item.Payload); err != nil {
-				return recipientVerdict{}, err
-			}
 		}
 	}
 	if holds, err := cfg.holdsRoleOf(ctx, sessionID, item); err != nil || !holds {
 		return recipientVerdict{}, err
 	}
-	switch current := cfg.privacy.current(); {
-	case current == bus.PrivacyAnswerOpen, current == bus.PrivacyAnswerRestricted && answer == bus.PrivacyAnswerRestricted:
-		return allowed, nil
-	default:
+	if cfg.privacy.current() == "" {
 		return recipientVerdict{}, errPrivacyAnswerUnknown
 	}
+	return allowed, nil
 }
 
 func (cfg listenerDeliveryHandlerConfig) refusalStands(ctx context.Context, sessionID string, asked session.SessionEntry, item contracts.Envelope) bool {
