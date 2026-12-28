@@ -93,7 +93,7 @@ const TYPED = "q";
 
 const VERSION_REFUSALS = [
   "This version could not be rendered",
-  "Could not load this document version.",
+  "Could not load version",
 ] as const;
 const DESCRIPTION_REFUSALS = ["This description could not be drawn"] as const;
 const FALLBACK_LINES = [
