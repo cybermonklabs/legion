@@ -8,20 +8,22 @@
 -- the position, reading no document version before it.
 --
 -- task_run_starts_fill is one row. plans_artifact_id and plans_number are the last version the
--- search for plan documents has read, null before its first page, and plans_done says it has read
--- the last one. artifact_id and number are the last version the fill's walk over every version
--- has covered, null before its first batch, and recalculated_starts the run starts it carries past
--- an unreadable version of that document (versions.TaskRunStartsCursor). swept says the walk has
--- passed the last version; from then on the same three columns hold the position of the refill of
--- the one document in progress, and plans_artifact_id and plans_number that of the search of the
--- one document the refill is checking for a plan task, each null when none is in progress.
--- read_size is how many versions one read takes, halved when a read cannot finish within a pass
--- and doubled, up to 16, after a batch whose reads were quick. None of them says the fill has
--- ended: store.TaskRunStartsOwed does, reading whether any version is owed.
+-- search for plan documents before the walk has read, null before its first page, and plans_done
+-- says it has read the last one. artifact_id and number are the last version the fill's walk over
+-- every version has covered, null before its first batch, and recalculated_starts the run starts
+-- it carries past an unreadable version of that document (versions.TaskRunStartsCursor). swept
+-- says the walk has passed the last version; from then on the same three columns hold the position
+-- of the refill of the one document in progress, or null. read_size is how many versions one read
+-- takes, halved when a read cannot finish within a pass and doubled, up to 16, after a batch whose
+-- reads were quick. None of them says the fill has ended: store.TaskRunStartsOwed does, reading
+-- whether any version is owed.
 --
--- task_run_starts_fill_documents holds each document a search for plan documents has read, and
--- whether it holds a plan task. The walk leaves a document missing from it to the refill, which
--- searches that one document first.
+-- task_run_starts_fill_documents holds each document a search for plan documents has read,
+-- whether it holds a plan task, and in searched the number of the last version a search of it
+-- read. The walk leaves a document missing from it to the refill, which searches that one document
+-- first; the refill searches again the versions after searched of a document recorded with no
+-- plan task. The refill's search of one document records it after every batch, with no plan task
+-- until it finds one, so that a later pass goes on from searched.
 -- task_run_starts_fill_unreadable holds each version whose text or tasks the fill could not read,
 -- with the class of the error, so that the fill does not count it as owed and logs it once.
 --
@@ -47,7 +49,9 @@ insert into task_run_starts_fill default values;
 
 create table task_run_starts_fill_documents (
     artifact_id uuid primary key,
-    plan boolean not null
+    plan boolean not null,
+    -- squawk-ignore prefer-bigint-over-int
+    searched integer not null default 0
 );
 
 create table task_run_starts_fill_unreadable (

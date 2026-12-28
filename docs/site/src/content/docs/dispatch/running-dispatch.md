@@ -1572,17 +1572,19 @@ of 128 versions), so a server that takes over after another dies starts from wha
 - The task run starts fill stores, for each stored document version that has text and no value,
   where each plan task's run began (`artifact_version_forms.task_run_starts`); neither `migrate`
   nor `/readyz` waits for it. It first searches every version for plan documents, recording in
-  `task_run_starts_fill_documents` each document it reads and whether it holds a plan task, then
-  walks every version, each in batches of at most 128 versions. The walk passes over a document
-  the search did not read, such as one created after the search, and leaves it to the refill
-  below. A batch reads all its versions first, then stores their values, its records and its
-  position in `task_run_starts_fill` in one transaction, so it holds no stored version's row while
-  it reads, a server killed in a batch loses that batch alone, and the next attempt goes on from
-  the position without reading an earlier version. A batch reads `read_size` versions at a time
-  (16 at first) and stops once the time left in its 30-second attempt is less than 5 seconds and
-  its longest read; a read that the attempt's end cuts halves `read_size`, down to one version, for
-  every later attempt, and a batch whose slowest read would take less than 5 seconds at twice the
-  size doubles it again, up to 16. Every version whose text or tasks cannot be read is recorded in
+  `task_run_starts_fill_documents` each document it reads, whether it holds a plan task, and the
+  last version it read, then walks every version, each in batches of at most 128 versions. The
+  walk passes over a document the search did not read, such as one created after the search, and
+  leaves it to the refill below. A batch reads all its versions first, then stores their values,
+  its records and its position in `task_run_starts_fill` in one transaction, so it holds no stored
+  version's row while it reads, a server killed in a batch loses that batch alone, and the next
+  attempt goes on from the position without reading an earlier version. A batch reads `read_size`
+  versions at a time (16 at first) and stops once the time left in its 30-second attempt is less
+  than 5 seconds and its longest read; a read that the attempt's end cuts halves `read_size`, down
+  to one version, for every later attempt, and a batch whose slowest read would take less than 5
+  seconds at twice the size doubles it again, up to 16. At one version a batch stores what it read
+  after each read, so the fill moves on as long as each version alone can be read within an
+  attempt. Every version whose text or tasks cannot be read is recorded in
   `task_run_starts_fill_unreadable`, with the class of its error rather than its text, and passed
   over; the log names the first such version of each document an attempt meets
   (`dispatch: defer task run starts for an unreadable version`). Once the walk has passed the last
@@ -1590,19 +1592,25 @@ of 128 versions), so a server that takes over after another dies starts from wha
   version is still owed: one with text, a text that reads and no stored value (an empty value is
   stored). That read is the fill's end. While it is true, the repair fills each document that holds
   such a version, such as one an earlier build wrote during a roll or after a rollback, as the walk
-  would. It first searches a document the search did not read for a plan task, and then reads the
-  document from its first version, so that a version whose text no longer reads breaks each run
-  after it even where it holds a value and was never recorded. Both reads go in the same bounded
-  batches as the walk, and each keeps its position in that document between attempts. A recorded
-  version is so read again, and is not logged again. It logs
+  would. It first searches a document the search did not read for a plan task, and the versions
+  written since its last search of a document it recorded with none, so that a document that has
+  gained a plan task is read as one. It then reads the document from its first version, so that a
+  version whose text no longer reads breaks each run after it even where it holds a value and was
+  never recorded. Both reads go in the same bounded batches as the walk. The search records the
+  document in `task_run_starts_fill_documents` after every batch, with the last version it read,
+  and the read keeps its position in `task_run_starts_fill`, so each goes on from where it stopped
+  at the next attempt. The repair goes on first with the document its stored position names, while
+  that document owes a version at or above the position, and only then with the others, so that a
+  document another build writes to in the meantime does not make it start a long document again.
+  A recorded version is so read again, and is not logged again. It logs
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process
   that has logged it does not run the repair again: a version an older build writes after that is
   filled at the next start of a server.
   Once an unreadable version's text reads, from a corrected text or delta or from a build that
   reads it, an operator repairs it by deleting its row in `task_run_starts_fill_unreadable` and
   setting `task_run_starts` back to null for the later versions of that document, in one
-  transaction; `fill-task-run-starts` then fills them. Deleting the row of a version that still
-  cannot be read gets it recorded and logged again.
+  transaction; `fill-task-run-starts` fills them at the next start of a server. Deleting the row of
+  a version that still cannot be read gets it recorded and logged again.
 - The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.

@@ -643,7 +643,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill and then the search word counts' walk one more, the meaning vector
-// fill one more, the check states settler one more, the HNSW freeze one more, the four sequential
+// fill one more, the check states settler one more, the HNSW freeze one more, the five sequential
 // boot repairs one more, the three CI intake holds and renewals six more, and the push sender's
 // hold and renewal two more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.

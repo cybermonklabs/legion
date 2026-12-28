@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ const (
 
 	runStartsTask      = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
 	runStartsMalformed = ":::unknown\nHistorical content.\n:::\n"
+	runStartsOne       = `{"review": 1}`
 
 	runStartsWalkPage      = "text_selection"
 	runStartsPlanPage      = "strpos(markdown, $3)"
@@ -35,19 +37,10 @@ const (
 
 func seedRunStarts(t *testing.T, db *store.Store) {
 	t.Helper()
-	runStartsExec(t, db, `insert into projects (key, name, default_assignee) values ('RUN', 'RUN', 'alice@d.example')`)
-	runStartsExec(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
-		values ('RUN-1', 'RUN', 1, 'Plans', '{"kind":"user","id":"alice"}', 'U')`)
-	runStartsExec(t, db, `insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-		select d.id::uuid, 'RUN-1', 'RUN', 'doc-' || d.n, 'doc-' || d.n || '.md', 'doc', false, '{"kind":"user","id":"alice"}'
-		from unnest($1::text[]) with ordinality as d (id, n)`,
-		[]string{runStartsFirst, runStartsPlan, runStartsTaskless, runStartsBroken})
-	runStartsExec(t, db, `insert into artifact_versions (artifact_id, number, markdown)
-		select $1::uuid, n, $5 from generate_series(1, 3) n
-		union all select $2::uuid, n, $5 from generate_series(1, 300) n
-		union all select $3::uuid, n, case n when 1 then 'A draft.' else 'No tasks.' end from generate_series(1, 2) n
-		union all select $4::uuid, n, case n when 2 then $6 else $5 end from generate_series(1, 3) n`,
-		runStartsFirst, runStartsPlan, runStartsTaskless, runStartsBroken, runStartsTask, runStartsMalformed)
+	seedRunStartsDocument(t, db, runStartsFirst, 3, runStartsTask, nil)
+	seedRunStartsDocument(t, db, runStartsPlan, 300, runStartsTask, nil)
+	seedRunStartsDocument(t, db, runStartsTaskless, 2, "No tasks.", map[int]string{1: "A draft."})
+	seedRunStartsDocument(t, db, runStartsBroken, 3, runStartsTask, map[int]string{2: runStartsMalformed})
 }
 
 func seedRunStartsDocument(t *testing.T, db *store.Store, artifactID string, versions int, markdown string, except map[int]string) {
@@ -67,6 +60,12 @@ func seedRunStartsDocument(t *testing.T, db *store.Store, artifactID string, ver
 		select $1::uuid, n, coalesce(e.markdown, $3::text) from generate_series(1, $2::integer) n
 		left join unnest($4::integer[], $5::text[]) as e (number, markdown) on e.number = n`,
 		artifactID, versions, markdown, numbers, texts)
+}
+
+func sweptRunStarts(t *testing.T, db *store.Store, plans ...string) {
+	t.Helper()
+	runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan) select unnest($1::uuid[]), true`, plans)
+	runStartsExec(t, db, `update task_run_starts_fill set swept = true`)
 }
 
 func runStartsExec(t *testing.T, db *store.Store, sql string, args ...any) {
@@ -99,6 +98,13 @@ func runStartsEach(t *testing.T, db *store.Store, artifactID string, numbers ...
 		select jsonb_object_agg(v.number, f.task_run_starts -> 'review')::text
 		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
 		where v.artifact_id = $1 and v.number = any($2::integer[])`, artifactID, numbers)
+}
+
+func runStartsHolding(t *testing.T, db *store.Store, artifactID, starts string) int {
+	t.Helper()
+	return runStartsRead[int](t, db, `
+		select count(*) from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and f.task_run_starts = $2::jsonb`, artifactID, starts)
 }
 
 func runStartsFilled(t *testing.T, db *store.Store, artifactID string) int {
@@ -203,15 +209,48 @@ func requireNoReadBefore(t *testing.T, statements []pgx.TraceQueryStartData, sha
 	return pages
 }
 
-func firstWalkPage(t *testing.T, statements []pgx.TraceQueryStartData) runStartsPosition {
-	t.Helper()
+func pagesOf(statements []pgx.TraceQueryStartData, shape, artifactID string) []runStartsPosition {
+	var pages []runStartsPosition
 	for _, data := range statements {
-		if strings.Contains(data.SQL, runStartsWalkPage) {
-			return runStartsPosition{data.Args[0].(string), data.Args[1].(int)}
+		if strings.Contains(data.SQL, shape) && data.Args[0] == artifactID {
+			pages = append(pages, runStartsPosition{artifactID, data.Args[1].(int)})
 		}
 	}
-	t.Fatal("the fill read no walk page")
-	return runStartsPosition{}
+	return pages
+}
+
+func pagesOfBefore(statements []pgx.TraceQueryStartData, shape string, position runStartsPosition) []runStartsPosition {
+	var before []runStartsPosition
+	for _, page := range pagesOf(statements, shape, position.artifactID) {
+		if page.number < position.number {
+			before = append(before, page)
+		}
+	}
+	return before
+}
+
+func runStartsSearchedThrough(t *testing.T, db *store.Store, artifactID string) int {
+	t.Helper()
+	return runStartsRead[int](t, db, `
+		select coalesce((select searched from task_run_starts_fill_documents where artifact_id = $1), 0)`, artifactID)
+}
+
+func firstPage(statements []pgx.TraceQueryStartData, shape string) (runStartsPosition, bool) {
+	for _, data := range statements {
+		if strings.Contains(data.SQL, shape) {
+			return runStartsPosition{data.Args[0].(string), data.Args[1].(int)}, true
+		}
+	}
+	return runStartsPosition{}, false
+}
+
+func firstWalkPage(t *testing.T, statements []pgx.TraceQueryStartData) runStartsPosition {
+	t.Helper()
+	position, read := firstPage(statements, runStartsWalkPage)
+	if !read {
+		t.Fatal("the fill read no walk page")
+	}
+	return position
 }
 
 func requireOnlyDocumentRead(t *testing.T, statements []pgx.TraceQueryStartData, artifactID string) {
@@ -231,6 +270,19 @@ func fillRunStarts(t *testing.T, ctx context.Context, db *store.Store) (store.Ta
 	return store.FillTaskRunStartsBatches(ctx, db.Pool, time.Now, time.Time{})
 }
 
+func runStartsPartialSearch(t *testing.T, db *store.Store) runStartsPosition {
+	t.Helper()
+	var position runStartsPosition
+	err := db.Pool.QueryRow(testwait.Context(t), `
+		select d.artifact_id::text, d.searched from task_run_starts_fill_documents d
+		where not d.plan and d.searched < (select max(v.number) from artifact_versions v where v.artifact_id = d.artifact_id)
+		order by d.artifact_id limit 1`).Scan(&position.artifactID, &position.number)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return position
+}
+
 func killedAtSecondCommit(t *testing.T, db *store.Store, marker string) *runStartsTrace {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -242,7 +294,25 @@ func killedAtSecondCommit(t *testing.T, db *store.Store, marker string) *runStar
 	return trace
 }
 
-func passRunStarts(t *testing.T, db *store.Store, fake *clocktest.Fake, perVersion time.Duration) (store.TaskRunStartsFill, *runStartsTrace) {
+type runStartsCost func(artifactID string, after, limit int) time.Duration
+
+func eachVersionTakes(took time.Duration) runStartsCost {
+	return func(_ string, _, limit int) time.Duration { return took * time.Duration(limit) }
+}
+
+func eachPageTakes(took time.Duration) runStartsCost {
+	return func(string, int, int) time.Duration { return took }
+}
+
+func unequalReads(_ string, after, limit int) time.Duration {
+	var took time.Duration
+	for number := after + 1; number <= after+limit; number++ {
+		took += [...]time.Duration{4 * time.Second, 10 * time.Second, 21 * time.Second}[number%3]
+	}
+	return took
+}
+
+func passRunStarts(t *testing.T, db *store.Store, fake *clocktest.Fake, cost runStartsCost) (store.TaskRunStartsFill, *runStartsTrace) {
 	t.Helper()
 	const bound = 30 * time.Second
 	deadline := fake.Now().Add(bound)
@@ -251,9 +321,9 @@ func passRunStarts(t *testing.T, db *store.Store, fake *clocktest.Fake, perVersi
 	trace := &runStartsTrace{onStart: func(data pgx.TraceQueryStartData) {
 		switch {
 		case strings.Contains(data.SQL, runStartsWalkPage):
-			fake.Advance(perVersion * time.Duration(data.Args[2].(int)))
+			fake.Advance(cost(data.Args[0].(string), data.Args[1].(int), data.Args[2].(int)))
 		case strings.Contains(data.SQL, runStartsPlanPage):
-			fake.Advance(perVersion * time.Duration(data.Args[3].(int)))
+			fake.Advance(cost(data.Args[0].(string), data.Args[1].(int), data.Args[3].(int)))
 		}
 	}}
 	fill, _ := store.FillTaskRunStartsBatches(ctx, store.TracedTestStoreForTest(t, db, trace).Pool, fake.Now, deadline)
@@ -307,9 +377,7 @@ func TestATaskRunStartsFillKilledInABatchRedoesOnlyThatBatch(t *testing.T) {
 			t.Errorf("document %s holds %s, want %s", document.id, got, document.want)
 		}
 	}
-	if got := runStartsRead[int](t, db, `
-		select count(*) from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1 and f.task_run_starts = '{"review": 1}'`, runStartsPlan); got != 300 {
+	if got := runStartsHolding(t, db, runStartsPlan, runStartsOne); got != 300 {
 		t.Errorf("%d of the long plan's 300 versions hold the run that began at version 1", got)
 	}
 	if runStartsOwed(t, db) {
@@ -383,9 +451,7 @@ func TestTheTaskRunStartsFillFillsAVersionWrittenAfterItsEnd(t *testing.T) {
 	if err != nil || !fill.Ended || fill.Filled != 1 {
 		t.Fatalf("the fill after the new version returned %+v, %v; want its end with one version filled", fill, err)
 	}
-	if got := runStartsRead[string](t, db, `
-		select f.task_run_starts::text from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1 and v.number = 301`, runStartsPlan); got != `{"review": 1}` {
+	if got := runStartsEach(t, db, runStartsPlan, 301); got != `{"301": 1}` {
 		t.Errorf("version 301 holds %s, want the run its predecessor holds", got)
 	}
 	if runStartsOwed(t, db) {
@@ -455,11 +521,11 @@ func TestATaskRunStartsBatchCommitsBeforeItsPassEndsAndSizesItsReadsToThePass(t 
 			db := store.OpenLatestMigratedTestStore(t)
 			seedRunStarts(t, db)
 			runStartsExec(t, db, `update task_run_starts_fill set plans_done = true, read_size = $1`, row.readSize)
-			runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan) values ($1, true), ($2, true), ($3, false), ($4, true)`,
+			runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan, searched) values ($1, true, 3), ($2, true, 300), ($3, false, 2), ($4, true, 3)`,
 				runStartsFirst, runStartsPlan, runStartsTaskless, runStartsBroken)
 			fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 			for pass, want := range row.positions {
-				passRunStarts(t, db, fake, row.perVersion)
+				passRunStarts(t, db, fake, eachVersionTakes(row.perVersion))
 				if got := runStartsAt(t, db, ""); got != want {
 					t.Fatalf("position after pass %d = %+v, want %+v", pass+1, got, want)
 				}
@@ -471,14 +537,253 @@ func TestATaskRunStartsBatchCommitsBeforeItsPassEndsAndSizesItsReadsToThePass(t 
 	}
 }
 
+func TestATaskRunStartsBatchAtTheReadFloorStoresEachReadSoUnequalReadsStillMove(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		seed  func(*testing.T, *store.Store)
+		check func(*testing.T, *store.Store)
+	}{
+		{"the walk, whose first two versions read in 10 s and 21 s", func(t *testing.T, db *store.Store) {
+			seedRunStartsDocument(t, db, runStartsPlan, 6, runStartsTask, nil)
+			runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan, searched) values ($1, true, 6)`, runStartsPlan)
+			runStartsExec(t, db, `update task_run_starts_fill set plans_done = true`)
+		}, func(t *testing.T, db *store.Store) {
+			if got := runStartsHolding(t, db, runStartsPlan, runStartsOne); got != 6 {
+				t.Errorf("%d of the 6 versions hold the run that began at version 1", got)
+			}
+		}},
+		{"the refill's search of a document with no plan task", func(t *testing.T, db *store.Store) {
+			seedRunStartsDocument(t, db, runStartsTaskless, 6, "No tasks.", nil)
+			sweptRunStarts(t, db)
+		}, func(t *testing.T, db *store.Store) {
+			if searched := runStartsRead[int](t, db, `select searched from task_run_starts_fill_documents where artifact_id = $1 and not plan`, runStartsTaskless); searched != 6 {
+				t.Errorf("the search of the document with no plan task is recorded through version %d, want 6", searched)
+			}
+			if got := runStartsHolding(t, db, runStartsTaskless, `{}`); got != 6 {
+				t.Errorf("%d of the 6 versions hold an empty value", got)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db := store.OpenLatestMigratedTestStore(t)
+			row.seed(t, db)
+			runStartsExec(t, db, `update task_run_starts_fill set read_size = 1`)
+			fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+			for pass := 1; ; pass++ {
+				if pass > 16 {
+					t.Fatalf("the fill had not ended after %d passes", pass-1)
+				}
+				owed := runStartsOwed(t, db)
+				fill, _ := passRunStarts(t, db, fake, unequalReads)
+				if owed && fill.Batches == 0 {
+					t.Fatalf("pass %d committed no batch, though each version can be read within a pass alone", pass)
+				}
+				if fill.Ended {
+					break
+				}
+			}
+			row.check(t, db)
+		})
+	}
+}
+
+func TestATaskRunStartsRefillGoesOnWithItsStoredPositionBeforeALowerDocument(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		seed     func(*testing.T, *store.Store)
+		shape    string
+		position runStartsPosition
+	}{
+		{"the refill's position", func(t *testing.T, db *store.Store) {
+			seedRunStartsDocument(t, db, runStartsPlan, 301, runStartsTask, nil)
+			runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
+				select id, $2::jsonb from artifact_versions where artifact_id = $1 and number <= 300`, runStartsPlan, runStartsOne)
+			sweptRunStarts(t, db, runStartsPlan, runStartsFirst)
+			runStartsExec(t, db, `update task_run_starts_fill set artifact_id = $1, number = 128`, runStartsPlan)
+		}, runStartsWalkPage, runStartsPosition{runStartsPlan, 128}},
+		{"the refill's recorded search", func(t *testing.T, db *store.Store) {
+			seedRunStartsDocument(t, db, runStartsTaskless, 300, "No tasks.", nil)
+			sweptRunStarts(t, db)
+			runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan, searched) values ($1, false, 128)`, runStartsTaskless)
+		}, runStartsPlanPage, runStartsPosition{runStartsTaskless, 128}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db := store.OpenLatestMigratedTestStore(t)
+			row.seed(t, db)
+			seedRunStartsDocument(t, db, runStartsFirst, 300, runStartsTask, nil)
+			fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+			var pages []runStartsPosition
+			for pass := 1; runStartsOwed(t, db); pass++ {
+				if pass > 24 {
+					t.Fatalf("the fill had not ended after %d passes", pass-1)
+				}
+				_, trace := passRunStarts(t, db, fake, eachPageTakes(2*time.Second))
+				pages = append(pages, pagesOf(trace.sent(), row.shape, row.position.artifactID)...)
+			}
+			if len(pages) == 0 || pages[0] != row.position {
+				t.Errorf("the refill's pages of %s were %v, want them to begin at the stored position %+v, though the lower document %s owed versions",
+					row.position.artifactID, pages, row.position, runStartsFirst)
+			}
+			read := map[runStartsPosition]bool{}
+			for _, page := range pages {
+				if page.number < row.position.number || read[page] {
+					t.Errorf("the refill read %s again after %+v, before its stored position %+v or after a page it had already read: pages %v",
+						row.position.artifactID, page, row.position, pages)
+					break
+				}
+				read[page] = true
+			}
+		})
+	}
+}
+
+func TestARefillSearchOfOneDocumentGoesOnWhileAnotherDocumentGainsAVersionEveryPass(t *testing.T) {
+	t.Parallel()
+	db := store.OpenLatestMigratedTestStore(t)
+	seedRunStartsDocument(t, db, runStartsFirst, 3, "No tasks.", nil)
+	runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
+		select id, '{}' from artifact_versions where artifact_id = $1`, runStartsFirst)
+	runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan, searched) values ($1, false, 3)`, runStartsFirst)
+	seedRunStartsDocument(t, db, runStartsTaskless, 120, "No tasks.", nil)
+	sweptRunStarts(t, db)
+	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	cost := func(artifactID string, _, limit int) time.Duration {
+		if artifactID == runStartsTaskless {
+			return 375 * time.Millisecond * time.Duration(limit)
+		}
+		return 500 * time.Millisecond
+	}
+	const edited = 10
+	for pass := 1; ; pass++ {
+		if pass > 30 {
+			t.Fatalf("the fill had not ended after %d passes, with the search of %s recorded through version %d",
+				pass-1, runStartsTaskless, runStartsSearchedThrough(t, db, runStartsTaskless))
+		}
+		if pass <= edited {
+			runStartsExec(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, $2, 'No tasks.')`, runStartsFirst, 3+pass)
+		}
+		through := runStartsSearchedThrough(t, db, runStartsTaskless)
+		fill, trace := passRunStarts(t, db, fake, cost)
+		if before := pagesOfBefore(trace.sent(), runStartsPlanPage, runStartsPosition{runStartsTaskless, through}); len(before) != 0 {
+			t.Fatalf("pass %d searched %s again from before version %d, where its search was recorded: pages %v", pass, runStartsTaskless, through, before)
+		}
+		if fill.Ended && pass >= edited {
+			break
+		}
+	}
+	if plan, searched := runStartsRead[bool](t, db, `select plan from task_run_starts_fill_documents where artifact_id = $1`, runStartsTaskless),
+		runStartsSearchedThrough(t, db, runStartsTaskless); plan || searched != 120 {
+		t.Errorf("the search of %s is recorded with plan %t through version %d, want no plan task through version 120", runStartsTaskless, plan, searched)
+	}
+	if got := runStartsHolding(t, db, runStartsTaskless, `{}`); got != 120 {
+		t.Errorf("%d of the 120 versions of %s hold an empty value", got, runStartsTaskless)
+	}
+	if got := runStartsHolding(t, db, runStartsFirst, `{}`); got != 3+edited {
+		t.Errorf("only %d of the %d versions of %s hold an empty value", got, 3+edited, runStartsFirst)
+	}
+	if runStartsOwed(t, db) {
+		t.Error("TaskRunStartsOwed reads true after the fill's end")
+	}
+}
+
+func TestATaskRunStartsRefillSearchesTheVersionsADocumentWithNoPlanTaskGained(t *testing.T) {
+	t.Parallel()
+	db := store.OpenLatestMigratedTestStore(t)
+	seedRunStartsDocument(t, db, runStartsPlan, 2, "No tasks.", map[int]string{2: runStartsMalformed})
+	if fill, err := fillRunStarts(t, testwait.Context(t), db); err != nil || !fill.Ended {
+		t.Fatalf("the first fill returned %+v, %v; want its end", fill, err)
+	}
+	if searched := runStartsRead[int](t, db, `select searched from task_run_starts_fill_documents where artifact_id = $1 and not plan`, runStartsPlan); searched != 2 {
+		t.Fatalf("the search recorded the document with no plan task through version %d, want 2", searched)
+	}
+	runStartsExec(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 3, $2)`, runStartsPlan, runStartsTask)
+	runStartsExec(t, db, `update artifact_version_forms f set task_run_starts = null from artifact_versions v
+		where f.version_id = v.id and v.artifact_id = $1 and v.number = 2`, runStartsPlan)
+
+	trace := &runStartsTrace{}
+	if fill, err := fillRunStarts(t, testwait.Context(t), store.TracedTestStoreForTest(t, db, trace)); err != nil || !fill.Ended || fill.Plans != 1 {
+		t.Fatalf("the refill returned %+v, %v; want its end with the document recorded as a plan", fill, err)
+	}
+	if got := runStartsOf(t, db, runStartsPlan); got != `[{}, null, {"review": 3}]` {
+		t.Errorf("the document that gained a plan task holds %s, want its markerless malformed version unread and recorded, as the walk gives a plan document", got)
+	}
+	if got := runStartsRead[int](t, db, `select count(*) from task_run_starts_fill_unreadable where artifact_id = $1 and number = 2`, runStartsPlan); got != 1 {
+		t.Errorf("the markerless malformed version is recorded unreadable %d times, want once", got)
+	}
+	if pages := requireNoReadBefore(t, trace.sent(), runStartsPlanPage, runStartsPosition{runStartsPlan, 2}); pages == 0 {
+		t.Error("the refill did not search the version the document gained")
+	}
+}
+
+func TestTheTaskRunStartsFillMovesInEveryPassAndKeepsItsPositionsOverGeneratedPasses(t *testing.T) {
+	t.Parallel()
+	db := store.OpenLatestMigratedTestStore(t)
+	seedRunStartsDocument(t, db, runStartsPlan, 24, runStartsTask, nil)
+	seedRunStartsDocument(t, db, runStartsTaskless, 18, "No tasks.", nil)
+	sweptRunStarts(t, db, runStartsPlan)
+	runStartsExec(t, db, `update task_run_starts_fill set read_size = 1`)
+	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	var lower []string
+	for pass := 1; ; pass++ {
+		if pass > 200 {
+			t.Fatalf("the fill had not ended after %d passes", pass-1)
+		}
+		at, searching := runStartsAt(t, db, ""), runStartsPartialSearch(t, db)
+		if (at.artifactID != "" || searching.artifactID != "") && len(lower) < 4 {
+			document := fmt.Sprintf("00000000-0000-0000-0000-%012d", len(lower)+1)
+			seedRunStartsDocument(t, db, document, 3, runStartsTask, nil)
+			lower = append(lower, document)
+		}
+		resumes := at.artifactID != "" && runStartsRead[bool](t, db, `
+			select exists (select from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			               where v.artifact_id = $1 and v.number >= $2 and f.task_run_starts is null)`, at.artifactID, at.number)
+		owed := runStartsOwed(t, db)
+		fill, trace := passRunStarts(t, db, fake, unequalReads)
+		statements := trace.sent()
+		if owed && fill.Batches == 0 {
+			t.Fatalf("pass %d committed no batch, though each version can be read within a pass alone", pass)
+		}
+		if resumes {
+			if got := firstWalkPage(t, statements); got != at {
+				t.Fatalf("pass %d read first after %+v, want the stored position %+v", pass, got, at)
+			}
+		}
+		if searching.artifactID != "" {
+			if pages := pagesOf(statements, runStartsPlanPage, searching.artifactID); len(pages) != 0 && pages[0] != searching {
+				t.Fatalf("pass %d searched %s first after %+v, want its recorded search %+v", pass, searching.artifactID, pages[0], searching)
+			}
+		}
+		if fill.Ended {
+			break
+		}
+	}
+	if len(lower) != 4 {
+		t.Errorf("%d lower documents were written between passes, want 4", len(lower))
+	}
+	for _, document := range append([]string{runStartsPlan}, lower...) {
+		if got, want := runStartsHolding(t, db, document, runStartsOne), runStartsFilled(t, db, document); got != want || got == 0 {
+			t.Errorf("%d of the %d filled versions of %s hold the run that began at version 1", got, want, document)
+		}
+	}
+	if got := runStartsHolding(t, db, runStartsTaskless, `{}`); got != 18 {
+		t.Errorf("%d of the 18 versions with no plan task hold an empty value", got)
+	}
+	if runStartsOwed(t, db) {
+		t.Error("TaskRunStartsOwed reads true after the fill's end")
+	}
+}
+
 func TestATaskRunStartsRefillReadsAnOwedDocumentFromItsFirstVersion(t *testing.T) {
 	t.Parallel()
 	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStartsDocument(t, db, runStartsPlan, 131, runStartsTask, map[int]string{128: runStartsMalformed})
 	runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
-		select id, '{"review": 1}' from artifact_versions where artifact_id = $1 and number <= 130`, runStartsPlan)
-	runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan) values ($1, true)`, runStartsPlan)
-	runStartsExec(t, db, `update task_run_starts_fill set swept = true`)
+		select id, $2::jsonb from artifact_versions where artifact_id = $1 and number <= 130`, runStartsPlan, runStartsOne)
+	sweptRunStarts(t, db, runStartsPlan)
 	trace := &runStartsTrace{}
 	if fill, err := fillRunStarts(t, testwait.Context(t), store.TracedTestStoreForTest(t, db, trace)); err != nil || !fill.Ended {
 		t.Fatalf("the refill returned %+v, %v; want its end", fill, err)
@@ -506,7 +811,7 @@ func TestATaskRunStartsRefillFindsAPlanDocumentTheSearchNeverSaw(t *testing.T) {
 	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStartsDocument(t, db, runStartsPlan, 1, runStartsTask, nil)
 	runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
-		select id, '{"review": 1}' from artifact_versions where artifact_id = $1`, runStartsPlan)
+		select id, $2::jsonb from artifact_versions where artifact_id = $1`, runStartsPlan, runStartsOne)
 	if fill, err := fillRunStarts(t, testwait.Context(t), db); err != nil || !fill.Ended || fill.Batches != 1 {
 		t.Fatalf("the first start over a store that owes nothing returned %+v, %v; want its end after one batch", fill, err)
 	}
@@ -529,31 +834,33 @@ func TestATaskRunStartsRefillSearchesALongDocumentWithNoPlanTaskInBoundedResumab
 	seedRunStartsDocument(t, db, runStartsTaskless, 200, "No tasks.", nil)
 	runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
 		select id, '{}' from artifact_versions where artifact_id = $1 and number < 200`, runStartsTaskless)
-	runStartsExec(t, db, `update task_run_starts_fill set swept = true`)
+	sweptRunStarts(t, db)
 	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	var searched []runStartsPosition
+	var searched []int
 	for pass := 1; ; pass++ {
 		if pass > 12 {
-			t.Fatalf("the fill had not ended after %d passes, with the plan search stored at %v", pass-1, searched)
+			t.Fatalf("the fill had not ended after %d passes, with the search recorded through %v", pass-1, searched)
 		}
-		plansAt := runStartsAt(t, db, "plans_")
-		fill, trace := passRunStarts(t, db, fake, 375*time.Millisecond)
-		requireNoReadBefore(t, trace.sent(), runStartsPlanPage, plansAt)
-		if at := runStartsAt(t, db, "plans_"); at != (runStartsPosition{}) {
-			searched = append(searched, at)
+		through := runStartsSearchedThrough(t, db, runStartsTaskless)
+		fill, trace := passRunStarts(t, db, fake, eachVersionTakes(375*time.Millisecond))
+		if before := pagesOfBefore(trace.sent(), runStartsPlanPage, runStartsPosition{runStartsTaskless, through}); len(before) != 0 {
+			t.Errorf("pass %d searched the document again from before version %d, where its search was recorded: pages %v", pass, through, before)
+		}
+		if after := runStartsSearchedThrough(t, db, runStartsTaskless); after > through && after < 200 {
+			searched = append(searched, after)
 		}
 		if fill.Ended {
 			break
 		}
 	}
 	if len(searched) < 2 {
-		t.Errorf("the plan search was stored at %v, want it cut and resumed over several passes", searched)
+		t.Errorf("the search was recorded through %v, want it cut and resumed over several passes", searched)
 	}
 	if plan := runStartsRead[bool](t, db, `select plan from task_run_starts_fill_documents where artifact_id = $1`, runStartsTaskless); plan {
 		t.Error("the document with no plan task is recorded as a plan document")
 	}
-	if got := runStartsOf(t, db, runStartsTaskless); strings.Count(got, "{}") != 200 {
-		t.Errorf("the document with no plan task holds %s, want an empty value for each of its 200 versions", got)
+	if got := runStartsHolding(t, db, runStartsTaskless, `{}`); got != 200 {
+		t.Errorf("%d of the 200 versions of the document with no plan task hold an empty value", got)
 	}
 
 	runStartsExec(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 201, 'No tasks.')`, runStartsTaskless)
@@ -561,8 +868,11 @@ func TestATaskRunStartsRefillSearchesALongDocumentWithNoPlanTaskInBoundedResumab
 	if fill, err := fillRunStarts(t, testwait.Context(t), store.TracedTestStoreForTest(t, db, trace)); err != nil || !fill.Ended || fill.Filled != 1 {
 		t.Fatalf("the refill of a later version returned %+v, %v; want its end with that version filled", fill, err)
 	}
-	if requireNoReadBefore(t, trace.sent(), runStartsPlanPage, runStartsPosition{}) != 0 {
-		t.Error("a later refill searched the document again, though its search was recorded")
+	if pages := requireNoReadBefore(t, trace.sent(), runStartsPlanPage, runStartsPosition{runStartsTaskless, 200}); pages == 0 {
+		t.Error("the later refill did not search the version the document gained")
+	}
+	if searched := runStartsRead[int](t, db, `select searched from task_run_starts_fill_documents where artifact_id = $1`, runStartsTaskless); searched != 201 {
+		t.Errorf("the search of the document is recorded through version %d, want 201", searched)
 	}
 }
 
@@ -605,9 +915,8 @@ func TestATaskRunStartsRefillResumesFromItsStoredPositionInTheDocumentItIsFillin
 			db := store.OpenLatestMigratedTestStore(t)
 			seedRunStartsDocument(t, db, runStartsPlan, 300, runStartsTask, nil)
 			runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
-				select id, '{"review": 1}' from artifact_versions where artifact_id = $1 and number = 1`, runStartsPlan)
-			runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan) values ($1, true)`, runStartsPlan)
-			runStartsExec(t, db, `update task_run_starts_fill set swept = true`)
+				select id, $2::jsonb from artifact_versions where artifact_id = $1 and number = 1`, runStartsPlan, runStartsOne)
+			sweptRunStarts(t, db, runStartsPlan)
 			killedAtSecondCommit(t, db, runStartsValueWrite)
 			if got, want := runStartsAt(t, db, ""), (runStartsPosition{runStartsPlan, 128}); got != want {
 				t.Fatalf("refill position after the kill = %+v, want %+v", got, want)
@@ -623,9 +932,7 @@ func TestATaskRunStartsRefillResumesFromItsStoredPositionInTheDocumentItIsFillin
 			if got := firstWalkPage(t, trace.sent()); got != row.resumed {
 				t.Errorf("the refill after the kill read first after %+v, want %+v", got, row.resumed)
 			}
-			if got := runStartsRead[int](t, db, `
-				select count(*) from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-				where v.artifact_id = $1 and f.task_run_starts = '{"review": 1}'`, runStartsPlan); got != 300 {
+			if got := runStartsHolding(t, db, runStartsPlan, runStartsOne); got != 300 {
 				t.Errorf("%d of the 300 versions hold the run that began at version 1", got)
 			}
 			if runStartsOwed(t, db) || runStartsAt(t, db, "") != (runStartsPosition{}) {
@@ -639,8 +946,7 @@ func TestAStartThatFindsNothingOwedClearsAPositionLeftAtADocumentsLastVersion(t 
 	t.Parallel()
 	db := store.OpenLatestMigratedTestStore(t)
 	seedRunStartsDocument(t, db, runStartsPlan, 128, runStartsTask, nil)
-	runStartsExec(t, db, `insert into task_run_starts_fill_documents (artifact_id, plan) values ($1, true)`, runStartsPlan)
-	runStartsExec(t, db, `update task_run_starts_fill set swept = true`)
+	sweptRunStarts(t, db, runStartsPlan)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	committed := false
 	stopAfterCommit := &runStartsTrace{onStart: func(data pgx.TraceQueryStartData) {

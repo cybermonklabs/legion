@@ -175,7 +175,7 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 }
 
 func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, first int) error {
-	plans, err := dispatchversions.FindTaskRunPlanHistories(ctx, tx, artifactID)
+	plan, err := dispatchversions.FindTaskRunPlanHistories(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
@@ -186,6 +186,7 @@ func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, 
 		artifactID, first); err != nil {
 		return err
 	}
+	document := dispatchversions.TaskRunStartsDocument{ArtifactID: artifactID, Plan: plan}
 	var after dispatchversions.TaskRunStartsCursor
 	for {
 		var unreadablePrefix []int
@@ -194,7 +195,7 @@ func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, 
 				unreadablePrefix = append(unreadablePrefix, version.Number)
 			}
 		}
-		next, _, err := dispatchversions.FillTaskRunStartsBatch(ctx, tx, after, artifactID, plans, deferUnreadable)
+		next, _, err := dispatchversions.FillTaskRunStartsBatch(ctx, tx, after, document, deferUnreadable)
 		if err != nil || next.ArtifactID == "" {
 			return err
 		}
