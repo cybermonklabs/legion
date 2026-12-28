@@ -118,13 +118,14 @@ function readPresent(path: string): string | undefined {
   try {
     return readFileSync(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "ENOENT" && code !== "ESRCH") throw error;
   }
 }
 
 function childrenByParent(): Map<number, number[]> {
   const children = new Map<number, number[]>();
-  for (const name of readdirSync("/proc")) {
+  for (const name of new Set(readdirSync("/proc"))) {
     if (!/^\d+$/u.test(name)) continue;
     const stat = readPresent(`/proc/${name}/stat`);
     if (stat === undefined) continue;

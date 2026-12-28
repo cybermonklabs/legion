@@ -14,21 +14,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func stubTestPG(t *testing.T) (calls string) {
+func stubTestPG(t *testing.T) (program, calls string) {
 	t.Helper()
 	dir := t.TempDir()
 	calls = filepath.Join(dir, "calls")
 	script := "#!/bin/sh\nif [ -f \"$" + testPGLogVariable + "\" ]; then log=present; else log=absent; fi\n" +
 		"printf '%s %s %s %s %s\\n' \"$1\" \"$" + TestPGVariable + "\" \"$" + testPGDirVariable + "\" \"$" + testPGLogVariable + "\" \"$log\" >> " + shellprefix.Literal(calls) +
 		"\nexit $(cat " + shellprefix.Literal(filepath.Join(dir, "exit")) + ")\n"
-	if err := testexec.WriteFile(filepath.Join(dir, testPGProgram), []byte(script), 0o755); err != nil {
+	program = filepath.Join(dir, testPGProgram)
+	if err := testexec.WriteFile(program, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "exit"), []byte("0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return calls
+	return program, calls
 }
 
 func (g *rig) toldTestPG(generation uint64, env []string) string {
@@ -41,7 +41,7 @@ func TestEveryGenerationIsToldTheDSNItsOwnLauncherServes(t *testing.T) {
 	const fromTheDaemon = "postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable"
 	const fromElsewhere = "/somewhere/else.log"
 	carried := []string{TestPGVariable + "=" + fromTheDaemon, TestPGLogVariable + "=" + fromElsewhere}
-	want := TestPGDSN + "|" + filepath.Join(roleFixedRoot, RoleTestPGLog)
+	want := TestPGDSN + "|" + filepath.Join(FixedRoot, RoleTestPGLog)
 	serving := newSessionRig(t, Config{TestPostgres: true})
 	if got := serving.toldTestPG(1, carried); got != want {
 		t.Errorf("a generation whose start command carried %s=%q and %s=%q ran with %s|%s=%q, want this launcher's own %q",
@@ -58,15 +58,14 @@ func TestEveryGenerationIsToldTheDSNItsOwnLauncherServes(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable testPGInterval, which parallel tests read.
 func TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking(t *testing.T) {
-	calls := stubTestPG(t)
-	testPGInterval = 20 * time.Millisecond
-	t.Cleanup(func() { testPGInterval = 15 * time.Second })
+	t.Parallel()
+	program, calls := stubTestPG(t)
 	rolesDir := t.TempDir()
 	var log bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true}, &roleLog{stdout: &log, stderr: &log}, &pidGuard{})
+	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true, testPG: testPGConfig{program: program, interval: 20 * time.Millisecond}},
+		&roleLog{stdout: &log, stderr: &log}, &pidGuard{})
 	t.Cleanup(func() { cancel(); testwait.Receive(t, "serveTestPG's loop to return", done) })
 	first, err := os.ReadFile(calls)
 	if err != nil {
@@ -89,16 +88,15 @@ func TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking(t *testing.
 	}
 }
 
-//nolint:paralleltest // it writes the package variable testPGInterval, which parallel tests read.
 func TestATestDatabaseLogIsKeptAndOneThatCannotBeMadeOnlyLogs(t *testing.T) {
-	calls := stubTestPG(t)
-	testPGInterval = time.Hour
-	t.Cleanup(func() { testPGInterval = 15 * time.Second })
+	t.Parallel()
+	program, calls := stubTestPG(t)
 	serve := func(rolesDir string) string {
 		t.Helper()
 		log := &lockedBuffer{}
 		ctx, cancel := context.WithCancel(context.Background())
-		done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+		done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true, testPG: testPGConfig{program: program, interval: time.Hour}},
+			&roleLog{stdout: log, stderr: log}, &pidGuard{})
 		cancel()
 		testwait.Receive(t, "serveTestPG's loop to return", done)
 		return log.String()
@@ -133,28 +131,28 @@ func TestATestDatabaseLogIsKeptAndOneThatCannotBeMadeOnlyLogs(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable testPGInterval, which parallel tests read.
 func TestATestDatabaseThatCannotStartOnlyLogs(t *testing.T) {
-	calls := stubTestPG(t)
+	t.Parallel()
+	program, calls := stubTestPG(t)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(calls), "exit"), []byte("1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	testPGInterval = time.Hour
-	t.Cleanup(func() { testPGInterval = 15 * time.Second })
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveTestPG(ctx, Config{RolesDir: t.TempDir(), TestPostgres: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+	done := serveTestPG(ctx, Config{RolesDir: t.TempDir(), TestPostgres: true, testPG: testPGConfig{program: program, interval: time.Hour}},
+		&roleLog{stdout: log, stderr: log}, &pidGuard{})
 	t.Cleanup(func() { cancel(); testwait.Receive(t, "serveTestPG's loop to return", done) })
 	if !strings.Contains(log.String(), "launcher: test database:") {
 		t.Errorf("the container log holds %q, want the refusal named", log.String())
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (stubTestPG).
 func TestTheGuardForgetsAChildOnceItsWaitHasRead(t *testing.T) {
-	calls := stubTestPG(t)
+	t.Parallel()
+	program, calls := stubTestPG(t)
 	guard := &pidGuard{}
-	if err := runTestPG(context.Background(), Config{RolesDir: t.TempDir(), TestPostgres: true}, &roleLog{}, guard, ensureRun()); err != nil {
+	cfg := Config{RolesDir: t.TempDir(), TestPostgres: true, testPG: testPGConfig{program: program}}
+	if err := runTestPG(context.Background(), cfg, &roleLog{}, guard, ensureRun(cfg)); err != nil {
 		t.Fatalf("runTestPG: %v", err)
 	}
 	if held := guard.held(); len(held) != 0 {
@@ -166,16 +164,16 @@ func TestTheGuardForgetsAChildOnceItsWaitHasRead(t *testing.T) {
 }
 
 func TestATestDatabaseRunThatHangsIsBounded(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	script := "#!/bin/sh\nsleep 30\n"
-	if err := testexec.WriteFile(filepath.Join(dir, testPGProgram), []byte(script), 0o755); err != nil {
+	program := filepath.Join(dir, testPGProgram)
+	if err := testexec.WriteFile(program, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	testPGBound = 200 * time.Millisecond
-	t.Cleanup(func() { testPGBound = 60 * time.Second })
+	cfg := Config{RolesDir: t.TempDir(), TestPostgres: true, testPG: testPGConfig{program: program, bound: 200 * time.Millisecond}}
 	started := time.Now()
-	err := runTestPG(context.Background(), Config{RolesDir: t.TempDir(), TestPostgres: true}, &roleLog{}, &pidGuard{}, ensureRun())
+	err := runTestPG(context.Background(), cfg, &roleLog{}, &pidGuard{}, ensureRun(cfg))
 	if err == nil || !strings.Contains(err.Error(), "did not finish within") {
 		t.Fatalf("runTestPG = %v, want the bound named", err)
 	}
@@ -185,6 +183,7 @@ func TestATestDatabaseRunThatHangsIsBounded(t *testing.T) {
 }
 
 func TestCheckTestPostgresRunsEveryStepAndStopsTheServer(t *testing.T) {
+	// Not parallel: it sets PATH of the whole process (t.Setenv), where CheckTestPostgres, which
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
 	for _, program := range []string{testPGProgram, "psql"} {

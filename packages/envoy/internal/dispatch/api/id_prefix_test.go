@@ -33,12 +33,6 @@ func chosenID(prefix string, nth int) string {
 	return fmt.Sprintf("%s-0000-4000-8000-%012d", prefix, nth)
 }
 
-type ambiguousIDAnswer struct {
-	Error      string           `json:"error"`
-	Code       string           `json:"code"`
-	Candidates []refs.Candidate `json:"candidates"`
-}
-
 type refusedAnswer struct {
 	Error string `json:"error"`
 	Code  string `json:"code"`
@@ -217,7 +211,7 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 			if shared.Code != http.StatusConflict {
 				t.Fatalf("read by the prefix %s: status=%d body=%s, want 409", prefixes.two, shared.Code, shared.Body.String())
 			}
-			ambiguous := decodeBody[ambiguousIDAnswer](t, shared)
+			ambiguous := decodeBody[ambiguousIDError](t, shared)
 			if ambiguous.Code != contracts.IDAmbiguous {
 				t.Fatalf("refusal = %+v, want %s", ambiguous, contracts.IDAmbiguous)
 			}
@@ -306,7 +300,7 @@ func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
 		if shared.Code != http.StatusConflict {
 			t.Fatalf("read %s: status=%d body=%s, want 409", route.path, shared.Code, shared.Body.String())
 		}
-		candidates := decodeBody[ambiguousIDAnswer](t, shared).Candidates
+		candidates := decodeBody[ambiguousIDError](t, shared).Candidates
 		if len(candidates) != 2 {
 			t.Fatalf("candidates of %s = %+v, want the two the prefix names", route.path, candidates)
 		}
@@ -335,7 +329,7 @@ func ambiguousCandidates(t *testing.T, handler http.Handler, target string, bear
 	if response.Code != http.StatusConflict {
 		t.Fatalf("GET %s (trees=%v): status=%d body=%s, want 409", target, trees, response.Code, response.Body.String())
 	}
-	answer := decodeBody[ambiguousIDAnswer](t, response)
+	answer := decodeBody[ambiguousIDError](t, response)
 	if answer.Code != contracts.IDAmbiguous || len(answer.Candidates) != 2 {
 		t.Fatalf("GET %s (trees=%v) = %+v, want %s with the two items the prefix names", target, trees, answer, contracts.IDAmbiguous)
 	}
@@ -452,7 +446,7 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 	if shared.Code != http.StatusConflict {
 		t.Fatalf("a block prefix two blocks carry: status=%d body=%s, want 409", shared.Code, shared.Body.String())
 	}
-	ambiguous := decodeBody[ambiguousIDAnswer](t, shared)
+	ambiguous := decodeBody[ambiguousIDError](t, shared)
 	if ambiguous.Code != contracts.IDAmbiguous || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("refusal = %+v, want %s naming both blocks", ambiguous, contracts.IDAmbiguous)
 	}
@@ -590,7 +584,7 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	if outside.Code != http.StatusConflict {
 		t.Fatalf("an ambiguous prefix as s2: status=%d body=%s, want 409", outside.Code, outside.Body.String())
 	}
-	ambiguous := decodeBody[ambiguousIDAnswer](t, outside)
+	ambiguous := decodeBody[ambiguousIDError](t, outside)
 	if ambiguous.Code != contracts.IDAmbiguous || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("refusal = %+v, want %s with both messages", ambiguous, contracts.IDAmbiguous)
 	}
@@ -607,7 +601,7 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	if person.Code != http.StatusConflict {
 		t.Fatalf("an ambiguous prefix as a person: status=%d body=%s, want 409", person.Code, person.Body.String())
 	}
-	for nth, candidate := range decodeBody[ambiguousIDAnswer](t, person).Candidates {
+	for nth, candidate := range decodeBody[ambiguousIDError](t, person).Candidates {
 		if candidate.FirstLine == "" {
 			t.Fatalf("candidate %d = %+v, want the line a person reads to tell them apart", nth, candidate)
 		}
@@ -1015,8 +1009,7 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
 // is wrong fails by its own name. The route that answers no 404 for an id it does not hold
 // (NoNotFound) is held to that: its answer is anything but a 404.
-func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
-	t.Parallel()
+func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []apiRoute) {
 	handler, database := newTestHandlerWithTestHooks(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := chosenID("e0000009", 7)
@@ -1028,9 +1021,9 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
-		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
+		if route.Version != apiV1 || route.IDs == nil || !resolves(*route.IDs) {
 			continue
 		}
 		entry := *route.IDs
@@ -1073,7 +1066,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	}
 
 	t.Run("/api/v2", func(t *testing.T) {
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		stepOf := func(name, param string) (tourStep, bool) {
 			var first *tourStep
@@ -1096,7 +1089,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		driven := 0
 		for _, name := range slices.Sorted(maps.Keys(tour.routes)) {
 			route := tour.routes[name]
-			if route.IDs == nil || !route.IDs.resolves() {
+			if route.IDs == nil || !resolves(*route.IDs) {
 				continue
 			}
 			driven++
@@ -1118,7 +1111,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 					if !stepped {
 						t.Fatalf("no step of the route tour calls %s, so its {%s} is sent missing nowhere", name, probe.param)
 					}
-					request := step.Setup(t, tour)
+					tour, request := step.setup(t, tour)
 					request.Path = maps.Clone(request.Path)
 					request.Path[probe.param] = unknown
 					answer := tour.send(t, route, request, "")
