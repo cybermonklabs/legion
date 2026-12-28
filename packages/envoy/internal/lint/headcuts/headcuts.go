@@ -25,7 +25,7 @@ var Exempt = map[string]string{
 	"api/going_items.go goingItemText":                  "the search snippet is sent in the card's model prompt (going.writeItem), not drawn by a reader; the answer's links are separate item frames",
 	"api/messages.go messageReplyPreview":               "the parent's text a reply's event and delivery frame carry, which an agent reads as written",
 	"api/priorities.go priorityChangedQuote":            "the stored title or description a 409 PRIORITY_CHANGED refusal quotes in its error message, which a caller reads as its characters, and which the page names by its code alone (web/src/features/writes/conflicts.ts)",
-	"api/results.go cut":                                "a check's line in the pull request body, which GitHub draws, not Dispatch",
+	"api/results.go lineCut":                            "a check's line in the pull request body, which GitHub draws, not Dispatch",
 	"api/results_ci.go ciAnswerOfSelection":             "a stored CI selection failure, including missing suite evidence, returned as plain diagnostic text",
 	"api/results_ci.go ciMapUnreadDetail":               "the CI checks map read failure, quoting the store's error as plain diagnostic text",
 	"api/results_ci.go ciObserved":                      "a CI run's output, a check result's observed text drawn as the characters it is",
