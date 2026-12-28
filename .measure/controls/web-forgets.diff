@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/api/live-socket.ts	2026-12-28 11:25:33.708805125 +0000
++++ b/packages/dispatch/web/src/api/live-socket.ts	2026-12-28 12:01:57.515986302 +0000
+@@ -336,6 +336,8 @@
+ 
+   const failDelivery = (sub: DeliverySubscription, frame: LiveError) => {
+     sub.failed = true;
++    sub.seq = null;
++    sub.revs = null;
+     const failure = new ApiError(ERROR_STATUS[frame.code] ?? 500, {
+       code: frame.code,
+       error: frame.message,
