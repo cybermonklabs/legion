@@ -409,6 +409,8 @@ A session that only the request's `actor` names can follow itself, also when Dis
 It gets the same `400 FOLLOWER_INPUT` if Dispatch holds a session with that ID and the caller cannot see it.
 While the Envoy listener does not answer, adding another session whose ID only the listener's session list could show returns `503 ENVOY_UNAVAILABLE` or `503 ENVOY_REFILLING`, and the caller can send the request again.
 Unfollowing for a session that the caller cannot see returns `404 FOLLOWER_NOT_FOUND`, and the session stays following.
+An agent can also follow only through entries of its own whose writer Dispatch hides from the caller.
+The caller's follower lists leave such an agent out until it writes something there that the caller can see, or until somebody adds it, and unfollowing it from an ask returns the same `404`.
 If Dispatch has not recorded a session's use, a follower list shows that session to a caller who sees every project, and to another caller only if `GET /api/v1/agents` lists it for them.
 While the Envoy listener does not answer, the list leaves such a session out for that other caller, and unfollowing it returns the same `404`.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
