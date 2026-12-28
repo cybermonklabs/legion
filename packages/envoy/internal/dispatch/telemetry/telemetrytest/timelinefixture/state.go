@@ -22,7 +22,7 @@ import (
 const ReceiptFile = "receipt.json"
 
 // Receipt is what the build of a filled volume store measured of its fill, in the same run that
-// wrote the store, and the digest of the store it wrote (ArchiveDigest).
+// wrote the store, sealed with the store it wrote (Seal).
 type Receipt struct {
 	// ReadRows, Peak and Refreshes are measureTimelineVolumeRefreshes' VolumeFill.
 	ReadRows, Peak, Refreshes int
@@ -34,27 +34,55 @@ type Receipt struct {
 	// ChangesAgedBy is how far the build moved the changes back past the fill's hour, as a
 	// control of the 30-day TTL (timelinevolumestate -age-changes); zero in the store a case uses.
 	ChangesAgedBy string `json:",omitempty"`
-	// ArchiveDigest is ArchiveDigest of the store's directory, written last.
-	ArchiveDigest string
+	// Seal is the SHA-256 of the store's files (ArchiveDigest) and of every field above, so the
+	// receipt fails against another store, and against its own store once a field is changed.
+	Seal string
+}
+
+// sealOf is the seal of a receipt's fields with the digest of its store's files.
+func sealOf(receipt Receipt, files string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "files %s\nReadRows %d\nPeak %d\nRefreshes %d\nStoredIssues %d\nThrough %q\nChanges %d\nChangesAgedBy %q\n",
+		files, receipt.ReadRows, receipt.Peak, receipt.Refreshes, receipt.StoredIssues, receipt.Through, receipt.Changes, receipt.ChangesAgedBy))
+	return hex.EncodeToString(sum[:])
+}
+
+// SealReceipt seals receipt with the store in dir, whose files must be final.
+func SealReceipt(dir string, receipt *Receipt) error {
+	files, err := ArchiveDigest(dir)
+	if err != nil {
+		return err
+	}
+	receipt.Seal = sealOf(*receipt, files)
+	return nil
 }
 
 // ArchiveDigest is the SHA-256 of every file under dir but ReceiptFile: of each file's path
-// under dir and its contents' SHA-256, in the order of the paths.
+// under dir and its contents' SHA-256, in the order of the paths. A test's runfiles hold the store
+// as a tree of links to the build action's files, so it follows dir and each link to a regular
+// file, and refuses any other entry: a link to a directory, a device, a dangling link.
 func ArchiveDigest(dir string) (string, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
 	var lines []string
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		relative, err := filepath.Rel(dir, path)
+		relative, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
 		if relative == ReceiptFile {
 			return nil
 		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("%s is no regular file", path)
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is no regular file and no link to one (%s)", path, info.Mode().Type())
 		}
 		file, err := os.Open(path)
 		if err != nil {
@@ -82,8 +110,8 @@ func ArchiveDigest(dir string) (string, error) {
 	return hex.EncodeToString(whole.Sum(nil)), nil
 }
 
-// ReadReceipt reads the receipt of the filled volume store in dir, and fails unless it names the
-// digest of the store's files as they are now.
+// ReadReceipt reads the receipt of the filled volume store in dir, and fails unless its seal is
+// that of its fields and of the store's files as they are now.
 func ReadReceipt(t *testing.T, dir string) Receipt {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, ReceiptFile))
@@ -94,12 +122,13 @@ func ReadReceipt(t *testing.T, dir string) Receipt {
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		t.Fatalf("the receipt of the filled volume store in %s: %v", dir, err)
 	}
-	digest, err := ArchiveDigest(dir)
+	files, err := ArchiveDigest(dir)
 	if err != nil {
 		t.Fatalf("digest the filled volume store in %s: %v", dir, err)
 	}
-	if receipt.ArchiveDigest != digest {
-		t.Fatalf("the receipt of the filled volume store in %s names the store %s, and the store there is %s: the receipt is not this store's", dir, receipt.ArchiveDigest, digest)
+	if want := sealOf(receipt, files); receipt.Seal != want {
+		t.Fatalf("the receipt of the filled volume store in %s has the seal %s, and its fields with the store there give %s: "+
+			"the receipt is not this store's, or a field of it was changed", dir, receipt.Seal, want)
 	}
 	if receipt.ReadRows <= 0 || receipt.Peak <= 0 || receipt.Refreshes <= 0 {
 		t.Fatalf("the receipt of the filled volume store in %s holds no measured fill: %+v", dir, receipt)

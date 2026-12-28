@@ -219,7 +219,7 @@ func writeStore(t *testing.T, store *telemetrytest.Store, admin *telemetry.Clien
 	if err := os.WriteFile(filepath.Join(*out, "startup.json"), encoded, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if receipt.ArchiveDigest, err = timelinefixture.ArchiveDigest(*out); err != nil {
+	if err := timelinefixture.SealReceipt(*out, &receipt); err != nil {
 		t.Fatal(err)
 	}
 	encoded, err = json.MarshalIndent(receipt, "", "  ")

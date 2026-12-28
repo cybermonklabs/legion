@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "timelinefixture",
@@ -20,4 +20,11 @@ go_library(
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
     ],
+)
+
+go_test(
+    name = "timelinefixture_test",
+    size = "small",
+    srcs = ["state_test.go"],
+    embed = [":timelinefixture"],
 )
