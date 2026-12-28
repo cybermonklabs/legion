@@ -6540,9 +6540,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestThePoolRefusesToRunAsRoot"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestThePoolURLReadsBackToItsSocketDirectory"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestThePoolURLRefusesASocketDirectoryWithAComma"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestTitlesLimitsTheHeadToBytesAcrossParts"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestTitlesListsTheColumnOrTheContentsTitle"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestValidInstanceIsTheConnectorsRule"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestValidWriterAudienceIsAProvidersFullResourceName"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestWrittenFindsOnlyASessionTheTableHoldsAndWhenItWasWritten"]	300	-
@@ -11575,7 +11572,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotStagingRuntime"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestABrowserEditIsAnsweredOnlyOnceItIsStored"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestACalloutInsideAnAskAppliesOnBothProcesses"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestADeliveryAKilledProcessLeftPendingIsSentByTheOther"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestADispatchServerChangesNoSettingOfAProvisionedStream"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestADocumentWriteOnOneProcessReachesTheOpenEditorOnTheOther"]	300	-
@@ -11882,7 +11878,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeGroupCancelOffWithoutThePrimaryAppKey"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestMergeGroupCancelOffWithoutThePrimaryAppKey"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeGroupCancelsSetting"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_16","go",["TestMergeGroupCancelsSetting"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_23","go",["TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeStateQueryReadsValidatedNumbersOfOneRepository"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_22","go",["TestMergeStateQueryReadsValidatedNumbersOfOneRepository"]]
+//packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeStateQueryReadsEveryRepositoryOfTheBatch"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestMergeStateQueryReadsValidatedNumbersOfOneRepository"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeWindowApprovalCheckSetting"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestMergeWindowApprovalCheckSetting"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeWindowQueueCapsSetting"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeWindowRepositoriesSetting"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_23","go",["TestMergeWindowRepositoriesSetting"]]
@@ -26405,7 +26401,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestTheEventAndItsCopyCarryKeysTheStreamDeduplicatesBy"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestTheQueryReadsEachPullRequestUnderItsAlias"]	300	-
-//packages/envoy/internal/mergestate:mergestate_test	go	["TestTheReaderReadsDueRecordsFiveToAQuery"]	300	-
+//packages/envoy/internal/mergestate:mergestate_test	go	["TestTheReaderReadsDueRecordsAHundredToAQuery"]	300	["//packages/envoy/internal/mergestate:mergestate_test","go",["TestTheReaderReadsDueRecordsFiveToAQuery"]]
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestTheRecordDecidesOneEventForEachConfirmedHead"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestTheRecordKeepsATriggerAndWaitsOnUnknown"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestTheRecordKeyIsItsOwn"]	300	-
