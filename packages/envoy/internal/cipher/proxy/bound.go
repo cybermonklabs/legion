@@ -76,14 +76,16 @@ type boundResult struct {
 
 // githubRate is one answer's x-ratelimit-resource, -remaining and -used, the two counts set only
 // where the answer carried a whole number; class, the rate limit GitHub refused the call for by
-// the refusal rule (githubrate.AnswerReading), and gap, that the body the rule needed was not read
-// whole, both set once the answer's body has been read.
+// the refusal rule (githubrate.AnswerReading), gap, that the body the rule needed was not read
+// whole, and nonRate, the kind of a refusal of no rate (a 401, a 403 of a non-rate message), each
+// set once the answer's body has been read.
 type githubRate struct {
 	resource        string
 	remaining, used int64
 	counted         bool
 	class           string
 	gap             bool
+	nonRate         string
 }
 
 // githubRateOf reads the rate-limit headers of one of GitHub's answers.
@@ -98,7 +100,7 @@ func githubRateOf(header http.Header) githubRate {
 }
 
 // fields is the rate's fields of a call's line: ratelimit_resource, ratelimit_remaining,
-// ratelimit_used, class and inspection_gap, each where the answer gave it.
+// ratelimit_used, class, inspection_gap and non_rate_refusal, each where the answer gave it.
 func (rate githubRate) fields() []any {
 	var fields []any
 	if rate.resource != "" {
@@ -112,6 +114,9 @@ func (rate githubRate) fields() []any {
 	}
 	if rate.gap {
 		fields = append(fields, "inspection_gap", true)
+	}
+	if rate.nonRate != "" {
+		fields = append(fields, "non_rate_refusal", rate.nonRate)
 	}
 	return fields
 }
@@ -738,11 +743,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// A call to a GitHub host names the rate limit GitHub counted it under, beside the route
 		// callFields names, so an hour of lines is counted by what each call asked and what it
 		// cost, and the class of a rate-limit refusal, which neither a 403's status nor a 200's
-		// tells. A 429 of git's own transport names a class of its own, since it names no budget of
-		// the API's.
+		// tells, or the kind of a refusal of no rate (non_rate_refusal), which a 403's status does
+		// not tell either. A 429 of git's own transport names a class of its own, since it names no
+		// budget of the API's.
 		switch {
 		case ruled:
 			result.rate.class, result.rate.gap = result.refusal.Class()
+			result.rate.nonRate = result.refusal.NonRate()
 			fields = append(fields, result.rate.fields()...)
 		case gitTransport && result.upstreamStatus == http.StatusTooManyRequests:
 			fields = append(fields, "class", githubrate.GitTransportClass)

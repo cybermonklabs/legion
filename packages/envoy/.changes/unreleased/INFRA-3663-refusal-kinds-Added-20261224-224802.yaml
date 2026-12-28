@@ -42,7 +42,9 @@ body: |-
   API, to `uploads.github.com` and to `github.com` but for git's smart HTTP, `inspection_gap` where
   the body was not read whole, and `class="git_transport"` for a 429 of git's smart HTTP on
   github.com; a call its grant cuts after GitHub answered names GitHub's status, class and gap on
-  its one refusal line; every body reaches the command unchanged.
+  its one refusal line; every body reaches the command unchanged. A call GitHub refuses for no
+  rate names `non_rate_refusal` with its kind, as `github_quota_non_rate_refusal` does, and no
+  class or gap.
 time: 2026-12-24T22:48:02Z
 custom:
   Issue: INFRA-3663

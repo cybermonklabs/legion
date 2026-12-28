@@ -324,3 +324,17 @@ func (r *AnswerReading) Class() (class string, gap bool) {
 	}
 	return r.result.kind.RefusalClass(), !r.result.inspected
 }
+
+// NonRate is the kind of the reading's refusal of no rate (NonRateUnauthorized for a 401, the kind
+// of a 403's non-rate message: NonRatePermission and the rest), and empty for an answer that is no
+// such refusal, a rate refusal among them. A 403 whose body is not yet read to its end or closed
+// names none: until the rule has read its message it is a rate refusal of a class from its headers
+// (Class).
+func (r *AnswerReading) NonRate() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.result.nonRate
+}

@@ -4102,7 +4102,11 @@ JSON object with a `message` that is not empty, or a list of `errors` each namin
 `message`; a query's `200` is when it is a JSON object whose `data` is an object or whose `errors`
 list at least one error, and each of its errors names its `type` or its `message`. So a query's
 empty `200`, `{}` or `{"errors":[{}]}` names `inspection_gap` `true` and no `class`, and a query's
-`200` whose error is typed `NOT_FOUND` names neither. The rule reads every call to the API host and
+`200` whose error is typed `NOT_FOUND` names neither. A call GitHub refused for something other
+than a rate limit names `non_rate_refusal`, the kind the broker's own `github_quota_non_rate_refusal`
+line names, and no `class` and no `inspection_gap`, whatever its headers say: `unauthorized` for a
+`401`, and `permission`, `saml_enforcement`, `ip_allow_list` or `suspended_installation` for a `403`
+of a non-rate message. The rule reads every call to the API host and
 `uploads.github.com`, and every call to `github.com` but git's own smart HTTP, a release download
 among them. A `429` of git's smart HTTP on `github.com` (`info/refs`, `git-upload-pack` and
 `git-receive-pack`, the repository with `.git` or without) names `class` `git_transport`; a call to
