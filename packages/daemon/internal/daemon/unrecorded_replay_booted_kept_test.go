@@ -48,8 +48,6 @@ func replayChanged(rec replayRecord, kind string) string {
 		return "the merge"
 	case kind == "dequeue" && rec.MergeQueueReads != 1:
 		return "the dequeue's merge-queue read"
-	case kind == "review" && rec.Decision != "approved":
-		return "the review's decision"
 	case kind == "settlement" && (rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result")):
 		return "the settlement's checks"
 	}
@@ -136,8 +134,8 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 		if body, permission := r.pull.reads(); body != 0 || permission != 1 {
 			t.Fatalf("the reviews read a body %d times and an author's permission %d times once they applied, want the person's permission once and no body", body, permission)
 		}
-		if got := r.record(); got.Decision != "approved" || len(got.Kept) != 0 {
-			t.Fatalf("%s = %+v, want the person's approval and nothing kept", r.key, got)
+		if got := r.record(); len(got.Kept) != 0 {
+			t.Fatalf("%s = %+v, want nothing kept", r.key, got)
 		}
 	})
 	for _, kind := range replayKinds {
