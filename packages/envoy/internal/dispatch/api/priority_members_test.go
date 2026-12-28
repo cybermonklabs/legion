@@ -204,7 +204,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 	readStore := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = trace
 	})
-	readCtx := context.WithValue(ctx, countedRead{}, true)
+	readCtx := asServer(context.WithValue(ctx, countedRead{}, true))
 	server := directServer(Deps{Store: readStore})
 	for _, form := range []struct {
 		name    string
