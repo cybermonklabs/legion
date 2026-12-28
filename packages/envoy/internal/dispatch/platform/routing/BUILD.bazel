@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/platform/absent",
         "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humago",
     ],
 )
 
@@ -31,6 +32,7 @@ go_test(
         "client_shape_test.go",
         "mount_test.go",
         "operation_test.go",
+        "policy_layer_test.go",
         "problem_test.go",
         "registry_test.go",
         "schema_names_test.go",
