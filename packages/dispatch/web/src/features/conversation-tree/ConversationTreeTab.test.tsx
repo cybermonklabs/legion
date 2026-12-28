@@ -293,7 +293,7 @@ test("j and k move the selection, a accepts and r rejects the selected proposal"
 test("a reader who may not settle sees the proposals and their state, and no action", async () => {
   const given = server(samplePage({ may_settle: false, may_write: false }));
   await withTree(given, async ({ row }) => {
-    expect(within(row(R1)).queryAllByRole("button")).toEqual([]);
+    expect(row(R1).querySelectorAll("button")).toHaveLength(0);
     expect(stateOf(row(R1))).toBe("proposed");
   });
 });
