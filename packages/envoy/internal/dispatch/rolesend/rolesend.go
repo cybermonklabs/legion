@@ -58,8 +58,8 @@ type Answer struct {
 	EventID string
 	// Holder is the session that has the message, or empty where Envoy does not name it.
 	Holder string
-	// Reason is Envoy's own word for Refused, Unavailable or EndedByEnvoy, or BadRequest, or empty
-	// where there is none.
+	// Reason is Envoy's own word for Refused, Unavailable or EndedByEnvoy, or the word that
+	// StatusAnswer gives a bare 400, or empty where there is none.
 	Reason string
 }
 
@@ -70,7 +70,7 @@ type Answer struct {
 func StatusAnswer(status int) Answer {
 	switch status {
 	case http.StatusBadRequest:
-		return Answer{Outcome: Refused, Reason: BadRequest}
+		return Answer{Outcome: Refused, Reason: badRequest}
 	case http.StatusConflict:
 		return Answer{Outcome: Refused, Reason: keyTaken}
 	case http.StatusInternalServerError:
@@ -101,7 +101,7 @@ const (
 	NotSent Outcome = "not_sent"
 )
 
-// The reasons that Dispatch acts on or gives itself. Words knows more.
+// The reasons that Dispatch acts on. Words knows more.
 const (
 	// SessionStopped refuses a ConnectedOnly send while no running session holds the role.
 	SessionStopped = "session_stopped"
@@ -110,12 +110,11 @@ const (
 	// TooLarge refuses a message for its size. An event's copy then goes once more with its payload
 	// left out, and only the answer to that copy is decided on.
 	TooLarge = "too_large"
-	// BadRequest is Dispatch's own word for a request that the role service answers with a bare 400.
-	BadRequest = "bad_request"
 	// MaybeStored is the reason of a try whose end nobody knows. The next try keeps the
 	// PublicationID, or the message can arrive twice.
 	MaybeStored = "maybe_stored"
 
+	badRequest        = "bad_request"
 	forbiddenCaller   = "forbidden_caller"
 	topicNotInProject = "topic_not_in_project"
 	keyTaken          = "key_taken"
@@ -175,7 +174,7 @@ var plainWords = map[string]string{
 	ForbiddenMode:         "the session that holds this role does not take this kind of message",
 	"no_source_session":   "no session took it, and Envoy keeps nothing that names no sender",
 	TooLarge:              "it is too large for Envoy",
-	BadRequest:            "Envoy found a fault in Dispatch's request",
+	badRequest:            "Envoy found a fault in Dispatch's request",
 	keyTaken:              "Envoy already holds another message under its id",
 	"sender_rate_limited": "Envoy had reached its limit for messages from Dispatch",
 	MaybeStored:           "Envoy did not confirm it, so it may have arrived",

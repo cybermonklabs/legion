@@ -35,6 +35,7 @@ func main() {
 func run(args []string) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
+	staticSeed := flags.String("callout-static-seed", "", "with -callout-keys, the seed file (made when absent) of one user that the server admits with no callout and with every right")
 	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
 	clickHouseDurable := flags.Bool("clickhouse-durable", false, "with -envoy-stream, create ClickHouse's consumer on the stream, as a listener does; a Dispatch that stops waits 5 s for a consumer that is missing")
 	privateProjects := flags.Bool("private-projects", false, "provision the private-projects topology row")
@@ -53,13 +54,16 @@ func run(args []string) error {
 	if *clickHouseDurable && !*envoyStream {
 		return errors.New("-clickhouse-durable needs -envoy-stream")
 	}
+	if *staticSeed != "" && *calloutDir == "" {
+		return errors.New("-callout-static-seed needs -callout-keys")
+	}
 	host, release, err := listenHost(opts.Host, *claimFor)
 	if err != nil {
 		return err
 	}
 	defer release()
 	if *calloutDir != "" {
-		config, err := calloutConfig(*calloutDir)
+		config, err := calloutConfig(*calloutDir, *staticSeed)
 		if err != nil {
 			return err
 		}
@@ -180,7 +184,7 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 
 var calloutSeeds = [3]string{"service.seed", "issuer.seed", "xkey.seed"}
 
-func calloutConfig(dir string) (string, error) {
+func calloutConfig(dir, staticSeed string) (string, error) {
 	keys, err := readCalloutKeys(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		keys, err = writeCalloutKeys(dir)
@@ -188,11 +192,53 @@ func calloutConfig(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var static []testnats.StaticUser
+	if staticSeed != "" {
+		public, err := staticUserKey(staticSeed)
+		if err != nil {
+			return "", err
+		}
+		static = append(static, testnats.StaticUser{NKey: public, Publish: []string{">"}, Subscribe: []string{">"}})
+	}
 	path := filepath.Join(dir, "nats.conf")
-	if err := os.WriteFile(path, []byte(testnats.CalloutConfig(keys)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(testnats.CalloutConfig(keys, static...)), 0o600); err != nil {
 		return "", fmt.Errorf("write the callout configuration: %w", err)
 	}
 	return path, nil
+}
+
+func staticUserKey(path string) (string, error) {
+	seed, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		seed, err = writeUserSeed(path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("the static user's seed: %w", err)
+	}
+	pair, err := nkeys.FromSeed(seed)
+	if err != nil {
+		return "", fmt.Errorf("%s holds no user's seed: %w", path, err)
+	}
+	public, err := pair.PublicKey()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	if !nkeys.IsValidPublicUserKey(public) {
+		return "", fmt.Errorf("%s holds no user's seed", path)
+	}
+	return public, nil
+}
+
+func writeUserSeed(path string) ([]byte, error) {
+	pair, err := nkeys.CreateUser()
+	if err != nil {
+		return nil, err
+	}
+	seed, err := pair.Seed()
+	if err != nil {
+		return nil, err
+	}
+	return seed, os.WriteFile(path, seed, 0o600)
 }
 
 func readCalloutKeys(dir string) (testnats.CalloutKeys, error) {

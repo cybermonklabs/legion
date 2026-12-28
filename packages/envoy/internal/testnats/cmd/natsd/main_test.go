@@ -8,13 +8,17 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -112,7 +116,7 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestCalloutKeysAreMadeOnceAndKeptAcrossRestarts(t *testing.T) {
 	dir := t.TempDir()
-	config, err := calloutConfig(dir)
+	config, err := calloutConfig(dir, "")
 	require.NoError(t, err)
 	seeds := map[string]nkeys.PrefixByte{
 		"service.seed": nkeys.PrefixByteUser,
@@ -136,7 +140,7 @@ func TestCalloutKeysAreMadeOnceAndKeptAcrossRestarts(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(text), "auth_callout")
 
-	again, err := calloutConfig(dir)
+	again, err := calloutConfig(dir, "")
 	require.NoError(t, err)
 	require.Equal(t, config, again)
 	for name := range seeds {
@@ -146,7 +150,69 @@ func TestCalloutKeysAreMadeOnceAndKeptAcrossRestarts(t *testing.T) {
 	}
 
 	require.NoError(t, os.Remove(filepath.Join(dir, "issuer.seed")))
-	_, err = calloutConfig(dir)
+	_, err = calloutConfig(dir, "")
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), "issuer.seed"), "the refusal names the missing seed: %v", err)
+}
+
+func TestNatsdAdmitsItsStaticUserWithNoCallout(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "natsd")
+	keys := t.TempDir()
+	seedFile := filepath.Join(keys, "user.seed")
+	proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-callout-keys", keys, "-callout-static-seed", seedFile))
+	proc.WaitForOutput(t, "Server is ready")
+	address := regexp.MustCompile(`Listening for client connections on (127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)`).FindStringSubmatch(proc.Output.String())
+	require.Len(t, address, 2)
+	url := "nats://" + address[1]
+
+	info, err := os.Stat(seedFile)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	seed, err := os.ReadFile(seedFile)
+	require.NoError(t, err)
+
+	// The server ends a silent callout and an unfinished sign-in by the same limit, and says which of
+	// the two ended first. The client waits longer than that limit, or it hears neither.
+	_, err = nats.Connect(url, nats.Timeout(10*time.Second), nats.NoReconnect())
+	require.Error(t, err, "the control: nobody answers the callout, so no other client is admitted")
+	require.Regexp(t, `(?i)authorization violation|authentication timeout`, err.Error())
+	conn, err := testnats.ConnectSeed(t, url, string(seed))
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	require.NoError(t, bustest.Provision(conn, 1))
+	answers, err := conn.SubscribeSync("notifications.envoy.deliver.a-session")
+	require.NoError(t, err)
+	require.NoError(t, conn.Publish("notifications.envoy.deliver.a-session", []byte("a frame")))
+	_, err = answers.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err)
+
+	config, err := calloutConfig(keys, seedFile)
+	require.NoError(t, err)
+	text, err := os.ReadFile(config)
+	require.NoError(t, err)
+	kept, err := os.ReadFile(seedFile)
+	require.NoError(t, err)
+	require.Equal(t, string(seed), string(kept), "the seed changed across a restart")
+	pair, err := nkeys.FromSeed(seed)
+	require.NoError(t, err)
+	public, err := pair.PublicKey()
+	require.NoError(t, err)
+	require.Contains(t, string(text), public)
+}
+
+func TestNatsdRefusesAStaticSeedThatItCannotUse(t *testing.T) {
+	t.Parallel()
+	require.ErrorContains(t, run([]string{"-p", "-1", "-sd", t.TempDir(), "-callout-static-seed", filepath.Join(t.TempDir(), "user.seed")}),
+		"-callout-static-seed needs -callout-keys")
+
+	account, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	seed, err := account.Seed()
+	require.NoError(t, err)
+	seedFile := filepath.Join(t.TempDir(), "account.seed")
+	require.NoError(t, os.WriteFile(seedFile, seed, 0o600))
+	_, err = calloutConfig(t.TempDir(), seedFile)
+	require.ErrorContains(t, err, "holds no user's seed")
+	require.NotContains(t, err.Error(), string(seed))
 }
