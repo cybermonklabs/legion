@@ -1,0 +1,16 @@
+# nats-flow-control-admitted-kind-without-deny: the measurement job's grant, as this service takes it, gains one consumer's flow-control subject after natsgrant's rule, so an admitted kind overlaps the first form with neither deny.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -260,7 +260,9 @@
+ 	case config.NATSDaemon:
+ 		return natsgrant.Daemon()
+ 	case config.NATSMeasure:
+-		return natsgrant.Measure()
++		grant := natsgrant.Measure()
++		grant.Publish = append(grant.Publish, "$JS.FC.KV_envoy_context_records.epoch-7.>")
++		return grant
+ 	case config.NATSJSRead:
+ 		return natsgrant.JSRead()
+ 	case config.NATSProofFrontier:

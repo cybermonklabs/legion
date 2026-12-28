@@ -1,0 +1,733 @@
+import { afterEach } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
+import { join, resolve } from "node:path"
+import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
+import { TOKEN_PATH } from "@legion/cipher-client/wire"
+import { legacyAgentSubject } from "@legion/contracts"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import { messageFor } from "@legion/envoy-client/errors"
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { type Truthy, until } from "@legion/test-fixtures/wait"
+import { codexInboxDirectory } from "../src/codex/codex-inbox"
+import { processStarted } from "../src/codex/codex-process-reads"
+import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
+import { confirmCodexHookTake, readCodexPhaseNews } from "../src/legion/codex-phase-news"
+import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
+import { runStops, type Stop } from "./cleanup-sequence"
+import {
+  ISSUE_MESSAGE_TOPIC,
+  issueMessageFrame,
+  personPostFrame,
+  personSendFrame,
+} from "./dispatch-frames"
+import { FakeNatsServer } from "./fake-nats-server"
+import { type Collected, collected } from "./row-deadline"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+
+const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+const toolHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")
+
+const TURN = "01a2b5d3-57b1-79e1-b2ff-a59d8d977e16"
+const MANAGED_ROLE = "managed-codex-role"
+
+export interface HistoryBase {
+  readonly thread_id: string
+  readonly end_ordinal_exclusive: number
+  readonly end_byte_offset: number
+}
+
+export interface RolloutRow {
+  readonly type: string
+  readonly payload: Readonly<Record<string, unknown>>
+  readonly at?: number
+}
+
+export interface Rollout {
+  readonly path: string
+  append(...rows: readonly RolloutRow[]): void
+  here(): HistoryBase
+  close(): void
+}
+
+export interface RolloutStart {
+  readonly thread: string
+  readonly made: number
+  readonly suffix?: string
+  readonly base?: HistoryBase
+  readonly forkedFrom?: string
+}
+
+export function writeRollout(home: string, of: RolloutStart): Rollout {
+  const day = join(home, "sessions", "2026", "12", "27")
+  mkdirSync(day, { recursive: true })
+  const time = `2026-12-27T05-${String(of.made).padStart(2, "0")}-00`
+  const suffix = of.suffix === undefined ? "" : `_${of.suffix}`
+  const path = join(day, `rollout-${time}-${of.thread}${suffix}.jsonl`)
+  const file = openSync(path, "a")
+  let ordinal = of.base?.end_ordinal_exclusive ?? 0
+  const append = (...rows: readonly RolloutRow[]): void => {
+    for (const { at = Date.now(), type, payload } of rows) {
+      const named =
+        payload["type"] === "item_completed" ? { ...payload, thread_id: of.thread } : payload
+      const row = { timestamp: new Date(at).toISOString(), ordinal, type, payload: named }
+      writeSync(file, `${JSON.stringify(row)}\n`)
+      ordinal += 1
+    }
+  }
+  append({
+    type: "session_meta",
+    payload: {
+      id: of.thread,
+      session_id: of.thread,
+      timestamp: new Date().toISOString(),
+      cwd: home,
+      originator: "codex-tui",
+      cli_version: "0.171.0",
+      source: "cli",
+      thread_source: "user",
+      model_provider: "standin",
+      history_mode: "paginated",
+      ...(of.base === undefined ? {} : { history_base: of.base }),
+      ...(of.forkedFrom === undefined
+        ? {}
+        : { forked_from_id: of.forkedFrom, forked_from_ordinal_exclusive: ordinal }),
+    },
+  })
+  return {
+    path,
+    append,
+    here: () => ({
+      thread_id: of.suffix ?? of.thread,
+      end_ordinal_exclusive: ordinal,
+      end_byte_offset: fstatSync(file).size,
+    }),
+    close: () => closeSync(file),
+  }
+}
+
+function messageRow(
+  role: "developer" | "user",
+  words: string,
+  kind: string,
+  provenance: Readonly<Record<string, unknown>>,
+  at: number,
+): RolloutRow {
+  return {
+    at,
+    type: "response_item",
+    payload: {
+      type: "message",
+      id: `msg_${Bun.randomUUIDv7("hex", at)}`,
+      role,
+      content: [{ type: "input_text", text: words }],
+      internal_chat_message_metadata_passthrough: {
+        turn_id: TURN,
+        create_time: at / 1_000,
+        content_item_kinds: [kind],
+        content_item_metadata: [{ provenance }],
+      },
+    },
+  }
+}
+
+export function userRow(words: string, at: number = Date.now()): RolloutRow {
+  return messageRow("user", words, "user.text", { type: "user" }, at)
+}
+
+export function completedRow(words: string, clientId: string, at: number = Date.now()): RolloutRow {
+  return {
+    at,
+    type: "event_msg",
+    payload: {
+      type: "item_completed",
+      turn_id: TURN,
+      item: {
+        type: "UserMessage",
+        id: Bun.randomUUIDv7("hex", at),
+        client_id: clientId,
+        content: [{ type: "text", text: words, text_elements: [] }],
+      },
+      started_at_ms: at,
+      completed_at_ms: at,
+    },
+  }
+}
+
+export function inputRows(
+  words: string,
+  clientId: string = Bun.randomUUIDv7(),
+  at: number = Date.now(),
+): readonly RolloutRow[] {
+  return [userRow(words, at), completedRow(words, clientId, at)]
+}
+
+export function typedRows(words: string): readonly RolloutRow[] {
+  return inputRows(words, crypto.randomUUID())
+}
+
+export function hookContextRow(words: string): RolloutRow {
+  const provenance = { type: "harness", hook: true }
+  return messageRow("developer", words, "hooks.additional_context", provenance, Date.now())
+}
+
+export function toolResultRow(output: string): RolloutRow {
+  return {
+    type: "response_item",
+    payload: {
+      type: "function_call_output",
+      id: `fco_${Bun.randomUUIDv7()}`,
+      call_id: "call_1",
+      output,
+      internal_chat_message_metadata_passthrough: {
+        turn_id: TURN,
+        create_time: Date.now() / 1_000,
+      },
+    },
+  }
+}
+
+export const turnStarted: RolloutRow = {
+  type: "event_msg",
+  payload: { type: "task_started", turn_id: TURN, root_turn_id: TURN },
+}
+
+export const compacted: RolloutRow = {
+  type: "compacted",
+  payload: {
+    message: "A summary of the earlier turns.",
+    replacement_history: [],
+    window_number: 2,
+  },
+}
+
+interface QueueExit {
+  readonly code: number
+  readonly stderr: string
+}
+
+const STORED: QueueExit = { code: 0, stderr: "" }
+
+export const REFUSED: QueueExit = {
+  code: 1,
+  stderr:
+    "Error: failed to queue session message: thread/queue/add failed: queue cannot contain more than 100 submissions (code -32600)\n",
+}
+
+export const NO_ANSWER: QueueExit = {
+  code: 1,
+  stderr: "Error: the app server closed the connection before it replied\n",
+}
+
+export interface QueueRun {
+  readonly message: string
+  readonly clientId: string
+  readonly pid: number
+  end(exit?: QueueExit): void
+}
+
+export interface RelayedFrame {
+  readonly subject: string
+  readonly payload: string
+}
+
+export interface PersonOptions {
+  readonly attempt?: number
+  readonly post?: boolean
+}
+
+export interface RecordedAttempt {
+  readonly attempt: number
+  readonly kind: string
+  readonly row?: number
+}
+
+export type Fate = "done" | "queued"
+
+export interface CodexFixtureRegistration {
+  readonly topics: readonly string[]
+  readonly delivery: DeliveryRequest
+}
+
+export function recordFaults(directory: string) {
+  mkdirSync(directory, { recursive: true })
+  const control = join(directory, "control.json")
+  return {
+    env: { LEGION_HOST_RECORDS_PROOF_DIR: directory },
+    refuseAppends: () =>
+      writeFileSync(control, JSON.stringify({ operation: "append", action: "unavailable" })),
+    restore: () => rmSync(control),
+    appendTries: (): number => {
+      const events = join(directory, "events.jsonl")
+      if (!existsSync(events)) return 0
+      return readFileSync(events, "utf8").split('"operation":"append"').length - 1
+    },
+  }
+}
+
+export function codexConversations() {
+  const stops: Stop[] = []
+  afterEach(async () => {
+    useRowGuard(60_000)
+    await runStops(stops)
+  }, 60_000)
+  const makeDirectory = temporaryDirectories("codex-record")
+
+  return (
+    thread: string,
+    options: { readonly follows?: readonly string[]; readonly managed?: boolean } = {},
+  ) => {
+    const root = makeDirectory()
+    const home = join(root, "codex-home")
+    const state = join(root, "plugin-data")
+    const queue = join(root, "queue")
+    for (const directory of [home, state, queue]) mkdirSync(directory)
+    const inbox = codexInboxDirectory(state, thread)
+
+    const hub = new FakeNatsServer(options.managed === true ? { nonce: crypto.randomUUID() } : {})
+    const bodies = new Map<string, string>()
+    const refusals = new Map<string, string>()
+    const accepts: string[] = []
+    const registrations: CodexFixtureRegistration[] = []
+    const confirmedGaps: EnvoyGapKey[] = []
+    let gap: EnvoyGapKey | undefined
+    let firstRegistration = 0
+    const services = Bun.serve({
+      port: 0,
+      hostname: loopbackHost(),
+      idleTimeout: 0,
+      fetch: async (request) => {
+        const { pathname } = new URL(request.url)
+        if (pathname === TOKEN_PATH) {
+          return Response.json({
+            access_token: fixtureSecret("envoy"),
+            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            token_type: "DPoP",
+            expires_in: 600,
+            credential_id: "codex-record-fixture",
+          })
+        }
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const interest = { session_id: thread, machine_id: "test", dir: root }
+        if (pathname === "/v1/interests/subscribe") {
+          const delivery = read.body["delivery"] as DeliveryRequest
+          const topics = read.body["topics"] as string[]
+          registrations.push({ topics, delivery })
+          const confirmed = delivery.confirmed_gap
+          if (
+            gap !== undefined &&
+            confirmed?.stream_id === gap.stream_id &&
+            confirmed.sequence === gap.sequence
+          ) {
+            confirmedGaps.push({ ...gap })
+            gap = undefined
+          }
+          return Response.json({
+            ...interest,
+            topics: read.body["topics"],
+            delivery: {
+              ...consumerDelivery(thread),
+              ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
+            },
+          })
+        }
+        if (pathname === `/v1/interests/${thread}`) {
+          return Response.json({ ...interest, topics: options.follows ?? [] })
+        }
+        const accept =
+          /^\/api\/v[12]\/(messages|comments)\/([^/]+)\/deliveries\/(\d+)\/(?:accept|state)$/.exec(
+            pathname,
+          )
+        const [, kind, id = "", attempt] = accept ?? []
+        const body = bodies.get(id)
+        if (accept !== null && body !== undefined) {
+          accepts.push(`${id}#${attempt}`)
+          const key = request.headers.get("Idempotency-Key")
+          const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key }
+          const code = refusals.get(id)
+          if (code !== undefined) {
+            return Response.json({ code, error: "refused by the test" }, { status: 409, headers })
+          }
+          return Response.json(
+            {
+              [kind === "comments" ? "comment_id" : "message_id"]: id,
+              session_id: thread,
+              body,
+              delivery: "steer",
+              accepted_as: "user_turn",
+              accepted_at: new Date().toISOString(),
+              attempt: Number(attempt),
+            },
+            { headers },
+          )
+        }
+        if (pathname.startsWith("/api/v1/") && pathname.endsWith("/reply")) {
+          const key = request.headers.get("Idempotency-Key")
+          return Response.json(
+            {},
+            key === null ? { status: 201 } : { status: 201, headers: { "Idempotency-Key": key } },
+          )
+        }
+        if (request.method === "DELETE") return new Response(null, { status: 200 })
+        return Response.json({ error: "not found" }, { status: 404 })
+      },
+    })
+    stops.push(() => {
+      services.stop(true)
+      hub.stopNow()
+    })
+
+    const codex = join(root, "codex")
+    writeFileSync(
+      codex,
+      `#!/bin/sh
+n=1
+until mkdir '${queue}'/$n 2>/dev/null; do
+  [ -d '${queue}' ] || exit 1
+  n=$((n + 1))
+done
+call='${queue}'/$n
+echo $$ > "$call/pid"
+for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part"
+mv "$call/args.part" "$call/args"
+while [ -d "$call" ] && [ ! -e "$call/exit" ]; do sleep 0.02; done
+[ -e "$call/exit" ] || exit 1
+cat "$call/stderr" >&2
+exit "$(cat "$call/exit")"
+`,
+      { mode: 0o755 },
+    )
+
+    const runs: QueueRun[] = []
+    let taken = 0
+    const queuedRuns = (): number => {
+      for (;;) {
+        const call = join(queue, String(runs.length + 1))
+        if (!existsSync(join(call, "args"))) return runs.length
+        const words = readFileSync(join(call, "args"), "utf8").split("\0")
+        const message = words.find((word) => word.startsWith("--message="))
+        if (message === undefined) throw new Error(`codex ran with ${JSON.stringify(words)}`)
+        runs.push({
+          message: message.slice("--message=".length),
+          clientId: Bun.randomUUIDv7(),
+          pid: Number(readFileSync(join(call, "pid"), "utf8")),
+          end({ code, stderr } = STORED) {
+            writeFileSync(join(call, "stderr"), stderr)
+            writeFileSync(join(call, "exit.part"), String(code))
+            renameSync(join(call, "exit.part"), join(call, "exit"))
+          },
+        })
+      }
+    }
+
+    let server: Bun.Subprocess<"pipe", "ignore", "pipe"> | undefined
+    let stderr: Collected | undefined
+    const describe = (): string =>
+      `codex queue ran ${queuedRuns()} times; relay answers ${JSON.stringify(hub.published)}; stderr:\n${stderr?.text() ?? ""}`
+    const waitUntil = async <T>(what: string, probe: () => T): Promise<Truthy<Awaited<T>>> => {
+      try {
+        return await until(what, probe)
+      } catch (error) {
+        throw new Error(`${messageFor(error)}; ${describe()}`, { cause: error })
+      }
+    }
+
+    const subscribed = (): boolean => hub.openSubscribers(deliverSubject(thread)).length > 0
+    const takesNoMail = (): boolean =>
+      stderr?.text().includes("durable delivery is disconnected") === true
+    const waitsForRecords = (): boolean =>
+      stderr?.text().includes("durable delivery waits for this session's records") === true
+
+    const kill = async (): Promise<void> => {
+      const killed = server
+      if (killed === undefined) return
+      server = undefined
+      killed.kill("SIGKILL")
+      await killed.exited
+      await waitUntil("the killed server's connection to close", () => hub.liveConnections === 0)
+    }
+    stops.push(async () => {
+      server?.kill("SIGKILL")
+      await server?.exited
+    })
+
+    const start = async (
+      transcript: Rollout,
+      launch: { readonly env?: Readonly<Record<string, string>>; readonly preload?: string } = {},
+    ): Promise<void> => {
+      const started = processStarted(process.pid)
+      if (started === undefined) throw new Error("this process's start cannot be read")
+      await writeCodexSessionRecord(codexSessionRecordFile(state, process.pid), {
+        codex_executable: codex,
+        codex_home: home,
+        codex_started: started,
+        cwd: root,
+        session_id: thread,
+        source: "startup",
+        transcript_path: transcript.path,
+      })
+      const before = registrations.length
+      firstRegistration = before
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          ...(launch.preload === undefined ? [] : ["--preload", launch.preload]),
+          channelEntry,
+          "--host",
+          "codex",
+        ],
+        {
+          cwd: root,
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            HOME: root,
+            XDG_RUNTIME_DIR: root,
+            CODEX_HOME: home,
+            PLUGIN_DATA: state,
+            ENVOY_NATS_URL: hub.url,
+            ENVOY_URL: services.url.origin,
+            ENVOY_HEARTBEAT_MS: "200",
+            DISPATCH_URL: services.url.origin,
+            ...(options.managed === true ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
+            DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+            ...NO_TRANSPILER_CACHE,
+            ...launch.env,
+          },
+          stdin: "pipe",
+          stdout: "ignore",
+          stderr: "pipe",
+        },
+      )
+      server = child
+      stderr = collected(child.stderr)
+      await waitUntil("the session to register, or to say that it takes no mail", () => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          throw new Error("the Codex Envoy server exited while starting")
+        }
+        return (subscribed() && registrations.length > before) || takesNoMail()
+      })
+    }
+
+    let sequence = 0
+    const send = (frame: RelayedFrame): { answers(): string[] } => {
+      sequence += 1
+      const reply = `_INBOX.record-${sequence}`
+      hub.deliverRelay(thread, { ...frame, seq: sequence, reply })
+      return {
+        answers: () =>
+          hub.published.filter(({ subject }) => subject === reply).map(({ payload }) => payload),
+      }
+    }
+
+    const nextRun = async (): Promise<QueueRun> => {
+      const run = await waitUntil("another codex queue run", () => {
+        queuedRuns()
+        return runs[taken]
+      })
+      taken += 1
+      return run
+    }
+
+    const handOver = async (frame: RelayedFrame, exit: QueueExit): Promise<QueueRun> => {
+      const sent = send(frame)
+      const run = await nextRun()
+      run.end(exit)
+      await waitUntil("the failed run's answer", () => sent.answers().includes("nak"))
+      return run
+    }
+
+    const relay = async (frame: RelayedFrame): Promise<Fate> => {
+      for (;;) {
+        const sent = send(frame)
+        const fate = await waitUntil(
+          "the message to be answered as handled or handed to Codex",
+          (): Fate | "nak" | undefined => {
+            if (queuedRuns() > taken) return "queued"
+            const answers = sent.answers()
+            if (answers.includes("done")) return "done"
+            return answers.includes("nak") ? "nak" : undefined
+          },
+        )
+        if (fate === "nak") continue
+        if (fate === "queued") (await nextRun()).end()
+        return fate
+      }
+    }
+
+    const fates = async <Name extends string>(
+      frames: Readonly<Record<Name, RelayedFrame>>,
+    ): Promise<Record<Name, Fate>> => {
+      const read: Partial<Record<Name, Fate>> = {}
+      for (const name of Object.keys(frames) as Name[]) read[name] = await relay(frames[name])
+      return read as Record<Name, Fate>
+    }
+
+    const waiting = (): number => {
+      const directory = join(inbox, "waiting")
+      return existsSync(directory) ? readdirSync(directory).length : 0
+    }
+
+    const managedRole = (transcript: Rollout): Readonly<Record<string, string>> => {
+      const marker = join(home, "thread-1.json")
+      const machineToken = join(root, "machine-token")
+      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+      const files = {
+        [marker]: JSON.stringify({ threadId: thread, transcriptPath: transcript.path }),
+        [codexRoleBindingPath(marker)]: JSON.stringify({
+          threadId: thread,
+          claimToken: MANAGED_ROLE,
+        }),
+        [machineToken]: `${fixtureSecret("project")}\n`,
+        [join(home, ROLE_KEY_FILE)]: privateKey.export({ type: "pkcs8", format: "pem" }),
+      }
+      for (const [path, content] of Object.entries(files)) {
+        writeFileSync(path, content, { mode: 0o600 })
+      }
+      return {
+        CODEX_HOME: home,
+        LEGION_CODEX_THREAD_FILE: marker,
+        LEGION_GENERATION: "1",
+        DISPATCH_TOKEN_BROKER: "1",
+        AGENT_SECRETS_URL: services.url.origin,
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: machineToken,
+        AGENT_SECRETS_KEY_DIR: home,
+      }
+    }
+
+    const postToolUse = async (env: Readonly<Record<string, string>> = {}): Promise<string> => {
+      await waitUntil("a card waiting for the hook", () => waiting() > 0)
+      const hook = Bun.spawn([process.execPath, toolHookEntry], {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          PLUGIN_DATA: state,
+          ...NO_TRANSPILER_CACHE,
+          ...env,
+        },
+        stdin: new TextEncoder().encode(JSON.stringify({ session_id: thread, turn_id: TURN })),
+        stdout: "pipe",
+        stderr: "inherit",
+      })
+      const printed = await new Response(hook.stdout).text()
+      await hook.exited
+      return JSON.parse(printed).hookSpecificOutput.additionalContext
+    }
+
+    const confirmHookTakes = async (): Promise<void> => {
+      const source = { home, sessionID: thread, claimToken: MANAGED_ROLE, generation: 1 }
+      for (const take of (await readCodexPhaseNews(source, true)).hooks) {
+        if (!(await confirmCodexHookTake(source, take))) throw new Error("no such hook take")
+      }
+    }
+
+    const recorded = (): readonly RecordedAttempt[] =>
+      readFileSync(codexHostRecordsFile(state, thread), "utf8")
+        .split("\n")
+        .flatMap((line): RecordedAttempt[] => {
+          if (line === "") return []
+          const { kind, payload } = JSON.parse(line)
+          const attempt = kind === "completion" ? payload.identity.person?.attempt : undefined
+          if (attempt === undefined) return []
+          const { outcome } = payload
+          const row = outcome.effect?.row.person?.attempt
+          return [{ attempt, kind: outcome.kind, ...(row === undefined ? {} : { row }) }]
+        })
+
+    return {
+      root,
+      home,
+      state,
+      registrations,
+      confirmedGaps,
+      firstRegistration: () => registrations[firstRegistration],
+      reportGap: (loss: EnvoyGapKey): void => {
+        gap = loss
+      },
+      rollout: (of: Omit<RolloutStart, "thread"> & Partial<Pick<RolloutStart, "thread">>) => {
+        const rollout = writeRollout(home, { thread, ...of })
+        stops.push(rollout.close)
+        return rollout
+      },
+      start,
+      kill,
+      subscribed,
+      takesNoMail,
+      waitsForRecords,
+      send,
+      nextRun,
+      handOver,
+      relay,
+      fates,
+      queuedRuns,
+      waiting,
+      postToolUse,
+      managedRole,
+      confirmHookTakes,
+      recorded,
+      accepts,
+      refuse: (messageId: string, code: string): void => {
+        refusals.set(messageId, code)
+      },
+      unstage: (): void => rmSync(join(inbox, "waiting"), { recursive: true }),
+      until: waitUntil,
+      mail: (eventId: string, words: string): RelayedFrame => {
+        const subject = legacyAgentSubject(thread)
+        return {
+          subject,
+          payload: JSON.stringify({
+            event_id: eventId,
+            source: "agent",
+            source_session: "ses_peer",
+            topic: subject,
+            dedupe_key: `delivery-${eventId}`,
+            issued_at: 1_760_000_000_000,
+            payload_summary: words,
+          }),
+        }
+      },
+      topicPost: (eventId: string, words: string): RelayedFrame => ({
+        subject: ISSUE_MESSAGE_TOPIC,
+        payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
+      }),
+      person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
+        bodies.set(messageId, words)
+        const { attempt = 1, post = false } = options
+        const frame = {
+          session: thread,
+          eventId: attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`,
+          body: words.slice(0, 4_000),
+          attempt,
+        }
+        return {
+          subject: legacyAgentSubject(thread),
+          payload: post
+            ? personPostFrame({ ...frame, postId: messageId })
+            : personSendFrame({ ...frame, messageId }),
+        }
+      },
+      card: ({ payload, subject }: RelayedFrame): string =>
+        renderInbound(payload, thread, subject).content,
+    }
+  }
+}

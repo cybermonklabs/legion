@@ -1,0 +1,10 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_101",
+  "tests": [
+    {
+      "id": "e2e/table-controls-interactions.stub.e2e.ts › a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768 › stub › ",
+      "assertion": "ends it in \"clip\", not an ellipsis"
+    }
+  ]
+}

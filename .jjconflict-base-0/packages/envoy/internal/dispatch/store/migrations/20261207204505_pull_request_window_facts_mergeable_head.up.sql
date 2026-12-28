@@ -1,0 +1,36 @@
+-- 20261207204505_pull_request_window_facts_mergeable_head.up.sql — the head and base branch at
+-- which the merge window's read of GitHub answered a pull request MERGEABLE.
+--
+-- 20261206113015 records the head and base branch of a CONFLICTING answer. That pair tells a
+-- conflict from everything else, which is all the window's own verdict asks: outside the queue a
+-- pull request GitHub answers CONFLICTING is not ready (mergewindow.Ready). The merge bot asks the
+-- opposite question — GitHub answers that this head merges — and no column answers it: the
+-- conflicting pair is null for a head GitHub answered MERGEABLE, for an UNKNOWN answer without a
+-- recorded conflict, and for a head no read has answered at all. The two columns record the
+-- mergeable answer as the same kind of pair:
+--   mergeable_head      the head GitHub answered the pull request MERGEABLE at, written by
+--                       writeWindowMergeableRead, under its caller's facts-row lock and event
+--                       fence (writePull or writeMergeableTarget). It is null until a
+--                       read answers MERGEABLE, and after CONFLICTING, UNKNOWN, or no answer.
+--                       UNKNOWN or an absent answer clears this affirmative pair but preserves
+--                       the separate conflicting pair while GitHub computes its next answer.
+--   mergeable_base_ref  the base branch that read answered it MERGEABLE on, written and cleared
+--                       with mergeable_head.
+-- A CONFLICTING answer clears this pair and a MERGEABLE answer clears the conflicting pair, so at
+-- most one of the two names the head row's head and base_ref, and the window answers one of
+-- mergewindow.MergeableConflicting, mergewindow.MergeableYes and mergewindow.MergeableUnknown
+-- (delivery.readWindowPullRequests).
+-- The window reads the pair only while both are the head row's head_sha and base_ref: an answer
+-- GitHub gave at an old head or on another base says nothing of the pull request after a push or
+-- a retarget, whether an event or a read carried it.
+-- It writes nothing in pull_request_heads.
+--
+-- The columns are nullable with no default and no check, so the ALTER writes only the catalog.
+-- It reads and rewrites no rows. The migration holds the table lock through commit.
+-- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
+-- Older releases name their own columns in every write, so they serve on this schema and a
+-- rollback leaves these columns unread. Their UNKNOWN writes do not clear an affirmative pair,
+-- so the pair alone is not a rolling-deploy barrier.
+alter table pull_request_window_facts
+    add column mergeable_head text,
+    add column mergeable_base_ref text;

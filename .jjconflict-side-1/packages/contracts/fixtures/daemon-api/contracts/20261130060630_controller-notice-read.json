@@ -1,0 +1,33 @@
+{
+  "answers": [
+    {
+      "answer": "controller-notice",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "issue",
+        "notice"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/controller/notice",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "key"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "controller-notice",
+      "routes": [
+        "POST /legion/v1/controller/notice"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

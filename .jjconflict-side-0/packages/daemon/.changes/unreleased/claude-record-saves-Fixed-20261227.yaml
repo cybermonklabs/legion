@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Fence Claude Code session saves by claim, launch generation and keeper opening before restoring files. Confirm requested transcript ranges and host-record prefixes through database readback, and prevent an older keeper from overwriting a replacement's files. The Claude bridge no longer reports a sent input as withdrawn without exact cancellation evidence; stable input UUIDs and correlated inbox answers keep an echo-only repeat from blocking later mail.
+time: 2026-12-27T06:50:00Z
+custom:
+  Issue: INFRA-8612

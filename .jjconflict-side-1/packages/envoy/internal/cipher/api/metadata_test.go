@@ -1,0 +1,163 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+)
+
+const deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
+
+type wireMetadata struct {
+	Issuer                            string   `json:"issuer"`
+	TokenEndpoint                     string   `json:"token_endpoint"`
+	DeviceAuthorizationEndpoint       string   `json:"device_authorization_endpoint"`
+	IntrospectionEndpoint             string   `json:"introspection_endpoint"`
+	RevocationEndpoint                string   `json:"revocation_endpoint"`
+	GrantTypesSupported               []string `json:"grant_types_supported"`
+	ResponseTypesSupported            []string `json:"response_types_supported"`
+	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+	DPoPSigningAlgValuesSupported     []string `json:"dpop_signing_alg_values_supported"`
+	SubjectTokenTypesSupported        []string `json:"subject_token_types_supported"`
+}
+
+func (ts *testServer) metadata(t *testing.T) wireMetadata {
+	t.Helper()
+	resp, err := http.Get(ts.URL + "/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("GET the metadata with no Authorization header = %d %q, want 200 application/json", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	var document wireMetadata
+	if err := json.NewDecoder(resp.Body).Decode(&document); err != nil {
+		t.Fatalf("decode the document: %v", err)
+	}
+	return document
+}
+
+func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	document := ts.metadata(t)
+
+	for _, row := range []struct{ name, got, want string }{
+		{"issuer", document.Issuer, ts.URL},
+		{"token_endpoint", document.TokenEndpoint, ts.URL + "/v1/oauth/token"},
+		{"device_authorization_endpoint", document.DeviceAuthorizationEndpoint, ts.URL + "/v1/oauth/device_authorization"},
+		{"introspection_endpoint", document.IntrospectionEndpoint, ts.URL + "/v1/oauth/introspect"},
+		{"revocation_endpoint", document.RevocationEndpoint, ts.URL + "/v1/oauth/revoke"},
+	} {
+		if row.got != row.want {
+			t.Errorf("%s = %q, want %q: every URL in the document is built from the broker's own public URL", row.name, row.got, row.want)
+		}
+	}
+	wantGrants := []string{deviceCodeGrant, "refresh_token", "urn:ietf:params:oauth:grant-type:token-exchange"}
+	if !slices.Equal(document.GrantTypesSupported, wantGrants) {
+		t.Errorf("grant_types_supported = %v, want %v", document.GrantTypesSupported, wantGrants)
+	}
+	if len(document.ResponseTypesSupported) != 0 {
+		t.Errorf("response_types_supported = %v, want none: the broker has no authorization endpoint", document.ResponseTypesSupported)
+	}
+	if !slices.Equal(document.TokenEndpointAuthMethodsSupported, []string{"none"}) {
+		t.Errorf("token_endpoint_auth_methods_supported = %v, want [none]: neither registered client presents a credential", document.TokenEndpointAuthMethodsSupported)
+	}
+	if !slices.Equal(document.DPoPSigningAlgValuesSupported, []string{"ES256"}) {
+		t.Errorf("dpop_signing_alg_values_supported = %v, want [ES256]: every DPoP proof this broker accepts is signed with ES256 alone", document.DPoPSigningAlgValuesSupported)
+	}
+	wantSubjects := []string{
+		oauthwire.SubjectTokenTypeGitHub, oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeAccessToken,
+		oauthwire.SubjectTokenTypeRegisteredSession, oauthwire.SubjectTokenTypePaneSession,
+	}
+	slices.Sort(wantSubjects)
+	if !slices.Equal(document.SubjectTokenTypesSupported, wantSubjects) {
+		t.Errorf("subject_token_types_supported = %v, want %v: the types this deployment registered, and not one it would refuse", document.SubjectTokenTypesSupported, wantSubjects)
+	}
+}
+
+func TestTheMetadataNamesNoJWKSURI(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	status, body := ts.req(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /.well-known/oauth-authorization-server = %d: %s", status, body)
+	}
+	document := decode[map[string]json.RawMessage](t, body)
+	for member := range document {
+		if strings.Contains(member, "jwks") || (strings.HasSuffix(member, "_signing_alg_values_supported") && member != "dpop_signing_alg_values_supported") {
+			t.Errorf("the document names %s, want no key set and no token signature: the broker's tokens are opaque", member)
+		}
+	}
+	if got := ts.metadata(t).IntrospectionEndpoint; got != ts.URL+"/v1/oauth/introspect" {
+		t.Errorf("introspection_endpoint = %q, want %q: a resource server reads each token back there", got, ts.URL+"/v1/oauth/introspect")
+	}
+}
+func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
+	return func(d *api.Deps) {
+		store := oauthstore.New(d.MachineLogin.Store.Pool)
+		store.Reused = d.Enroll.RevokeReusedCredential
+		_, err := store.Secret(context.Background())
+		if err != nil {
+			t.Fatalf("Secret: %v", err)
+		}
+		provider, err := oauth.New(oauth.Config{
+			DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute,
+			RefreshLifetime: time.Hour, ProofSkew: time.Minute,
+		}, store)
+		if err != nil {
+			t.Fatalf("oauth.New with no verification URL: %v", err)
+		}
+		if provider.DeviceGrant() {
+			t.Fatal("a provider built with no verification URL serves the device grant, want none")
+		}
+		d.OAuth = provider
+		d.MachineLogin.OAuth = provider
+	}
+}
+
+func TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo(t *testing.T) {
+	t.Parallel()
+	ts := newTestServerWith(t, withoutTheDeviceGrant(t))
+
+	status, body := ts.req(t, http.MethodPost, "/v1/oauth/device_authorization", nil, nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("POST /v1/oauth/device_authorization with no device grant = %d %s, want 404: the row is not mounted", status, body)
+	}
+
+	document := ts.metadata(t)
+	if document.DeviceAuthorizationEndpoint != "" {
+		t.Errorf("device_authorization_endpoint = %q, want none: the broker serves no device grant", document.DeviceAuthorizationEndpoint)
+	}
+	if slices.Contains(document.GrantTypesSupported, deviceCodeGrant) {
+		t.Errorf("grant_types_supported = %v, want no device code", document.GrantTypesSupported)
+	}
+	wantGrants := []string{"refresh_token", "urn:ietf:params:oauth:grant-type:token-exchange"}
+	if !slices.Equal(document.GrantTypesSupported, wantGrants) {
+		t.Errorf("grant_types_supported = %v, want %v: everything but the device grant is served as ever", document.GrantTypesSupported, wantGrants)
+	}
+	if document.TokenEndpoint != ts.URL+"/v1/oauth/token" || document.IntrospectionEndpoint != ts.URL+"/v1/oauth/introspect" || document.RevocationEndpoint != ts.URL+"/v1/oauth/revoke" {
+		t.Errorf("the document names %q, %q and %q, want the token, introspection and revocation endpoints: only the device grant goes", document.TokenEndpoint, document.IntrospectionEndpoint, document.RevocationEndpoint)
+	}
+	if status, body := ts.req(t, http.MethodPost, "/v1/oauth/introspect", nil, nil); status == http.StatusNotFound {
+		t.Fatalf("POST /v1/oauth/introspect with no device grant = %d %s, want a mounted route", status, body)
+	}
+}
+
+func TestWithNoProviderThereIsNoMetadata(t *testing.T) {
+	t.Parallel()
+	ts := newTestServerWith(t, func(d *api.Deps) { d.OAuth = nil })
+	if status, body := ts.req(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil); status != http.StatusNotFound {
+		t.Fatalf("GET the metadata with no provider = %d %s, want 404", status, body)
+	}
+}

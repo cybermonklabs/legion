@@ -1,0 +1,23 @@
+-- 20261114081436_drop_message_deliveries_session_created.up.sql
+-- replaces: 20261114081436_drop_message_deliveries_session_created.up.sql sha256:8e4b45bf0e846fbeb6ed22ddc7fe43eded316cbb17cd7381daab9ae230b078b6
+-- message_deliveries_session_created, `message_deliveries (session_id, created_at desc) include
+-- (message_id)` where `state = 'sent'` (0147), was built for the one read that lists a session's
+-- sent message deliveries (sessionanswers.List). That read takes queued deliveries too now and
+-- reads message_deliveries_session_taken (20261114081435) instead, whose predicate holds both
+-- states, so this index serves nothing and is write cost on every delivery Dispatch records.
+--
+-- Dropping it in the same release as the wider index is safe while the release before this one
+-- still serves: that build's read names `state = 'sent'`, which implies the wider index's
+-- predicate, and that index carries every column the read returns, so the planner reads the old
+-- query through it index-only as it read through this one. An index is not a shape the running
+-- code reads, so neither release loses an answer, only a plan choice.
+--
+-- `drop index` takes ACCESS EXCLUSIVE on message_deliveries for the instant it unlinks the index,
+-- inside the runner's transaction; it reads and rewrites no table row.
+-- RESTRICT, the default, drops no dependent object, and the catalog unlink's work does not
+-- grow with the table.
+--
+-- The sent-delivery read covered rows created since an hour before the session's answers window.
+-- The index build and drop each refuse and rewrite no row.
+-- replaces: 20261114081436_drop_message_deliveries_session_created.up.sql sha256:479a7bedd768f922e6f3a9d2850859ec293c7373313ab8c6fdfbd9243d3486d3
+drop index message_deliveries_session_created;

@@ -1,0 +1,58 @@
+"""postgres_server, the itest_service of a PostgreSQL server that bazel/postgres/pg_server.sh starts."""
+
+load("@rules_itest//:itest.bzl", "itest_service")
+
+def postgres_server(
+        name,
+        args = [],
+        postgres = "//bazel/postgres:bin_postgres",
+        tree = "//bazel/postgres:postgres",
+        init_sql = None,
+        visibility = None):
+    """An itest_service of a PostgreSQL server, a new cluster on the port svcinit assigns it.
+
+    The settings are those of CI's job services (pg_server.sh says which). The port is svcinit's
+    choice, not a fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not
+    in use. svcinit holds that port from its assignment until it exits (the rules_itest patch
+    MODULE.bazel applies), and the server binds it beside that hold, which PostgreSQL's SO_REUSEADDR
+    allows on Linux. SIGTERM is a smart shutdown, which waits for every client, and svcinit sends it
+    after the test process ended, so none is left; 10 seconds leaves the checkpoint of a shutdown
+    room before the SIGKILL.
+
+    Args:
+      name: the service's name.
+      args: options for postgres' command line after pg_server.sh's settings; a later -c wins.
+      postgres: the server's bin/postgres. The default is PostgreSQL 18's.
+      tree: the files of the tree that postgres runs from.
+      init_sql: a file of statements run in template1 before the server starts, one on each line,
+        since single-user mode ends a statement at the line's end.
+      visibility: the service's visibility.
+    """
+    itest_service(
+        name = name,
+        args = args,
+        autoassign_port = True,
+        data = [
+            "//bazel/postgres:bin_pg_isready",
+            "//bazel/postgres:locale_ctype",
+            postgres,
+            tree,
+        ] + ([init_sql] if init_sql else []),
+        env = {
+            "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
+            "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+            "PORT": "$${PORT}",
+            "POSTGRES": "$(rlocationpath %s)" % postgres,
+        },
+        exe = "//bazel/postgres:pg_server",
+        health_check = "//bazel/postgres:pg_ready",
+        health_check_args = [
+            "$${PORT}",
+            "$(rlocationpath //bazel/postgres:bin_pg_isready)",
+        ],
+        health_check_timeout = "60s",
+        hygienic = False,
+        shutdown_timeout = "10s",
+        so_reuseport_aware = False,
+        visibility = visibility,
+    )

@@ -1,0 +1,12 @@
+{
+  "event_id": "dispatch-39",
+  "source": "dispatch",
+  "source_event_id": "39",
+  "topic": "notifications.dispatch.issue.ACME-11.comment.created",
+  "dedupe_key": "dispatch-39",
+  "issued_at": 1796123948019,
+  "payload_summary": "ACME-11 comment created: Or under forty; I will check.",
+  "payload": "{\"id\":39,\"issue_key\":\"ACME-11\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":10,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"smoke\",\"proven\":true},\"notify\":true,\"created_at\":\"2026-12-01T11:19:08.019956Z\",\"payload\":{\"anchor\":null,\"answers\":null,\"artifact_id\":null,\"artifact_name\":\"\",\"ask_id\":\"8751139b-fbc9-48bb-bbd9-c2117efb8772\",\"ask_question\":\"Which tenants count as small?\",\"ask_sessions\":[\"00000000-0000-7000-8000-000000000001\"],\"ask_state\":\"open\",\"ask_waiting_on\":\"agent\",\"author\":{\"id\":\"smoke\",\"kind\":\"user\",\"proven\":true},\"body\":\"Or under forty; I will check.\",\"created_at\":\"2026-12-01T11:19:08.02238Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":[],\"edited_at\":null,\"id\":\"51f25ef5-6fbc-4a09-a718-c1a408853788\",\"issue_key\":\"ACME-11\",\"mentions\":[],\"reply_block\":null,\"reply_to\":null,\"resolved\":false,\"resolved_at\":null,\"resolved_by\":null,\"suggestion\":null,\"suppress_route\":false,\"thread_logins\":[\"smoke\"],\"turn\":\"agent\"},\"quiet\":false}",
+  "trace_id": "dispatch-39",
+  "in_reply_to": "8751139b-fbc9-48bb-bbd9-c2117efb8772"
+}

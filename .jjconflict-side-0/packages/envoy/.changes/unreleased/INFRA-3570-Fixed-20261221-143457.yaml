@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  One version of a Verification document no longer shows the issue's followers one card for each
+  open head. A version that added one check showed its owner 373, one at each open head, each
+  telling it nothing to act on. The check states settler now marks these events quiet
+  (`quiet: true`), so no session that follows the issue's topic is shown them as cards:
+
+  - The state of no result of a check a version adds, at each open head where no CI run of the
+    check has ended. A state of no result before any CI run of its check ended is now quiet
+    wherever the check held no state at the head (a push's new head, a pull request newly credited
+    to the issue, a check added), or already held a state of no result there.
+  - The `yes` of a check a version adds, such as a check CI proves whose run already succeeded at
+    the head: a check added alone makes no head ready. Its fail and its `unknown`, and a state of no
+    result after a CI run that ended proving nothing, are still shown.
+  - The set form a version that removes a check publishes at a head where no check's own event
+    carries the head's new set, unless the removal made that head ready: every state the head
+    still holds is `yes`, and a check it lost was not `yes` there. At such a head no event is
+    quiet, an added check's `yes` included.
+
+  A state of no result that replaces a pass, a fail or `unknown`, and every other change of state,
+  is still shown. The settler still appends every event, one for each change and none where a
+  result changes no state, and the event log, the event feed and the Legion daemon read every one.
+time: 2026-12-21T14:34:57Z
+custom:
+  Issue: INFRA-3570

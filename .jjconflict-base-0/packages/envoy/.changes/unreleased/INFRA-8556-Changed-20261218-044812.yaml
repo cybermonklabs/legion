@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Search reads only `OR` in capitals as its OR operator. An `or` in any other case, outside double
+  quotes, is an ordinary word, which the english configuration drops as a stop word, as in a web
+  search. Postgres's `websearch_to_tsquery` reads an `or` in any case as `OR`, so a question written
+  as a sentence asked for either half of it: `in a day or two` asked for day or two, and `a layer on
+  top of it or something` for layer and top, or something. Such a question took search's narrow path
+  of conditions, which on production read 409,000 to 773,000 comments in 4.5 to 8.5 s, and its
+  answer named the `or` operator. It is now plain words, which match an item holding any of them,
+  and names no operator. A word that begins with `or`, such as `or@theorem.dev`, `or.example.com`
+  or `or/x`, stays one word, as before. `alpha OR beta` and a quoted `"x or y"` read as before.
+  Search's API descriptions and `dispatch search --help` say so.
+time: 2026-12-18T04:48:12Z
+custom:
+  Issue: INFRA-8556

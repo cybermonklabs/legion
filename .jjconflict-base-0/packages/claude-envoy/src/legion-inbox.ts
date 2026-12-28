@@ -1,0 +1,506 @@
+import { createHash, randomUUID } from "node:crypto"
+import { createConnection, type Socket } from "node:net"
+import type { DeliveryCapability } from "@legion/contracts"
+import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import type {
+  ChannelNotification,
+  ChannelNotificationOutcome,
+  ChannelNotifier,
+} from "./envoy-channel-server"
+
+export const INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
+
+export const INBOX_STOP_VARIABLE = "LEGION_CLAUDE_INBOX_STOP"
+
+export const INBOX_CAPABILITIES = [
+  "aside",
+  "steer",
+] as const satisfies readonly DeliveryCapability[]
+
+const STOP_ANSWER_MS = 3_500
+const WATCH_FIRST_ANSWER_MS = 3_500
+const WATCH_RECONNECT_MS = 250
+const MAX_ANSWER_CHARS = 64 * 1024
+
+export type BridgeStopOutcome =
+  | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+  | { readonly outcome: "nothing" | "not_taken" }
+
+export type BridgeTurn =
+  | { readonly running: false }
+  | { readonly running: true; readonly turn: string }
+
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== ""
+}
+
+function answerFor(
+  line: string,
+  ...ids: readonly string[]
+): Record<string, unknown> & { readonly id: string } {
+  const parsed: unknown = JSON.parse(line)
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    !("id" in parsed) ||
+    !ids.some((id) => id === parsed.id)
+  ) {
+    throw new Error(`the Legion inbox did not answer with id ${ids.join(" or ")}`)
+  }
+  return parsed as Record<string, unknown> & { readonly id: string }
+}
+
+function connectInbox(
+  socketPath: string,
+  line: (text: string) => void,
+  failed: (error: Error) => void,
+): Socket {
+  const socket = createConnection(socketPath)
+  let buffered = ""
+  let ended = false
+  const fail = (error: Error): void => {
+    if (ended) return
+    ended = true
+    socket.destroy()
+    failed(error)
+  }
+  socket.setEncoding("utf8")
+  socket.on("data", (chunk: string) => {
+    if (socket.destroyed) return
+    buffered += chunk
+    try {
+      for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+        if (end > MAX_ANSWER_CHARS) throw new Error("the Legion inbox answer is too long")
+        const text = buffered.slice(0, end)
+        buffered = buffered.slice(end + 1)
+        line(text)
+        if (socket.destroyed) return
+      }
+      if (buffered.length > MAX_ANSWER_CHARS) throw new Error("the Legion inbox answer is too long")
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error(String(error)))
+    }
+  })
+  socket.on("error", (error) => fail(new Error(`the Legion inbox ${socketPath}: ${error.message}`)))
+  socket.on("close", () =>
+    fail(new Error(`the Legion inbox ${socketPath} closed before it answered`)),
+  )
+  return socket
+}
+
+export interface InboxCapabilities {
+  readonly inputUuid: boolean
+  readonly correlatedAnswers: boolean
+}
+
+export interface InboxNotification extends ChannelNotification {
+  readonly inputUuid?: string
+}
+
+export interface InboxNotKnown {
+  readonly outcome: "not-known"
+  readonly reason: string
+}
+
+export interface InboxRepeatPending {
+  readonly outcome: "repeat-pending"
+  readonly reason: string
+  readonly inputUuid: string
+}
+
+export type InboxNotificationOutcome =
+  | ChannelNotificationOutcome
+  | InboxNotKnown
+  | InboxRepeatPending
+
+export class InboxCapabilityMissingError extends Error {
+  override readonly name = "InboxCapabilityMissingError"
+
+  constructor(readonly capability: keyof InboxCapabilities) {
+    super(`the Legion inbox does not offer ${capability}`)
+  }
+}
+
+export interface InboxNotifier {
+  capabilities(): Promise<InboxCapabilities>
+  notification(notification: InboxNotification): Promise<InboxNotificationOutcome>
+}
+
+function offeredCapabilities(answer: Record<string, unknown>): InboxCapabilities {
+  const offered = answer["ok"] === true ? answer["capabilities"] : undefined
+  const named =
+    offered !== null && typeof offered === "object" ? (offered as Record<string, unknown>) : {}
+  return {
+    inputUuid: named["inputUuid"] === true,
+    correlatedAnswers: named["correlatedAnswers"] === true,
+  }
+}
+
+function deliveryOutcome(
+  answer: Record<string, unknown>,
+  inputUuid: string | undefined,
+): InboxNotificationOutcome | undefined {
+  if (answer["ok"] === true) return "taken"
+  if (answer["ok"] !== false) return undefined
+  const reason = isId(answer["error"]) ? answer["error"] : "the bridge gave no reason"
+  switch (answer["code"]) {
+    case "withdrawn":
+      return { outcome: "withdrawn", reason }
+    case "not_known":
+      return { outcome: "not-known", reason }
+    case "repeat_pending":
+      return inputUuid === undefined ? undefined : { outcome: "repeat-pending", reason, inputUuid }
+    default:
+      return undefined
+  }
+}
+
+export function createInboxNotifier(socketPath: string): InboxNotifier {
+  interface Waiting {
+    readonly answered: (answer: Record<string, unknown>, line: string) => void
+    readonly failed: (error: Error) => void
+  }
+  interface Delivery {
+    readonly notification: InboxNotification
+    readonly settle: PromiseWithResolvers<InboxNotificationOutcome>
+  }
+  interface Connection {
+    readonly socket: Socket
+    readonly waiting: Map<string, Waiting>
+    readonly held: Delivery[]
+    handshake?: Promise<InboxCapabilities>
+    capabilities?: InboxCapabilities
+  }
+  let current: Connection | undefined
+  let negotiates = false
+
+  const write = (connection: Connection, id: string, body: object, waiting: Waiting): void => {
+    connection.waiting.set(id, waiting)
+    connection.socket.write(`${JSON.stringify({ id, ...body })}\n`)
+  }
+
+  const send = (connection: Connection, delivery: Delivery): void => {
+    const { notification, settle } = delivery
+    const { inputUuid } = notification
+    if (
+      connection.held.length > 0 ||
+      (inputUuid !== undefined && connection.capabilities === undefined)
+    ) {
+      connection.held.push(delivery)
+      void negotiate(connection)
+      return
+    }
+    if (inputUuid !== undefined && connection.capabilities?.inputUuid !== true) {
+      settle.reject(new InboxCapabilityMissingError("inputUuid"))
+      return
+    }
+    const named = notification.eventId ?? randomUUID()
+    const id = connection.waiting.has(named) ? randomUUID() : named
+    write(
+      connection,
+      id,
+      {
+        content: notification.content,
+        blocks: notification.blocks,
+        message: notification.messageId,
+        carried: notification.carried,
+        inputUuid,
+      },
+      {
+        answered: (answer, line) => {
+          const outcome = deliveryOutcome(answer, inputUuid)
+          if (outcome !== undefined) {
+            settle.resolve(outcome)
+            return
+          }
+          const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
+          settle.reject(new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
+        },
+        failed: settle.reject,
+      },
+    )
+  }
+
+  const negotiate = (connection: Connection): Promise<InboxCapabilities> => {
+    negotiates = true
+    if (connection.handshake !== undefined) return connection.handshake
+    const settle = Promise.withResolvers<InboxCapabilities>()
+    settle.promise.catch(() => undefined)
+    connection.handshake = settle.promise
+    write(
+      connection,
+      randomUUID(),
+      { kind: "capabilities" },
+      {
+        answered: (answer) => {
+          const capabilities = offeredCapabilities(answer)
+          connection.capabilities = capabilities
+          settle.resolve(capabilities)
+          for (const delivery of connection.held.splice(0)) send(connection, delivery)
+        },
+        failed: settle.reject,
+      },
+    )
+    return connection.handshake
+  }
+
+  const connected = (): Connection => {
+    if (current !== undefined && !current.socket.destroyed) return current
+    const waiting: Connection["waiting"] = new Map()
+    const held: Connection["held"] = []
+    const socket = connectInbox(
+      socketPath,
+      (line) => {
+        const [next] = waiting.keys()
+        if (next === undefined) throw new Error("the Legion inbox sent an unsolicited answer")
+        const ids = connection.capabilities?.correlatedAnswers === true ? waiting.keys() : [next]
+        const answer = answerFor(line, ...ids)
+        const pending = waiting.get(answer.id)
+        waiting.delete(answer.id)
+        pending?.answered(answer, line)
+      },
+      (error) => {
+        if (current === connection) current = undefined
+        const unanswered = [...waiting.values()]
+        waiting.clear()
+        for (const pending of unanswered) pending.failed(error)
+        for (const delivery of held.splice(0)) delivery.settle.reject(error)
+      },
+    )
+    const connection: Connection = { socket, waiting, held }
+    current = connection
+    if (negotiates) void negotiate(connection)
+    return connection
+  }
+
+  return {
+    capabilities: async () => await negotiate(connected()),
+    notification(notification) {
+      const settle = Promise.withResolvers<InboxNotificationOutcome>()
+      send(connected(), { notification, settle })
+      return settle.promise
+    },
+  }
+}
+
+export function stopTurn(
+  socketPath: string,
+  turn: string,
+  signal?: AbortSignal,
+): Promise<BridgeStopOutcome> {
+  if (!isId(turn)) return Promise.reject(new Error("a Legion inbox stop needs a turn id"))
+  if (signal?.aborted === true) {
+    return Promise.reject(new Error("the channel server is shutting down"))
+  }
+  const id = randomUUID()
+  const result = Promise.withResolvers<BridgeStopOutcome>()
+  const socket = connectInbox(
+    socketPath,
+    (line) => {
+      const answer = answerFor(line, id)
+      if (answer["ok"] !== true) {
+        const reason = typeof answer["error"] === "string" ? answer["error"] : line
+        throw new Error(`the Legion inbox refused the stop: ${reason}`)
+      }
+      const outcome = answer["outcome"]
+      const withdrawn: unknown = answer["withdrawn"]
+      if (outcome === "stopped" && Array.isArray(withdrawn) && withdrawn.every(isId)) {
+        result.resolve({ outcome, withdrawn })
+      } else if ((outcome === "nothing" || outcome === "not_taken") && withdrawn === undefined) {
+        result.resolve({ outcome })
+      } else {
+        throw new Error("the Legion inbox answered the stop with an invalid outcome")
+      }
+    },
+    result.reject,
+  )
+  const timer = setTimeout(() => result.resolve({ outcome: "not_taken" }), STOP_ANSWER_MS)
+  const abort = (): void => result.reject(new Error("the channel server is shutting down"))
+  signal?.addEventListener("abort", abort)
+  socket.write(`${JSON.stringify({ id, kind: "stop", turn })}\n`)
+  return result.promise.finally(() => {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", abort)
+    socket.destroy()
+  })
+}
+
+export function watchTurns(
+  socketPath: string,
+  report: (turn: BridgeTurn | undefined) => void,
+  signal?: AbortSignal,
+): () => void {
+  let socket: Socket | undefined
+  let firstAnswer: ReturnType<typeof setTimeout> | undefined
+  let reconnect: ReturnType<typeof setTimeout> | undefined
+  let hasState = false
+  const open = (): void => {
+    const id = randomUUID()
+    const lost = (): void => {
+      if (socket !== opened) return
+      socket = undefined
+      clearTimeout(firstAnswer)
+      opened.destroy()
+      reconnect = setTimeout(open, WATCH_RECONNECT_MS)
+      if (hasState) {
+        hasState = false
+        report(undefined)
+      }
+    }
+    const opened = connectInbox(
+      socketPath,
+      (line) => {
+        const answer = answerFor(line, id)
+        const running = answer["running"]
+        const turn = answer["turn"]
+        if (running === true && isId(turn)) {
+          clearTimeout(firstAnswer)
+          hasState = true
+          report({ running, turn })
+        } else if (running === false && turn === undefined) {
+          clearTimeout(firstAnswer)
+          hasState = true
+          report({ running })
+        } else {
+          throw new Error("the Legion inbox answered the watch with an invalid turn state")
+        }
+      },
+      lost,
+    )
+    socket = opened
+    firstAnswer = setTimeout(lost, WATCH_FIRST_ANSWER_MS)
+    opened.write(`${JSON.stringify({ id, kind: "turns" })}\n`)
+  }
+  const close = (): void => {
+    signal?.removeEventListener("abort", close)
+    clearTimeout(reconnect)
+    clearTimeout(firstAnswer)
+    const opened = socket
+    socket = undefined
+    opened?.destroy()
+  }
+  if (signal?.aborted !== true) {
+    signal?.addEventListener("abort", close)
+    open()
+  }
+  return close
+}
+
+export interface PaneCard {
+  readonly text: string
+  readonly dispatchMessageId?: string
+}
+
+export interface PaneCardInbox extends ChannelNotifier {
+  readonly card: NonNullable<ChannelNotifier["card"]>
+  readonly take: (event: ModEvent) => PaneCard | undefined
+  readonly move: (sessionId: string | undefined) => void
+}
+
+const PANE_CARD_PREFIX = "envoy:\n"
+const PANE_CARD_LIMIT = 64
+const PANE_CARD_ECHO_MS = 30_000
+
+export function paneCardText(content: readonly ModContentBlock[]): string | undefined {
+  if (content.length !== 2) return undefined
+  const [head, tail] = content
+  const first = head?.type === "text" ? head["text"] : undefined
+  const last = tail?.type === "text" ? tail["text"] : undefined
+  if (
+    typeof first !== "string" ||
+    !first.startsWith(PANE_CARD_PREFIX) ||
+    typeof last !== "string" ||
+    last === "" ||
+    last.includes("\n")
+  ) {
+    return undefined
+  }
+  return `${first}\n${last}`
+}
+
+export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneCardInbox {
+  type Expected = {
+    readonly digest: string
+    readonly dispatchMessageId?: string
+    expiry?: NodeJS.Timeout
+  }
+  let session: string | undefined = sessionId
+  const waiting = new Set<Expected>()
+  const remove = (entry: Expected): void => {
+    waiting.delete(entry)
+    clearTimeout(entry.expiry)
+  }
+
+  return {
+    notification: (input) => inbox.notification(input),
+    async card(input) {
+      const { content } = input
+      const split = content.lastIndexOf("\n")
+      if (
+        session === undefined ||
+        !content.startsWith(PANE_CARD_PREFIX) ||
+        split < PANE_CARD_PREFIX.length ||
+        split === content.length - 1
+      ) {
+        return (await inbox.notification(input)) ?? undefined
+      }
+      const entry: Expected = {
+        digest: createHash("sha256").update(content).digest("base64"),
+        ...(input.dispatchMessageId === undefined
+          ? {}
+          : { dispatchMessageId: input.dispatchMessageId }),
+      }
+      if (waiting.size === PANE_CARD_LIMIT) {
+        const oldest = waiting.values().next().value
+        if (oldest !== undefined) remove(oldest)
+      }
+      waiting.add(entry)
+      let outcome: ChannelNotificationOutcome | undefined
+      try {
+        outcome =
+          (await inbox.notification({
+            ...input,
+            blocks: [
+              { type: "text", text: content.slice(0, split) },
+              { type: "text", text: content.slice(split + 1) },
+            ],
+          })) ?? undefined
+      } catch (error) {
+        remove(entry)
+        throw error
+      }
+      if (waiting.has(entry)) {
+        entry.expiry = setTimeout(() => remove(entry), PANE_CARD_ECHO_MS).unref()
+      }
+      return outcome
+    },
+    take(event) {
+      if (
+        waiting.size === 0 ||
+        event.kind !== "append" ||
+        event.door !== "prompt" ||
+        event.origin.kind !== "unclassified" ||
+        event.message.type !== "user" ||
+        event.message.isMeta === true
+      ) {
+        return undefined
+      }
+      const text = paneCardText(event.message.content)
+      if (text === undefined) return undefined
+      const digest = createHash("sha256").update(text).digest("base64")
+      for (const entry of waiting) {
+        if (entry.digest !== digest) continue
+        remove(entry)
+        return entry.dispatchMessageId === undefined
+          ? { text }
+          : { text, dispatchMessageId: entry.dispatchMessageId }
+      }
+      return undefined
+    },
+    move(next) {
+      if (next === session) return
+      session = next
+      for (const entry of waiting) remove(entry)
+    },
+  }
+}

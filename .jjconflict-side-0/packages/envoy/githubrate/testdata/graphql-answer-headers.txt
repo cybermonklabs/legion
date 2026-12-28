@@ -1,0 +1,6 @@
+# The rate headers of one real GitHub GraphQL answer, captured at Thu Dec  3 23:10:16 UTC 2026 (date -u) with gh api -i graphql -f query='{ rateLimit { cost remaining } }', every other header removed and these kept as gh printed them.
+X-Ratelimit-Limit: 10000
+X-Ratelimit-Remaining: 3273
+X-Ratelimit-Reset: 1796340919
+X-Ratelimit-Resource: graphql
+X-Ratelimit-Used: 6727

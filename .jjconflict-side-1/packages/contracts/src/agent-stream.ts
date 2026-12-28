@@ -1,0 +1,563 @@
+import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
+
+export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
+
+export const AGENT_STREAM_PROTOCOL = 1 as const;
+
+export function agentStreamFramesSubject(sessionID: string): string {
+  return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.frames`;
+}
+
+export function agentStreamControlSubject(sessionID: string): string {
+  return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.control`;
+}
+
+export const AGENT_STREAM_WATCH_TTL_MS = 30_000;
+
+export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
+
+export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
+
+export const AGENT_STREAM_INTERRUPT_ANSWER_MS = 5_000;
+
+export const AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS = 60_000;
+
+export const AGENT_STREAM_LIMITS = {
+  partChars: 16_000,
+  toolChars: 8_000,
+  modelChars: 200,
+  historyMessages: 200,
+  historyBytes: 512 * 1024,
+  snapshotIntervalMs: 100,
+  commands: 500,
+  commandNameChars: 100,
+  commandDescriptionChars: 200,
+  turnIdChars: 200,
+  stopReasonChars: 200,
+  withdrawnMessages: 100,
+} as const;
+
+export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
+
+export const AGENT_STREAM_TRANSCRIPT_SEQ = 1;
+
+export const AGENT_STREAM_HISTORY_TIE_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+export function isAgentStreamHistoryTie(value: unknown): value is string {
+  return typeof value === "string" && AGENT_STREAM_HISTORY_TIE_PATTERN.test(value);
+}
+
+interface AgentStreamHistoryPosition {
+  readonly at: number;
+  readonly historyTie?: string;
+}
+
+function wireHistoryTie(position: AgentStreamHistoryPosition): string | undefined {
+  return position.historyTie;
+}
+
+export function compareAgentStreamHistoryPosition<T extends AgentStreamHistoryPosition>(
+  left: T,
+  right: T,
+  tieOf: (position: T) => string | undefined = wireHistoryTie
+): number {
+  if (left.at !== right.at) return left.at - right.at;
+  const leftTie = tieOf(left);
+  const rightTie = tieOf(right);
+  if (leftTie === rightTie) return 0;
+  if (leftTie === undefined) return 1;
+  if (rightTie === undefined || leftTie < rightTie) return -1;
+  return 1;
+}
+
+export type AgentStreamPart =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "reasoning"; readonly text: string }
+  | {
+      readonly type: "tool-call";
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly argsText: string;
+    };
+
+export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
+
+export function isAgentStreamEventId(id: string): boolean {
+  return id.startsWith(AGENT_STREAM_EVENT_ID_PREFIX);
+}
+
+const PI_CARD_ID_PREFIX = "c";
+const PI_CARD_ID_SEPARATOR = ":";
+const PI_CARD_ID = new RegExp(
+  String.raw`^${PI_CARD_ID_PREFIX}-?\d+(?:\.\d+)?(?:e[+-]?\d+)?${PI_CARD_ID_SEPARATOR}`
+);
+
+export function agentStreamPiCardId(timestamp: number, card: string): string {
+  return `${PI_CARD_ID_PREFIX}${timestamp}${PI_CARD_ID_SEPARATOR}${card}`;
+}
+
+export function isAgentStreamPiCardId(id: string): boolean {
+  return PI_CARD_ID.test(id);
+}
+
+export const AGENT_STREAM_SOURCE_HEADING_SUFFIX = ":";
+
+const PI_CARD_SOURCE = "Envoy message";
+const PI_CARD_FROM = `${PI_CARD_SOURCE} from `;
+const PI_CARD_HEADING_END = `${AGENT_STREAM_SOURCE_HEADING_SUFFIX}\n\n`;
+const PI_CARD_BARE_HEADING = `${PI_CARD_SOURCE}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+const PI_CARD_BARE_PREFIX = `${PI_CARD_SOURCE}${PI_CARD_HEADING_END}`;
+
+export function agentStreamCardOrigin(sender: string | undefined): string {
+  return sender === undefined ? PI_CARD_SOURCE : `${PI_CARD_FROM}${sender}`;
+}
+
+export function formatAgentStreamPiCardText(from: string | undefined, body: string): string {
+  return `${agentStreamCardOrigin(from)}${PI_CARD_HEADING_END}${body}`;
+}
+
+export function splitAgentStreamPiCardText(text: string): { heading: string; body: string } {
+  if (text.startsWith(PI_CARD_FROM)) {
+    const end = text.indexOf(PI_CARD_HEADING_END, PI_CARD_FROM.length);
+    if (end !== -1) {
+      return {
+        heading: text.slice(0, end + AGENT_STREAM_SOURCE_HEADING_SUFFIX.length),
+        body: text.slice(end + PI_CARD_HEADING_END.length),
+      };
+    }
+  }
+  return {
+    heading: PI_CARD_BARE_HEADING,
+    body: text.startsWith(PI_CARD_BARE_PREFIX) ? text.slice(PI_CARD_BARE_PREFIX.length) : text,
+  };
+}
+
+export interface AgentStreamDeliveredMessage {
+  readonly sender: string;
+  readonly body: string;
+  readonly notes: readonly string[];
+}
+
+export function agentStreamDeliveredHeading(sender: string): string {
+  return `${agentStreamCardOrigin(sender)}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+}
+
+export function formatAgentStreamDeliveredMessage(message: AgentStreamDeliveredMessage): string[] {
+  return [agentStreamDeliveredHeading(message.sender), message.body, ...message.notes];
+}
+
+export function readAgentStreamDeliveredMessage(
+  message: Pick<AgentStreamMessage, "parts" | "sender">
+): AgentStreamDeliveredMessage | undefined {
+  const { sender } = message;
+  if (sender === undefined) return undefined;
+  const [heading, body = "", ...notes] = message.parts.flatMap((part) =>
+    part.type === "text" ? [part.text] : []
+  );
+  return heading === agentStreamDeliveredHeading(sender) ? { body, notes, sender } : undefined;
+}
+
+export interface AgentStreamMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly at: number;
+  readonly historyTie?: string;
+  readonly parts: readonly AgentStreamPart[];
+  readonly streaming: boolean;
+  readonly dispatchMessageId?: string;
+  readonly sender?: string;
+  readonly model?: string;
+}
+
+export interface AgentStreamToolResult {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly at: number;
+  readonly output: string;
+  readonly isError: boolean;
+}
+
+export interface AgentStreamCommand {
+  readonly name: string;
+  readonly description?: string;
+  readonly source: "builtin" | "extension" | "prompt" | "skill";
+  readonly terminalOnly?: true;
+}
+
+export function isTypableCommandName(name: string): boolean {
+  return /^[^\s\p{Cc}]+$/u.test(name);
+}
+
+export interface AgentStreamSettingsReported {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "settings";
+  readonly seq: number;
+  readonly reported: true;
+  readonly model?: string;
+  readonly models: readonly string[];
+  readonly thinking: {
+    readonly level: string | null;
+    readonly levels: readonly string[];
+  } | null;
+}
+
+export interface AgentStreamSettingsUnreported {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "settings";
+  readonly seq: number;
+  readonly reported: false;
+}
+
+export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
+
+export interface AgentStreamConversationFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "conversation";
+  readonly seq: number;
+  readonly id: string;
+  readonly changed?: true;
+}
+
+export interface AgentStreamReplayNeededFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "replay-needed";
+  readonly seq: number;
+}
+
+export type AgentStreamTurnFrame = {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "turn";
+  readonly seq: number;
+} & (
+  | { readonly running: true; readonly turnId: string }
+  | { readonly running: false; readonly turnId?: never }
+) &
+  (
+    | { readonly stoppable: true; readonly reason?: never }
+    | { readonly stoppable: false; readonly reason: string }
+  );
+
+export type AgentStreamFrame =
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "message";
+      readonly seq: number;
+      readonly conversationSeq?: number;
+      readonly message: AgentStreamMessage;
+      readonly supersedes?: readonly string[];
+      readonly publishedAt?: number;
+      readonly relayedAt?: number;
+    }
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "tool-result";
+      readonly seq: number;
+      readonly conversationSeq?: number;
+      readonly result: AgentStreamToolResult;
+      readonly publishedAt?: number;
+      readonly relayedAt?: number;
+    }
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "conversation-cleared";
+      readonly seq: number;
+    }
+  | AgentStreamConversationFrame
+  | AgentStreamTurnFrame
+  | AgentStreamSettings
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "commands";
+      readonly seq: number;
+      readonly commands: readonly AgentStreamCommand[];
+    }
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "context";
+      readonly seq: number;
+      readonly tokens: number;
+      readonly contextWindow: number;
+      readonly interval?: number;
+      readonly at?: number;
+      readonly readAt?: number;
+    }
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "context-cleared";
+      readonly seq: number;
+      readonly interval?: number;
+      readonly at?: number;
+      readonly readAt?: number;
+    };
+
+export interface AgentStreamControlMessage {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "replay" | "watch";
+}
+
+export const AGENT_STREAM_HISTORY_PROBE = "probe" as const;
+export const AGENT_STREAM_HISTORY_CURSOR_BYTES = 256;
+
+export interface AgentStreamHistoryRequest {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "history";
+  readonly before: string;
+}
+
+const historyCursorEncoder = new TextEncoder();
+
+export function parseAgentStreamHistoryRequest(value: unknown): AgentStreamHistoryRequest | null {
+  if (!isWireObject(value)) return null;
+  const { v, type, before } = value;
+  if (
+    v !== AGENT_STREAM_PROTOCOL ||
+    type !== "history" ||
+    typeof before !== "string" ||
+    before.length === 0 ||
+    before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES ||
+    historyCursorEncoder.encode(before).length > AGENT_STREAM_HISTORY_CURSOR_BYTES
+  ) {
+    return null;
+  }
+  return { v, type, before };
+}
+
+export type AgentStreamInterrupt = {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "interrupt";
+  readonly turnId: string;
+};
+
+export type AgentStreamInterruptAnswer = { readonly v: typeof AGENT_STREAM_PROTOCOL } & (
+  | { readonly outcome: "stopped"; readonly withdrawn: string[]; readonly reason?: never }
+  | { readonly outcome: "nothing_to_stop"; readonly withdrawn?: never; readonly reason?: never }
+  | { readonly outcome: "cannot_stop"; readonly withdrawn?: never; readonly reason: string }
+);
+
+function isWireObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isBoundedStopText(value: unknown, limit: number): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.length <= limit) return true;
+  if (value.length > limit * 2) return false;
+  let chars = 0;
+  for (const _ of value) {
+    chars += 1;
+    if (chars > limit) return false;
+  }
+  return true;
+}
+
+export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurnFrame {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "turn" ||
+    typeof value["seq"] !== "number" ||
+    !Number.isSafeInteger(value["seq"]) ||
+    value["seq"] < 1 ||
+    typeof value["running"] !== "boolean" ||
+    typeof value["stoppable"] !== "boolean"
+  ) {
+    return false;
+  }
+  return (
+    (value["running"]
+      ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
+      : !("turnId" in value)) &&
+    (value["stoppable"]
+      ? !("reason" in value)
+      : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
+  );
+}
+
+export function parseAgentStreamInterrupt(value: unknown): AgentStreamInterrupt | null {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["type"] !== "interrupt" ||
+    !isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
+  ) {
+    return null;
+  }
+  return value as AgentStreamInterrupt;
+}
+
+function isWithdrawnMessageList(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > AGENT_STREAM_LIMITS.withdrawnMessages) return false;
+  for (const id of value) {
+    if (typeof id !== "string") return false;
+  }
+  return true;
+}
+
+function isInterruptAnswer(value: unknown): value is AgentStreamInterruptAnswer {
+  if (!isWireObject(value) || value["v"] !== AGENT_STREAM_PROTOCOL) return false;
+  switch (value["outcome"]) {
+    case "stopped":
+      return !("reason" in value) && isWithdrawnMessageList(value["withdrawn"]);
+    case "nothing_to_stop":
+      return !("withdrawn" in value) && !("reason" in value);
+    case "cannot_stop":
+      return (
+        !("withdrawn" in value) &&
+        isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars)
+      );
+    default:
+      return false;
+  }
+}
+
+export function parseAgentStreamInterruptAnswer(value: unknown): AgentStreamInterruptAnswer | null {
+  return isInterruptAnswer(value) ? value : null;
+}
+
+export interface AgentStreamResponder {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly responding: boolean;
+}
+
+export interface AgentStreamReplay {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly session_id: string;
+  readonly frames: readonly AgentStreamFrame[];
+  readonly conversation?: AgentStreamConversationFrame;
+  readonly earlier?: string | null;
+  readonly unwatchedThrough?: number;
+}
+
+export interface AgentStreamHistoryPage {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "history";
+  readonly session_id: string;
+  readonly frames: readonly AgentStreamFrame[];
+  readonly earlier?: string;
+}
+
+export function capAgentStreamText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  if (
+    text.length <= limit + AGENT_STREAM_TRUNCATION_SUFFIX.length &&
+    text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)
+  ) {
+    return text;
+  }
+  const code = text.codePointAt(limit - 1);
+  const end = code !== undefined && code > 0xffff ? limit - 1 : limit;
+  return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX;
+}
+
+export function dispatchEventBody(body: string): { readonly body: string; readonly cut: boolean } {
+  if (body.length <= DISPATCH_EVENT_BODY_MAX) return { body, cut: false };
+  const before = body.charCodeAt(DISPATCH_EVENT_BODY_MAX - 1);
+  const at = body.charCodeAt(DISPATCH_EVENT_BODY_MAX);
+  const astride = before >= 0xd800 && before <= 0xdbff && at >= 0xdc00 && at <= 0xdfff;
+  const head = body.slice(0, astride ? DISPATCH_EVENT_BODY_MAX - 1 : DISPATCH_EVENT_BODY_MAX);
+  const blank = head.lastIndexOf("\n\n");
+  if (blank > 0) return { body: head.slice(0, blank), cut: true };
+  const line = head.lastIndexOf("\n");
+  return { body: line > 0 ? head.slice(0, line) : head, cut: true };
+}
+
+export function shellCommandFrom(body: string): string | undefined {
+  if (!body.startsWith("!")) return undefined;
+  const command = body.slice(1).trim();
+  return command === "" ? undefined : command;
+}
+
+export const SHELL_COMMAND_REPORT_SEPARATOR = "\n\n";
+
+export const SHELL_OUTPUT_MAX = 8_000;
+
+export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
+
+export const MOVED_ACCEPTED_SEND_REPLY =
+  "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
+
+const EXIT_STATUS_PREFIX = "The command ended with exit status ";
+const SIGNAL_PREFIX = "The command was killed by ";
+const TIMEOUT_PREFIX = "The command was stopped after ";
+const TIMEOUT_SUFFIX = " ms.";
+const SPAWN_FAILURE_PREFIX = "The command could not start: ";
+const STATUS_END = ".";
+const LINE_BREAKS = /[\r\n\u2028\u2029]+/gu;
+
+export const SHELL_COMMAND_REPORT_TEXT = {
+  empty: "The command printed nothing.",
+  cut: `The output was cut at ${SHELL_OUTPUT_MAX} characters.`,
+  withheld: `The agent was not handed this output: ${MOVED_SESSION_REASON}`,
+  stopped: "The command was stopped.",
+  exitStatus: (code: number | null) => `${EXIT_STATUS_PREFIX}${code}${STATUS_END}`,
+  signal: (signal: string) => `${SIGNAL_PREFIX}${signal}${STATUS_END}`,
+  timeout: (limitMs: number) => `${TIMEOUT_PREFIX}${limitMs}${TIMEOUT_SUFFIX}`,
+  spawnFailure: (detail: string) =>
+    `${SPAWN_FAILURE_PREFIX}${detail.replace(LINE_BREAKS, " ")}${STATUS_END}`,
+} as const;
+
+export function isShellCommandReport(text: string, body: string): boolean {
+  return (
+    body.startsWith("!") &&
+    text.startsWith(body) &&
+    text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length)
+  );
+}
+
+export function shellCommandReportOutput(text: string, body: string): string | undefined {
+  return isShellCommandReport(text, body)
+    ? text.slice(body.length + SHELL_COMMAND_REPORT_SEPARATOR.length)
+    : undefined;
+}
+
+const FENCE = /^(`{3,})\n/u;
+const CUT_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.cut;
+const WITHHELD_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.withheld;
+const EXIT_STATUS_DETAIL = /^-?[1-9]\d*$/u;
+const SIGNAL_DETAIL = /^SIG[A-Z0-9]+(?:[+-]\d+)?$/u;
+const TIMEOUT_DETAIL = /^-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)$/u;
+
+function matchesStatus(
+  status: string,
+  prefix: string,
+  detail: RegExp,
+  suffix = STATUS_END
+): boolean {
+  return (
+    status.startsWith(prefix) &&
+    status.endsWith(suffix) &&
+    detail.test(status.slice(prefix.length, -suffix.length))
+  );
+}
+
+export function completedShellOutput(text: string, body: string): string | undefined {
+  const output = shellCommandReportOutput(text, body);
+  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
+  const fence = FENCE.exec(output)?.[1];
+  let end: number;
+  if (fence === undefined) {
+    if (!output.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
+    end = SHELL_COMMAND_REPORT_TEXT.empty.length;
+  } else {
+    const close = output.indexOf(fence, fence.length + 1);
+    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
+    end = close + fence.length;
+  }
+
+  let tail = output.slice(end);
+  if (tail.endsWith(WITHHELD_TRAILER)) tail = tail.slice(0, -WITHHELD_TRAILER.length);
+  const cut = tail.startsWith(CUT_TRAILER);
+  if (cut) tail = tail.slice(CUT_TRAILER.length);
+  if (tail === "") return output;
+  if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
+  const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
+  if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
+    return status.endsWith(STATUS_END) && status.search(LINE_BREAKS) === -1 ? output : undefined;
+  }
+  const validStatus =
+    status === SHELL_COMMAND_REPORT_TEXT.stopped ||
+    matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL) ||
+    matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
+    matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX);
+  return validStatus ? output : undefined;
+}

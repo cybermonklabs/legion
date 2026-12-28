@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "context": {
+      "$ref": "#/components/schemas/GoingContextInput"
+    },
+    "project": {
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "words"
+  ],
+  "type": "object"
+}

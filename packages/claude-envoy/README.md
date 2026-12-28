@@ -185,6 +185,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   listener follows those topics again. A refusal or a lost relay subject after that notice is told
   once more, as Envoy inbound unavailable. A session whose shutdown has begun registers nothing,
   and is told neither that Envoy inbound is unavailable nor that it is restored.
+  The notices that Envoy inbound is unavailable or restored, and that a registration is not
+  recorded for certain, are status lines: they ask nothing of the model, since the stream keeps
+  the session's messages and the session registers again on its own, so none starts a turn. In a
+  terminal session the mod appends each as a row, idle or not, and quotes none at a turn's end;
+  the first request of the next turn reads it. The GitHub-topics notices start a turn as any
+  notice does, since a withheld GitHub message may be lost.
 - No receipt is published. A role message reaches this session as a forward the listener stored on
   the session's own subject, which its consumer relays and whose `done` answers for it; the
   listener waits only for the stream's acknowledgement that it stored the forward. A frame's reply
@@ -513,6 +519,8 @@ and does not register.
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
+  A status line (an Envoy inbound outage, or its end) is never queued: it waits in the inbox for
+  the hook's next tool call, idle or not, so it starts no turn.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
@@ -1002,7 +1010,7 @@ configuration directory, so put `env -u CLAUDE_CONFIG_DIR` in front of the comma
 default `~/.claude`. Each scope that holds the plugin (user, project) updates on its own, so run
 the update in each one.
 Each release publishes its own changelog entries into its GitHub release body, rendered from the
-fragments its own commits added, and each fragment stays under `.changes/unreleased/`.
+fragments its own commits added under `.changes/unreleased/`.
 `CHANGELOG.md` is the history before that and stops where the fragments begin.
 
 ## How a message reaches the model

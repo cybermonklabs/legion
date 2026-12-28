@@ -1,0 +1,18 @@
+# lib/host-records-pi-handled.ts
+
+Oh My Pi message-handling schedules called by `PiScenarios` in the [relay proof](../host-records-relay.md); the table also selects message-kind and side-question cases for the [pod proof](../host-records-pod-kind.md).
+Each runner takes the scenario context and an evidence directory.
+
+`messageKinds` kills topic posts, steer messages and asides before their effect, after the row and after the completion record.
+It checks the row/record state at the boundary and one effect after recovery and an ordinary repeat.
+A person's attempt is recorded before the message is handed over, so those kills are set only once the plugin holds at `before-hand`: the first append is not the completion.
+`sideQuestion` compares provider calls, scratch Dispatch answers and records for answered, interrupted and answered-but-unrecorded questions.
+`burstNextStep` requires all sixteen messages in stream order in both the saved journal and the next model input.
+It lets the busy reply end only once the plugin has looked for each of them, and each line must be older than that end.
+`twoRoutes` requires one event delivered through topic and direct routes to show once in either order, including while handling is pending.
+
+`manyRecords` adds 20,001 synthetic completion records as load to a stopped journal; the oldest and subsequent messages under test are real.
+`laterAttempts` ages saved record times by 71 and then 73 hours without moving the process clock.
+`modelWaitsForLine` locks the isolated SQL session row and requires no saved message or provider exposure while progress continues.
+`streamRestored` uses JetStream's own snapshot/restore and requires suppression to survive reused stream sequences.
+The enclosing runner checks provider-before-save violations and owns cleanup.

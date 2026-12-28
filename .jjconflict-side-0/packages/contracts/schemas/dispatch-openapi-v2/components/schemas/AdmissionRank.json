@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "order": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "readAt": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "setting": {
+      "enum": [
+        "priority_first",
+        "board_rank_alone"
+      ],
+      "type": "string"
+    },
+    "unread": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RankUnread"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "order",
+    "readAt",
+    "unread"
+  ],
+  "type": "object"
+}

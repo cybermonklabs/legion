@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Add append-only host records, source-bound repeat matching, durable follow-drain state (`adoptFollows`, `endFollowsAt`, `resumeFollows`, `endedFollowsDrained`), and a relay delivery coordinator with separate admission and durable completion. Records retain exact message attempts, command results, follow state and gap identities without count eviction. Storage outages keep delivery pending, and confirmed adapters bind receipts to the original conversation and exact saved row. Preserve optional unknown records and import prior host state at each detected rollback takeover. The notice of missing mail now says that more messages can be lost in the same way until the session takes its next one.
+time: 2026-12-27T06:50:00Z
+custom:
+  Issue: INFRA-8612

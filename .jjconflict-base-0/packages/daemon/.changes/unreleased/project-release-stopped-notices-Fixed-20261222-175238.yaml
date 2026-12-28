@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Pod notices for a finished tree no longer go to the old session of an
+    architect stopped by a project release. The daemon uses the same fallback
+    as for an architect stopped by the close. It still waits for an architect
+    the next boot will start for an active retrospective.
+time: 2026-12-22T17:52:38Z
+custom:
+    Issue: pr11647

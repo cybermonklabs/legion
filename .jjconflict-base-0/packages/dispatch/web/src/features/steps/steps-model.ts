@@ -1,0 +1,127 @@
+import { answeredText, setModelText } from "@legion/contracts/step-answers";
+
+import type { IssueSteps, StepRecord } from "../../api/types";
+
+type AnsweredStep = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["planned"]>[number];
+
+export type AnsweredState = AnsweredStep["state"];
+
+export type RunState = Exclude<AnsweredState, "not started">;
+
+export type OtherState = { state: "other"; result: string };
+
+export type ShownState = { state: RunState } | OtherState;
+
+type SentBack = Extract<RunState, "failed" | "stopped">;
+
+export type StepEnd =
+  | { state: Exclude<RunState, SentBack> }
+  | { state: SentBack; returnedTo: string | null }
+  | OtherState;
+
+export interface StepCommits {
+  start: string | null;
+  end: string | null;
+}
+
+export type StepRow = StepEnd & {
+  id: string;
+  label: string;
+  role: string;
+  type: string;
+  agent: string;
+  model: string;
+  setModel: string;
+  answered: string;
+  attempt: number;
+  started: string | null;
+  ended: string | null;
+  commits: StepCommits | null;
+  fixOf: string | null;
+};
+
+export type PlannedStep = { step: number; name: string } & ({ state: "not started" } | ShownState);
+
+export interface StepTaskRows {
+  task: string;
+  needs: string[] | null;
+  planned: PlannedStep[];
+  rows: StepRow[];
+}
+
+const KIND_LABELS: Readonly<Record<Exclude<StepRecord["kind"], "step">, string>> = {
+  merge: "Merge",
+  retro: "Retro",
+};
+
+function returnPlace(place: number | null): string | null {
+  if (place === null) return null;
+  return place === 0 ? "the retro" : `step ${place}`;
+}
+
+function stepEnd(record: StepRecord): StepEnd {
+  switch (record.result) {
+    case "":
+      return { state: "running" };
+    case "passed":
+      return { state: "passed" };
+    case "failed":
+    case "stopped":
+      return { returnedTo: returnPlace(record.returned_to), state: record.result };
+    default:
+      return { result: record.result satisfies never, state: "other" };
+  }
+}
+
+function stepRow(record: StepRecord): StepRow {
+  const start = record.start_commit || null;
+  const end = record.end_commit || null;
+  return {
+    ...stepEnd(record),
+    agent: record.agent,
+    answered: answeredText(record),
+    attempt: record.attempt,
+    commits: start === null && end === null ? null : { end, start },
+    ended: record.ended_at,
+    fixOf: record.fix_check || null,
+    id: record.id,
+    label: record.kind === "step" ? String(record.step) : (KIND_LABELS[record.kind] ?? record.kind),
+    model: record.model,
+    role: record.role,
+    setModel: setModelText(record) ?? "",
+    started: record.started_at,
+    type: record.type,
+  };
+}
+
+function plannedStep(answered: AnsweredStep): PlannedStep {
+  const { name, step } = answered;
+  switch (answered.state) {
+    case "not started":
+    case "running":
+    case "passed":
+    case "failed":
+    case "stopped":
+      return { name, state: answered.state, step };
+    default:
+      return { name, result: answered.state satisfies never, state: "other", step };
+  }
+}
+
+export function stepTasks(steps: IssueSteps): StepTaskRows[] {
+  return (steps.tasks ?? []).map((task) => ({
+    needs: task.needs ?? null,
+    planned: (task.planned ?? []).map(plannedStep),
+    rows: (task.steps ?? []).map(stepRow),
+    task: task.task,
+  }));
+}
+
+export function stepVariant(steps: IssueSteps): string | null {
+  const records = (steps.tasks ?? []).flatMap((task) => task.steps ?? []);
+  const newest = Math.max(...records.map((record) => record.generation));
+  const named = records.find(
+    (record) => record.generation === newest && record.experiment != null && record.variant != null
+  );
+  return named === undefined ? null : `Experiment ${named.experiment}: variant ${named.variant}`;
+}

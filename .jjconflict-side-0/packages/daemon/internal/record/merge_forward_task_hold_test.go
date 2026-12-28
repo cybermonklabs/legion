@@ -1,0 +1,71 @@
+package record
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
+
+func TestTheMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
+	t.Parallel()
+	for _, ran := range []bool{false, true} {
+		name := "before the first run"
+		if ran {
+			name = "the ended run names the open pull request"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, tx, records := t.Context(), runFixtureTx(t), NewStore()
+			issue := issueFixture(planIssue)
+			issue.Phase = phase.Merging
+			must(t, writeIssue(ctx, tx, records, issue))
+			place := TaskPlace{Kind: PlaceMerge}
+			putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+				ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},
+				[]PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+					BlockText: "Build the widget.", Merges: true, State: TaskRunning, Place: place}}, nil)
+			task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+			branch, err := records.AssignTaskBranch(ctx, tx, task)
+			must(t, err)
+			first := PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch, Number: 41,
+				Base: "feature/widget", HeadSHA: "head-41", State: PullRequestOpen, Failing: []string{}}
+			must(t, records.PutPullRequest(ctx, tx, first))
+			const token claim.Token = "legion-legion-legion-208-merger"
+			if ran {
+				start := runStart(place.StepPlace("a"), token, planGivenAt)
+				start.Entry = RunEntry{Entry: 1}
+				run, err := records.StartRun(ctx, tx, task, place, start)
+				must(t, err)
+				end(t, tx, run.Ref)
+			}
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch,
+				Number: 42, Base: issue.DefaultBranch, HeadSHA: "head-42", MergeSHA: "merge-42",
+				State: PullRequestMerged, MergedAt: planGivenAt, Failing: []string{}}))
+			ranked, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
+			if ranked == nil || ranked.Number != 42 || !MergedInMerging(ranked, phase.Merging) {
+				t.Fatalf("the ranked merge row = %+v, want merged #42 onto the default base, the premise", ranked)
+			}
+			own, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
+			want := 42
+			if ran {
+				want = 41
+			}
+			if own == nil || own.Number != want {
+				t.Fatalf("the run-owned merge row = %+v, want #%d (has an ended run: %t)", own, want, ran)
+			}
+			if got := MergedInMerging(own, phase.Merging); got != !ran {
+				t.Fatalf("the run-owned pull request reads merged %t, want %t", got, !ran)
+			}
+			first.State, first.MergeSHA, first.MergedAt = PullRequestMerged, "merge-41", planGivenAt
+			must(t, records.PutPullRequest(ctx, tx, first))
+			own, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
+			if !MergedInMerging(own, phase.Merging) {
+				t.Fatal("the merger is still owed merging after its own pull request merged")
+			}
+		})
+	}
+}

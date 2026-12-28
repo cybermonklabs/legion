@@ -1,0 +1,68 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "dependents": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerDependent"
+      },
+      "type": "array"
+    },
+    "generation_cleared_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "generation_observed": {
+      "type": "boolean"
+    },
+    "generations": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerGeneration"
+      },
+      "type": "array"
+    },
+    "merges": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerMerge"
+      },
+      "type": "array"
+    },
+    "plans": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerPlan"
+      },
+      "type": "array"
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerPull"
+      },
+      "type": "array"
+    },
+    "reopened_at": {
+      "items": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "created_at",
+    "reopened_at",
+    "generation_observed",
+    "generation_cleared_at",
+    "generations",
+    "plans",
+    "merges",
+    "pull_requests",
+    "dependents"
+  ],
+  "type": "object"
+}

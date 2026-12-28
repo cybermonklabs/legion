@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The Legion board computes and serves no number of Dispatch's own: its stored-facts map
+  `issues` and its header's `facts_updated_at` and `facts_cursor_age_seconds` give way to a
+  `telemetry` member read from the event store's views, or saying "telemetry not configured".
+  Each card's `phase_since` reads the new `legion_current.changed_at`, set only when a field's
+  value changes. A project the caller may not read answers 404 `PROJECT_NOT_FOUND` on the board's
+  route and live view. The global Pipeline page and the Delivery page's measures panel are gone;
+  their numbers are on each project's Delivery and Pipeline tabs.
+time: 2026-12-22T07:22:36Z
+custom:
+    Issue: pr11929

@@ -1,0 +1,167 @@
+package bus
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const lossCutBefore = 20
+
+const (
+	noStreamFloor      = "AckFloor.Stream == 0"
+	noConsumerFloor    = "AckFloor.Consumer == 0"
+	deliveredPastStart = "Delivered.Stream >= OptStartSeq - 1"
+)
+
+type lossCut struct {
+	session string
+	acked   int
+	whole   bool
+	pending func(lost uint64) int
+	pins    string
+}
+
+func runLossCut(t *testing.T, cut lossCut) {
+	t.Helper()
+	srv, uri := testnats.Start(t)
+	owner, consumers := cutClients(t, uri, nil)
+	ctx := testwait.Context(t)
+	const before = lossCutBefore
+	name, _ := SessionConsumerName(cut.session)
+	agent := contracts.LegacyAgentSubject(cut.session)
+	filters := []string{agent}
+
+	for i := range before {
+		publishStored(t, owner, contracts.LegacyAgentSubject(cut.session+"_bystander"), fmt.Sprintf("before %02d", i))
+	}
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = consumers.Ensure(ctx, cut.session, filters, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if !start.Created || start.StartSeq != before+1 {
+		t.Fatalf("Ensure of a session the stream holds nothing for = %+v, want the consumer created at %d, the sequence after the stream's last", start, before+1)
+	}
+	if cut.acked > 0 {
+		pull := pullSession(t, consumers, cut.session)
+		for i := range cut.acked {
+			seq := publishStored(t, owner, agent, fmt.Sprintf("acked %02d", i))
+			if err := requireNext(t, pull, seq, "the consumer delivers its agent subject's messages in stream order").Ack(); err != nil {
+				t.Fatalf("ack %d: %v", seq, err)
+			}
+		}
+		pull.Stop()
+	}
+	waitForAckFloor(t, consumers, cut.session, uint64(before+cut.acked))
+	waitForAckPending(t, consumers, cut.session, 0)
+
+	keep := func(size int64) int64 { return size/2 + 1 }
+	if cut.whole {
+		keep = func(int64) int64 { return 0 }
+	}
+	ownerBefore, consumersBefore := reconnectsBeforeCut(owner, consumers)
+	size, kept := srv.CutStream(t, Stream, keep)
+	t.Logf("cut the stream's first message block from %d bytes to %d and removed the stream's index", size, kept)
+	awaitReconnectsAfterCut(t, owner, consumers, ownerBefore, consumersBefore)
+	state := streamStateAfterCut(t, consumers)
+	lost := state.lastSeq
+	t.Logf("after the cut the stream's last sequence is %d, where it was %d", lost, before+cut.acked)
+	if cut.whole && lost != 0 {
+		t.Fatalf("the stream's last sequence after the whole block was cut is %d, want 0", lost)
+	}
+	if !cut.whole && (lost == 0 || lost > before-2) {
+		t.Fatalf("the stream's last sequence after half the block was cut is %d, want 1 to %d, below the consumer's start %d less 2", lost, before-2, before+1)
+	}
+	reconcile := fmt.Sprintf("JetStream consumer '$G > %s > %s' delivered sequence %d past last stream sequence of %d", Stream, name, before+cut.acked, lost)
+	if log := srv.Log(); !strings.Contains(log, reconcile) {
+		var named []string
+		for line := range strings.Lines(log) {
+			if strings.Contains(line, name) {
+				named = append(named, line)
+			}
+		}
+		t.Fatalf("the server logged no %q; want its reconcile of the consumer whose delivered sequence is past the stream's end. Its lines naming %s:\n%s", reconcile, name, strings.Join(named, ""))
+	}
+	var info *jetstream.ConsumerInfo
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		info, err = consumers.Info(ctx, cut.session)
+		return err
+	}); err != nil {
+		t.Fatalf("info after the restart: %v", err)
+	}
+	t.Logf("the server reconciled the consumer: it reports the ack floor as stream %d consumer %d, the last delivery as %d and the start sequence as %d",
+		info.AckFloor.Stream, info.AckFloor.Consumer, info.Delivered.Stream, info.Config.OptStartSeq)
+
+	count := cut.pending(lost)
+	held := make([]uint64, count)
+	for i := range held {
+		held[i] = publishStored(t, owner, agent, fmt.Sprintf("held %02d", i))
+		if held[i] != lost+uint64(i)+1 {
+			t.Fatalf("message %d stored after the cut took sequence %d, want %d, after the stream's last %d", i, held[i], lost+uint64(i)+1, lost)
+		}
+	}
+	unacked := pullSession(t, consumers, cut.session)
+	for _, seq := range held {
+		requireNext(t, unacked, seq, "the server's reconcile put the consumer's next sequence after the stream's last, below its start")
+	}
+	unacked.Stop()
+	info = waitForAckPending(t, consumers, cut.session, count)
+	t.Logf("with %d awaiting an ack the server reports the ack floor as stream %d consumer %d, the last delivery as %d and the start sequence as %d; the floor this package reads from that is %d",
+		count, info.AckFloor.Stream, info.AckFloor.Consumer, info.Delivered.Stream, info.Config.OptStartSeq, ackFloor(info))
+	for condition, holds := range map[string]bool{
+		noStreamFloor:      info.AckFloor.Stream == 0,
+		noConsumerFloor:    info.AckFloor.Consumer == 0,
+		deliveredPastStart: info.Delivered.Stream+1 >= info.Config.OptStartSeq,
+	} {
+		if pinned := condition == cut.pins; holds == pinned {
+			t.Fatalf("with %d awaiting an ack, %s is %t for the consumer; want only %s false, so the cut pins that condition", count, condition, holds, cut.pins)
+		}
+	}
+
+	waitForStoredState(t, owner, cut.session)
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = consumers.RestartAtFloor(ctx, cut.session, filters)
+		return err
+	}); err != nil {
+		t.Fatalf("restart at floor: %v", err)
+	}
+	if !restarted.Created || restarted.StartSeq != lost+1 {
+		t.Errorf("RestartAtFloor with %d messages awaiting an ack = %+v, want the consumer created again at %d, after the ack floor %d the server reports", count, restarted, lost+1, lost)
+	}
+	again := pullSession(t, consumers, cut.session)
+	for _, seq := range held {
+		requireNext(t, again, seq, "the restart starts after the ack floor the server reports, so every message awaiting an ack is delivered again")
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRestartAtFloorAfterEveryMessageWasLostRedeliversPastTheStartWhenTheConsumerHadDelivered(t *testing.T) {
+	t.Parallel()
+	runLossCut(t, lossCut{
+		session: "ses_cut_whole_delivered",
+		acked:   4,
+		whole:   true,
+		pending: func(uint64) int { return lossCutBefore + 5 },
+		pins:    noConsumerFloor,
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRestartAtFloorAfterTheEndWasLostRedeliversPastTheStartWhenTheConsumerHadDeliveredNothing(t *testing.T) {
+	t.Parallel()
+	runLossCut(t, lossCut{
+		session: "ses_cut_end_nothing",
+		pending: func(lost uint64) int { return lossCutBefore - int(lost) + 5 },
+		pins:    noStreamFloor,
+	})
+}

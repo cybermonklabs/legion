@@ -1,0 +1,960 @@
+import { describe, expect, test } from "bun:test";
+import type { DispatchDelivery } from "@legion/envoy-client/delivery";
+import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import type { HandledOutcome } from "./host-records";
+import {
+  type CardDelivery,
+  type HandedTurn,
+  type TurnClaim,
+  UnwrittenFrames,
+} from "./unwritten-frames";
+
+const frameOf = (n: number, sessionId = "s1"): HandledIdentity => ({
+  sessionId,
+  source: "dispatch",
+  eventId: `event-${n}`,
+  dedupeKey: `dispatch-${n}`,
+});
+
+const SHOWN: HandledOutcome = {
+  kind: "conversation",
+  shown: true,
+  row: {
+    binding: { sessionId: "s1", journalId: "s1" },
+    journal: { journalId: "s1", incarnation: "s1" },
+    location: { kind: "entry", entryId: "row-1", ordinal: 0 },
+  },
+  writtenAt: 1,
+};
+
+const NOT_KNOWN: HandledOutcome = {
+  kind: "stop-not-known",
+  shown: false,
+  answer: {
+    kind: "dispatch-answer",
+    resource: "message",
+    id: "m-1",
+    attempt: 1,
+    target: "session:s1",
+    mode: "steer",
+    confirmedAt: 1,
+  },
+};
+
+const delivering = (
+  id: string,
+  kind: Pick<DispatchDelivery, "resource" | "direct">
+): DispatchDelivery => ({
+  ...kind,
+  id,
+  attempt: 1,
+  mode: "steer",
+  replyFields: {},
+  issueKey: null,
+  body: "Ship it.",
+});
+
+const REASON = "a Stop withdrew the message";
+
+interface Handed {
+  readonly content: unknown;
+  readonly deliverAs: CardDelivery;
+  readonly identity: HandledIdentity;
+  readonly dispatchMessageId?: string;
+}
+
+function notingClaim(saved: boolean | Promise<boolean> = true) {
+  const became: string[] = [];
+  const claim: TurnClaim = {
+    settle: async (outcome) => {
+      became.push(outcome.kind);
+      return saved;
+    },
+    release: () => {
+      became.push("released");
+    },
+    reopen: () => {
+      became.push("reopened");
+    },
+  };
+  return { claim, became };
+}
+
+const turnOf = (
+  identity: HandledIdentity,
+  claim: TurnClaim,
+  via: HandedTurn["via"] = "typed",
+  sessionID = "s1"
+): HandedTurn => ({
+  sessionID,
+  identity,
+  claim,
+  via,
+  delivery: delivering("m-1", { resource: "message" }),
+});
+
+async function settled(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setImmediate(resolve);
+  await promise;
+}
+
+function harness() {
+  const state = {
+    session: "s1",
+    hostSession: undefined as string | undefined,
+    settled: true,
+    confirms: false,
+    refuseHand: false,
+    refuseRecord: false,
+    refuseTell: false,
+    matched: undefined as string | undefined,
+  };
+  const written: HandledIdentity[] = [];
+  const notShown: { session: string; identity: HandledIdentity }[] = [];
+  const handed: Handed[] = [];
+  const saving: PromiseWithResolvers<HandledOutcome>[] = [];
+  const told: (string | undefined)[] = [];
+  const toldAsWithdrawn: boolean[] = [];
+  const withdrawn: [string, string][] = [];
+  const failures: string[] = [];
+  const notices: string[] = [];
+  const noticeFailures: string[] = [];
+  const noticeRecords: { session: string; id: string; content?: string; handed?: true }[] = [];
+  const recordFailures: string[] = [];
+  const frames = new UnwrittenFrames({
+    sessionID: () => state.session,
+    hostIsOn: (id) => id === (state.hostSession ?? state.session),
+    settled: () => state.settled,
+    handCard: (content, deliverAs, identity, dispatchMessageId) => {
+      if (state.refuseHand) throw new Error("the host refused the card");
+      handed.push({
+        content,
+        deliverAs,
+        identity,
+        ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+      });
+      if (!state.confirms) return undefined;
+      const saved = Promise.withResolvers<HandledOutcome>();
+      saving.push(saved);
+      return saved.promise;
+    },
+    cardNotShown: (session, identity) => notShown.push({ session, identity }),
+    handNotice: (_id, content) => {
+      if (state.refuseHand) throw new Error("the host refused the notice");
+      notices.push(content);
+    },
+    cardOf: (message) => (message as { readonly card?: HandledIdentity }).card,
+    matchTurn: () => state.matched,
+    written: async (identity) => {
+      written.push(identity);
+      return SHOWN;
+    },
+    tellStopped: async ({ identity }, asWithdrawn) => {
+      if (state.refuseTell) throw new Error("Dispatch did not answer");
+      told.push(identity.eventId);
+      toldAsWithdrawn.push(asWithdrawn);
+      return NOT_KNOWN;
+    },
+    turnWithdrawn: (sessionID, messageID) => withdrawn.push([sessionID, messageID]),
+    handBackFailed: (identity, error) =>
+      failures.push(`${identity.eventId}: ${(error as Error).message}`),
+    tellStoppedFailed: (messageID, error) =>
+      failures.push(`${messageID}: ${(error as Error).message}`),
+    handNoticeFailed: (error) => noticeFailures.push((error as Error).message),
+    recordNotice: (id, content) => {
+      if (state.refuseRecord) throw new Error("the session file refused the record");
+      noticeRecords.push({ session: state.session, id, content });
+    },
+    noticeHanded: (id) => {
+      if (state.refuseRecord) throw new Error("the session file refused the record");
+      noticeRecords.push({ session: state.session, id, handed: true });
+    },
+    recordNoticeFailed: (error) => recordFailures.push((error as Error).message),
+  });
+  return {
+    frames,
+    state,
+    written,
+    notShown,
+    handed,
+    saving,
+    told,
+    toldAsWithdrawn,
+    notices,
+    withdrawn,
+    failures,
+    noticeFailures,
+    noticeRecords,
+    recordFailures,
+  };
+}
+
+describe("a card handed to the host", () => {
+  test("waits under its event id and its dedupe key, and ends once written under either", async () => {
+    const { frames, written, handed } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+
+    expect(frames.sendCard("s1", "card", "aside", frame, claim)).toBe("queued");
+    expect(handed).toEqual([{ content: "card", deliverAs: "aside", identity: frame }]);
+    expect(
+      frames.waitsOnCard({ sessionId: "s1", source: "dispatch", dedupeKey: "dispatch-1" })
+    ).toBe(true);
+    expect(became).toEqual([]);
+
+    await frames.written({
+      card: { sessionId: "s1", source: "dispatch", dedupeKey: "dispatch-1" },
+    });
+
+    expect(written).toEqual([frame]);
+    expect(became).toEqual(["conversation"]);
+    expect(frames.waitsOnCard(frame)).toBe(false);
+    await frames.written({ card: { sessionId: "s1", source: "dispatch", eventId: "event-1" } });
+    expect(became).toEqual(["conversation"]);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("that delivers a mention settles its frame with the written card, once, as a direct message's or post's does; only those two name the message they deliver", async () => {
+    const { frames, written, handed } = harness();
+    const cards = [
+      delivering("mention-1", { resource: "comment" }),
+      delivering("message-1", { resource: "message" }),
+      delivering("post-1", { resource: "comment", direct: true }),
+    ].map((delivery, index) => ({ delivery, card: frameOf(index + 1), ...notingClaim() }));
+    for (const { delivery, card, claim } of cards) {
+      frames.sendCard("s1", "card", "card", card, claim, delivery);
+    }
+    for (const { card } of [...cards, ...cards]) await frames.written({ card });
+
+    expect(written).toEqual(cards.map(({ card }) => card));
+    expect(cards.map(({ became }) => became)).toEqual([
+      ["conversation"],
+      ["conversation"],
+      ["conversation"],
+    ]);
+    expect(handed.map(({ dispatchMessageId }) => dispatchMessageId)).toEqual([
+      undefined,
+      "message-1",
+      "post-1",
+    ]);
+  });
+
+  test("leaves nothing waiting and releases its claim when the host refuses it", () => {
+    const { frames, state, handed } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    state.refuseHand = true;
+
+    expect(() => frames.sendCard("s1", "card", "card", frame, claim)).toThrow(
+      "the host refused the card"
+    );
+    expect(frames.waitsOnCard(frame)).toBe(false);
+    expect(became).toEqual(["released"]);
+
+    state.refuseHand = false;
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    expect(handed).toEqual([]);
+  });
+
+  test("for a session that is not the one open here is handed to nobody, its claim released", () => {
+    const { frames, state, handed, notShown } = harness();
+    const frame = frameOf(1, "s2");
+    const { claim, became } = notingClaim();
+
+    expect(frames.sendCard("s2", "card", "card", frame, claim)).toBe("closed");
+
+    expect(handed).toEqual([]);
+    expect(notShown).toEqual([{ session: "s2", identity: frame }]);
+    expect(frames.waitsOnCard(frame)).toBe(false);
+    expect(became).toEqual(["released"]);
+
+    state.session = "s2";
+    frames.handBackWithdrawn();
+    expect(handed).toEqual([]);
+  });
+});
+
+describe("a card the host's journal took", () => {
+  test("is never handed again, and ends once its row is saved", async () => {
+    const { frames, state, handed, saving, written } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    state.confirms = true;
+    frames.sendCard("s1", "card", "card", frame, claim);
+
+    await frames.written({ card: frame });
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+    expect(became).toEqual([]);
+    expect(frames.waitsOnCard(frame)).toBe(true);
+
+    saving[0]?.resolve(SHOWN);
+    await settled();
+    expect(became).toEqual(["conversation"]);
+    expect(written).toEqual([]);
+    expect(frames.waitsOnCard(frame)).toBe(false);
+  });
+
+  test("is released once the session's records close before its row is saved", async () => {
+    const { frames, state, saving, failures } = harness();
+    const { claim, became } = notingClaim();
+    state.confirms = true;
+    frames.sendCard("s1", "card", "card", frameOf(1), claim);
+
+    saving[0]?.reject(new Error("the records closed"));
+    await settled();
+
+    expect(became).toEqual(["released"]);
+    expect(failures).toEqual(["event-1: the records closed"]);
+  });
+});
+
+describe("a card the host withdrew unwritten", () => {
+  test("is handed again, as it was and under its claim, only once a host moment passed", () => {
+    const { frames, state, handed } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    frames.sendCard("s1", "card", "aside", frame, claim);
+
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+    state.settled = false;
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+    state.settled = true;
+    frames.handBackWithdrawn();
+
+    expect(handed).toEqual([
+      { content: "card", deliverAs: "aside", identity: frame },
+      { content: "card", deliverAs: "aside", identity: frame },
+    ]);
+    expect(became).toEqual([]);
+    expect(frames.waitsOnCard(frame)).toBe(true);
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(2);
+  });
+
+  test("is handed again after a run that ended aborted", () => {
+    const { frames, handed } = harness();
+    frames.sendCard("s1", "card", "card", frameOf(1), notingClaim().claim);
+
+    frames.runAborted();
+    frames.handBackWithdrawn();
+
+    expect(handed).toHaveLength(2);
+  });
+
+  test("of another session is not handed back", () => {
+    const { frames, state, handed } = harness();
+    frames.sendCard("s1", "card", "card", frameOf(1), notingClaim().claim);
+
+    state.session = "s2";
+    frames.runAborted();
+    frames.handBackWithdrawn();
+
+    expect(handed).toHaveLength(1);
+  });
+
+  test("that cannot be handed again is reported and still waits, to be handed at the next moment", () => {
+    const { frames, state, handed, failures } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    frames.sendCard("s1", "card", "card", frame, claim);
+    frames.runAborted();
+
+    state.refuseHand = true;
+    frames.handBackWithdrawn();
+    expect(failures).toEqual(["event-1: the host refused the card"]);
+    expect(frames.waitsOnCard(frame)).toBe(true);
+    expect(became).toEqual([]);
+
+    state.refuseHand = false;
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(2);
+  });
+});
+
+describe("an inert card", () => {
+  test("sent while the host is not settled is held, and handed once at the first settled moment", () => {
+    const { frames, state, handed } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    state.settled = false;
+
+    expect(frames.sendCard("s1", "card", "inert", frame, claim)).toBe("queued");
+    expect(handed).toEqual([]);
+    expect(frames.waitsOnCard(frame)).toBe(true);
+
+    frames.handBackWithdrawn();
+    expect(handed).toEqual([]);
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+    expect(handed).toEqual([{ content: "card", deliverAs: "inert", identity: frame }]);
+    expect(became).toEqual([]);
+
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+  });
+
+  test("sent while the host is settled is handed at once", () => {
+    const { frames, handed } = harness();
+    const frame = frameOf(1);
+
+    expect(frames.sendCard("s1", "card", "inert", frame, notingClaim().claim)).toBe("queued");
+
+    expect(handed).toEqual([{ content: "card", deliverAs: "inert", identity: frame }]);
+  });
+
+  test("held, that cannot be handed at a settled moment, is reported and handed at the next", () => {
+    const { frames, state, handed, failures } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    state.settled = false;
+    frames.sendCard("s1", "card", "inert", frame, claim);
+
+    state.settled = true;
+    state.refuseHand = true;
+    frames.handBackWithdrawn();
+    expect(failures).toEqual(["event-1: the host refused the card"]);
+    expect(handed).toEqual([]);
+    expect(frames.waitsOnCard(frame)).toBe(true);
+    expect(became).toEqual([]);
+
+    state.refuseHand = false;
+    frames.handBackWithdrawn();
+    expect(handed).toEqual([{ content: "card", deliverAs: "inert", identity: frame }]);
+  });
+
+  test("held when the host moves to another session is dropped, its claim released", () => {
+    const { frames, state, handed } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    state.settled = false;
+    frames.sendCard("s1", "card", "inert", frame, claim);
+
+    state.session = "s2";
+    frames.releaseOtherSessions("s2");
+    expect(frames.waitsOnCard(frame)).toBe(false);
+    expect(became).toContain("released");
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+    state.session = "s1";
+    frames.handBackWithdrawn();
+    expect(handed).toEqual([]);
+  });
+
+  test("held, is handed naming the Dispatch message it delivers, as one handed at once is", () => {
+    const { frames, state, handed } = harness();
+    const held = frameOf(1);
+    const atOnce = frameOf(2);
+    state.settled = false;
+    const message = { resource: "message" } as const;
+    frames.sendCard(
+      "s1",
+      "late BTW",
+      "inert",
+      held,
+      notingClaim().claim,
+      delivering("message-1", message)
+    );
+    expect(handed).toEqual([]);
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+    frames.sendCard(
+      "s1",
+      "card",
+      "card",
+      atOnce,
+      notingClaim().claim,
+      delivering("message-2", message)
+    );
+
+    expect(handed).toEqual([
+      { content: "late BTW", deliverAs: "inert", identity: held, dispatchMessageId: "message-1" },
+      { content: "card", deliverAs: "card", identity: atOnce, dispatchMessageId: "message-2" },
+    ]);
+  });
+});
+
+describe("a replay notice", () => {
+  test("sent while the host is not settled is held, and handed once at the first settled moment", () => {
+    const { frames, state, notices, handed } = harness();
+    state.settled = false;
+
+    frames.sendNotice("stream recreated");
+    frames.sendNotice("retention gap");
+    expect(notices).toEqual([]);
+    frames.handBackWithdrawn();
+    expect(notices).toEqual([]);
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["stream recreated", "retention gap"]);
+
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["stream recreated", "retention gap"]);
+    expect(handed).toEqual([]);
+  });
+
+  test("sent while the host is settled is handed at once", () => {
+    const { frames, notices } = harness();
+
+    frames.sendNotice("retention gap");
+
+    expect(notices).toEqual(["retention gap"]);
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["retention gap"]);
+  });
+
+  test("that cannot be handed is reported and held, in order, for the next settled moment", () => {
+    const { frames, state, notices, noticeFailures } = harness();
+    state.refuseHand = true;
+
+    frames.sendNotice("stream recreated");
+    expect(noticeFailures).toEqual(["the host refused the notice"]);
+    state.settled = false;
+    frames.sendNotice("retention gap");
+    expect(notices).toEqual([]);
+
+    state.settled = true;
+    state.refuseHand = false;
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["stream recreated", "retention gap"]);
+    expect(noticeFailures).toHaveLength(1);
+  });
+
+  test("held when the host moves to another session is dropped", () => {
+    const { frames, state, notices } = harness();
+    state.settled = false;
+    frames.sendNotice("retention gap");
+
+    state.session = "s2";
+    frames.releaseOtherSessions("s2");
+    state.settled = true;
+    frames.handBackWithdrawn();
+    state.session = "s1";
+    frames.handBackWithdrawn();
+
+    expect(notices).toEqual([]);
+  });
+
+  test("held while the host is not settled is recorded in the transcript of its session", () => {
+    const { frames, state, notices, noticeRecords } = harness();
+    state.settled = false;
+
+    frames.sendNotice("stream recreated");
+    frames.sendNotice("retention gap");
+
+    expect(notices).toEqual([]);
+    expect(noticeRecords).toEqual([
+      { session: "s1", id: expect.any(String), content: "stream recreated" },
+      { session: "s1", id: expect.any(String), content: "retention gap" },
+    ]);
+    expect(noticeRecords[0]?.id).not.toBe(noticeRecords[1]?.id);
+  });
+
+  test("held, then handed at a settled moment, is recorded handed under the id it was held by", () => {
+    const { frames, state, notices, noticeRecords } = harness();
+    state.settled = false;
+    frames.sendNotice("retention gap");
+    const id = noticeRecords[0]?.id;
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+
+    expect(notices).toEqual(["retention gap"]);
+    expect(noticeRecords).toEqual([
+      { session: "s1", id: expect.any(String), content: "retention gap" },
+      { session: "s1", id, handed: true },
+    ]);
+  });
+
+  test("handed at once records nothing", () => {
+    const { frames, notices, noticeRecords } = harness();
+
+    frames.sendNotice("retention gap");
+    frames.handBackWithdrawn();
+
+    expect(notices).toEqual(["retention gap"]);
+    expect(noticeRecords).toEqual([]);
+  });
+
+  test("the host refused at once is held and recorded", () => {
+    const { frames, state, notices, noticeRecords } = harness();
+    state.refuseHand = true;
+    frames.sendNotice("retention gap");
+    expect(noticeRecords).toEqual([
+      { session: "s1", id: expect.any(String), content: "retention gap" },
+    ]);
+
+    state.refuseHand = false;
+    frames.handBackWithdrawn();
+
+    expect(notices).toEqual(["retention gap"]);
+    expect(noticeRecords[1]).toEqual({ session: "s1", id: noticeRecords[0]?.id, handed: true });
+  });
+
+  test("whose record the session file refuses is reported and still held in this process", () => {
+    const { frames, state, notices, noticeRecords, recordFailures } = harness();
+    state.settled = false;
+    state.refuseRecord = true;
+    frames.sendNotice("retention gap");
+    expect(recordFailures).toEqual(["the session file refused the record"]);
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+
+    expect(notices).toEqual(["retention gap"]);
+    expect(noticeRecords).toEqual([]);
+    expect(recordFailures).toHaveLength(1);
+  });
+
+  test("restored from the transcript by its id is handed once, however often it is restored", () => {
+    const { frames, state, notices, noticeRecords } = harness();
+    state.settled = false;
+    frames.sendNotice("stream recreated");
+    const recordedHeld = noticeRecords.length;
+    const held = [{ id: "notice-1", content: "retention gap" }];
+
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
+    expect(noticeRecords).toHaveLength(recordedHeld);
+    state.settled = true;
+    frames.handBackWithdrawn();
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.handBackWithdrawn();
+
+    expect(notices).toEqual(["stream recreated", "retention gap"]);
+    expect(noticeRecords.slice(recordedHeld)).toEqual([
+      { session: "s1", id: noticeRecords[0]?.id, handed: true },
+      { session: "s1", id: "notice-1", handed: true },
+    ]);
+  });
+
+  test("of one loss is handed once, whether the loss is named again while it is held or after it was handed", () => {
+    const { frames, state, notices, noticeRecords } = harness();
+    state.settled = false;
+    frames.sendNotice("retention gap", "gap:7");
+    frames.sendNotice("retention gap", "gap:7");
+    state.settled = true;
+    frames.handBackWithdrawn();
+    frames.sendNotice("retention gap", "gap:7");
+    expect(notices).toEqual(["retention gap"]);
+
+    frames.sendNotice("another gap", "gap:8");
+    expect(notices).toEqual(["retention gap", "another gap"]);
+    expect(noticeRecords.filter((record) => "handed" in record)).toEqual([
+      { session: "s1", id: "gap:7", handed: true },
+      { session: "s1", id: "gap:8", handed: true },
+    ]);
+  });
+
+  test("held for a session, then restored from a fork's copy of its entry, is handed once in the fork", () => {
+    const { frames, state, notices, noticeRecords } = harness();
+    state.settled = false;
+    frames.sendNotice("retention gap");
+    const id = noticeRecords[0]?.id ?? "";
+    const held = [{ id, content: "retention gap" }];
+
+    state.session = "s2";
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.releaseOtherSessions("s2");
+    state.settled = true;
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["retention gap"]);
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.handBackWithdrawn();
+
+    expect(notices).toEqual(["retention gap"]);
+    expect(noticeRecords).toEqual([
+      { session: "s1", id, content: "retention gap" },
+      { session: "s2", id, handed: true },
+    ]);
+  });
+});
+
+describe("a person's turn handed to the host", () => {
+  test("ends once the host writes the message it is found as", async () => {
+    const { frames, state, written } = harness();
+    const frame = frameOf(1);
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frame, claim));
+
+    await frames.written({ role: "user", content: "other" });
+    expect(became).toEqual([]);
+
+    state.matched = "m-1";
+    await frames.written({ role: "user", content: "hello" });
+
+    expect(written).toEqual([frame]);
+    expect(became).toEqual(["conversation"]);
+  });
+
+  test("answered as submitting no message ends with what became of it", async () => {
+    const { frames } = harness();
+    const { claim, became } = notingClaim();
+    const ended: HandledOutcome = { kind: "passed-over", shown: false, reason: "a command" };
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+
+    await frames.turnEnded("m-1", ended);
+    await frames.turnEnded("m-1", ended);
+    await frames.turnEnded("m-unknown", ended);
+
+    expect(became).toEqual(["passed-over"]);
+  });
+
+  test("sent as text is done with at the run's end, found or not; a typed one waits on", async () => {
+    const { frames, written } = harness();
+    const text = notingClaim();
+    const typed = notingClaim();
+    const elsewhere = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), text.claim, "text"));
+    frames.awaitTurn("m-2", turnOf(frameOf(2), typed.claim));
+    frames.awaitTurn("m-3", turnOf(frameOf(3, "s0"), elsewhere.claim, "text", "s0"));
+
+    await frames.textTurnsEnded();
+
+    expect(written).toEqual([frameOf(1)]);
+    expect(text.became).toEqual(["conversation"]);
+    expect(typed.became).toEqual([]);
+    expect(elsewhere.became).toEqual([]);
+  });
+
+  test("an interrupt withdrew is released, not handed again, once it was in the host's queue, unless sent as text", async () => {
+    const { frames, withdrawn, handed } = harness();
+    const typed = notingClaim();
+    const text = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), typed.claim));
+    frames.awaitTurn("m-2", turnOf(frameOf(2), text.claim, "text"));
+    frames.runAborted();
+    await frames.textTurnsEnded();
+    expect(text.became).toEqual(["conversation"]);
+
+    frames.handBackWithdrawn();
+    expect(withdrawn).toEqual([]);
+    expect(typed.became).toEqual([]);
+
+    frames.turnSubmitted("m-1");
+    frames.handBackWithdrawn();
+    expect(withdrawn).toEqual([]);
+    frames.handBackWithdrawn();
+
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(typed.became).toEqual(["released"]);
+    expect(handed).toEqual([]);
+  });
+});
+
+describe("a person's turn withdrawn by Stop", () => {
+  test("an accepted turn never handed to the host ends as withdrawn without awaiting a turn", async () => {
+    const { frames, state, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    expect(await frames.withdrawUnhanded("m-1", turnOf(frameOf(1), claim), REASON)).toBe(true);
+
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["withdrawn"]);
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1" });
+    frames.handBackWithdrawn();
+    frames.releaseOtherSessions("s2");
+    expect(became).toEqual(["withdrawn"]);
+  });
+
+  test("a withdrawal the records do not hold is not confirmed", async () => {
+    const { frames } = harness();
+    const unsaved = notingClaim(false);
+    frames.awaitTurn("m-1", turnOf(frameOf(1), unsaved.claim));
+
+    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(false);
+    expect(await frames.turnWithdrawn("m-unknown", REASON)).toBe(false);
+  });
+
+  test("a withdrawal that is not saved in time is told, again when Dispatch did not answer, and ends as not known", async () => {
+    const { frames, state, failures, told, toldAsWithdrawn } = harness();
+    const saving = Promise.withResolvers<boolean>();
+    const { claim, became } = notingClaim(saving.promise);
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+    state.refuseTell = true;
+    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(false);
+    await settled();
+    expect(failures).toEqual(["m-1: Dispatch did not answer"]);
+    expect(became).toEqual(["withdrawn", "reopened"]);
+
+    state.refuseTell = false;
+    frames.turnStopped("m-1");
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(toldAsWithdrawn).toEqual([true]);
+    expect(became).toEqual(["withdrawn", "reopened", "stop-not-known"]);
+    saving.resolve(true);
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+  });
+
+  test("a turn removed before a throwing abort releases once and is not withdrawn", async () => {
+    const { frames, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+    frames.releaseTurn("m-1");
+    frames.releaseTurn("m-1");
+    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(false);
+    frames.turnSubmitted("m-1");
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["released"]);
+  });
+
+  test("a later submit, write or completion of a withdrawn turn changes nothing", async () => {
+    const { frames, state } = harness();
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+
+    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(true);
+    frames.turnSubmitted("m-1");
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1", content: "late host completion" });
+    await frames.turnEnded("m-1", SHOWN);
+    await frames.turnWithdrawn("m-1", REASON);
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    frames.releaseOtherSessions("s2");
+
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(became).toEqual(["withdrawn"]);
+  });
+
+  test("the typed turns still waiting for a session are listed, answered or not, and only that session's", async () => {
+    const { frames } = harness();
+    for (const [n, sessionID, via] of [
+      [1, "s1", "typed"],
+      [2, "s2", "typed"],
+      [3, "s1", "text"],
+      [4, "s1", "typed"],
+      [5, "s1", "typed"],
+      [6, "s1", "typed"],
+    ] as const) {
+      frames.awaitTurn(
+        `m-${n}`,
+        turnOf(frameOf(n, sessionID), notingClaim().claim, via, sessionID)
+      );
+    }
+    frames.turnSubmitted("m-1");
+    frames.turnSubmitted("m-2");
+    frames.turnSubmitted("m-5");
+    await frames.turnEnded("m-5", SHOWN);
+    await frames.turnWithdrawn("m-6", REASON);
+    const card = frameOf(7);
+    frames.sendCard(
+      "s1",
+      "card",
+      "card",
+      card,
+      notingClaim().claim,
+      delivering("m-7", { resource: "message" })
+    );
+
+    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
+    expect(frames.typedTurns("s2")).toEqual(["m-2"]);
+    expect(frames.typedTurns("unknown")).toEqual([]);
+    expect(frames.waitsOnCard(card)).toBe(true);
+  });
+});
+
+describe("a person's turn a Stop found neither queued nor written", () => {
+  const stopped = (frames: UnwrittenFrames, claim: TurnClaim): void => {
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+    frames.turnSubmitted("m-1");
+    frames.turnStopped("m-1");
+    frames.runAborted();
+  };
+
+  test("is told as not known once the host is settled, and is never released", async () => {
+    const { frames, state, told, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    stopped(frames, claim);
+    state.settled = false;
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual([]);
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["stop-not-known"]);
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+  });
+
+  test("asks Dispatch again at the next settled moment when it did not answer", async () => {
+    const { frames, state, failures } = harness();
+    const { claim, became } = notingClaim();
+    stopped(frames, claim);
+    state.refuseTell = true;
+    frames.handBackWithdrawn();
+    await settled();
+    expect(failures).toEqual(["m-1: Dispatch did not answer"]);
+    expect(became).toEqual([]);
+
+    state.refuseTell = false;
+    frames.handBackWithdrawn();
+    await settled();
+    expect(became).toEqual(["stop-not-known"]);
+  });
+
+  test("ends as shown when the host writes it before then", async () => {
+    const { frames, state, told } = harness();
+    const { claim, became } = notingClaim();
+    stopped(frames, claim);
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1" });
+    frames.handBackWithdrawn();
+    await settled();
+
+    expect(became).toEqual(["conversation"]);
+    expect(told).toEqual([]);
+  });
+});
+
+describe("a session change", () => {
+  test("releases what the session left was handed and has not written, and keeps the rest", async () => {
+    const { frames, state, written } = harness();
+    const leftCard = notingClaim();
+    const leftTurn = notingClaim();
+    const keptCard = notingClaim();
+    frames.sendCard("s1", "card", "card", frameOf(1), leftCard.claim);
+    frames.awaitTurn("m-2", turnOf(frameOf(2), leftTurn.claim));
+    state.session = "s2";
+    const kept = frameOf(3, "s2");
+    frames.sendCard("s2", "card", "card", kept, keptCard.claim);
+
+    frames.releaseOtherSessions("s2");
+
+    expect(leftCard.became).toContain("released");
+    expect(leftTurn.became).toEqual(["released"]);
+    expect(keptCard.became).toEqual([]);
+    expect(frames.waitsOnCard(frameOf(1))).toBe(false);
+    await frames.written({ card: frameOf(1) });
+    await frames.written({ card: kept });
+    expect(written).toEqual([kept]);
+    expect(keptCard.became).toEqual(["conversation"]);
+  });
+});
