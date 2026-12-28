@@ -27,7 +27,8 @@ const (
 // one takes the requests before the hub ends the last one.
 //
 // The first shift waits for its stores. Until then the service takes no request, so each one goes to a replica
-// that stands beside it. A later shift takes the requests also without stores, and answers unavailable.
+// that stands beside it. A later shift without stores waits too while the last one serves, and then takes the
+// requests and answers unavailable.
 //
 // The next shift does a pass before it takes over, since its engine has read no message yet. The last one goes
 // on with its calls and passes until then. The pass is cut in time for the change, and at once if the last shift

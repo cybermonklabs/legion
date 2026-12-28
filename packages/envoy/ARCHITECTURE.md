@@ -403,7 +403,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The list of held leases comes from a watch, which cannot tell a copied record from the record: it can miss such a role until an act or the holder's next `read` repairs its lease.
   A record counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
 
-- The role service serves no role on a connection that the hub ends later than `natsgrant.MailLoginLife` or never.
+- The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife` and the 10 seconds that two clocks may differ.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
 
 - The stores of the role service ask a stream's leader again each second for five seconds, and send a write once.
