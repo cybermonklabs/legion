@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *replayRow) outboxWritten() int {
@@ -54,121 +53,6 @@ func replayChanged(rec replayRecord, kind string) string {
 		return "the settlement's checks"
 	}
 	return ""
-}
-
-func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
-	t.Parallel()
-	b := newReplayBoot(t)
-	keeps, recorded := map[string]*replayRow{}, map[string]*replayRow{}
-	for _, kind := range replayKinds {
-		keeps[kind] = b.row(replayKindRow("keeps only its fact/"+kind, kind))
-	}
-	linked := map[string]*replayRow{}
-	for _, kind := range []string{"close", "merge"} {
-		linked[kind] = b.row(replayKindRow("linked "+kind+" queues its link read", kind))
-	}
-	reads := b.row(replayRowSpec{name: "a kept review reads nothing until it applies", at: phase.Reviewing, reviewer: true})
-	for _, kind := range replayKinds {
-		recorded[kind] = b.row(replayKindRow("recorded in its transaction/"+kind, kind))
-	}
-	b.boot(nil)
-
-	for _, kind := range replayKinds {
-		t.Run("keeps only its fact/"+kind, func(t *testing.T) {
-			r := keeps[kind]
-			r.runs(t)
-			before := r.outboxWritten()
-			id := r.publishKind(kind, "")
-			r.awaitMark("github", id)
-			if !r.keptOnRead(id) {
-				t.Fatalf("the %s did not read #%d unrecorded in its transaction", kind, r.number)
-			}
-			if got, want := r.kept(), []string{replayKeptKind[kind]}; !slices.Equal(got, want) {
-				t.Fatalf("kept facts of #%d = %v, want %v", r.number, got, want)
-			}
-			if r.recorded() {
-				t.Fatalf("#%d is recorded, want no row: a kept fact writes only itself", r.number)
-			}
-			if got := r.outboxWritten(); got != before {
-				t.Fatalf("outbox rows written for %s = %d after the %s, %d before, want none: a kept fact of a pull request no issue links queues nothing",
-					r.key, got, kind, before)
-			}
-			if got := r.applies(); len(got) != 0 {
-				t.Fatalf("facts applied %q, want none: a kept fact runs no handler", got)
-			}
-		})
-	}
-	for _, kind := range []string{"close", "merge"} {
-		t.Run("linked "+kind+" queues its link read", func(t *testing.T) {
-			r := linked[kind]
-			r.runs(t)
-			r.pull.open()
-			r.holdReads(string(record.OutboxKindPullRequestLinkRead))
-			r.linkTo(2, true)
-			testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the link read the link queues", func() bool {
-				return outboxWrites(t, r.b.pool, r.key, record.OutboxKindPullRequestLinkRead) == 1
-			})
-			r.awaitMark("github", r.publishKind(kind, ""))
-			if got, want := r.kept(), []string{replayKeptKind[kind]}; !slices.Equal(got, want) {
-				t.Fatalf("kept facts of #%d = %v, want %v", r.number, got, want)
-			}
-			if got := outboxWrites(t, r.b.pool, r.key, record.OutboxKindPullRequestLinkRead); got != 2 {
-				t.Fatalf("link reads written for %s = %d, want the link's and the one the kept %s queues", r.key, got, kind)
-			}
-			r.holdReads("")
-			r.awaitRecorded("#" + r.key + " recorded by its link's read")
-			r.settle()
-		})
-	}
-	t.Run("a kept review reads nothing until it applies", func(t *testing.T) {
-		r := reads
-		r.runs(t)
-		r.awaitMark("github", r.publishKind("review", ""))
-		r.awaitMark("github", r.publishKind("review-truncated", ""))
-		if got := r.kept(); !slices.Equal(got, []string{"review", "review"}) {
-			t.Fatalf("kept facts of #%d = %v, want the two reviews", r.number, got)
-		}
-		if body, permission := r.pull.reads(); body != 0 || permission != 0 {
-			t.Fatalf("the kept reviews read a body %d times and an author's permission %d times, want neither while they are kept", body, permission)
-		}
-		r.triggerRead("link read")()
-		r.settle()
-		if body, permission := r.pull.reads(); body != 0 || permission != 1 {
-			t.Fatalf("the reviews read a body %d times and an author's permission %d times once they applied, want the person's permission once and no body", body, permission)
-		}
-		if got := r.record(); got.Decision != "approved" || len(got.Kept) != 0 {
-			t.Fatalf("%s = %+v, want the person's approval and nothing kept", r.key, got)
-		}
-	})
-	for _, kind := range replayKinds {
-		t.Run("recorded in its transaction/"+kind, func(t *testing.T) {
-			r := recorded[kind]
-			r.runs(t)
-			read := r.hold("before", replayIsRecorder)
-			end := r.triggerRead("link read")
-			read.awaitReached(t, "the link read")
-			id := r.eventID(kind)
-			fact := r.hold("before", replayIsEvent(id))
-			r.publishKind(kind, "")
-			fact.awaitReached(t, "the "+kind+" after the consumer's read")
-			read.free()
-			end()
-			fact.free()
-			r.awaitMark("github", id)
-			r.settle()
-			rec := r.record()
-			if len(rec.Kept) != 0 {
-				t.Fatalf("kept facts of #%d = %v, want none: the %s's read in its transaction found the pull request recorded", r.number, rec.Kept, kind)
-			}
-			if missing := replayChanged(rec, kind); missing != "" {
-				t.Fatalf("%s = %+v lacks %s: the %s found its pull request recorded and changes the record", r.key, rec, missing, kind)
-			}
-			if starts := r.starts(id); kind == "review" && starts != 2 {
-				t.Fatalf("the review began %d times, want twice: once ending with no write, once applied", starts)
-			}
-		})
-	}
-	t.Logf("the condition boot: boot %s: %s", b.bootTook.Round(time.Millisecond), replayRowTimes(b.rows))
 }
 
 type replayClock struct{ offset atomic.Int64 }

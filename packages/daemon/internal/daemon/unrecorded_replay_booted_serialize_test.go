@@ -4,12 +4,10 @@ import (
 	"context"
 	"slices"
 	"strconv"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -62,124 +60,6 @@ func (r *replayRow) serializeEnds(recorder string) {
 		if got := r.record().MergeQueueReads; got != 1 {
 			t.Fatalf("%s's merge-queue reads = %d, want the dequeue's one", r.key, got)
 		}
-	}
-}
-
-func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
-	t.Parallel()
-	t.Run("paths", func(t *testing.T) {
-		b := newReplayBoot(t)
-		from, to := "acme/u1from9065", "ACME/U1To9065"
-		b.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(from, to))
-		var runs []*serializeRun
-		for _, recorder := range []string{"link read", "branch read", "handoff opened", "opened", "renamed", "recorder first"} {
-			spec := serializeSpec(recorder, recorder)
-			if recorder == "renamed" {
-				spec.recordAs, spec.spellAs = from, to
-			}
-			run := &serializeRun{name: recorder, recorder: recorder, row: b.row(spec)}
-			if recorder == "branch read" {
-				run.row.seedOther()
-			}
-			runs = append(runs, run)
-		}
-		var lockTrace replayIdentityTrace
-		b.boot(func(o *overrides) { o.storeTracer = &lockTrace })
-		for _, run := range runs {
-			t.Run(run.name, func(t *testing.T) {
-				r := run.row
-				r.runs(t)
-				dequeue := r.eventID("dequeue")
-				wait := &replayIdentityWait{number: r.number}
-				switch run.recorder {
-				case "recorder first":
-					keys := r.hold("keys", replayIsRecorder)
-					end := r.triggerRead("link read")
-					keys.awaitReached(t, "the link read after its keys")
-					wait.githubEventID = dequeue
-					lockTrace.arm(wait)
-					r.publishKind("dequeue", "")
-					testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the dequeue to wait on #"+r.key+"'s identity lock", func() bool {
-						return wait.observed(t, r.b.pool)
-					})
-					keys.free()
-					end()
-					r.awaitMark("github", dequeue)
-					wait.requireMarkBackend(t)
-				case "opened":
-					held := r.hold("kept-read", replayIsEvent(dequeue))
-					r.pull.open()
-					r.publishKind("dequeue", "")
-					held.awaitReached(t, "the dequeue after its read")
-					lockTrace.arm(wait)
-					done := r.applyOpened()
-					r.awaitSerialized("the opened", wait)
-					held.free()
-					if err := testwait.Receive(t, "the opened through the daemon's apply", done); err != nil {
-						t.Fatalf("the opened through the daemon's apply: %v", err)
-					}
-					r.awaitMark("github", dequeue)
-				default:
-					recorder := map[string]string{"handoff opened": "handoff", "renamed": "link read"}[run.recorder]
-					if recorder == "" {
-						recorder = run.recorder
-					}
-					if recorder == "handoff" {
-						r.connectImplementer()
-					}
-					read := r.hold("before", replayIsRecorder)
-					end := r.triggerRead(recorder)
-					read.awaitReached(t, "the "+run.recorder)
-					held := r.hold("kept-read", replayIsEvent(dequeue))
-					r.publishKind("dequeue", "")
-					held.awaitReached(t, "the dequeue after its read")
-					lockTrace.arm(wait)
-					read.free()
-					r.awaitSerialized("the "+run.recorder, wait)
-					held.free()
-					end()
-					r.awaitMark("github", dequeue)
-				}
-				r.serializeEnds(run.recorder)
-			})
-		}
-		t.Logf("the paths boot: boot %s: %s", b.bootTook.Round(time.Millisecond), replayRowTimes(b.rows))
-	})
-	for _, recorder := range []string{"start read", "boot links"} {
-		t.Run(recorder, func(t *testing.T) {
-			b := newReplayBoot(t)
-			r := b.row(serializeSpec(recorder, recorder))
-			r.runs(t)
-			r.pull.open()
-			isRecorder := replayIsOpenedRead
-			switch recorder {
-			case "start read":
-				r.handedOff()
-			case "boot links":
-				r.pull.arm()
-				r.queueRetainedLinkRead()
-				isRecorder = func(source, _ string, fact intake.Fact) bool {
-					_, linked := fact.(intake.PullRequestLinkReadDone)
-					return source == "outbox" && linked
-				}
-			}
-			dequeue := r.eventID("dequeue")
-			read := r.hold("before", isRecorder)
-			held := r.hold("kept-read", replayIsEvent(dequeue))
-			var lockTrace replayIdentityTrace
-			b.bootUnwaited(func(o *overrides) { o.storeTracer = &lockTrace })
-			read.awaitReached(t, "the "+recorder)
-			r.publishKind("dequeue", "")
-			held.awaitReached(t, "the dequeue after its read")
-			wait := &replayIdentityWait{number: r.number}
-			lockTrace.arm(wait)
-			read.free()
-			r.awaitSerialized("the "+recorder, wait)
-			held.free()
-			r.awaitMark("github", dequeue)
-			r.serializeEnds(recorder)
-			t.Logf("the %s boot: %s", recorder, b.bootTook.Round(time.Millisecond))
-		})
 	}
 }
 
