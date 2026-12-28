@@ -1149,9 +1149,6 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, tur
 			return err
 		}
 	}
-	if err := m.paceTaskStart(turn); err != nil {
-		return err
-	}
 	var prebuilt *runtime.SpawnSpec
 	if matches != nil {
 		next := m.claim
