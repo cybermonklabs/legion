@@ -59,9 +59,10 @@ const controlMargin = 5 * time.Second
 // in place of testwait.Margin. The child's -test.timeout already ends controlMargin before the
 // deadline of the test that starts it, so the child keeps only what its own cleanup needs: twice
 // the longest a measured child took from the end of its testwait.Context to its exit, rounded up
-// to a whole second. In Bazel's shape, one test per shard of a 60 s small target, 231 children
-// whose waits were cut, over 4 Jobs, took at most 0.959 s from the end of their context to their
-// exit (a tmux Oh My Pi spawn), so childMargin is 2 s. Such a child gets a 46 s to 48 s
+// to a whole second. In Bazel's shape, one test per shard of a 60 s small target, over 4 Jobs,
+// 231 children printed the end of their cut waits and exited at most 0.959 s after it (a tmux Oh
+// My Pi spawn). At least 2 more were cut but gave up without printing it, and their run times put
+// their exits within 0.431 s of the cut. So childMargin is 2 s. Such a child gets a 46 s to 48 s
 // -test.timeout, so its waits get 44 s to 46 s. That room must be at least 1.5 times the longest
 // child body measured in that shape. The longest measured took 26.31 s (the tmux Claude Code
 // lifecycle in build Job run 20261228T193307Z-63aeeae3a142-71c2), so the room needs 39.47 s; that
