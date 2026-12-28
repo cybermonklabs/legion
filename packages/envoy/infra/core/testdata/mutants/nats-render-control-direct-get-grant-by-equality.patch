@@ -5,8 +5,8 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-jsapi
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -468,7 +468,7 @@
- // catch-up storage occupant, on the exported subject it reaches.
+@@ -429,7 +429,7 @@
+ 
  func controlDirectGet(j *judge) {
  	reachesGet := func(grant natsgrant.Permissions) bool {
 -		return slices.ContainsFunc(controlGets, func(get string) bool { return publishes(grant, get) })
