@@ -105,7 +105,7 @@ func uncarriedTaskProducer(w *workflowstore.TaskWorkflow, repo string, number in
 	if pull == nil || pull.State != "open" || pull.Head != head || !commitid.Valid(head) {
 		return nil
 	}
-	producer := taskMergeProducer(w, repo, number)
+	producer := w.MergeProducer(repo, number)
 	if producer == nil || !producer.PassStands || producer.Delivered || producer.Report == nil ||
 		producer.Decision != "pass" || !commitid.Valid(producer.Report.Commit) || producer.Report.Commit == head {
 		return nil
