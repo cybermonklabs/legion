@@ -766,7 +766,8 @@ func writeFIFO(path, line string) error {
 type peerGeneration struct {
 	t *testing.T
 	*writerRig
-	exe string
+	exe        string
+	generation uint64
 }
 
 func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGeneration {
@@ -787,11 +788,11 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 		}
 	}
 	useRoleLayout(t, home, homeMounts, fixed)
-	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe}
+	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe, generation: 1}
 	g.m.cfg.MicroVM = microVM
 	t.Cleanup(g.m.stopActive)
 	plan, err := json.Marshal(peerPlan{
-		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), 1), ompsessions.DSNFileName),
+		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), g.generation), ompsessions.DSNFileName),
 		RolesDir: g.rolesDir,
 		End:      reentryEnd(t),
 	})
@@ -799,7 +800,7 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 		t.Fatal(err)
 	}
 	if got := g.m.start(context.Background(), shimwire.LauncherStart{
-		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
+		ID: "start-1", Generation: g.generation, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
 	}, startMark{}); !got.OK {
 		t.Fatalf("start = %#v; the launcher's log: %s", got, g.log.String())
 	}
@@ -813,15 +814,27 @@ func (g *peerGeneration) roleTmp(name string) string {
 
 func (g *peerGeneration) said(name string) string {
 	g.t.Helper()
-	var said string
-	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool {
-		body, err := os.ReadFile(g.roleTmp(name))
-		said = string(body)
-		return err == nil
-	}) {
-		g.t.Fatalf("%s was never written; the launcher's log: %s", name, g.log.String())
+	said, err := g.saidWithin(name, waitBound(g.t))
+	if err != nil {
+		g.t.Fatalf("%v; the launcher's log: %s", err, g.log.String())
 	}
 	return said
+}
+
+func (g *peerGeneration) saidWithin(name string, bound time.Duration) (string, error) {
+	return awaitMarker(bound, name, func() (string, bool) {
+		body, err := os.ReadFile(g.roleTmp(name))
+		return string(body), err == nil
+	}, func() (shimwire.LauncherExit, bool) { return generationExit(g.m, g.generation) })
+}
+
+func generationExit(m *manager, generation uint64) (shimwire.LauncherExit, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastExit == nil || m.lastExit.Generation != generation {
+		return shimwire.LauncherExit{}, false
+	}
+	return *m.lastExit, true
 }
 
 func (g *peerGeneration) release() {

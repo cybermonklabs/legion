@@ -120,7 +120,9 @@ func newProjectMove(t *testing.T) *projectMove {
 	if !rig.kube.madeByAnOlderDaemon(m.old.pod, moveOlderImage) {
 		t.Fatalf("the pod of %s is not in the first cluster to stand for an older daemon's", m.old.key)
 	}
-	moveEventually(t, "the update round open over the older daemon's pod", func() bool {
+	controller := rig.agents.role(idleRigControllerPod, string(claim.RoleController))
+	rig.controllerAsksForPodUpdate(controller.Session, controller.Secret, m.old)
+	moveEventually(t, "the update round the controller asked for open over the older daemon's pod", func() bool {
 		return rig.claimsByToken()[rig.token(m.old)].UpdateRound != ""
 	})
 	m.operator(t, "stop", m.stopped, m.stopped.role)
@@ -392,13 +394,15 @@ type moveRelease struct {
 	entryTask   string
 	heldThrough int64
 	retried     map[claim.Token]idleRigStart
+	waited      map[claim.Token]idleRigStart
 }
 
 func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 	t.Helper()
 	r := m.rig
 	r.awaitReportsSinceLastTurn()
-	rd := &moveRelease{name: name, before: m.claimsNow(), created: len(r.aimed().createdNames()), starts: r.watchStarts(), retried: m.retryStarts}
+	rd := &moveRelease{name: name, before: m.claimsNow(), created: len(r.aimed().createdNames()), starts: r.watchStarts(), retried: m.retryStarts,
+		waited: map[claim.Token]idleRigStart{}}
 	m.retryStarts = map[claim.Token]idleRigStart{}
 	for token, c := range rd.before {
 		if idleRigRunningWord(c.state) || moveStarting(c.state) {

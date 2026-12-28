@@ -30,17 +30,16 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   A live pod built without the launching claim's slot, such as the slot of an agent the issue's plan named since, is the exception: the launch writes nothing and replaces nothing, and only the pod's update round replaces that pod; the launch answers a wait that names the pod (`runtime.AwaitsPodUpdate`), which the supervisor charges nothing for and tries again every minute.
   A Sandbox of another disk shape than the one the launch renders replaces a working pod only at the cutover from the release before the pod-owned disk, where the pod's shape record does not drift ([Cutting over to the pod-owned disk](cutting-over-to-the-pod-owned-disk.md#cutting-over-to-the-pod-owned-disk)).
   Every other disk-shape difference is drift that drains: a launch into the working pod keeps that pod and its volume until the pod ends, and only the launch that starts the issue's next pod replaces the Sandbox, whose new pod takes the configured shape (the disk-shape end below).
-  The account the pod runs as is not one of those, though it is fixed for the pod's life: a round covers every issue pod, so a change of `runtime.kubernetes.pod.service_account` is answered by each pod's own update round, the end below, which asks the issue's roles to push their work, let their subagents and background jobs finish or stop them and push what they made, and replaces the pod once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.
-  Such a change therefore costs an issue pod only the work its roles did not push before the pod went, and a deployment moving its pods to another account need not drain its trees by hand first.
-  It still costs the identity: until its round has replaced it a pod's agents hold the identity the old account grants, so an old account is deleted only once no live pod of it is left, and how fast a fleet moves is what `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` bound, each round also waiting, until its bound, for every running turn in its pod to end and for the background work its roles report to end (below).
+  The account the pod runs as is not one of those, though it is fixed for the pod's life: a change of `runtime.kubernetes.pod.service_account` reaches an issue at its next pod.
+  Until then a pod's agents hold the identity the old account grants, so an old account is deleted only once no live pod of it is left.
   Under the secrets broker, `BROKER_SESSION_ACCOUNT_PAIRS` has to be live on the broker before the change, pairing the old account with the new, or the broker refuses each live role's session name to its pod on the new account (`403 SESSION_HELD`) and the role's grants, pending requests and withheld secrets stay behind (the item on moving the daemon's pods in [Operator configuration](operator-configuration.md#operator-configuration));
 
-- **an update round replaces the pod**, over drift that breaks the pod, a start or claim that waits on the pod or a slot its plan names that it lacks (the `roles` kind), or at the controller's `replace_pod` (`requestPodUpdate`).
+- **an update round replaces the pod**, for a role that waits for a new pod, after a correction of the issue's repository, or at the controller's `replace_pod` (`requestPodUpdate`).
   Before the round's bound, replacement waits for the roles' answers, turns and background work.
   At the bound, those waits end.
   The daemon still checks the target pod and the operation's authorization.
   Replacement also waits for the repository cache the new pod needs to be ready.
-  Drift that only drains the pod, such as an older image, does not open a round by itself.
+  No other difference alone opens a round.
   Roles keep working until the pod is next made from the current configuration: after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or after an authorized update round;
 
 - **the issue is stopped**: its close as `done`, or a move to `backlog`, `icebox` or `triage`, runs the durable suspend effect, which sets the Sandbox `Suspended`, waits its pod out and deletes the Sandbox with the role Secrets it owns, one for each role its pod was built with (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed
@@ -49,6 +48,13 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 
 - **the pod is closed**: the pod built again for a child that left the workflow while its tree runs on goes at that child's next close fact, which queues the stops of its roles and the issue's suspension together ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
   Idle time alone releases no pod, and no pass of the daemon reads how quiet one is.
+
+- **the tree's root leaves the workflow**: the tree lingers, and every issue of it gets the same durable suspend effect, a child still in progress included (`beginLinger`, `internal/workflow/linger.go`).
+  An issue whose retro or open production check keeps an agent is the exception, and its pod stays for that agent.
+  Where the operator runs a tree under the root's key, the root leaves that tree alone and no pod goes (`leaveUnderOperator`);
+
+- **the project is released**: the release waits until no role of each issue pod is in a turn, or until its bound, then stops the pod's claims and deletes its Sandbox by the same suspension (`stopAndDelete`, `internal/daemon/projectrelease_pod.go`; [Releasing a project's pods](releasing-a-projects-pods.md)).
+  It leaves a pod standing, and says why, where it could not record the stop of a claim, settle a replacement of the pod or delete the Sandbox, and where the release finished or the daemon stopped as the delete began;
 
 - **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
   — a child carried into a tree of its own gets a Sandbox of its own at its next launch, since there is no disk left to hand it;
@@ -160,7 +166,8 @@ It keeps the cause with the reading, so a role's end carries it also when the po
 The runtime hands the reading and the cause to the supervisor with each role's end (`runtime.Observation`'s `EndReading` and `Cause`).
 The supervisor decides each role's end on the reading, as above, and tells a death for memory or for the pod's own disk in plain words from the cause (`plainCause`, `internal/supervise/plain_cause.go`).
 
-An update round gives running roles a chance to push before the daemon replaces their pod.
+The update round is how a role that a running issue pod cannot run gets a new pod.
+It gives the pod's running roles a chance to push before the daemon replaces the pod.
 Every launch records the configuration its pod was built from on the pod template, as the `legion.dev/pod-shape` annotation (`podShape` in `internal/runtime/sandbox/drift.go`, written where the template is built):
 the image every container runs, the pod kind's one reservation, the operator's `runtime.kubernetes.pod` volumes and mounts, and the size of the pod's disk.
 A microVM pod's record, an issue pod's or the controller's, also holds the sandbox it runs in, with `keep_volume` where an issue pod's is on, and a gVisor pod's holds none ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
@@ -183,9 +190,13 @@ A kind breaks where a role can lose a credential or a store it writes, or cannot
 A recorded shape that cannot be read breaks, and so does a pod below the floor ([Contract discipline](contract-discipline.md#contract-discipline)); a kind no declaration names breaks too.
 One kind that drains is also declared as one a start waits on (`StartWaits`): `roles`, since a role the pod was built without cannot start in it, and its start waits on its row (`roleWaitsForItsPod`) and a launch of it with no row writes nothing and waits, charged nothing, with the pod named on its claim (`runtime.AwaitsPodUpdate`).
 The daemon adds a reason of that kind for each such start itself, where the runtime still says the issue's pod lacks the role or, for a review role, its recorded review commits (`waitingStartDrift`, `waitReasons`), and for each claim of a review role whose pod lacks its recorded review commits (`reviewCommitsDrift`), as it adds `repository`.
-A pod whose drift holds only kinds that drain and that no start waits on opens no round, whatever its age and however many daemon restarts pass, and no key bounds that age:
+A round opens over drift of a kind that breaks or that a start waits on, and only while a role waits for the pod or where the drift is the repository (`reconcileIssuePodUpdate`).
+A role waits where its start's row or its claim waits on a slot or a role the pod lacks or on review commits the pod cannot prepare, where a delivery to a running review role is held for those commits (`waitBegan`), or where a launch of a claim with no process was refused for this pod for any reason, such as another session store, a missing exchange identity or a Codex role's ServiceAccount (`AwaitsPod`).
+An agent that the issue's plan only names does not wait yet.
+Any other drifted pod opens no round, whatever the kind, the pod's age and the number of daemon restarts, and no key bounds that age:
 it keeps working on its old image and settings until one of the other ends above, and the issue's next pod is built from the configuration then.
-A pod with a kind that breaks, or that a start waits on, opens a round under the two limits below, and the round's reasons, and the log line that opens it, name every kind the pod has drifted on, the kinds that drain among them.
+The two limits below hold back an opening.
+The round's reasons, and the log line that opens it, name every kind the pod has drifted on, the kinds that drain among them.
 If the replacement uses a [repository cache](the-repository-cache.md#the-repository-cache) to provision its checkout, the daemon waits for that cache to be ready before opening the round.
 If the new pod can reuse a complete checkout for the same repository on its kept volume, it does not wait for the cache pod to become ready.
 The daemon still checks the cache resources that provisioning needs.
@@ -264,7 +275,8 @@ For a manual copy, see [Carrying unpushed work out of an issue's pod](carrying-u
 A kept volume can carry files to the next pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 
 A round records a breaking change with the prefix `[breaks the pod] ` (`runtime.Breaks`).
-A repository correction (`repository`) is breaking because the old pod has the old repository's workspace and credentials.
+A repository correction (`repository`) is breaking because the old pod has the old repository's workspace and credentials, so it can never run the issue's next step: a role that starts there enters the directory of the new repository, which the pod does not have.
+So a round opens over that kind whether or not a role waits.
 A pod still before its launchers (in `workspace-init`, or before it) needs no round for a repository correction: no launcher of it has run since its init containers began, so no role's process runs in it, and the issue's next launch replaces it itself, naming nothing displaced, and the pod in its place fills the corrected repository (`relaunch`, `packages/daemon/internal/runtime/sandbox/relaunch.go`).
 The two names of a configured rename are one repository there too.
 On a kept volume, the new clone is provisioned beside the clone of the old repository.
@@ -272,7 +284,7 @@ A launch waits for the pod's round if `dispatch_token_broker` is set, the pod la
 Any other drift of the exchange identity is one the pod's roles can keep working under: a token of another lifetime still trades, and where the identity is missing and no launch is refused, a role keeps the credential it had or carries the transition token.
 The refusal and the kind read one condition (`awaitsPodRound`, `packages/daemon/internal/runtime/sandbox/relaunch.go`); the kind reads it of the live pod that the drift read holds.
 A launch also waits when its issue pod uses a different session store.
-A round keeps the reasons it recorded at its open: a drift that breaks the pod and comes while a round is open is the next round's, which opens once the open round has ended.
+A round keeps the reasons it recorded at its open: a drift that breaks the pod and comes while a round is open is no reason of that round, and counts only in a later round over the pod.
 
 The daemon records the replacement's intent and target before the runtime acts (`pod_replacements`).
 Each operation has its own identity, separate from the target's UID.
@@ -318,7 +330,7 @@ No reading of drift decides a round that keeps its terms at the boot (`keepsItsT
 
 Each round the daemon opens records its reasons as one string (`update_reasons` on each claim of the round), and the reason of each kind that breaks starts with the marker `[breaks the pod] ` (`runtime.BreakingDrift`), and comes first; no reason of a kind that drains carries it.
 A round opened over an image change and an account change, for example, records `[breaks the pod] account <old>, now <new>, image <old>, now <new>`, so the recorded string opens on the marker wherever one of its reasons breaks.
-The marker tells a reader of the round's reasons a round over a drift that breaks the pod from one the controller asked for and from one only a waiting start or claim opened, which carry none.
+The marker tells a reader of the round's reasons a round over a drift that breaks the pod from one the controller asked for and from one over drift that only drains, such as a slot the pod lacks, which carry none.
 
 A round open when the release that brought the bound is deployed starts its bound and its ask at the deploy.
 That release's migration `20261113110610_drop_claim_update_answer_marks` sets the opening of every claim in a pod round to the moment of the migration, and clears the claim's ask mark (`update_tasked_at`) and its notice mark (`update_told_at`).
@@ -342,10 +354,9 @@ An issue holds one of those slots while a claim of it holds the round over the p
 A round over a pod the claims no longer record holds none, since that pod is gone and the same sweep ends the round, and neither does a round whose claims record no pod at all.
 A round this daemon opened at an earlier sweep that no claim of the issue records yet holds a slot too, since it is an opening all the same:
 the post that carries a round to a machine is asynchronous, and a machine in a relaunch can take minutes to take it (`podUpdateOpenings`).
-A key the file leaves out is no limit at all, and there is no default:
-one change that breaks every pod of the project at once, such as a raised floor or a moved ServiceAccount, drifts them all, and the first sweep after it would otherwise ask every worker of the fleet to stop what it is doing and push.
+A key the file leaves out is no limit at all, and there is no default.
 Neither limit ends a round, pauses one, or holds back the message of one that is open:
-the gate stands only where a new round would open, so a change reaches a few pods first and the rest as those finish.
+the gate stands only where a new round would open.
 Only an ask that reached a worker is charged against either limit, since an issue with no claim to ask opens no round and holds no slot.
 An issue a limit holds back is refreshed by the stale-plugin lane as any other is ([Contract discipline](contract-discipline.md#contract-discipline)):
 that lane relaunches one process at a time under a gate of its own, holds no pod round open over the issue, and has nothing to do with the slot the issue waits for.
@@ -368,7 +379,7 @@ The roles resume through the ordinary recovery path.
 Three readings say the pod went:
 the runtime answering that the pod the claims record is not there; the claims recording another pod in its place; and, while no claim of the issue records a pod at all, the runtime answering that the issue's Sandbox holds another pod or none.
 Whichever of them a sweep reaches first ends the round, and every sweep asks it before the round waits on a turn, because each such wait is a wait on the pod.
-The claims recording another pod end the round whatever the drift of the pod in its place: a replacement with drift that breaks gets a round of its own at a later sweep, as an opening under the limits above.
+The claims recording another pod end the round whatever the drift of the pod in its place: a replacement that a role waits for gets a round of its own at a later sweep, as an opening under the limits above.
 The end goes to the members of that round alone, so a claim already in a round over the pod in its place stays in it (`endPodUpdates`).
 The sweep decides a round's end once (dispatch://INFRA-4109 R6).
 The end is posted to each member's machine, and a machine in a relaunch takes it only once the relaunch is done, so that member's claim still records the round until then.

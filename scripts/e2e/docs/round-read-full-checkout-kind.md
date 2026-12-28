@@ -1,7 +1,7 @@
 # A new plan slot replaces the issue pod
 
-The driver applies a plan revision that adds `implementer-2`.
-It checks that the new slot alone opens a pod update round and that the replacement pod's specification names that slot.
+The driver applies a plan revision that adds `implementer-2` to a task that can start at once.
+It checks that the new slot, and at most that agent's start, which waits for the pod, open a pod update round, and that the replacement pod's specification names that slot.
 The daemon does not inspect the workspace or wait on a workspace-read budget.
 
 `TestAnUpdateRoundReplacesThePodWithTheNewPlanSlotLive` runs the real daemon, listener and Kubernetes runtime with scratch Dispatch, NATS and PostgreSQL.

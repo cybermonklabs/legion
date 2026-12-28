@@ -172,3 +172,13 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 	}
 	return turned
 }
+
+func roundPodWaiters(group []supervise.Claim, round string) []supervise.Claim {
+	var waiting []supervise.Claim
+	for _, c := range group {
+		if awaitsRoundPod(c, round) {
+			waiting = append(waiting, c)
+		}
+	}
+	return waiting
+}

@@ -69,5 +69,8 @@ nats.go pings every 2 minutes by default and drops the connection once a third p
 A publish or request made while the client reconnects sends nothing: it waits for the connection, or the client refuses it (`bus.ErrReconnecting`).
 So a test makes the send it waits for soon after its freeze, in the same test body, not in a parallel subtest that go test may start minutes later, and a wait for that send fails at once when the client has left the connection (`bus.Client.Connected`), as `cmd/listener`'s `sentOnFrozenConnection` does.
 
-The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe.
+The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe, except those that nats.go pools.
+`Request`, `NextMsg` and `FlushTimeout` take their timer from one pool that the whole process shares.
+Such a call in a bubble can leave its timer there, and a test outside the bubble that then takes it ends the test binary: "reset of synctest timer from outside bubble".
+In a bubble, use their forms that take a context (`RequestWithContext`, `NextMsgWithContext`, `FlushWithContext`), which take no timer from the pool.
 That connection needs no bus client, but one that can dial a socket or leave the bubble still does.

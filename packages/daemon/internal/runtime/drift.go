@@ -59,8 +59,8 @@ var driftDeclarations = []DriftDeclaration{
 		"built with, and every one of them keeps working in it. An agent the issue's plan named since under a " +
 		"name no role has (its slot, PlanSlotsDrift) cannot start in it: a start with a row waits on that row " +
 		"(roleWaitsForItsPod), and a launch with no row is refused with a wait that names the pod and is charged " +
-		"nothing (AwaitsPodUpdate); neither writes anything. So the drift opens a round only where a start or a " +
-		"claim of such an agent waits, or where the plan names such an agent, and that round asks each role to push first."},
+		"nothing (AwaitsPodUpdate); neither writes anything. The round that opens while such an agent waits asks " +
+		"each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +

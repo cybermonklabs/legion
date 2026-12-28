@@ -551,6 +551,7 @@ func answerRetired(answer Answer) bool {
 }
 
 func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
+	t.Parallel()
 	const removed, live = "POST /legion/v1/claims/release-records", "POST /legion/v1/grants"
 	for _, tc := range []struct {
 		name    string
@@ -1208,6 +1209,7 @@ const updateHeadNoLongerWritten = "no-sandbox-check (20261224003906): the daemon
 	"(ClaimView's `updateHead,omitempty`), and every reader takes it as optional (updateHead: nonEmptyString.optional())"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
+	t.Parallel()
 	records := shapeRecordsOfBuild(t)
 	served := servedShapes(t, callerKinds[0])
 	for exempt := range optionalKeysNoLongerWritten {

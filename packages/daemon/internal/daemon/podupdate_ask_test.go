@@ -2,12 +2,17 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -104,6 +109,47 @@ func (p *updateAskKeyObserver) Publish(ctx context.Context, topic, message strin
 	return p.outboxPublisher.Publish(ctx, topic, message, payload, key)
 }
 
+func keysKeptAtEachPublish(t *testing.T, service *roleService, pool *store.Pool) func() [][]string {
+	t.Helper()
+	var kept [][]string
+	service.intercept(func(listenerwire.PublishRequest) (listenerAnswer, bool) {
+		var keys []string
+		if err := pool.QueryRow(context.Background(), `select coalesce(array_agg(event_id order by event_id collate "C"), '{}')
+			from processed_events where source = 'outbox-notice-published'`).Scan(&keys); err != nil {
+			t.Errorf("read the kept keys as the listener receives a publish: %v", err)
+		}
+		kept = append(kept, keys)
+		return listenerAnswer{}, false
+	})
+	return func() [][]string {
+		var read [][]string
+		service.read(func() { read = slices.Clone(kept) })
+		return read
+	}
+}
+
+func refuseKeptKeys(t *testing.T, pool *store.Pool) (allow func()) {
+	t.Helper()
+	run := func(statement string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("change whether the store keeps a published key: %v", err)
+		}
+	}
+	run(`create or replace function refuse_kept_key() returns trigger language plpgsql as $$
+		begin raise exception 'the test refuses to keep this key'; end $$`)
+	run(`create trigger refuse_kept_key before insert on processed_events for each row
+		when (new.source = 'outbox-notice-published') execute function refuse_kept_key()`)
+	return func() {
+		t.Helper()
+		run(`drop trigger refuse_kept_key on processed_events`)
+	}
+}
+
+func askKeyAt(topic string, row int64, createdAt time.Time) string {
+	return fmt.Sprintf("legion-update-ask:%s:%d:%d", strings.TrimPrefix(topic, notify.RoleTopicPrefix), row, createdAt.UnixMicro())
+}
+
 func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -127,7 +173,7 @@ func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := runner.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{
 						Message: askedText, Payload: fmt.Sprintf("%q", askedText), DedupeKey: want,
-					})
+					}, nil)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -153,6 +199,117 @@ func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 				if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, generated); err != nil || kept {
 					t.Fatalf("the unused regenerated key %q was kept: %t, %v", generated, kept, err)
 				}
+			}
+		})
+	}
+	for _, route := range []struct {
+		name  string
+		queue func(*testing.T, *listenerStandIn) (*outbox, int64, string)
+	}{
+		{"an update round's ask", queueUpdateAsk},
+	} {
+		t.Run(route.name+", an unknown outcome and then a refusal", func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(answeredMaybe)
+			runner, id, topic := route.queue(t, listener)
+			kept := keysKeptAtEachPublish(t, service, runner.pool)
+			first := askKeyAt(topic, id, rowCreatedAt(t, runner.pool, id))
+			counted := first + ":r1"
+			runRowAt(t, runner, id, 0)
+			service.answer(refusedLapsed)
+			runRowAt(t, runner, id, 5*time.Minute)
+			service.holderTakes()
+			runRowAt(t, runner, id, 5*time.Minute)
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, first, counted}) {
+				t.Fatalf("publishes under %v; want %s, again after the unknown outcome, and %s after the refusal", keys, first, counted)
+			}
+			if got, want := kept(), [][]string{{first}, {first}, {first, counted}}; !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the store kept %v as the listener received each publish, want %v", got, want)
+			}
+			if _, queued := outboxRowOf(t, runner.pool, id); queued || !slices.Equal(service.takenKeys(), []string{counted}) {
+				t.Fatalf("the row is queued: %t, and the holder took %v; want the row finished and one take under %s", queued, service.takenKeys(), counted)
+			}
+		})
+		t.Run(route.name+", a saved counted key the store holds and then the row loads", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(answeredMaybe)
+			runner, id, topic := route.queue(t, listener)
+			kept := keysKeptAtEachPublish(t, service, runner.pool)
+			row := claimedRow(t, runner, id)
+			saved := record.FirstPublish{Message: "the saved ask's summary", Payload: `"the saved ask's text"`,
+				DedupeKey: askKeyAt(topic, id, row.CreatedAt.Add(-time.Hour)) + ":r2"}
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := runner.records.KeepFirstPublish(ctx, tx, id, row.LeaseToken, saved, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runner.settle(ctx, row, runner.execute(ctx, row))
+			service.holderTakes()
+			runRowAt(t, runner, id, 5*time.Minute)
+			sent := listener.publishes()
+			if len(sent) != 2 {
+				t.Fatalf("HTTP publications %+v, want the saved publication and its replay", sent)
+			}
+			for i, request := range sent {
+				if request.DedupeKey != saved.DedupeKey || request.Message != saved.Message || request.Payload == nil || *request.Payload != saved.Payload {
+					t.Errorf("HTTP publication %d is %+v, want the whole saved publication %+v", i+1, request, saved)
+				}
+			}
+			if got, want := kept(), [][]string{{saved.DedupeKey}, {saved.DedupeKey}}; !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the store kept %v as the listener received each publish, want only the saved key: %v", got, want)
+			}
+			if _, queued := outboxRowOf(t, runner.pool, id); queued || !slices.Equal(service.takenKeys(), []string{saved.DedupeKey}) {
+				t.Fatalf("the row is queued: %t, and the holder took %v; want the row finished and one take under %s", queued, service.takenKeys(), saved.DedupeKey)
+			}
+		})
+		t.Run(route.name+", each key's retention failing once", func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(refusedLapsed)
+			runner, id, topic := route.queue(t, listener)
+			kept := keysKeptAtEachPublish(t, service, runner.pool)
+			token := claim.Token(strings.TrimPrefix(topic, notify.RoleTopicPrefix))
+			machine, ok := runner.supervisor.Machine(token)
+			if !ok {
+				t.Fatalf("no machine for %s", token)
+			}
+			delivered := func() bool { return machine.Claim().UpdateTaskedAt != nil }
+			first := askKeyAt(topic, id, rowCreatedAt(t, runner.pool, id))
+			counted := first + ":r1"
+			for refusals, key := range []string{first, counted} {
+				allow := refuseKeptKeys(t, runner.pool)
+				runRowAt(t, runner, id, 5*time.Minute)
+				if keys := publishedKeys(listener); len(keys) != refusals || refusalsOf(t, runner.pool, id) != refusals || delivered() {
+					t.Fatalf("with the retention of %s failing: publishes under %v, %d refusals counted, delivered %t; want no further publish, %d refusals and no delivery",
+						key, keys, refusalsOf(t, runner.pool, id), delivered(), refusals)
+				}
+				var encoded []byte
+				if err := runner.pool.QueryRow(t.Context(), `select first_publish from outbox where id = $1`, id).Scan(&encoded); err != nil {
+					t.Fatalf("read the saved publication of row %d: %v", id, err)
+				}
+				var saved record.FirstPublish
+				want := record.FirstPublish{Message: askedText, Payload: fmt.Sprintf("%q", askedText), DedupeKey: key}
+				if err := json.Unmarshal(encoded, &saved); err != nil || saved != want {
+					t.Fatalf("the failed retention left the saved publication %s (%v), want %+v for the retry", encoded, err, want)
+				}
+				allow()
+				if key == counted {
+					service.holderTakes()
+				}
+				runRowAt(t, runner, id, 5*time.Minute)
+			}
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, counted}) {
+				t.Fatalf("publishes under %v; want one under each saved key, %s and then %s", keys, first, counted)
+			}
+			if got, want := kept(), [][]string{{first}, {first, counted}}; !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the store kept %v as the listener received each publish, want %v", got, want)
+			}
+			if _, queued := outboxRowOf(t, runner.pool, id); queued || !delivered() {
+				t.Fatalf("the row is queued: %t, and its ask is recorded delivered: %t; want the row finished and the ask delivered", queued, delivered())
 			}
 		})
 	}

@@ -432,7 +432,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
-	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s), ownsKeptVolume(s))
+	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s)
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
@@ -721,8 +721,8 @@ func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) 
 	if !l.resumesOMP() {
 		return nil
 	}
-	image, other := imageDrift(pod, r.image)
-	if !other {
+	mismatch := r.workerImageDrift(pod)
+	if mismatch == nil {
 		return nil
 	}
 	raw, recorded := s.Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
@@ -733,8 +733,8 @@ func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) 
 	if recorded {
 		record = fmt.Sprintf("records its maker's contract as %q", raw)
 	}
-	return fmt.Errorf("launch %s: pod %s runs image %s, not the configured %s, and %s, below %d, the first contract whose pods' Oh My Pi is known to take --resume-in-cwd, so the launch resumes no session there: %w",
-		l.spec.Claim, pod.UID, image, r.image, record, r.contracts.ResumeInCWD, runtime.ErrResumeDirectoryUnknown)
+	return fmt.Errorf("launch %s: %s runs image %s, not the configured %s, and %s, below %d, the first contract whose pods' Oh My Pi is known to take --resume-in-cwd, so the launch resumes no session there: %w",
+		l.spec.Claim, mismatch.subject("pod "+string(pod.UID)), mismatch.image, mismatch.expected, record, r.contracts.ResumeInCWD, runtime.ErrResumeDirectoryUnknown)
 }
 
 func (r *Runtime) listenerCredential(l *launch, pod *corev1.Pod) error {
@@ -793,7 +793,15 @@ func (r *Runtime) tryBound(l launch) time.Duration {
 			extra++
 		}
 	}
-	return r.launchBound + time.Duration(relaunchRoleCalls*extra)*apiTimeout
+	bound := r.launchBound + time.Duration(relaunchRoleCalls*extra)*apiTimeout
+	if l.blockWork() != nil {
+		return bound + 2*workDiskSeedDeadline
+	}
+	// An existing Sandbox keeps its template when the selection is turned off.
+	if s, err := r.storedSandbox(l.name); err == nil && s != nil {
+		bound += 2 * workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
+	}
+	return bound
 }
 
 func cacheWaits(bootTimeout time.Duration) time.Duration {
@@ -805,7 +813,7 @@ func launcherBackstop(start, boot, bound time.Duration) time.Duration {
 }
 
 func (r *Runtime) startBound(s *sandbox) time.Duration {
-	return r.startBoundFor(ownsKeptVolume(s))
+	return r.startBoundFor(ownsKeptVolume(s)) + workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
 }
 
 func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
@@ -815,14 +823,17 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 	return r.bootTimeout
 }
 
-func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration, keptVolume bool) (bool, time.Time, error) {
+func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s *sandbox) (bool, time.Time, error) {
+	start := r.startBound(s)
+	provisionBound := r.ProvisionBound() + workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
+	keptVolume := ownsKeptVolume(s)
 	what := "role launcher " + string(loc.Claim)
 	began := r.clock.Now()
 	deadline := began.Add(start)
 	var first time.Time
 	ended := false
 	unserved := ""
-	backstop := launcherBackstop(start, r.bootTimeout, r.ProvisionBound())
+	backstop := launcherBackstop(start, r.bootTimeout, provisionBound)
 	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
 		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
@@ -855,7 +866,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 				unserved = r.cacheWontServe(r.fillWaitOf(view.pod), r.now(), unserved)
 			}
 			if unserved == "" {
-				deadline = launcherDeadline(first, now, r.bootTimeout, r.ProvisionBound())
+				deadline = launcherDeadline(first, now, r.bootTimeout, provisionBound)
 			}
 		}
 		return false, nil
@@ -1168,6 +1179,9 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 	if err != nil {
 		return nil, err
 	}
+	if l.blockWork() != nil {
+		l.workDiskNonce = uuid.NewString()
+	}
 	manifest := r.sandboxManifest(l)
 	held, _ := r.strandedPod(l.name)
 	if held != "" {
@@ -1337,6 +1351,9 @@ func (r *Runtime) writeLaunchTemplate(ctx context.Context, l *launch, s *sandbox
 	var built *podTemplate
 	var fenced *sandbox
 	var due error
+	if l.blockWork() != nil {
+		l.workDiskNonce = uuid.NewString()
+	}
 	for {
 		read, err := r.launchRead(ctx, s)
 		if err != nil {

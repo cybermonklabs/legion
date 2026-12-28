@@ -51,6 +51,7 @@ The script removes both local images when the run ends.
 The daemon runs in a container on the kind network, outside the cluster, and reads a repository cache's health at its pod's address.
 A Docker host does not route the cluster's pod range, so once the cluster is up the script routes it through the kind node where the host has no route for it ([`kind_sandbox_route_pods`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the teardown removes only that route.
 Without it the read times out and the update round waits for the cache until its case gives up.
+The script also gives the driver's container a route to the pods' addresses through the kind node.
 
 ```sh
 bash scripts/e2e/automatic-upgrade-kind.sh

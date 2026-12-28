@@ -153,6 +153,7 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 	ctx := t.Context()
 	releaseBefore := emptyStore(t)
 	migrateThrough(t, releaseBefore, idleReleaseRemovedVersion-1)
+	applyNoWayBackAbove(t, releaseBefore, idleReleaseRemovedVersion-1)
 	want := databaseState(t, releaseBefore)
 
 	store := emptyStore(t)

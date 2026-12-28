@@ -343,7 +343,7 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 	f.heldTurnStands(s)
 	f.agent = f.nameSecondImplementer(s)
 	round := supervise.PodRound(f.pod.PodUID)
-	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
+	read := s.await(5*time.Minute, "the update round that opens while the second implementer's start waits for the pod", func() (bool, string) {
 		c, found := firstMessageRecordedClaim(f.t, f.r, f.implementer)
 		if !found {
 			return false, "no stored implementer claim"
@@ -361,8 +361,9 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 	if len(built) == 0 || slices.Contains(built, claim.Role(f.agent)) {
 		s.fail("pod %s built with %s, want a running pod without %s", f.pod.PodUID, runtime.JoinRoles(built), f.agent)
 	}
-	if !fullCheckoutSlotReasonAlone(f.round.Reasons, built, f.agent) {
-		s.fail("round %s reasons %q, want only missing slot %s of a pod built with %s", round, f.round.Reasons, f.agent, runtime.JoinRoles(built))
+	if !fullCheckoutSlotReasonsAlone(f.round.Reasons, f.pod.PodUID, built, f.agent) {
+		s.fail("round %s reasons %q, want only missing slot %s of a pod built with %s, and at most that agent's start, which waits for the pod",
+			round, f.round.Reasons, f.agent, runtime.JoinRoles(built))
 	}
 	s.note("plan names %s; daemon opened round %s over %q: %s", f.agent, round, f.round.Reasons, read)
 	f.replacementLogStart = mark
@@ -402,9 +403,10 @@ func fullCheckoutBuiltRoles(spec corev1.PodSpec) []claim.Role {
 	return roles
 }
 
-func fullCheckoutSlotReasonAlone(reasons string, built []claim.Role, agent claim.Agent) bool {
-	rest, ok := strings.CutPrefix(reasons, "slots "+runtime.JoinRoles(built)+", now ")
-	if !ok {
+func fullCheckoutSlotReasonsAlone(reasons, pod string, built []claim.Role, agent claim.Agent) bool {
+	slots := strings.TrimSuffix(reasons, ", "+waitingStartReason(agent, claim.RoleImplementer, claim.RoleImplementer, runtime.PodLack{Slot: true}, pod))
+	rest, lacks := strings.CutPrefix(slots, "slots "+runtime.JoinRoles(built)+", now ")
+	if !lacks {
 		return false
 	}
 	now := strings.Split(rest, ", ")

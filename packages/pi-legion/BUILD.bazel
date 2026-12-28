@@ -82,6 +82,8 @@ _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
 _CONTROLLER_P0_INPUTS_TESTS = ["scripts/skill-scenarios/controller-p0-inputs.test.ts"]
 
+_CONTROLLER_P0_API_FIELDS_TESTS = ["scripts/skill-scenarios/controller-p0-api-fields.test.ts"]
+
 _REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
     "scripts/skill-scenarios/replay-writes.test.ts",
@@ -89,7 +91,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -125,6 +127,16 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",
     "//scripts/sessions:archive_reader",
+]
+
+_JUDGE_DOCKER_DATA = _SCENARIO_DATA + _PACKS + _PLUGIN_FIXTURES + [
+    "//:.gitignore",
+    "//:.omp-pin",
+    "//packages/contracts:srcs",
+    "//packages/envoy/scripts:reads_pi_legion",
+    "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:all_files",
+    "//skills:tree",
 ]
 
 _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
@@ -268,10 +280,12 @@ served_parsers(
 
 repository_parsers(
     name = "repository_parsers",
-    srcs = _PARSER_SRCS + [
+    srcs = _PARSER_SRCS,
+    go_srcs = [
         "//:go_work",
         "//packages/envoy:pi_legion_parser_go_srcs",
     ],
+    seed = "//packages/envoy:pi_legion_parser_seed",
 )
 
 filegroup(
@@ -404,6 +418,22 @@ bun_test(
 ]
 
 bun_test(
+    name = "bun_test_controller_p0_api_fields",
+    size = "small",
+    srcs = _CONTROLLER_P0_API_FIELDS_TESTS,
+    bun_args = ["--timeout=60000"] + _CONTROLLER_P0_API_FIELDS_TESTS,
+    data = _SCENARIO_DATA + _PLUGIN_FIXTURES + [
+        "tsconfig.json",
+        "//packages/envoy-client:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    deadline = 60,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+)
+
+bun_test(
     name = "bun_test_replay",
     size = "small",
     srcs = _REPLAY_TESTS,
@@ -443,11 +473,10 @@ bun_test(
     srcs = _JUDGE_DOCKER_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _JUDGE_DOCKER_TESTS,
-    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    data = _JUDGE_DOCKER_DATA + ["@bubblewrap//:bwrap"],
     deadline = 60,
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
     git_index = "objects",
-    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
@@ -548,7 +577,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 exports_files(

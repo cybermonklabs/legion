@@ -101,6 +101,7 @@ REPO.bazel     quality-class=config
 
 tests/models/**/faults/*.patch                     quality-class=test-data
 scripts/e2e/automatic-upgrade-kind/controls/*.patch whitespace=-space-before-tab
+tools/moves/registry/**/diffs/*.diff                quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
 .github/actions/setup-bazel/sandbox.bazelrc         quality-class=config

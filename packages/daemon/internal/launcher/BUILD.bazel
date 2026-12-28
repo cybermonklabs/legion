@@ -111,6 +111,7 @@ go_test(
         "packrefs_test.go",
         "pool_test.go",
         "process_linux_test.go",
+        "readiness_test.go",
         "reaporphans_test.go",
         "redial_test.go",
         "roleinit_admin_test.go",

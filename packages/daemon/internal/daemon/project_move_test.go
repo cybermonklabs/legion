@@ -228,8 +228,12 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		key := idleRigKey(c.issue, string(role))
 		rows := starts[key]
 		held, retried := rd.retried[token]
-		if retried {
+		cut, waited := rd.waited[token]
+		switch {
+		case retried:
 			rows = append([]idleRigStart{held}, rows...)
+		case waited:
+			rows = append([]idleRigStart{cut}, rows...)
 		}
 		if len(rows) != 1 {
 			t.Errorf("%s was given %d starts from the %s release to the boot's, want one: %+v", key, len(rows), rd.name, rows)
@@ -239,7 +243,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			continue
 		}
 		start := rows[0]
-		if start.id > rd.heldThrough && !start.request.RuleResume {
+		if (waited || start.id > rd.heldThrough) && !start.request.RuleResume {
 			t.Errorf("the boot's start of %s is %+v, which carries no ruleResume mark", key, start.request)
 		}
 		behind := key == idleRigKey(m.silent.key, string(m.silent.role)) && rd.entryTask != ""
@@ -338,6 +342,22 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			}
 			if due := r.dueNow(m.restarting.key, record.OutboxKindSupervise); due != 1 {
 				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one its retry queued, held by the release", due, m.restarting.key)
+			}
+			for _, cut := range []idleRigIssue{m.unstarted, m.restarting} {
+				token := r.token(cut)
+				rows := r.superviseRows(cut.key)
+				byRetry, retried := rd.retried[token]
+				switch {
+				case len(rows) == 0 && !retried:
+					continue
+				case len(rows) != 1 || rows[0].request.Op != "start" || rows[0].request.Role != cut.role || retried && rows[0].id != byRetry.id:
+					t.Fatalf("the outbox holds the rows %+v for %s as the daemon stopped, want the one start of its %s whose launch the release cut short", rows, cut.key, cut.role)
+				case !retried:
+					rd.waited[token] = rows[0]
+				}
+				if due := r.dueNow(cut.key, record.OutboxKindSupervise); due != 1 {
+					t.Fatalf("%d start rows of %s were made due after the daemon stopped, want the one read", due, cut.key)
+				}
 			}
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})

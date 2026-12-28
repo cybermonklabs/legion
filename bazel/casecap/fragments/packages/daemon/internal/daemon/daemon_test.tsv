@@ -58,7 +58,6 @@
 ["TestABootWithNoPaneUserStopsWhereItsGateRefuses"]	120
 ["TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork"]	120
 ["TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt"]	120
-["TestABreakingDriftOpensARoundAtOnce"]	120
 ["TestABurstOfLaunchWordsIsQueuedInFull"]	120
 ["TestABusyRecordedClaimIsNotBackstopped"]	120
 ["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay"]	120
@@ -1262,7 +1261,6 @@
 ["TestThePeriodicTurnUsesTheBlockerEvidenceSnapshot"]	120
 ["TestThePeriodicTurnUsesTheSameProjectBlockerEvidenceSnapshot"]	120
 ["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120
-["TestThePlansSlotDriftOpensARoundThroughTheSweep"]	120
 ["TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore"]	120
 ["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120
 ["TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue"]	120

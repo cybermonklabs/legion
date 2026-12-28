@@ -7,10 +7,9 @@
 # title holds (P01-75580), a q no issue matches, roots=true, open_asks=true, unread=true,
 # claim=takeable and claim=unclaimed, as c-v2-tenfold's three readers, under names of their own
 # (v2-board-q and the rest). The Job's v2-explain mode (job/issue-list-run.sh) reads this mix after
-# routes-INFRA-7548-v2-tenfold.txt and sends each form's first page and its last, once on a
-# Dispatch that reads the boot fills of priority_members and issue_resolved done and once on one
-# that reads them not done; the gate holds each read to 300 ms of server time at rest. No step
-# runs this mix: the forms of it that c-v2-tenfold's load drives are lines of
+# routes-INFRA-7548-v2-tenfold.txt and sends each form's first page and its last; the gate holds
+# each read to 300 ms of server time at rest. No step runs this mix: the forms of it that
+# c-v2-tenfold's load drives are lines of
 # routes-INFRA-7548-v2-tenfold.txt under the same name and template (the every priority level,
 # four-level and priority=3 forms of the three readers, and the walk reader's priority=none,
 # four-level and priority=3 forms), which v2-explain reads once, with that mix's forms. Each line's

@@ -77,7 +77,6 @@ type idleRigPlan struct {
 	Background                  []string `json:"background"`
 	HoldsStop                   bool     `json:"holdsStop"`
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
-	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
 	HoldTurn                    bool     `json:"holdTurn"`
 	ImageContract               int      `json:"imageContract,omitempty"`
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
@@ -472,10 +471,11 @@ type idleRigRoleProcess struct {
 	recordedMu sync.Mutex
 	recorded   map[uint64]bool
 
-	reportMu sync.Mutex
-	reported []string
-	taken    bool
-	roleHeld bool
+	reportMu       sync.Mutex
+	reported       []string
+	taken          bool
+	turnReportsDue int
+	roleHeld       bool
 
 	refreshMu sync.Mutex
 	stopped   bool
@@ -595,12 +595,6 @@ func (p *idleRigRoleProcess) run() error {
 	plan, err := p.plan()
 	if err != nil {
 		return err
-	}
-	for plan.HoldsBeforeEnvoy {
-		time.Sleep(idleRigPoll)
-		if plan, err = p.plan(); err != nil {
-			return err
-		}
 	}
 	if err := p.subscribe(plan.Topics); err != nil {
 		return err
@@ -984,8 +978,6 @@ func (p *idleRigRoleProcess) reportActivity() error {
 
 const idleRigActivityPeriod = time.Second
 
-const idleRigTurnReportDelay = 250 * time.Millisecond
-
 func (p *idleRigRoleProcess) watchActivity() {
 	ticker := time.NewTicker(idleRigActivityPeriod)
 	defer ticker.Stop()
@@ -999,7 +991,8 @@ func (p *idleRigRoleProcess) watchActivity() {
 				fmt.Fprintf(os.Stderr, "idle rig role process: end the turn of %s: %v\n", p.session, endErr)
 			}
 		}
-		if planErr == nil && endErr == nil && (ended || !p.taken || !slices.Equal(plan.Background, p.reported)) {
+		if planErr == nil && endErr == nil && (ended || p.turnReportsDue > 0 || !p.taken || !slices.Equal(plan.Background, p.reported)) {
+			p.turnReportsDue = max(p.turnReportsDue-1, 0)
 			if err := p.report(plan.Background); err != nil {
 				fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s: %v\n", p.session, err)
 			}
@@ -1176,9 +1169,15 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		}, nil); err != nil {
 			return err
 		}
-		for plan.HoldTurn {
-			time.Sleep(idleRigPoll)
-			if plan, err = p.plan(); err != nil {
+		if plan.HoldTurn {
+			end := p.giveUpAt()
+			if !testwait.Holds(time.Until(end), idleRigPoll, func() bool {
+				plan, err = p.plan()
+				return err != nil || !plan.HoldTurn
+			}) {
+				return fmt.Errorf("the rig still held the turn of %s/%s on delivery %s at %s", p.pod, p.role, prompt.DeliveryID, end.Format(time.RFC3339Nano))
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -1195,16 +1194,9 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		}, nil); err != nil {
 			return err
 		}
-		go func() {
-			time.Sleep(idleRigTurnReportDelay)
-			if err := p.reportActivity(); err != nil {
-				fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s after its turn: %v\n", p.session, err)
-			}
-			time.Sleep(idleRigActivityPeriod - idleRigTurnReportDelay)
-			if err := p.reportActivity(); err != nil {
-				fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s a period after its turn: %v\n", p.session, err)
-			}
-		}()
+		p.reportMu.Lock()
+		p.turnReportsDue = 2
+		p.reportMu.Unlock()
 	}
 	return p.reportActivity()
 }
@@ -1218,8 +1210,11 @@ func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {
 }
 
 func (p *idleRigRoleProcess) postListener(url string, body, answer any) error {
+	end := p.giveUpAt()
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
 	for {
-		err := p.post(url, body, answer)
+		err := p.postUnder(ctx, url, body, answer)
 		var refused *idleRigStatusError
 		switch {
 		case err == nil:
@@ -1234,8 +1229,19 @@ func (p *idleRigRoleProcess) postListener(url string, body, answer any) error {
 			wait = refused.retryAfter
 		}
 		fmt.Fprintf(os.Stderr, "idle rig role process: %v; calling again in %s\n", err, wait)
-		time.Sleep(wait)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the listener had not taken the call by %s: %w", end.Format(time.RFC3339Nano), err)
+		case <-time.After(wait):
+		}
 	}
+}
+
+func (p *idleRigRoleProcess) giveUpAt() time.Time {
+	if p.daemonDeadline.IsZero() {
+		return time.Now().Add(testwait.DefaultSpan + replySpare)
+	}
+	return p.daemonDeadline
 }
 
 type idleRigStatusError struct {

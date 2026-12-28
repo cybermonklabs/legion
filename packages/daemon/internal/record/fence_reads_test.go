@@ -82,7 +82,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record Postgres.WaitEndCauses": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
+			_, _, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
 				Ref:   StepRef{task: TaskID{issue: "TEST-1", generation: 1, id: "default"}, kind: PlaceStep},
 				Claim: "legion-test-test-1-implementer", Role: "implementer",
 			}})

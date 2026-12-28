@@ -248,7 +248,7 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 			sup.stop()
 		})
 		s.relaunchUnfinished([]claim.Token{mustClaimToken(t, "LEGION-208", claim.RoleTester)}, nil, false)
-		time.Sleep(100 * time.Millisecond)
+		testwait.Holds(100*time.Millisecond, testwait.Poll, func() bool { return len(rt.CallsOf("ReconcileOrphans")) != 0 })
 		if calls := rt.CallsOf("ReconcileOrphans"); len(calls) != 0 {
 			t.Fatalf("the relaunch reconciled the boot's orphans %d times while the release holds, want never", len(calls))
 		}
@@ -280,10 +280,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 }
 
-// issue's close wait onto its document (close_wait_publish), branch preparation for its automatic
-// pull requests (task_branch), and reads of task attestations (task_attestation_read) run during a
-// release. So do an outage update (core_outage) and a point of a workflow obligation (core_point).
-// None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	type row struct {
