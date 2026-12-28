@@ -1598,6 +1598,16 @@ func main() {
 		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	if webhookCfg.GitHub != nil {
+		go func() {
+			for {
+				if _, err := client.JS().StreamInfo("KV_envoy_audit_unmade"); err != nil {
+					logger.Error(missingBucketLine, slog.String("bucket", "envoy_audit_unmade"), slog.String("error", err.Error()))
+				}
+				time.Sleep(time.Second)
+			}
+		}()
+	}
 
 	observeBeforeBind(stopping)
 	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())

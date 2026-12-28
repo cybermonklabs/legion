@@ -15,7 +15,9 @@ const (
 )
 
 func WebhookListener(machineID string) Permissions {
-	return webhookListener(Listener(machineID), topology.Declared())
+	grant := webhookListener(Listener(machineID), topology.Declared())
+	grant.Publish = append(grant.Publish, KVRead("envoy_audit_unmade")...)
+	return grant
 }
 
 func WebhookListenerHost(machineID string) Permissions {
