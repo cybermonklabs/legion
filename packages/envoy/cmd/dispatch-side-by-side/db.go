@@ -114,7 +114,7 @@ func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]tableShape
 	shape := func(table string) tableShape {
 		found, ok := shapes[table]
 		if !ok {
-			found = tableShape{Serial: map[string]string{}}
+			found = tableShape{Name: table, Serial: map[string]string{}}
 		}
 		return found
 	}

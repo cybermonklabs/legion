@@ -159,6 +159,24 @@ func TestATimeEachServerMadeAtItsBootMatches(t *testing.T) {
 	}
 }
 
+// Requests that take a few milliseconds each: a time made in request 0 on the head, 1 ms after it
+// started, lies within any slack of the head's request 1, and must still be placed in request 0.
+func TestATimeIsPlacedInTheRequestWhoseWindowHoldsItHoweverShortTheWindows(t *testing.T) {
+	t.Parallel()
+	run := newComparer()
+	ms := func(n int) time.Time { return runStart.Add(time.Duration(n) * time.Millisecond) }
+	run.window(base, 0, ms(0), ms(22))
+	run.window(head, 0, ms(23), ms(53))
+	run.window(base, 1, ms(57), ms(73))
+	run.window(head, 1, ms(74), ms(90))
+	got := run.answers(1,
+		jsonAnswer(200, `{"since":"`+ms(1).Format(time.RFC3339Nano)+`"}`),
+		jsonAnswer(200, `{"since":"`+ms(24).Format(time.RFC3339Nano)+`"}`))
+	if len(got) != 0 {
+		t.Fatalf("a time made in request 0 on each side: got %+v, want no difference", got)
+	}
+}
+
 func TestATimeMadeInTheSameRequestOnEachSideMatches(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()

@@ -21,6 +21,7 @@ type change struct {
 // tableShape is what the catalog says of a table: its primary key, and each column that holds a
 // sequence's number, its own or the one a foreign key names, by the sequence's column.
 type tableShape struct {
+	Name   string            `json:"name,omitempty"`
 	Key    []string          `json:"key,omitempty"`
 	Serial map[string]string `json:"serial,omitempty"`
 }
@@ -34,7 +35,7 @@ func worldShapes(world string, shapes map[string]tableShape) map[string]tableSha
 		for column, domain := range shape.Serial {
 			serial[column] = world + ": " + domain
 		}
-		named[table] = tableShape{Key: shape.Key, Serial: serial}
+		named[table] = tableShape{Name: shape.Name, Key: shape.Key, Serial: serial}
 	}
 	return named
 }
@@ -300,7 +301,7 @@ func (c *comparer) score(shape tableShape, l, r change) int {
 	defer func() { c.probing = false }()
 	score := 0
 	li, ri := image(l), image(r)
-	for _, column := range comparedColumns(l, r) {
+	for _, column := range comparedColumns(shape, l, r) {
 		if !c.sameColumn(shape, column, li[column], ri[column]) {
 			score++
 		}
@@ -310,11 +311,14 @@ func (c *comparer) score(shape tableShape, l, r change) int {
 
 // comparedColumns are the columns two paired changes are held to: every column of a row inserted or
 // deleted, and of a row updated, each column either side's update changed, since the rest is what
-// the row held before, compared when it was written.
-func comparedColumns(l, r change) []string {
+// the row held before, compared when it was written; a column of leftOutColumns is none of them.
+func comparedColumns(shape tableShape, l, r change) []string {
 	columns := map[string]bool{}
 	for _, written := range []change{l, r} {
 		for column, value := range image(written) {
+			if _, out := leftOutColumns[shape.Name+"."+column]; out {
+				continue
+			}
 			if written.Op != "UPDATE" || render(written.Old[column]) != render(value) {
 				columns[column] = true
 			}
@@ -326,7 +330,7 @@ func comparedColumns(l, r change) []string {
 func (c *comparer) columns(at int, table string, shape tableShape, l, r change) []difference {
 	var found []difference
 	li, ri := image(l), image(r)
-	for _, column := range comparedColumns(l, r) {
+	for _, column := range comparedColumns(shape, l, r) {
 		if c.sameColumn(shape, column, li[column], ri[column]) {
 			continue
 		}
@@ -364,6 +368,12 @@ func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
 	if domain, serial := shape.Serial[column]; serial && l != nil && r != nil {
 		return c.match(domain+"#"+render(l), domain+"#"+render(r))
 	}
+	if spec, ok := segmentedColumns[shape.Name+"."+column]; ok {
+		return c.sameSegments(spec, l, r)
+	}
+	if members, ok := leftOutColumnMembers[shape.Name+"."+column]; ok {
+		l, r = withoutMembers(l, members), withoutMembers(r, members)
+	}
 	return c.sameAny(l, r)
 }
 
@@ -376,9 +386,6 @@ func (c *comparer) sameAny(left, right any) bool {
 			return false
 		}
 		for _, key := range slices.Sorted(maps.Keys(l)) {
-			if _, out := leftOutMembers[key]; out {
-				continue
-			}
 			value, ok := r[key]
 			if !ok || !c.sameAny(l[key], value) {
 				return false

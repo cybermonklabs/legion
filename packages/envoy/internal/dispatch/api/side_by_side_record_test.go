@@ -239,6 +239,9 @@ func (w *callerWorld) recordSideBySide(t *testing.T, name string, server callerS
 	if trees, err := pool.TextTrees(); err == nil {
 		drain(trees.AcquireAllIdle(t.Context()))
 	}
+	// The relay, the listener and the duty holds the copy cut off reconnect on their own; the first
+	// drive starts once they have.
+	sideBySideSettle(t, w.served, w.database)
 	logPool, err := pgxpool.New(t.Context(), w.database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("connect to the database of %s: %v", name, err)

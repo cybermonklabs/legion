@@ -150,9 +150,9 @@ func (c *comparer) place(s side, t time.Time) place {
 	if len(spans) == 0 || t.Before(spans[0].start.Add(-windowSlack)) {
 		return place{kind: beforeRun}
 	}
-	last := sort.Search(len(spans), func(k int) bool {
-		return spans[k].start.IsZero() || t.Before(spans[k].start.Add(-windowSlack))
-	}) - 1
+	last := max(sort.Search(len(spans), func(k int) bool {
+		return spans[k].start.IsZero() || t.Before(spans[k].start)
+	})-1, 0)
 	switch {
 	case !t.After(spans[last].end.Add(windowSlack)):
 		return place{kind: during, at: last}
@@ -429,12 +429,12 @@ func (c *comparer) values(prefix, pointer string, left, right any, differ func(w
 			keys[key] = true
 		}
 		for _, key := range slices.Sorted(maps.Keys(keys)) {
-			if _, out := leftOutMembers[key]; out {
-				continue
-			}
 			lv, lok := l[key]
 			rv, rok := r[key]
 			step := pointer + pointerStep(key)
+			if _, out := leftOutAnswerMembers[anyIndex.ReplaceAllString(step, "/*$1")]; out {
+				continue
+			}
 			switch {
 			case !rok:
 				differ(prefix+step, render(lv), absent)
@@ -473,11 +473,118 @@ func (c *comparer) values(prefix, pointer string, left, right any, differ func(w
 	}
 }
 
-// leftOutMembers are the members of a JSON object the run compares nowhere: a duration each server
-// measured on its own clock.
-var leftOutMembers = map[string]string{
-	"elapsed_ms": "a duration the server measured on its own clock",
-	"queued_ms":  "a duration the server measured on its own clock",
+// leftOutAnswerMembers are the members of an answer's JSON the run compares nowhere, by their JSON
+// pointer with each array index written *, each with its reason.
+var leftOutAnswerMembers = map[string]string{
+	"/calls/*/elapsed_ms": "a duration the server measured on its own clock",
+	"/calls/*/queued_ms":  "a duration the server measured on its own clock",
+}
+
+var anyIndex = regexp.MustCompile(`/[0-9]+(/|$)`)
+
+// leftOutColumns are the columns the run compares nowhere, by table.column, each with its reason.
+var leftOutColumns = map[string]string{
+	"doc_updates.update": "a Yjs update, whose bytes hold each server's own random client id; the blocks and texts the update makes are compared " +
+		"as the rows of document_blocks and document_block_texts",
+	"artifact_versions.doc_update_row": "the id of the transaction that wrote the version's doc_updates row, drawn from the one database " +
+		"server both sides share",
+	"search_term_totals.snapshot": "a snapshot of transaction ids (the oldest running, the next to come, those running), drawn from the one " +
+		"database server both sides share",
+	"related_checks.keyword_ms": "a duration the server measured on its own clock",
+	"related_checks.total_ms":   "a duration the server measured on its own clock",
+	"near_copy_checks.read_ms":  "a duration the server measured on its own clock",
+}
+
+// leftOutColumnMembers are members of the JSON a column holds that the run compares nowhere, by
+// table.column and member, each with its reason; the column's other members are compared.
+var leftOutColumnMembers = map[string]map[string]string{
+	"ask_rewrites.calls": {
+		"elapsed_ms": "a duration the server measured on its own clock",
+		"queued_ms":  "a duration the server measured on its own clock",
+	},
+}
+
+// segmented is a text column that joins values with ':': the run compares each value, placing a
+// time made as seconds since the epoch, and leaving out each transaction id.
+type segmented struct {
+	parts        int
+	times        []int
+	transactions []int
+	why          string
+}
+
+// segmentedColumns are the segmented columns, by table.column.
+var segmentedColumns = map[string]segmented{
+	"search_coverage_issues.inputs": {parts: 7, times: []int{0}, transactions: []int{2, 4},
+		why: "the issue's created_at, as seconds since the epoch, is placed as a time; the transaction ids of the issue's row and of its " +
+			"embedding (the third and fifth values) are drawn from the one database server both sides share and left out; the key, the " +
+			"embedding's id, the digest and the title are compared"},
+}
+
+func (c *comparer) sameSegments(spec segmented, left, right any) bool {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		return c.sameAny(left, right)
+	}
+	ls, rs := strings.SplitN(l, ":", spec.parts), strings.SplitN(r, ":", spec.parts)
+	if len(ls) != len(rs) {
+		return false
+	}
+	for k := range ls {
+		switch {
+		case slices.Contains(spec.transactions, k):
+		case slices.Contains(spec.times, k):
+			lt, lerr := epochSeconds(ls[k])
+			rt, rerr := epochSeconds(rs[k])
+			if lerr != nil || rerr != nil {
+				if ls[k] != rs[k] {
+					return false
+				}
+			} else if !c.sameTime(lt, rt) {
+				return false
+			}
+		default:
+			if !c.sameString(ls[k], rs[k]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func epochSeconds(text string) (time.Time, error) {
+	whole, fraction, _ := strings.Cut(text, ".")
+	seconds, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	nanos, err := strconv.ParseInt((fraction + "000000000")[:9], 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(seconds, nanos).UTC(), nil
+}
+
+// withoutMembers answers value with each member named in members removed from each object in it.
+func withoutMembers(value any, members map[string]string) any {
+	switch v := value.(type) {
+	case map[string]any:
+		kept := make(map[string]any, len(v))
+		for key, member := range v {
+			if _, out := members[key]; !out {
+				kept[key] = withoutMembers(member, members)
+			}
+		}
+		return kept
+	case []any:
+		kept := make([]any, len(v))
+		for k, item := range v {
+			kept[k] = withoutMembers(item, members)
+		}
+		return kept
+	}
+	return value
 }
 
 // A whole number in this span is read as Unix milliseconds: from 2017-07-14 to 2103-02-03.

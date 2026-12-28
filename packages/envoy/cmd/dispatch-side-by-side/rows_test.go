@@ -1,8 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 var tableKeys = map[string]tableShape{
@@ -100,6 +103,52 @@ func TestRowsAlikeButForIDsPairOnceAnotherTableTeachesTheirIDs(t *testing.T) {
 	}
 	if paired := run.ids[heading]; paired != headHeading {
 		t.Fatalf("the base's heading block is paired with %q, want the head's heading block", paired)
+	}
+}
+
+func TestAColumnOnTheLeftOutListIsNotComparedAndTheReportNamesIt(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	shapes := map[string]tableShape{"related_checks": {Name: "related_checks", Key: []string{"id"}}}
+	got := run.rows(0, shapes,
+		[]change{{Table: "related_checks", Op: "INSERT", New: row("id", "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "keyword_ms", float64(3), "total_ms", float64(3), "query", "tour")}},
+		[]change{{Table: "related_checks", Op: "INSERT", New: row("id", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902", "keyword_ms", float64(8), "total_ms", float64(8), "query", "tour")}})
+	if len(got) != 0 {
+		t.Fatalf("got %+v, want no difference: the durations each server measured are left out", got)
+	}
+	other := run.rows(0, shapes,
+		[]change{{Table: "related_checks", Op: "INSERT", New: row("id", "c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "keyword_ms", float64(3), "query", "tour")}},
+		[]change{{Table: "related_checks", Op: "INSERT", New: row("id", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "keyword_ms", float64(3), "query", "tours")}})
+	if len(other) != 1 || other[0].Where != "table related_checks column query" {
+		t.Fatalf("got %+v, want the query, which the list does not leave out", other)
+	}
+	var named []string
+	for _, item := range newReport(nil, nil, &runLog{}).LeftOut {
+		named = append(named, item.What)
+	}
+	if !slices.Contains(named, "column related_checks.keyword_ms") || !slices.Contains(named, "column doc_updates.update") {
+		t.Fatalf("the report leaves out %v, want each column of the list named", named)
+	}
+}
+
+func TestASegmentedColumnComparesAllButItsTimesAndTransactionIDs(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	inputs := func(at time.Time, transaction, title string) string {
+		return fmt.Sprintf("%d.%06d:ACME-1:%s:-:-:dd445a86:%s", at.Unix(), at.Nanosecond()/1000, transaction, title)
+	}
+	shapes := map[string]tableShape{"search_coverage_issues": {Name: "search_coverage_issues", Key: []string{"key"}}}
+	same := run.rows(0, shapes,
+		[]change{{Table: "search_coverage_issues", Op: "INSERT", New: row("key", "ACME-1", "inputs", inputs(runStart.Add(500*time.Millisecond), "8889", "A toured: issue"))}},
+		[]change{{Table: "search_coverage_issues", Op: "INSERT", New: row("key", "ACME-1", "inputs", inputs(runStart.Add(2500*time.Millisecond), "8895", "A toured: issue"))}})
+	if len(same) != 0 {
+		t.Fatalf("got %+v, want no difference: the time lies in request 0 on each side, and the transaction ids are left out", same)
+	}
+	other := run.rows(0, shapes,
+		[]change{{Table: "search_coverage_issues", Op: "INSERT", New: row("key", "ACME-1", "inputs", inputs(runStart.Add(500*time.Millisecond), "8889", "A toured: issue"))}},
+		[]change{{Table: "search_coverage_issues", Op: "INSERT", New: row("key", "ACME-1", "inputs", inputs(runStart.Add(2500*time.Millisecond), "8895", "A toured issue"))}})
+	if len(other) != 1 || !strings.HasPrefix(other[0].Where, "table search_coverage_issues column inputs") {
+		t.Fatalf("got %+v, want the inputs, whose title differs", other)
 	}
 }
 
