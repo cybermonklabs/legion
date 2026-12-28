@@ -198,7 +198,6 @@ case_record_readers() (
   commit=$(jq -er .dispatch_commit "$record")
   fixture_migration=$(jq -er .newest_migration "$record")
   fixture_versions=$(jq -ec .migrations "$record")
-  json_set "$record" '.boot_fills = "none"'
   launch
   local pprof=DISPATCH_PPROF_PORT
   if jq -e '.dispatch_pprof_overlay == true' "$record" >/dev/null; then pprof=LOADTEST_DISPATCH_PPROF_PORT; fi
@@ -239,7 +238,6 @@ BASH
       "select count(*) from pg_database where datname = "*)
         if [[ $2 == *"'$REPLAY_SEED_DB'" ]]; then echo 1; else echo 0; fi
         ;;
-      *search_coverage_filled*) echo 0 ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg'*) printf '%s\n' "$fixture_versions" ;;
       'select json_build_object('*) echo '{}' ;;
@@ -250,8 +248,7 @@ BASH
   }
   loadgen() {
     case $1 in
-      seed | seed-refs | replay-seed) : ;;
-      seed-finish) [ "${2:-}" != -h ] || echo '  -boot-fills string' ;;
+      seed | seed-refs | seed-finish | replay-seed) : ;;
       replay-check-seed) printf '{"passed":true}\n' >"${*: -1}" ;;
       *) fail "unexpected loadgen command: $*" ;;
     esac
@@ -304,9 +301,9 @@ BASH
   printf 'PASS: %s: replay-prepare metadata\n' "$1"
 )
 
-case_replay_fills() (
-  rig replay-fills
-  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command creator
+case_replay_reuse() (
+  rig replay-reuse
+  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command
   cp -- "$fixtures/build-record-migrate-step.json" "$record"
   identify_record
   key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
@@ -324,14 +321,6 @@ case_replay_fills() (
         name=${2#*"'"}
         name=${name%"'"}
         if [ -f "$dbs/$name" ]; then echo 1; else echo 0; fi
-        ;;
-      *search_coverage_filled*)
-        printf '%s\n' "$1" >>"$ROOT/fill-reads"
-        if [ "$(<"$dbs/$1")" = error ]; then
-          printf 'ERROR:  relation "public.session_titles_backfill" does not exist\n' >&2
-          return 1
-        fi
-        cat -- "$dbs/$1"
         ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg(version order by version)'*) printf '%s\n' "$fixture_ledger" ;;
@@ -354,42 +343,22 @@ case_replay_fills() (
     printf '{"md5":"old-pair"}\n'
   }
 
-  for answer in 1 '' error; do
-    printf '%s\n' "$answer" >"$dbs/$REPLAY_SEED_DB"
-    if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail "replay-prepare took a seed whose fills answer '$answer'"; fi
-    { grep -qF "$REPLAY_SEED_DB" "$ROOT/notes" && grep -qF 'legion-envoy-v45.3.0' "$ROOT/notes"; } ||
-      fail "the refusal of a seed whose fills answer '$answer' does not say how to finish them: $(<"$ROOT/notes")"
-    { [ ! -e "$prepared" ] && ! db_exists "$template"; } || fail "replay-prepare left a template of a seed whose fills answer '$answer'"
-    expect_trace ''
-  done
-
-  printf '0\n' >"$dbs/$REPLAY_SEED_DB"
+  : >"$dbs/$REPLAY_SEED_DB"
+  local full_ledger=$fixture_ledger
+  fixture_ledger='[114]'
+  if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'replay-prepare skipped the ledger of the restored seed'; fi
+  { grep -qF "$REPLAY_SEED_DB" "$ROOT/notes" && grep -qF 20261101182501 "$ROOT/notes"; } ||
+    fail "replay-prepare's refusal does not name the restored seed and the creator it lacks: $(<"$ROOT/notes")"
+  expect_trace ''
+  fixture_ledger=$full_ledger
   cmd_replay_prepare
   jq -e --argjson v "$fixture_migration" '.seed_dump_sha256 == "fake-dump" and .migration_before == $v' "$prepared" >/dev/null ||
-    fail "replay-prepare did not record the finished seed at the migration its database holds: $(<"$prepared")"
+    fail "replay-prepare did not record the seed at the migration its database holds: $(<"$prepared")"
   grep -qx launch "$trace" || fail 'replay-prepare recorded a template without starting the build under test'
 
   : >"$trace"
-  printf 'error\n' >"$dbs/$REPLAY_SEED_DB"
   cmd_replay_prepare
   expect_trace ''
-
-  for answer in 1 '' error; do
-    printf '%s\n' "$answer" >"$dbs/$template"
-    if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail "replay-prepare reused a template whose fills answer '$answer'"; fi
-    expect_trace ''
-    if (cmd_reset_replay) 2>"$ROOT/notes"; then fail "reset --replay took a template whose fills answer '$answer'"; fi
-    grep -qF "$template" "$ROOT/notes" || fail "reset --replay does not name the template it refused: $(<"$ROOT/notes")"
-    ! db_exists dispatch || fail "reset --replay made database dispatch from a template whose fills answer '$answer'"
-  done
-
-  printf '0\n' >"$dbs/$REPLAY_SEED_DB"
-  cmd_replay_prepare
-  grep -qx launch "$trace" || fail 'replay-prepare did not prepare an unfinished template again from a finished seed'
-  [[ $(<"$dbs/$template") == 0 ]] || fail 'the template prepared again is not the finished seed'
-
-  : >"$trace"
-  local full_ledger=$fixture_ledger
   fixture_ledger='[114]'
   if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'cached replay-prepare skipped the actual template ledger'; fi
   expect_trace ''
@@ -408,9 +377,7 @@ case_replay_fills() (
   key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
   template=dispatch_replay_$key prepared=$REPLAY_DIR/prepared/$key.json
   fixture_migration=114 fixture_ledger='[1,114]'
-  printf 'error\n' >"$dbs/$REPLAY_SEED_DB"
   : >"$trace"
-  : >"$ROOT/fill-reads"
   cmd_replay_prepare
   grep -qx launch "$trace" || fail 'an old build did not prepare its own old replay seed'
   jq -e '.migration_before == 114 and .migration_after == 114' "$prepared" >/dev/null ||
@@ -422,7 +389,6 @@ case_replay_fills() (
   grep -qx launch "$trace" || fail 'an old build did not start from its old replay template'
   jq -e --arg template "$template" '.template == $template and .migration == 114' "$REPLAY_DIR/last-reset.json" >/dev/null ||
     fail "the old replay reset did not record its template: $(<"$REPLAY_DIR/last-reset.json")"
-  [ ! -s "$ROOT/fill-reads" ] || fail "an old build read progress tables its seed does not have: $(<"$ROOT/fill-reads")"
 
   : >"$trace"
   for fixture_ledger in '[]' unreadable; do
@@ -446,20 +412,15 @@ case_replay_fills() (
     grep -qF 'stack.sh setup' "$ROOT/notes" || fail "$command does not say how to replace a stale build record: $(<"$ROOT/notes")"
     expect_trace ''
   done
+  for answer in '{}' null; do
+    printf '%s\n' "$answer" >"$record"
+    for command in cmd_replay_prepare cmd_reset_replay; do
+      if ("$command") 2>"$ROOT/notes"; then fail "$command took the build record $answer"; fi
+      grep -qF 'stack.sh setup' "$ROOT/notes" || fail "$command does not say why it refused the build record $answer: $(<"$ROOT/notes")"
+      expect_trace ''
+    done
+  done
 
-  for creator in "${retired_fill_creators[@]}"; do
-    printf '1\n' >"$dbs/$REPLAY_SEED_DB"
-    if retired_fills_finished sql "$REPLAY_SEED_DB" $'114\n'"$creator"; then
-      fail "a build that holds $creator skipped its unfinished fills"
-    fi
-    printf '0\n' >"$dbs/$REPLAY_SEED_DB"
-    retired_fills_finished sql "$REPLAY_SEED_DB" $'114\n'"$creator" || fail "a build that holds $creator was refused finished fills"
-  done
-  for answer in '' unknown $'114\nunknown' '114 115'; do
-    if (retired_fills_finished sql "$REPLAY_SEED_DB" "$answer") 2>"$ROOT/notes"; then
-      fail "the fill check took the unreadable build migrations '$answer'"
-    fi
-  done
 )
 
 case_seed_reuse() (
@@ -491,7 +452,6 @@ case_seed_reuse() (
         if [[ $(<"$ROOT/ledger.json") == error ]]; then return 1; fi
         cat -- "$ROOT/ledger.json"
         ;;
-      *search_coverage_filled*) fail 'ordinary seed reuse read fill markers' ;;
       'select count(*) from events') echo 8000 ;;
       'drop database '* | 'create database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
@@ -643,16 +603,9 @@ case_start_dispatch() (
   expect_trace $'stop dispatch\nlaunch older-dispatch dispatch_kept'
 )
 
-case_boot_fills() (
-  rig boot-fills
-  local tree=$ROOT/tree store=$ROOT/tree/internal/dispatch/store record=$BIN/envoy-dispatch.json damage
-  mkdir -p -- "$tree/cmd/dispatch-seed" "$tree/loadtest" "$tree/internal/dispatch/api" "$store/migrations"
-  # shellcheck disable=SC2016 # Go's raw string quotes
-  printf 'package main\n\nconst settled = `update priority_members_fill set done = true`\n' >"$tree/cmd/dispatch-seed/settle.go"
-  printf 'package main\n\nvar seedFills = []string{"issue_resolved_fill"}\n' >"$tree/loadtest/seedfinish.go"
-  printf 'package store\n\n// priority_members_fill stays for the build before this one.\n' >"$store/members.go"
-  printf 'package store\n\nconst kept = "priority_members_order_fill"\n' >"$store/members_test.go"
-  printf 'create table issue_resolved_fill (done boolean not null);\n' >"$store/migrations/0002_issue_resolved_fill.up.sql"
+case_seed_record() (
+  rig seed-record
+  local record=$BIN/envoy-dispatch.json damage
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
@@ -660,6 +613,7 @@ case_boot_fills() (
   start_dispatch() { :; }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
+  loadgen() { [ "${2:-}" = -h ] || printf 'loadgen %s\n' "$1" >>"$trace"; }
   sql() {
     case "$2" in
       'select count(*) from pg_database'*) echo 0 ;;
@@ -670,52 +624,29 @@ case_boot_fills() (
       *) fail "unexpected SQL: $*" ;;
     esac
   }
-  local finish_help='-boot-fills string'
-  loadgen() {
-    case "$1 ${2:-}" in
-      'seed-finish -h') printf '  %s\n' "$finish_help" >&2 ;;
-      seed-finish*) printf '%s\n' "$*" >"$ROOT/seed-finish" ;;
-    esac
-  }
-  seeds_with() {
-    write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
-    cmd_seed
-    [[ "$(<"$ROOT/seed-finish") " == *" -boot-fills $1 "* ]] || fail "$2 was seeded with '$(<"$ROOT/seed-finish")', not -boot-fills $1"
-  }
+  cp -- "$fixtures/build-record-migrate-step.json" "$record"
+  identify_record
+  cmd_seed
+  expect_trace $'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\nalter database dispatch rename to dispatch_seed'
 
-  seeds_with none 'a build that runs no boot fill'
-  printf 'package store\n\nvar fill = cursorFill{table: "priority_members_fill"}\n' >"$store/fill.go"
-  seeds_with priority_members_fill 'a build that runs one boot fill'
-  # shellcheck disable=SC2016 # Go's raw string quotes
-  printf 'package api\n\nconst done = `select done from issue_resolved_fill, priority_members_order_fill, priority_members_fields_fill`\n' \
-    >"$tree/internal/dispatch/api/done.go"
-  seeds_with priority_members_fill,priority_members_fields_fill,priority_members_order_fill,issue_resolved_fill \
-    'a build that runs every boot fill'
-
-  finish_help='-timeout duration'
-  : >"$trace"
-  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took a loadgen whose seed-finish takes no -boot-fills'; fi
-  grep -qF -- '-boot-fills' "$ROOT/notes" || fail "the refusal of an older loadgen does not name -boot-fills: $(<"$ROOT/notes")"
-  expect_trace ''
-  finish_help='-boot-fills string'
-
-  cp -- "$record" "$ROOT/record.json"
-  for damage in 'del(.boot_fills)' '.boot_fills = ""' '.boot_fills = null' '.dispatch_binary_sha256 = "0"'; do
-    cp -- "$ROOT/record.json" "$record"
-    json_set "$record" "$damage"
+  jq '.dispatch_binary_sha256 = "0"' "$record" >"$ROOT/another-binary.json"
+  printf 'unreadable\n' >"$ROOT/unreadable.json"
+  printf '{}\n' >"$ROOT/empty-object.json"
+  printf 'null\n' >"$ROOT/null.json"
+  jq '.dispatch_binary_sha256 = "unrecorded"' "$record" >"$ROOT/unrecorded.json"
+  printf '%s\n' '{"migrations":[]}' >"$ROOT/no-migrations.json"
+  # shellcheck disable=SC2034 # stack_build_migration_versions reads DISPATCH_SRC.
+  DISPATCH_SRC=$ROOT/checkout
+  mkdir -p -- "$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations"
+  : >"$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+  for damage in another-binary unreadable absent empty-object null unrecorded no-migrations; do
+    rm -f -- "$record"
+    [ "$damage" = absent ] || cp -- "$ROOT/$damage.json" "$record"
     : >"$trace"
-    if (cmd_seed) 2>"$ROOT/notes"; then fail "seed took a build record changed by $damage"; fi
-    grep -qF 'stack.sh setup' "$ROOT/notes" || fail "the refusal of a build record changed by $damage does not name stack.sh setup: $(<"$ROOT/notes")"
+    if (cmd_seed) 2>"$ROOT/notes"; then fail "seed took a build whose record is $damage"; fi
+    grep -qF 'stack.sh setup' "$ROOT/notes" || fail "the refusal of a build whose record is $damage does not name stack.sh setup: $(<"$ROOT/notes")"
     expect_trace ''
   done
-  printf 'unreadable\n' >"$record"
-  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took an unreadable build record'; fi
-  expect_trace ''
-  rm -- "$record"
-  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took a build with no record'; fi
-  expect_trace ''
-  rm -r -- "$tree/internal"
-  if (tree_boot_fills "$tree") >"$ROOT/notes" 2>&1; then fail "a tree without the server's packages was read as a build that runs $(<"$ROOT/notes")"; fi
 )
 
 case_replay_manifest_reuse() (
@@ -757,10 +688,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-fills | seed-reuse | start-dispatch | boot-fills | replay-manifest-reuse) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | replay-manifest-reuse) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-fills seed-reuse start-dispatch boot-fills replay-manifest-reuse; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record replay-manifest-reuse; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
