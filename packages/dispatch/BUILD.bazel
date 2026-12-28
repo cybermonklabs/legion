@@ -1805,7 +1805,10 @@ _LAYOUT_DATA = _BUILT_DATA + [
     "//packages/contracts:dist",
 ] + E2E_LAYOUT_SPECS
 
-_LAYOUT_SHARDS = 24
+# Each part runs two Playwright workers (e2e/layout-shard-run.sh). Alone on a CI runner, a part used
+# 3.74 cores at the 90th percentile, read once a second, so it reserves cpu:4. Without
+# exclusive-if-local, Bazel starts a part when the runner has room for it, not after every other test.
+_LAYOUT_SHARDS = 48
 
 [
     bun_script_test(
@@ -1823,11 +1826,9 @@ _LAYOUT_SHARDS = 24
         overlay = API_GENERATED,
         tags = [
             "browser",
-            "cpu:8",
+            "cpu:4",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
-            # Bazel's cache lookups reserve no processor, so cpu:8 does not keep them away.
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],

@@ -311,8 +311,10 @@ The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copy
 
 Bazel runs the browser targets side by side, except those tagged `exclusive-if-local`: where Bazel
 runs them on its own machine, it starts them one at a time, after every test without the tag. The
-layout parts (`e2e_layout_shard_*`) carry that tag: a part uses every processor of a CI runner, and
-its `cpu:8` keeps other tests away but not Bazel's lookups of cached results, which reserve nothing.
+48 layout parts (`e2e_layout_shard_*`) do not carry that tag: each runs two Playwright workers
+(`e2e/layout-shard-run.sh`) and reserves `cpu:4`, the 90th percentile of the cores one part used
+alone on a CI runner, so Bazel starts a part when the runner has room for it while the rest of the
+command runs. A part of five workers used 3.1 GB, and two of those side by side ran past the deadline.
 Each full shard keeps its writable files in its own test directory and holds its loopback ports
 until its services stop.
 A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
