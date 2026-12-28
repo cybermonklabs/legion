@@ -210,7 +210,12 @@ func (a tokenAnswer) prunesTheRow() bool { return a.scope == "readonly" }
 
 func readTokenAnswer(t *testing.T, connection *gws.Conn) tokenAnswer {
 	t.Helper()
-	_ = connection.SetReadDeadline(rowDeadline(t))
+	return readTokenAnswerBefore(t, connection, rowDeadline(t))
+}
+
+func readTokenAnswerBefore(t *testing.T, connection *gws.Conn, deadline time.Time) tokenAnswer {
+	t.Helper()
+	_ = connection.SetReadDeadline(deadline)
 	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
 	for {
 		_, message, err := connection.ReadMessage()
