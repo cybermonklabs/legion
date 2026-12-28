@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,24 +78,34 @@ func TestASignInTakesOneTripForEachStatement(t *testing.T) {
 	var made trips
 	address, _ := relayed(t, storetest.URL(t), func() func([]byte) bool { return made.sent }, made.answered)
 	login := open(t, address)
-	unused := func() *pgxpool.Pool {
+	unused := func(pool *pgxpool.Pool) *pgxpool.Pool {
 		t.Helper()
-		pool := pathPool(t, login, 1)
 		openAll(t, pool)
 		testwait.Pause(1100 * time.Millisecond)
 		return pool
 	}
-	requireTrips := func(what string, pool *pgxpool.Pool, session string, want int) {
+	requireTrips := func(what string, want int, ask func()) {
 		t.Helper()
 		before := made.soFar()
-		signIn(t, login, pool, session)
+		ask()
 		require.Equal(t, want, made.soFar()-before, "the trips to the database of %s", what)
 	}
-	pool := unused()
+	paths := unused(pathPool(t, login, 1))
 	for n := range 10 {
-		requireTrips(fmt.Sprintf("first sign-in %d on a connection", n+1), pool, fmt.Sprintf("ses_%d", n), 3)
+		requireTrips(fmt.Sprintf("first sign-in %d on a connection", n+1), 3, func() { signIn(t, login, paths, fmt.Sprintf("ses_%d", n)) })
 	}
-	requireTrips("a sign-in with a stored path on a connection that nobody used", unused(), "ses_0", 1)
+	paths = unused(pathPool(t, login, 1))
+	requireTrips("a sign-in with a stored path on a connection that nobody used", 1, func() { signIn(t, login, paths, "ses_0") })
+	holds, err := login.OpenPool("the hold", 1, natshold.Store{Schema: login.Schema}.PrepareRead)
+	require.NoError(t, err)
+	t.Cleanup(holds.Close)
+	unused(holds)
+	for n := range 2 {
+		requireTrips(fmt.Sprintf("read %d of the hold on a connection", n+1), 1, func() {
+			_, _, err := natshold.Read(t.Context(), holds, login.Schema)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestASignInPassesOverTheConnectionsThatTheServerEnded(t *testing.T) {

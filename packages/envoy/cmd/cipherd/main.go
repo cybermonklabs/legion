@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -618,7 +619,7 @@ func main() {
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, nil)
+			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 			fatal(err)
 			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)

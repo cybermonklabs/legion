@@ -74,6 +74,9 @@ func TestEveryReadOfTheHoldRowRefusesANegativeGen(t *testing.T) {
 		t.Fatal(err)
 	}
 	const refusal = "the hold row's gen is -1"
+	if reading, found, err := natshold.Read(ctx, pool, schema); err == nil || !strings.Contains(err.Error(), refusal) || found || reading != (natshold.Reading{}) {
+		t.Fatalf("Read of a row at gen -1 = %+v, found %v, %v; want nothing and an error naming %q", reading, found, err, refusal)
+	}
 	if row, found, err := store.Row(ctx); err == nil || !strings.Contains(err.Error(), refusal) || found || row != (natshold.Row{}) {
 		t.Fatalf("Row of a row at gen -1 = %+v, found %v, %v; want no row and an error naming %q", row, found, err, refusal)
 	}

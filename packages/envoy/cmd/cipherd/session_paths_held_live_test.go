@@ -35,6 +35,8 @@ type heldRead struct {
 }
 
 type databaseReads struct {
+	trips atomic.Int64
+
 	mu   sync.Mutex
 	next *heldRead
 }
@@ -116,7 +118,7 @@ func (d *databaseReads) pass(ctx context.Context, process int, client net.Conn, 
 		defer server.Close()
 		d.passQuestions(client, server, &held)
 	}()
-	passAnswers(ctx, process, server, client, &held)
+	d.passAnswers(ctx, process, server, client, &held)
 	_ = client.Close()
 	<-asked
 }
@@ -144,7 +146,7 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 	}
 }
 
-func passAnswers(ctx context.Context, process int, server io.Reader, client io.Writer, held *atomic.Pointer[heldRead]) {
+func (d *databaseReads) passAnswers(ctx context.Context, process int, server io.Reader, client io.Writer, held *atomic.Pointer[heldRead]) {
 	const readyForQuery = 'Z'
 	out := bufio.NewReader(server)
 	var answer []byte
@@ -154,6 +156,9 @@ func passAnswers(ctx context.Context, process int, server io.Reader, client io.W
 			return
 		}
 		answer = append(answer, message...)
+		if message[0] == readyForQuery {
+			d.trips.Add(1)
+		}
 		if read := held.Load(); read != nil {
 			if message[0] != readyForQuery {
 				continue

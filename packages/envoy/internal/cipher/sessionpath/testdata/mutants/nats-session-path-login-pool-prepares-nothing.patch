@@ -3,12 +3,12 @@
 # must fail: TestASignInTakesOneTripForEachStatement
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -107,7 +107,7 @@
- 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
- 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
- 	}
--	if ready != nil {
-+	if ready == nil {
- 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
- 			readying, cancel := context.WithTimeout(ctx, readyingLimit)
- 			defer cancel()
+@@ -110,7 +110,7 @@
+ 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+ 		readying, cancel := context.WithTimeout(ctx, readyingLimit)
+ 		defer cancel()
+-		if err := ready(readying, conn); err != nil && conn.IsClosed() {
++		if err := readying.Err(); err != nil && conn.IsClosed() {
+ 			return err
+ 		}
+ 		return nil

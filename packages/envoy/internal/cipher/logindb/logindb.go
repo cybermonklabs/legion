@@ -97,9 +97,9 @@ const readyingLimit = 5 * time.Second
 // pgxpool: that is one more trip. The pool looks for the end of the connection without a question to the
 // server, and leaves only one that has ended.
 //
-// The pool calls ready, where it is given, on each new connection. One that the database refuses
-// something there stays in the pool, since the tables may be missing still. One that gives no answer
-// leaves it.
+// The pool calls ready on each new connection, for the statements that a login makes on it. One that the
+// database refuses something there stays in the pool, since the tables may be missing still. One that
+// gives no answer leaves it.
 func (d *Database) OpenPool(use string, size int, ready func(context.Context, *pgx.Conn) error) (*pgxpool.Pool, error) {
 	config := d.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
@@ -107,15 +107,13 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 	}
-	if ready != nil {
-		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-			readying, cancel := context.WithTimeout(ctx, readyingLimit)
-			defer cancel()
-			if err := ready(readying, conn); err != nil && conn.IsClosed() {
-				return err
-			}
-			return nil
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		readying, cancel := context.WithTimeout(ctx, readyingLimit)
+		defer cancel()
+		if err := ready(readying, conn); err != nil && conn.IsClosed() {
+			return err
 		}
+		return nil
 	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {

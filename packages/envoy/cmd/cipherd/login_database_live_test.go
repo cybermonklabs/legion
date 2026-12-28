@@ -239,6 +239,59 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 	}
 }
 
+// tripsUnused is the count of trips once a second has passed without one, so that pgxpool takes each of the
+// connections as one that nobody used.
+func (d *databaseReads) tripsUnused(t *testing.T) int64 {
+	t.Helper()
+	return testwait.Until(t, "a second without a trip to the login's database", func() (int64, bool) {
+		before := d.trips.Load()
+		testwait.Pause(1200 * time.Millisecond)
+		return before, d.trips.Load() == before
+	})
+}
+
+func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		readsTheHold  bool
+		first, stored int64
+	}{
+		"without-the-hold": {false, 3, 1},
+		"with-the-hold":    {true, 4, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			login := &databaseReads{}
+			settings := []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + login.relay(t, storetest.DatabaseURL(t), 0)}
+			holdKey, holdPublic := holdKeyText(t)
+			if row.readsTheHold {
+				settings = append(settings, "BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS="+holdPublic)
+			}
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			s.start(t, settings)
+			if row.readsTheHold {
+				s.holdWriters(t, holdKey)
+			}
+			p := s.session(t, "ses_new")
+			for _, sign := range []struct {
+				what string
+				want int64
+			}{{"the first sign-in", row.first}, {"a sign-in with a stored path", row.stored}} {
+				s.start(t, settings)
+				token, _, problem := p.token(t, s.brokers[0])
+				if problem != "" {
+					t.Fatalf("before %s the token names the problem %q, want none", sign.what, problem)
+				}
+				before := login.tripsUnused(t)
+				p.admitted(t, token, "native").Close()
+				if trips := login.trips.Load() - before; trips != sign.want {
+					t.Errorf("%s took %d trips to the login's database, want %d", sign.what, trips, sign.want)
+				}
+			}
+		})
+	}
+}
+
 func TestAStartKeepsTheRowsOfAStopFromBeforeTheLoginsOwnList(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)

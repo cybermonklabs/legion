@@ -10,5 +10,5 @@
 -		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 +		return params.IdleDuration < 0 && params.Conn.PgConn().CheckConn() != nil
  	}
- 	if ready != nil {
- 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+ 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+ 		readying, cancel := context.WithTimeout(ctx, readyingLimit)
