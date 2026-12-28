@@ -8,11 +8,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -647,34 +650,29 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	growOwnWindows(t, fixture.database, fixture.embedder.Identity())
 	ctx := context.Background()
 	drainSearchItems(t, ctx, fixture.database)
-	connection, err := fixture.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
 	catalog := newPlanIndexCatalog(fixture.database)
 
 	until := time.Now().Add(time.Hour)
-	arguments := func(set searchKinds, project string, projects []string, end *time.Time) []any {
+	arguments := func(tb testing.TB, set searchKinds, project string, projects []string, end *time.Time) []any {
 		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
 		base := searchMeaningQueryArguments(ctx, subject, queryVector(), fixture.embedder.Identity())
-		return bm25ReadAnswered(t, ctx, fixture.database, subject, base)
+		return bm25ReadAnswered(tb, ctx, fixture.database, subject, base)
 	}
 	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(ctx,
 		searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), fixture.embedder.Identity()), true)
 
-	argumentsFor := func(binding presentMeaningBinding, set searchKinds) []any {
+	argumentsFor := func(tb testing.TB, binding presentMeaningBinding, set searchKinds) []any {
 		switch binding {
 		case presentMeaningEvery:
-			return arguments(set, "", nil, nil)
+			return arguments(tb, set, "", nil, nil)
 		case presentMeaningOne:
-			return arguments(set, fixture.project, nil, nil)
+			return arguments(tb, set, fixture.project, nil, nil)
 		case presentMeaningSeveral:
-			return arguments(set, "", []string{fixture.project, "OPS"}, nil)
+			return arguments(tb, set, "", []string{fixture.project, "OPS"}, nil)
 		case presentMeaningOneUntil:
-			return arguments(set, fixture.project, nil, &until)
+			return arguments(tb, set, fixture.project, nil, &until)
 		case presentMeaningSeveralUntil:
-			return arguments(set, "", []string{fixture.project, "OPS"}, &until)
+			return arguments(tb, set, "", []string{fixture.project, "OPS"}, &until)
 		}
 		project := ""
 		if binding == presentMeaningRelatedScoped || binding == presentMeaningRelatedScopedExcluding {
@@ -690,14 +688,34 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		binding presentMeaningBinding
 		set     searchKinds
 	}
-	read := map[boundKey][]any{}
-	boundFor := func(binding presentMeaningBinding, set searchKinds) []any {
+	type boundRead struct {
+		once      sync.Once
+		arguments []any
+		failures  []string
+		stopped   bool
+	}
+	var reading sync.Mutex
+	read := map[boundKey]*boundRead{}
+	boundFor := func(tb testing.TB, binding presentMeaningBinding, set searchKinds) []any {
+		tb.Helper()
 		key := boundKey{binding: binding, set: set}
-		if arguments, done := read[key]; done {
-			return arguments
+		reading.Lock()
+		bound, known := read[key]
+		if !known {
+			bound = &boundRead{}
+			read[key] = bound
 		}
-		read[key] = argumentsFor(binding, set)
-		return read[key]
+		reading.Unlock()
+		bound.once.Do(func() {
+			bound.failures, bound.stopped = recordFailures(tb, func(tb testing.TB) { bound.arguments = argumentsFor(tb, binding, set) })
+		})
+		for _, failure := range bound.failures {
+			tb.Error(failure)
+		}
+		if bound.stopped {
+			tb.FailNow()
+		}
+		return bound.arguments
 	}
 	ownsOf := func(set searchKinds) []string {
 		var owns []string
@@ -710,17 +728,37 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		return owns
 	}
 	statements := presentMeaningStatements(t)
+	controls := []struct {
+		name, text string
+		arguments  func(testing.TB) []any
+	}{
+		{"main's meaningEvery at 497581c7", mainAt4975Statements(0).meaningEvery, func(testing.TB) []any { return controlArguments }},
+		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery),
+			func(tb testing.TB) []any { return boundFor(tb, presentMeaningEvery, 0) }},
+	}
+	var reads []presentMeaningPlanRead
+	for index, statement := range statements {
+		reads = append(reads, presentMeaningPlanRead{fmt.Sprintf("present_meaning_reads_%d", index), statement.text,
+			func(tb testing.TB) []any { return boundFor(tb, statement.binding, statement.set) }})
+	}
+	for index, control := range controls {
+		reads = append(reads, presentMeaningPlanRead{fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.arguments})
+	}
+	plans := readPresentMeaningPlans(t, ctx, fixture.database, reads)
+	plans.want(len(statements), len(reads))
 
 	for index, statement := range statements {
 		owns := ownsOf(statement.kinds)
 		t.Run(statement.name, func(t *testing.T) {
+			plans.want(index, min(index+plans.ahead, len(statements)))
 			if strings.Contains(statement.text, "ranked_legs as (") != (len(owns) > 0) ||
 				len(owns) > 0 && !strings.Contains(statement.text, searchOwnWindowCandidates) {
 				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
 					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
-				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
+			planned := plans.take(t, index)
+			for at, plan := range planned.plans {
+				problems, _, owned := presentMeaningReadProblems(t, planned.trees[at], catalog)
 				for _, problem := range problems {
 					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
 				}
@@ -734,16 +772,10 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		})
 	}
 
-	controls := []struct {
-		name, text string
-		args       []any
-	}{
-		{"main's meaningEvery at 497581c7", mainAt4975Statements(0).meaningEvery, controlArguments},
-		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), boundFor(presentMeaningEvery, 0)},
-	}
 	for index, control := range controls {
-		for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.args) {
-			problems, tested, _ := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
+		planned := plans.take(t, len(statements)+index)
+		for at, plan := range planned.plans {
+			problems, tested, _ := presentMeaningReadProblems(t, planned.trees[at], catalog)
 			explaintest.RequireControlFails(t, control.name+", "+plan.mode+" plan", "the control",
 				"a statement that reads every comment or document window from one that reads its candidates' own", plan.plan, func(tb testing.TB) {
 					for _, problem := range problems {
@@ -757,6 +789,212 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 			}
 		}
 	}
+}
+
+// presentMeaningPlanReaders is how many connections read the statements' plans at once. The server
+// takes a few hundred milliseconds to plan one of these statements, twice for each of more than two
+// hundred of them, so on one connection the plans alone take most of a minute.
+const presentMeaningPlanReaders = 4
+
+type presentMeaningPlanRead struct {
+	name, text string
+	arguments  func(testing.TB) []any
+}
+
+type presentMeaningPlanned struct {
+	done     chan struct{}
+	plans    []searchStatementPlan
+	trees    []searchPlanTree
+	failures []string
+	stopped  bool
+}
+
+// presentMeaningPlans reads the plans of the reads it is asked for on its own goroutines, each on a
+// connection of its own, and takes each read's plans and decoded trees to the test that checks them.
+// want and take are called from the test's goroutine and its subtests', one at a time.
+type presentMeaningPlans struct {
+	reads   []presentMeaningPlanRead
+	planned []presentMeaningPlanned
+	wanted  []bool
+	queue   chan int
+	ahead   int
+}
+
+func readPresentMeaningPlans(t *testing.T, ctx context.Context, database *store.Store, reads []presentMeaningPlanRead) *presentMeaningPlans {
+	t.Helper()
+	readers := min(runtime.GOMAXPROCS(0), presentMeaningPlanReaders)
+	plans := &presentMeaningPlans{
+		reads: reads, planned: make([]presentMeaningPlanned, len(reads)), wanted: make([]bool, len(reads)),
+		queue: make(chan int, len(reads)), ahead: 2 * readers,
+	}
+	for index := range plans.planned {
+		plans.planned[index].done = make(chan struct{})
+	}
+	var running sync.WaitGroup
+	for range readers {
+		running.Go(func() {
+			connection, err := database.Pool.Acquire(ctx)
+			if err == nil {
+				defer connection.Release()
+			}
+			for index := range plans.queue {
+				planned := &plans.planned[index]
+				if err != nil {
+					planned.failures, planned.stopped = []string{fmt.Sprintf("acquire a connection for the plans: %v", err)}, true
+				} else {
+					planned.failures, planned.stopped = recordFailures(t, func(tb testing.TB) {
+						read := plans.reads[index]
+						planned.plans = presentMeaningStatementPlans(tb, ctx, connection, read.name, read.text, read.arguments(tb))
+						for _, plan := range planned.plans {
+							planned.trees = append(planned.trees, newSearchPlanTree(tb, plan.plan))
+						}
+					})
+				}
+				close(planned.done)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		close(plans.queue)
+		running.Wait()
+	})
+	return plans
+}
+
+// want queues the reads from index first up to but not including end that are not queued yet.
+func (p *presentMeaningPlans) want(first, end int) {
+	for index := first; index < end; index++ {
+		if !p.wanted[index] {
+			p.wanted[index] = true
+			p.queue <- index
+		}
+	}
+}
+
+// take waits for the read at index, reports what stopped or failed it on t, and hands its plans to t,
+// keeping none of them.
+func (p *presentMeaningPlans) take(t *testing.T, index int) presentMeaningPlanned {
+	t.Helper()
+	p.want(index, index+1)
+	<-p.planned[index].done
+	planned := p.planned[index]
+	p.planned[index] = presentMeaningPlanned{done: planned.done}
+	for _, failure := range planned.failures {
+		t.Error(failure)
+	}
+	if planned.stopped {
+		t.FailNow()
+	}
+	return planned
+}
+
+// presentMeaningStatementPlans reads the two plans searchStatementPlans reads, statement's generic
+// plan and its plan with arguments' values, both under searchPlanSettings, from one prepared
+// statement, so the server parses the statement once.
+func presentMeaningStatementPlans(tb testing.TB, ctx context.Context, connection *pgxpool.Conn, name, statement string, arguments []any) []searchStatementPlan {
+	tb.Helper()
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		tb.Fatalf("begin %s's transaction: %v", name, err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, strings.Join(searchPlanSettings, "; ")+"; set local plan_cache_mode = force_generic_plan"); err != nil {
+		tb.Fatalf("set the generic plan's settings: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "prepare "+name+" as "+statement); err != nil {
+		tb.Fatalf("prepare %s: %v", name, err)
+	}
+	var types []string
+	if err := tx.QueryRow(ctx, "select parameter_types::text[] from pg_prepared_statements where name = $1", name).Scan(&types); err != nil {
+		tb.Fatalf("name the parameter types of %s: %v", name, err)
+	}
+	if len(types) != len(arguments) {
+		tb.Fatalf("the statement takes %d parameters and %d arguments were given", len(types), len(arguments))
+	}
+	execute := "explain (format json) execute " + name
+	if len(types) > 0 {
+		quoted := make([]string, len(types))
+		for index, typeName := range types {
+			quoted[index] = fmt.Sprintf("quote_nullable(($%d::%s)::text)", index+1, typeName)
+		}
+		var literals []string
+		if err := tx.QueryRow(ctx, "select array["+strings.Join(quoted, ",")+"]", arguments...).Scan(&literals); err != nil {
+			tb.Fatalf("quote the statement's parameters as %v: %v", types, err)
+		}
+		for index, typeName := range types {
+			literals[index] += "::" + typeName
+		}
+		execute += "(" + strings.Join(literals, ", ") + ")"
+	}
+	plans := make([]searchStatementPlan, 0, 2)
+	for _, mode := range []struct{ name, setting string }{{"generic", ""}, {"with values", "set local plan_cache_mode = force_custom_plan"}} {
+		if mode.setting != "" {
+			if _, err := tx.Exec(ctx, mode.setting); err != nil {
+				tb.Fatalf("%s: %v", mode.setting, err)
+			}
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, execute).Scan(&raw); err != nil {
+			tb.Fatalf("explain %s's %s plan: %v", name, mode.name, err)
+		}
+		plans = append(plans, searchStatementPlan{mode.name, explaintest.OnePlan(tb, raw)})
+	}
+	if _, err := tx.Exec(ctx, "deallocate "+name); err != nil {
+		tb.Fatalf("deallocate %s: %v", name, err)
+	}
+	return plans
+}
+
+// presentMeaningStop is what a recorded read panics with at a fatal failure, to end that read alone.
+type presentMeaningStop struct{}
+
+// presentMeaningFailures is the testing.TB a plan reader's goroutine hands the helpers it calls,
+// since only a test's own goroutine may end it: it keeps each failure for the read's subtest to
+// report, and ends the read at a fatal one.
+type presentMeaningFailures struct {
+	testing.TB
+	failures []string
+}
+
+func (f *presentMeaningFailures) Error(args ...any) {
+	f.failures = append(f.failures, fmt.Sprint(args...))
+}
+
+func (f *presentMeaningFailures) Errorf(format string, args ...any) {
+	f.failures = append(f.failures, fmt.Sprintf(format, args...))
+}
+
+func (f *presentMeaningFailures) Fail() { f.Error("the read failed") }
+
+func (f *presentMeaningFailures) Failed() bool { return len(f.failures) > 0 }
+
+func (f *presentMeaningFailures) FailNow() { panic(presentMeaningStop{}) }
+
+func (f *presentMeaningFailures) Fatal(args ...any) {
+	f.Error(args...)
+	f.FailNow()
+}
+
+func (f *presentMeaningFailures) Fatalf(format string, args ...any) {
+	f.Errorf(format, args...)
+	f.FailNow()
+}
+
+// recordFailures runs read with a presentMeaningFailures over tb and gives back what read reported,
+// and whether a fatal failure stopped it.
+func recordFailures(tb testing.TB, read func(testing.TB)) (failures []string, stopped bool) {
+	recorder := &presentMeaningFailures{TB: tb}
+	defer func() {
+		failures = recorder.failures
+		if recovered := recover(); recovered != nil {
+			if _, ok := recovered.(presentMeaningStop); !ok {
+				panic(recovered)
+			}
+			stopped = true
+		}
+	}()
+	read(recorder)
+	return recorder.failures, false
 }
 
 type presentMeaningBinding int
