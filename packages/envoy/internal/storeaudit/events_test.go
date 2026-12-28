@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -30,26 +31,66 @@ const (
 
 type event struct {
 	name  string
-	drive func(c *cluster, t testing.TB, l *launch, s *started) (steps []string, err error)
+	send  func(c *cluster, t testing.TB, l *launch, s *started) (steps []string, err error)
+	again bool
 }
 
 var (
-	reconnect          = event{"reconnect", (*cluster).reconnect}
-	ciCopyReference    = event{"ci-copy-reference", (*cluster).ciCopyReference}
-	ciVerificationRead = event{"ci-verification-read", (*cluster).ciVerificationRead}
-	issueOutbox        = event{"issue-outbox", (*cluster).issueOutbox}
-	roleComment        = event{"role-comment", (*cluster).roleComment}
-	roleRoutedOutbox   = event{"role-routed-outbox", (*cluster).roleRoutedOutbox}
+	reconnect          = event{name: "reconnect", send: (*cluster).reconnect}
+	ciCopyReference    = event{name: "ci-copy-reference", send: (*cluster).ciCopyReference}
+	ciVerificationRead = event{name: "ci-verification-read", send: (*cluster).ciVerificationRead, again: true}
+	issueOutbox        = event{name: "issue-outbox", send: (*cluster).issueOutbox}
+	roleComment        = event{name: "role-comment", send: (*cluster).roleComment, again: true}
+	roleRoutedOutbox   = event{name: "role-routed-outbox", send: (*cluster).roleRoutedOutbox}
 )
+
+func (c *cluster) send(t testing.TB, l *launch, s *started, events []event) []sent {
+	t.Helper()
+	var all []sent
+	for _, event := range events {
+		steps, err := event.send(c, t, l, s)
+		done := sent{Event: event.name, Steps: steps}
+		if err != nil {
+			done.Failed = err.Error()
+		}
+		all = append(all, done)
+	}
+	return all
+}
+
+func (l *launch) startAPIProcess(t testing.TB) {
+	t.Helper()
+	env := maps.Clone(l.env)
+	maps.DeleteFunc(env, func(setting, _ string) bool {
+		_, period := testPeriods[setting]
+		return period || slices.Contains([]string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_WORKER_URL", "NATS_URLS"}, setting)
+	})
+	env["DISPATCH_NATS_DISABLED"], env["DISPATCH_ROLES"], env["HOME"] = "1", "api", t.TempDir()
+	l.api = startProgram(t, "the API process beside "+l.process.name, build(t, dispatchBinary, ""), env)
+	testwait.UntilPolling(t, poll, "the API process beside "+l.process.name+" to serve", func() (string, bool) {
+		if l.api.exited() {
+			t.Fatalf("the API process beside %s ended before it served:\n%s", l.process.name, l.api.Output.String())
+		}
+		status, answer := l.api.call(t, http.MethodGet, "/readyz", "", nil, 2*time.Second)
+		return answer, status == http.StatusOK
+	})
+}
+
+func (l *launch) front(s *started) *started {
+	if l.api != nil {
+		return l.api
+	}
+	return s
+}
 
 func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
 	seen := len(s.Output.String())
 	dropped := c.kick(t, l.process.user())
-	steps := []string{fmt.Sprintf("dropped the connections %q", dropped)}
 	if len(dropped) == 0 {
-		return steps, errors.New("the process had no connection to drop")
+		return nil, errors.New("the process had no connection to drop")
 	}
+	steps := []string{fmt.Sprintf("dropped the connections %q", dropped)}
 	var missing []string
 	if !testwait.Holds(eventSettle, eventPoll, func() bool {
 		missing = unreconnected(dropped, s.Output.String()[seen:])
@@ -58,6 +99,29 @@ func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, erro
 		return steps, fmt.Errorf("the output logged no reconnect of %q within %s", missing, eventSettle)
 	}
 	return append(steps, "each connection logged its reconnect"), nil
+}
+
+func unreconnected(dropped []string, output string) []string {
+	const message = "envoy nats reconnected"
+	logged := map[string]int{}
+	for line := range strings.Lines(output) {
+		line = strings.TrimSpace(line)
+		if !strings.Contains(line, message) {
+			continue
+		}
+		if name, ok := attribute(line, "name"); ok {
+			logged[name]++
+		}
+	}
+	var missing []string
+	for _, name := range dropped {
+		if logged[name] == 0 {
+			missing = append(missing, name)
+			continue
+		}
+		logged[name]--
+	}
+	return missing
 }
 
 func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string, error) {
@@ -119,7 +183,7 @@ func follows(t testing.TB, conn *nats.Conn, session, subject string) bool {
 	if !ok {
 		t.Fatalf("the session %s has no consumer name", session)
 	}
-	return slices.ContainsFunc(listAll[nats.ConsumerInfo](t, conn, "$JS.API.CONSUMER.LIST."+bus.Stream), func(info nats.ConsumerInfo) bool {
+	return slices.ContainsFunc(listAll[nats.ConsumerInfo](t, conn, consumerRequests+"LIST."+bus.Stream), func(info nats.ConsumerInfo) bool {
 		filters := append([]string{info.Config.FilterSubject}, info.Config.FilterSubjects...)
 		return (info.Name == name || info.Config.Metadata[consumernames.SessionIDMetadataKey] == session) &&
 			slices.ContainsFunc(filters, func(filter string) bool { return filter != "" && server.SubjectsCollide(filter, subject) })
@@ -185,41 +249,41 @@ func (c *cluster) issueOutbox(t testing.TB, l *launch, s *started) ([]string, er
 
 func (c *cluster) roleComment(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
-	_, _, steps, err := c.commentToRole(t, l, s)
+	_, steps, err := c.commentToRole(t, l, s)
 	return steps, err
 }
 
-func (c *cluster) commentToRole(t testing.TB, l *launch, s *started) (key string, claimed bool, steps []string, err error) {
+func (c *cluster) commentToRole(t testing.TB, l *launch, s *started) (key string, steps []string, err error) {
 	t.Helper()
-	claimed, steps, err = c.claimRole(t)
+	claimed, steps, err := c.claimRole(t)
 	if err != nil {
-		return "", claimed, steps, err
+		return "", steps, err
 	}
 	l.listener.claimed.Store(claimed)
 	key, created, err := newIssue(t, l.front(s), "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
 	steps = append(steps, created...)
 	if err != nil {
-		return "", claimed, steps, err
+		return "", steps, err
 	}
 	status, body := l.front(s).call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`, dispatchPerson, eventSettle)
 	steps = append(steps, fmt.Sprintf("comment to role:%s: %d", auditRole, status))
 	if status != http.StatusCreated {
-		return "", claimed, steps, fmt.Errorf("the comment was answered %d, not 201: %s", status, body)
+		return "", steps, fmt.Errorf("the comment was answered %d, not 201: %s", status, body)
 	}
-	return key, claimed, steps, nil
+	return key, steps, nil
 }
 
 func (c *cluster) roleRoutedOutbox(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
 	before := l.listener.taken.Load()
-	key, claimed, steps, err := c.commentToRole(t, l, s)
+	key, steps, err := c.commentToRole(t, l, s)
 	if err != nil {
 		return steps, err
 	}
-	settled, err := outboxSettled(t, l.env["DATABASE_URL"], key, claimed)
+	settled, err := outboxSettled(t, l.env["DATABASE_URL"], key)
 	steps = append(steps, settled)
-	if err == nil && claimed && l.listener.taken.Load() == before {
-		return steps, errors.New("the outbox settled the comment event and the listener took no message for the role")
+	if err == nil && l.listener.taken.Load() == before {
+		return steps, errors.New("the outbox published the comment event and the listener took no message for the role")
 	}
 	return steps, err
 }
@@ -241,7 +305,7 @@ func (c *cluster) claimRole(t testing.TB) (claimed bool, steps []string, err err
 	return true, []string{"the admin claimed the role " + auditRole}, nil
 }
 
-func outboxSettled(t testing.TB, database, issue string, publishes bool) (string, error) {
+func outboxSettled(t testing.TB, database, issue string) (string, error) {
 	t.Helper()
 	conn, err := pgx.Connect(testwait.Context(t), database)
 	if err != nil {
@@ -259,9 +323,9 @@ func outboxSettled(t testing.TB, database, issue string, publishes bool) (string
 		if err := conn.QueryRow(testwait.Context(t), `select published_at is not null, attempt_count, coalesce(publish_error, '') from events where issue_key = $1 and type = 'comment.created'`, issue).Scan(&published, &attempts, &failure); err != nil {
 			t.Fatalf("read the outbox's attempts of %s's comment event: %v", issue, err)
 		}
-		return published || !publishes && attempts > 0
+		return published
 	}) {
-		return "the outbox holds the comment event", fmt.Errorf("the outbox did not settle the comment event within %s: published %t, %d attempts, its last error %q", eventSettle, published, attempts, failure)
+		return "the outbox holds the comment event", fmt.Errorf("the outbox did not publish the comment event within %s: %d attempts, its last error %q", eventSettle, attempts, failure)
 	}
-	return fmt.Sprintf("the outbox settled the comment event: published %t, %d failed attempts", published, attempts), nil
+	return fmt.Sprintf("the outbox published the comment event after %d failed attempts", attempts), nil
 }

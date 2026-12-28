@@ -1,14 +1,26 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
-load(":targets.bzl", "TESTS")  # keep
 
-_CASE_CAPS = "//bazel/casecap/fragments:packages/envoy/internal/storeaudit/storeaudit_test.tsv"
+# keep
+_BINARIES = {
+    "calloutd": {"//packages/envoy/internal/testnats/cmd/calloutd": []},
+    "envoy-dispatch": {
+        "//packages/envoy/cmd/dispatch:dispatch_audited": [],
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain": [
+            "-tags",
+            "testhooks",
+        ],
+    },
+    "envoy-infra": {"//packages/envoy/infra/cmd/envoy-infra": []},
+    "envoy-listener": {"//packages/envoy/cmd/listener:listener_audited": []},
+    "nats-server": {"//bazel/tools:nats_server_2_15_4": []},
+}
 
-_PROGRAMS = {
-    "calloutd": "//packages/envoy/internal/testnats/cmd/calloutd",
-    "envoy-dispatch": "//packages/envoy/cmd/dispatch:dispatch_audited",
-    "envoy-infra": "//packages/envoy/infra/cmd/envoy-infra",
-    "envoy-listener": "//packages/envoy/cmd/listener:listener_audited",
-    "nats-server": "//bazel/tools:nats_server_2_15_4",
+# keep
+_MERGE_TESTS = {
+    "dispatch_api": "TestDispatchsAPIMakesNoStore",
+    "dispatch_listener": "TestTheListenerBesideDispatchMakesNoStore",
+    "dispatch_worker": "TestDispatchsWorkerMakesNoStore",
+    "webhook_listener": "TestTheWebhookListenerMakesNoStore",
 }
 
 go_test(
@@ -18,37 +30,37 @@ go_test(
         "audit_test.go",
         "cluster_test.go",
         "events_test.go",
-        "fill_test.go",
+        "hubs_test.go",
         "judge_test.go",
         "launch_test.go",
         "listener_test.go",
         "processes_test.go",
-        "readers_test.go",
-        "records_test.go",
-        "report_test.go",
-        "run_test.go",
-        "toplevel_test.go",
-        "verdicts_test.go",
+        "record_test.go",
     ],
     args = [
         "-test.skip",
-        anchored([test for test, _, _ in TESTS]),
+        anchored(_MERGE_TESTS.values()),
     ],  # keep
-    case_caps = _CASE_CAPS,  # keep
-    data = ["targets.bzl"] + _PROGRAMS.values(),  # keep
+    data = [
+        label
+        for builds in _BINARIES.values()
+        for label in builds
+    ],  # keep
     deadline = 60,  # keep
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath %s)" % label,
-            }],
+            "binaries": [
+                {
+                    "flags": flags,
+                    "path": "$(rlocationpath %s)" % label,
+                }
+                for label, flags in builds.items()
+            ],
             "command": command,
         }
-        for command, label in _PROGRAMS.items()
+        for command, builds in _BINARIES.items()
     ])},  # keep
     shared_inner = True,  # keep
-    tags = ["manual"],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/cievidence",
@@ -75,23 +87,20 @@ go_test(
 # keep
 [
     go_test_part(
-        name = "storeaudit_test_shard_%d" % (n + 1),
-        size = "medium",
-        timeout = "moderate",
+        name = "storeaudit_test_" + name,
+        size = "small",
         of = "storeaudit_test",
         args = [
             "-test.run",
             anchored([test]),
         ],
-        case_caps = _CASE_CAPS,
-        deadline = seconds,
-        services = ["postgres"] if database else [],
+        deadline = 60,
+        services = ["postgres"] if name in ("dispatch_api", "dispatch_worker") else [],
         shared = True,
         tags = [
-            "cpu:2",
-            "manual",
-            "resources:memory:2500",
+            "cpu:4",
+            "resources:memory:3300",
         ],
     )
-    for n, (test, seconds, database) in enumerate(TESTS)
+    for name, test in _MERGE_TESTS.items()
 ]

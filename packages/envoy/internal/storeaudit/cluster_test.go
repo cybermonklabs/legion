@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,17 +14,21 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestMain(m *testing.M) {
+	os.Exit(storetest.Run(func() int { return cmdtest.Main(m) }))
+}
+
 const (
 	authAccount = "AUTH"
-	runAccount  = "RUN"
 	sysAccount  = "$SYS"
-	adminName   = "storeaudit admin"
-	targetInbox = "_INBOX_storeaudit"
+	rigInbox    = "_INBOX_storeaudit"
 	apiWait     = 30 * time.Second
 	poll        = 250 * time.Millisecond
 )
@@ -34,17 +39,29 @@ type user struct{ seed, public string }
 
 type cluster struct {
 	*processhub.Hub
+	account       string
 	admin, system user
+	fill          []string
+	fillWrites    []write
 }
 
-func startCluster(t testing.TB) *cluster {
+func startHub(t testing.TB, runs int) []*cluster {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	c := &cluster{}
-	c.admin.seed, c.admin.public = testnats.User(t)
-	c.system.seed, c.system.public = testnats.User(t)
 	const everything = `permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } }`
-	c.Hub = processhub.Start(t, processhub.Config{
+	keys := testnats.NewCalloutKeys(t)
+	var system user
+	system.seed, system.public = testnats.User(t)
+	static := []string{keys.ServicePublic, system.public}
+	var accounts strings.Builder
+	clusters := make([]*cluster, runs)
+	for i := range clusters {
+		c := &cluster{account: fmt.Sprintf("RUN%d", i+1), system: system}
+		c.admin.seed, c.admin.public = testnats.User(t)
+		static = append(static, c.admin.public)
+		fmt.Fprintf(&accounts, "  %q {\n    jetstream: enabled\n    users = [ { nkey: %q, %s } ]\n  }\n", c.account, c.admin.public, everything)
+		clusters[i] = c
+	}
+	hub := processhub.Start(t, processhub.Config{
 		Binaries: processhub.FindBinaries(t, moduleRoot),
 		Name:     "storeaudit",
 		Keys:     keys,
@@ -52,11 +69,7 @@ func startCluster(t testing.TB) *cluster {
   %q {
     users = [ { nkey: %q, permissions: { publish: { allow: ["$SYS._INBOX.>"] }, subscribe: { allow: ["$SYS.REQ.USER.AUTH"] } } } ]
   }
-  %q {
-    jetstream: enabled
-    users = [ { nkey: %q, %s } ]
-  }
-  %q {
+%s  %q {
     users = [ { nkey: %q, %s } ]
   }
 }
@@ -68,22 +81,27 @@ authorization {
   auth_callout {
     issuer: %q
     account: %q
-    auth_users: [ %q, %q, %q ]
+    auth_users: [ "%s" ]
     xkey: %q
   }
 }
-`, authAccount, keys.ServicePublic, runAccount, c.admin.public, everything, sysAccount, c.system.public, everything,
-			testnats.CalloutAuthTimeout, keys.IssuerPublic, authAccount, keys.ServicePublic, c.admin.public, c.system.public, keys.XKeyPublic),
-		AdminSeed: c.admin.seed,
+`, authAccount, keys.ServicePublic, accounts.String(), sysAccount, system.public, everything,
+			testnats.CalloutAuthTimeout, keys.IssuerPublic, authAccount, strings.Join(static, `", "`), keys.XKeyPublic),
+		AdminSeed: clusters[0].admin.seed,
 	})
-	return c
+	for _, c := range clusters {
+		c.Hub = hub
+	}
+	return clusters
 }
+
+func memberName(i int) string { return fmt.Sprintf("n%d", i+1) }
 
 func (c *cluster) connect(t testing.TB, i int) *nats.Conn {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, c.URLs[i], c.admin.seed, nats.Name(adminName), nats.CustomInboxPrefix(targetInbox))
+	conn, err := testnats.ConnectSeed(t, c.URLs[i], c.admin.seed, nats.Name("storeaudit admin"), nats.CustomInboxPrefix(rigInbox))
 	if err != nil {
-		t.Fatalf("connect to n%d as the admin: %v", i+1, err)
+		t.Fatalf("connect to %s as the admin of %s: %v", memberName(i), c.account, err)
 	}
 	t.Cleanup(conn.Close)
 	return conn
@@ -98,29 +116,25 @@ func (c *cluster) jetStream(t testing.TB) nats.JetStreamContext {
 	return js
 }
 
-type connection struct {
-	CID     uint64    `json:"cid"`
-	Name    string    `json:"name"`
-	User    string    `json:"authorized_user"`
-	Account string    `json:"account"`
-	Start   time.Time `json:"start"`
-	member  string
+func (c *cluster) readConnections(t testing.TB, i int, query string) []connection {
+	t.Helper()
+	var page struct {
+		Connections []connection `json:"connections"`
+	}
+	if err := c.Monitor(i, "/connz?auth=true&limit=100000&"+query, &page); err != nil {
+		t.Fatalf("read %s's /connz: %v", memberName(i), err)
+	}
+	for j := range page.Connections {
+		page.Connections[j].Member = memberName(i)
+	}
+	return page.Connections
 }
 
 func (c *cluster) connections(t testing.TB) []connection {
 	t.Helper()
 	var all []connection
 	for i := range c.Monitors {
-		var page struct {
-			Connections []connection `json:"connections"`
-		}
-		if err := c.Monitor(i, "/connz?auth=true&state=all&limit=100000", &page); err != nil {
-			t.Fatalf("read n%d's /connz: %v", i+1, err)
-		}
-		for _, conn := range page.Connections {
-			conn.member = fmt.Sprintf("n%d", i+1)
-			all = append(all, conn)
-		}
+		all = append(all, c.readConnections(t, i, "state=all")...)
 	}
 	return all
 }
@@ -133,25 +147,19 @@ func (c *cluster) kick(t testing.TB, user string) []string {
 			ID string `json:"server_id"`
 		}
 		if err := c.Monitor(i, "/varz", &varz); err != nil {
-			t.Fatalf("read n%d's /varz: %v", i+1, err)
-		}
-		var page struct {
-			Connections []connection `json:"connections"`
-		}
-		if err := c.Monitor(i, "/connz?auth=true&acc="+runAccount+"&limit=100000", &page); err != nil {
-			t.Fatalf("read n%d's /connz of %s: %v", i+1, runAccount, err)
+			t.Fatalf("read %s's /varz: %v", memberName(i), err)
 		}
 		system, err := testnats.ConnectSeed(t, c.URLs[i], c.system.seed, nats.Name("storeaudit system"))
 		if err != nil {
-			t.Fatalf("connect to n%d as the system user: %v", i+1, err)
+			t.Fatalf("connect to %s as the system user: %v", memberName(i), err)
 		}
 		t.Cleanup(system.Close)
-		for _, conn := range page.Connections {
+		for _, conn := range c.readConnections(t, i, "acc="+c.account) {
 			if conn.User != user {
 				continue
 			}
 			if _, err := system.Request(fmt.Sprintf("$SYS.REQ.SERVER.%s.KICK", varz.ID), fmt.Appendf(nil, `{"cid":%d}`, conn.CID), apiWait); err != nil {
-				t.Fatalf("kick connection %d on n%d: %v", conn.CID, i+1, err)
+				t.Fatalf("kick connection %d on %s: %v", conn.CID, conn.Member, err)
 			}
 			kicked = append(kicked, conn.Name)
 		}
@@ -175,13 +183,13 @@ func (c *cluster) outputSince(marks []int) []string {
 	return outputs
 }
 
-func (c *cluster) violations(marks []int) []string {
-	admin := `"` + runAccount + "/nkey:" + c.admin.public + `"`
+func (c *cluster) violations(outputs []string) []string {
+	admin := `"` + c.account + "/nkey:" + c.admin.public + `"`
 	var lines []string
-	for i, out := range c.outputSince(marks) {
+	for i, out := range outputs {
 		for line := range strings.Lines(out) {
-			if strings.Contains(line, "Publish Violation") && strings.Contains(line, `"`+runAccount+`/`) && !strings.Contains(line, admin) {
-				lines = append(lines, fmt.Sprintf("n%d: %s", i+1, strings.TrimSpace(line)))
+			if strings.Contains(line, "Publish Violation") && strings.Contains(line, `"`+c.account+`/`) && !strings.Contains(line, admin) {
+				lines = append(lines, memberName(i)+": "+strings.TrimSpace(line))
 			}
 		}
 	}
@@ -190,14 +198,17 @@ func (c *cluster) violations(marks []int) []string {
 
 const (
 	auditEvents  = "$JS.EVENT.ADVISORY.API"
-	apiRequests  = "$JS.API.STREAM.>"
 	drainSubject = "storeaudit.drained"
 )
 
-type listening struct {
+type recorder struct {
+	cluster                  *cluster
 	since                    time.Time
+	marks                    []int
 	events, requests, drains chan *nats.Msg
 }
+
+func (r *recorder) next() { r.since, r.marks = time.Now(), r.cluster.outputMarks() }
 
 func received(from chan *nats.Msg) []*nats.Msg {
 	var messages []*nats.Msg
@@ -211,11 +222,12 @@ func received(from chan *nats.Msg) []*nats.Msg {
 	}
 }
 
-func (c *cluster) listen(t testing.TB) *listening {
+func (c *cluster) listen(t testing.TB) *recorder {
 	t.Helper()
 	conn := c.connect(t, 0)
-	l := &listening{since: time.Now(), events: make(chan *nats.Msg, 1<<16), requests: make(chan *nats.Msg, 1<<16), drains: make(chan *nats.Msg, len(c.Members))}
-	for subject, into := range map[string]chan *nats.Msg{auditEvents: l.events, apiRequests: l.requests, drainSubject + ".*": l.drains} {
+	r := &recorder{cluster: c, events: make(chan *nats.Msg, 1<<16), requests: make(chan *nats.Msg, 1<<16), drains: make(chan *nats.Msg, len(c.Members))}
+	r.next()
+	for subject, into := range map[string]chan *nats.Msg{auditEvents: r.events, streamRequests + ">": r.requests, drainSubject + ".*": r.drains} {
 		if _, err := conn.ChanSubscribe(subject, into); err != nil {
 			t.Fatalf("subscribe %s: %v", subject, err)
 		}
@@ -224,32 +236,32 @@ func (c *cluster) listen(t testing.TB) *listening {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the admin's subscriptions on each member", func() (string, bool) {
-		for _, subject := range []string{auditEvents, "$JS.API.STREAM.INFO.X", drainSubject + ".n1"} {
+		for _, subject := range []string{auditEvents, streamRequests + "INFO.X", drainSubject + ".n1"} {
 			var info struct {
 				Total int `json:"total"`
 			}
-			if err := c.Monitor(0, "/subsz?subs=1&acc="+runAccount+"&test="+url.QueryEscape(subject), &info); err != nil || info.Total < 1 {
+			if err := c.Monitor(0, "/subsz?subs=1&acc="+c.account+"&test="+url.QueryEscape(subject), &info); err != nil || info.Total < 1 {
 				return fmt.Sprintf("n1's interest in %s: %+v, %v", subject, info, err), false
 			}
 		}
 		for i := 1; i < len(c.Monitors); i++ {
-			routed, err := c.RoutedIn(i, runAccount)
-			if err != nil || !routed[auditEvents] || !routed[apiRequests] || !routed[drainSubject+".*"] {
-				return fmt.Sprintf("n%d's routed interest: %v, %v", i+1, slices.Sorted(maps.Keys(routed)), err), false
+			routed, err := c.RoutedIn(i, c.account)
+			if err != nil || !routed[auditEvents] || !routed[streamRequests+">"] || !routed[drainSubject+".*"] {
+				return fmt.Sprintf("%s's routed interest: %v, %v", memberName(i), slices.Sorted(maps.Keys(routed)), err), false
 			}
 		}
 		return "", true
 	})
-	return l
+	return r
 }
 
-func (c *cluster) drain(t testing.TB, l *listening) {
+func (r *recorder) drain(t testing.TB) {
 	t.Helper()
-	marks := c.outputMarks()
+	c, marks := r.cluster, r.cluster.outputMarks()
 	for i := range c.Members {
 		conn := c.connect(t, i)
-		if err := conn.Publish(fmt.Sprintf("%s.n%d", drainSubject, i+1), nil); err != nil {
-			t.Fatalf("publish the drain's sentinel on n%d: %v", i+1, err)
+		if err := conn.Publish(drainSubject+"."+memberName(i), nil); err != nil {
+			t.Fatalf("publish the drain's sentinel on %s: %v", memberName(i), err)
 		}
 		if err := conn.Flush(); err != nil {
 			t.Fatal(err)
@@ -257,12 +269,12 @@ func (c *cluster) drain(t testing.TB, l *listening) {
 	}
 	arrived := map[string]bool{}
 	testwait.Until(t, "the drain's sentinels in the admin's channel and each member's output", func() ([]string, bool) {
-		for _, msg := range received(l.drains) {
+		for _, msg := range received(r.drains) {
 			arrived[msg.Subject] = true
 		}
 		var waiting []string
 		for i, out := range c.outputSince(marks) {
-			subject := fmt.Sprintf("%s.n%d", drainSubject, i+1)
+			subject := drainSubject + "." + memberName(i)
 			if !arrived[subject] || !strings.Contains(out, "[PUB "+subject+" ") {
 				waiting = append(waiting, subject)
 			}
@@ -277,7 +289,6 @@ func listAll[T any](t testing.TB, conn *nats.Conn, subject string) []T {
 	for offset := 0; ; {
 		var page struct {
 			Total     int            `json:"total"`
-			Limit     int            `json:"limit"`
 			Error     *nats.APIError `json:"error"`
 			Streams   []T            `json:"streams"`
 			Consumers []T            `json:"consumers"`
@@ -308,27 +319,18 @@ func listAll[T any](t testing.TB, conn *nats.Conn, subject string) []T {
 
 func (c *cluster) stores(t testing.TB, conn *nats.Conn) []string {
 	t.Helper()
-	return slices.Sorted(slices.Values(listAll[string](t, conn, "$JS.API.STREAM.NAMES")))
+	return slices.Sorted(slices.Values(listAll[string](t, conn, streamRequests+"NAMES")))
 }
 
-type durableState struct {
-	Name       string `json:"name"`
-	PushBound  bool   `json:"push_bound"`
-	NumWaiting int    `json:"num_waiting"`
-	Config     struct {
-		Durable string `json:"durable_name"`
-	} `json:"config"`
-}
-
-func (c *cluster) durables(t testing.TB, conn *nats.Conn, streams []string) map[string]bool {
+func (c *cluster) subscribed(t testing.TB, conn *nats.Conn, streams []string) []string {
 	t.Helper()
-	subscribed := map[string]bool{}
+	var durables []string
 	for _, stream := range streams {
-		for _, consumer := range listAll[durableState](t, conn, "$JS.API.CONSUMER.LIST."+stream) {
-			if consumer.Config.Durable != "" {
-				subscribed[stream+"/"+consumer.Name] = consumer.PushBound || consumer.NumWaiting > 0
+		for _, info := range listAll[nats.ConsumerInfo](t, conn, consumerRequests+"LIST."+stream) {
+			if info.Config.Durable != "" && (info.PushBound || info.NumWaiting > 0) {
+				durables = append(durables, durable{stream, info.Name}.String())
 			}
 		}
 	}
-	return subscribed
+	return durables
 }

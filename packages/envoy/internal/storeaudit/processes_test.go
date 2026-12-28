@@ -1,7 +1,6 @@
 package storeaudit_test
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -11,163 +10,189 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
 const (
-	webhookListener  = "webhook-listener"
-	dispatchListener = "dispatch-listener"
-	dispatchWorker   = "dispatch-worker"
-	dispatchAPI      = "dispatch-api"
+	webhookListener               = "webhook-listener"
+	dispatchListener              = "dispatch-listener"
+	dispatchListenerConsumerCalls = "dispatch-listener-consumer-calls"
+	dispatchWorker                = "dispatch-worker"
+	dispatchAPI                   = "dispatch-api"
 
-	listenerProgram = "envoy-listener"
-	dispatchProgram = "envoy-dispatch"
+	listenerBinary = "envoy-listener"
+	dispatchBinary = "envoy-dispatch"
 
 	perLaunch   = "<set>"
 	appClientID = "Iv1.storeaudit"
 )
 
 type process struct {
-	name, program  string
-	kind, machine  string
-	serviceAccount string
-	servingPoint   string
-	readiness      probe
-	settings       map[string]string
-	testSettings   map[string]string
-	events         []event
-	durables       []string
-	passes         []pass
-	stores         int
-	makes          string
-	readsUnheld    string
-	leavesUnnamed  string
-	besideAPI      bool
-	grant          func(machine string) natsgrant.Permissions
-	privateGrant   func() []string
+	name      string
+	binary    string
+	buildTags string
+	kind      string
+	machineID string
+	account   string
+	settings  map[string]string
+	serving   string
+	ready     readiness
+	floor     int
+	events    []event
+	success   []string
+	refused   []string
+	durables  []durable
+	never     []string
+	makes     string
 }
 
-type probe struct {
+type readiness struct {
 	path    string
 	timeout time.Duration
 }
 
-type pass struct {
-	done, failed string
-	paced        bool
+type durable struct{ stream, name string }
+
+func (d durable) String() string { return d.stream + "/" + d.name }
+
+var startStores = []string{
+	"ENVOY_CI_EVENTS", "ENVOY_NOTIFICATIONS", "KV_envoy_ci_state", "KV_envoy_dpop_proofs",
+	"KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
+}
+
+var loweredAges = map[string]time.Duration{
+	"KV_envoy_merge_state": time.Hour,
+	"KV_envoy_sessions":    90 * time.Minute,
 }
 
 func processes() []process {
-	const notifications = bus.Stream + "/"
-	registry := pass{done: "legion agent registry opened"}
-	return append(listeners(registry, notifications), dispatchHalves(notifications)...)
-}
-
-func listeners(registry pass, notifications string) []process {
 	return []process{
-		{
-			name: webhookListener, program: listenerProgram,
-			kind: "webhook-listener", machine: "gke", serviceAccount: "system:serviceaccount:envoy:envoy-listener",
-			servingPoint: "/v1/sessions", readiness: probe{"/readyz", 6 * time.Second},
-			settings: map[string]string{
-				bus.StreamsOperatorMadeEnvVar: "1",
-				"ENVOY_CI_LANE":               "on",
-				"ENVOY_CI_VERIFY":             "on",
-				"ENVOY_GITHUB_WEBHOOK_SECRET": perLaunch,
-				"ENVOY_MACHINE_ID":            "gke",
-				"ENVOY_SESSION_MAX_AGE":       "2h",
-				"ENVOY_SLACK_SIGNING_SECRET":  perLaunch,
-				"ENVOY_VERDICT_APP_ID":        "1",
-				"ENVOY_WEBHOOKS":              "github,slack",
-				"HOME":                        perLaunch,
-			},
-			events:       []event{reconnect, ciCopyReference},
-			durables:     []string{notifications + "listener-gke", notifications + bus.ListenerCIRepairsDurable},
-			passes:       []pass{registry, {done: "listener merge state ready"}},
-			stores:       12,
-			makes:        "KV_" + bus.MergeStateBucket,
-			readsUnheld:  "KV_" + consumernames.SessionBucket,
-			grant:        natsgrant.WebhookListener,
-			privateGrant: natsgrant.PrivateProjectsRead,
+		webhookListenerProcess(),
+		dispatchListenerProcess(dispatchListener, true),
+		dispatchListenerProcess(dispatchListenerConsumerCalls, false),
+		workerProcess(),
+		apiProcess(),
+	}
+}
+
+func onNotifications(names ...string) []durable {
+	var durables []durable
+	for _, name := range names {
+		durables = append(durables, durable{bus.Stream, name})
+	}
+	return durables
+}
+
+const registryOpened = "legion agent registry opened"
+
+func webhookListenerProcess() process {
+	return process{
+		name: webhookListener, binary: listenerBinary,
+		kind: "webhook-listener", machineID: "gke", account: "system:serviceaccount:envoy:envoy-listener",
+		serving: "/v1/sessions", ready: readiness{"/readyz", 6 * time.Second},
+		settings: map[string]string{
+			bus.StreamsOperatorMadeEnvVar: "1",
+			"ENVOY_CI_LANE":               "on",
+			"ENVOY_CI_VERIFY":             "on",
+			"ENVOY_GITHUB_WEBHOOK_SECRET": perLaunch,
+			"ENVOY_MACHINE_ID":            "gke",
+			"ENVOY_SESSION_MAX_AGE":       "2h",
+			"ENVOY_SLACK_SIGNING_SECRET":  perLaunch,
+			"ENVOY_VERDICT_APP_ID":        "1",
+			"ENVOY_WEBHOOKS":              "github,slack",
+			"HOME":                        perLaunch,
 		},
-		{
-			name: dispatchListener, program: listenerProgram,
-			kind: "dispatch", machine: "dispatch-listener", serviceAccount: "system:serviceaccount:dispatch:dispatch-listener",
-			servingPoint: "/v1/sessions", readiness: probe{"/healthz", 6 * time.Second},
-			settings: map[string]string{
-				bus.StreamsOperatorMadeEnvVar: "1",
-				"ENVOY_MACHINE_ID":            "dispatch-listener",
-				"ENVOY_NATS_REPLICAS":         "3",
-				"HOME":                        perLaunch,
-			},
-			events:       []event{reconnect},
-			durables:     []string{notifications + "listener-dispatch-listener"},
-			passes:       []pass{registry},
-			stores:       8,
-			makes:        "KV_" + bus.LegionAgentBucket,
-			readsUnheld:  "KV_" + consumernames.SessionBucket,
-			grant:        natsgrant.Dispatch,
-			privateGrant: natsgrant.PrivateProjectsWrite,
+		floor:    12,
+		events:   []event{reconnect, ciCopyReference},
+		success:  []string{registryOpened, "listener merge state ready"},
+		durables: onNotifications("listener-gke", bus.ListenerCIRepairsDurable),
+		makes:    "KV_envoy_dpop_proofs",
+	}
+}
+
+func dispatchListenerProcess(name string, noConsumerGrant bool) process {
+	const settingLine = "the NATS user holds no session-consumer grant, so this listener makes none of the calls the setting names (deploy/README.md)"
+	p := process{
+		name: name, binary: listenerBinary,
+		kind: "dispatch", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
+		serving: "/v1/sessions", ready: readiness{"/healthz", 6 * time.Second},
+		settings: map[string]string{
+			bus.StreamsOperatorMadeEnvVar: "1",
+			"ENVOY_MACHINE_ID":            "dispatch-listener",
+			"ENVOY_NATS_REPLICAS":         "3",
+			"HOME":                        perLaunch,
+		},
+		floor:    8,
+		events:   []event{reconnect},
+		success:  []string{registryOpened},
+		refused:  []string{settingLine},
+		durables: onNotifications("listener-dispatch-listener"),
+		makes:    "KV_envoy_dpop_proofs",
+	}
+	if noConsumerGrant {
+		p.settings[bus.NoSessionConsumerGrantEnvVar] = "true"
+		p.floor = 7
+		p.success, p.refused = []string{registryOpened, settingLine}, nil
+		p.never = []string{"KV_" + bus.PrivateProjectsBucket, "KV_" + consumernames.SessionBucket}
+	}
+	return p
+}
+
+func dispatchProcess(name, roles string) process {
+	return process{
+		name: name, binary: dispatchBinary,
+		kind: "dispatch", machineID: "dispatch", account: "system:serviceaccount:dispatch:dispatch",
+		serving: "/readyz", ready: readiness{"/readyz", 2 * time.Second},
+		settings: map[string]string{
+			bus.StreamsOperatorMadeEnvVar:      "1",
+			"DISPATCH_APP_CLIENT_ID":           appClientID,
+			"DISPATCH_APP_PEM_B64":             perLaunch,
+			"DISPATCH_MERGE_WINDOW_REPOS":      "storeaudit/merge-window",
+			"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://127.0.0.1:9",
+			"DISPATCH_MIGRATE_STEP":            "on",
+			"DISPATCH_ROLES":                   roles,
+			"ENVOY_NATS_REPLICAS":              "3",
+			"HOME":                             perLaunch,
 		},
 	}
 }
 
-func dispatchHalves(notifications string) []process {
-	half := func(name, roles string) process {
-		return process{
-			name: name, program: dispatchProgram,
-			kind: "dispatch", machine: "dispatch", serviceAccount: "system:serviceaccount:dispatch:dispatch",
-			servingPoint: "/readyz", readiness: probe{"/readyz", 2 * time.Second},
-			settings: map[string]string{
-				bus.StreamsOperatorMadeEnvVar:      "1",
-				"DISPATCH_APP_CLIENT_ID":           appClientID,
-				"DISPATCH_APP_PEM_B64":             perLaunch,
-				"DISPATCH_MERGE_WINDOW_REPOS":      "storeaudit/merge-window",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://127.0.0.1:9",
-				"DISPATCH_MIGRATE_STEP":            "on",
-				"DISPATCH_ROLES":                   roles,
-				"ENVOY_NATS_REPLICAS":              "3",
-				"HOME":                             perLaunch,
-			},
-			testSettings: map[string]string{
-				"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
-				"DISPATCH_TEST_HOOKS":                 "1",
-				"DISPATCH_TEST_RECONCILE_AT_START":    "1",
-				"DISPATCH_TEST_REDELIVERY_INTERVAL":   "2s",
-			},
-			leavesUnnamed: "KV_" + bus.RoleClaimBucket,
-			grant:         natsgrant.Dispatch,
-			privateGrant:  natsgrant.PrivateProjectsWrite,
-		}
-	}
-	worker := half(dispatchWorker, "worker")
-	worker.events = []event{reconnect, issueOutbox, roleRoutedOutbox}
-	worker.durables = []string{
-		notifications + consumernames.DispatchDeliveryDurable,
-		notifications + consumernames.DispatchJobDurable,
-		notifications + bus.DispatchLegionStateDurable,
-		notifications + cievidence.NotificationsDurable,
-		topology.CICopiesStream + "/" + cievidence.CopiesDurable,
-		topology.CIReceiptsStream + "/" + cievidence.ReceiptsDurable,
-	}
-	worker.passes = []pass{
-		{done: "dispatch: the private-projects bucket holds the private projects"},
-		{done: "webhook redelivery sweep", failed: "webhook redelivery sweep failed", paced: true},
-	}
-	worker.stores, worker.makes = 9, "KV_"+bus.WebhookRedeliveryBucket
-	worker.besideAPI = true
-	api := half(dispatchAPI, "api,rooms")
-	api.events = []event{reconnect, ciVerificationRead, roleComment}
-	api.stores = 4
-	return []process{worker, api}
+var testPeriods = map[string]string{
+	"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
+	"DISPATCH_TEST_HOOKS":                 "1",
+	"DISPATCH_TEST_RECONCILE_AT_START":    "1",
+	"DISPATCH_TEST_REDELIVERY_INTERVAL":   "2s",
+}
+
+func workerProcess() process {
+	p := dispatchProcess(dispatchWorker, "worker")
+	p.buildTags = "testhooks"
+	maps.Copy(p.settings, testPeriods)
+	p.floor = 9
+	p.events = []event{reconnect, issueOutbox, roleRoutedOutbox}
+	p.success = []string{"dispatch: the private-projects bucket holds the private projects", "webhook redelivery sweep"}
+	p.refused = []string{"webhook redelivery sweep failed"}
+	p.durables = append(
+		onNotifications(consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
+		durable{topology.CICopiesStream, cievidence.CopiesDurable},
+		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
+	)
+	p.makes = "KV_envoy_webhook_redelivery"
+	return p
+}
+
+func apiProcess() process {
+	p := dispatchProcess(dispatchAPI, "api,rooms")
+	p.floor = 4
+	p.events = []event{reconnect, roleComment, ciVerificationRead}
+	return p
 }
 
 func sessionListener() process {
 	return process{
-		name: "session-listener", program: listenerProgram,
-		kind: "listener", machine: "envoy-hub", serviceAccount: "system:serviceaccount:envoy:envoy-nats-listener",
-		servingPoint: "/v1/sessions",
+		name: "session-listener", binary: listenerBinary,
+		kind: "listener", machineID: "envoy-hub", account: "system:serviceaccount:envoy:envoy-nats-listener",
+		serving: "/v1/sessions",
 		settings: map[string]string{
 			"ENVOY_MACHINE_ID":       "envoy-hub",
 			"ENVOY_NATS_REPLICAS":    "3",
@@ -187,56 +212,10 @@ func processNamed(t testing.TB, name string) process {
 	return all[i]
 }
 
-func (p process) with(key, value string) process {
-	p.settings = maps.Clone(p.settings)
-	p.settings[key] = value
-	return p
-}
+func (p process) user() string { return p.kind + "/" + p.machineID }
 
-func (p process) withoutSwitch() process {
-	p.settings = maps.Clone(p.settings)
-	delete(p.settings, bus.StreamsOperatorMadeEnvVar)
-	return p
-}
+func (p process) service() string { return p.user() + "/*=" + p.account }
 
-func (p process) user() string { return p.kind + "/" + p.machine }
-
-func (p process) service() string { return p.user() + "/*=" + p.serviceAccount }
-
-func (p process) releaseGrant() natsgrant.Permissions {
-	grant := p.grant(p.machine)
-	grant.Publish = slices.Concat(grant.Publish, p.privateGrant())
-	return grant
-}
-
-func storeOf(subject string) string {
-	tokens := strings.Split(subject, ".")
-	if tokens[0] == "$KV" && len(tokens) > 1 {
-		return "KV_" + tokens[1]
-	}
-	for _, token := range tokens {
-		if strings.HasPrefix(token, "KV_") || strings.HasPrefix(token, "ENVOY_") {
-			return token
-		}
-	}
-	return ""
-}
-
-func reducedGrant(grant natsgrant.Permissions, kept []string) (natsgrant.Permissions, []string, error) {
-	var removed []string
-	reduce := func(subjects []string) []string {
-		return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-			store := storeOf(subject)
-			if store == "" || slices.Contains(kept, store) {
-				return false
-			}
-			removed = append(removed, subject)
-			return true
-		})
-	}
-	grant.Publish, grant.Subscribe = reduce(grant.Publish), reduce(grant.Subscribe)
-	if len(grant.Publish) == 0 || len(grant.Subscribe) == 0 {
-		return natsgrant.Permissions{}, nil, fmt.Errorf("the grant less every store but %v allows every subject, as one of its sides is empty: it lost %v", kept, removed)
-	}
-	return grant, removed, nil
+func (p process) servesNoWrites() bool {
+	return p.binary == dispatchBinary && !slices.Contains(strings.Split(p.settings["DISPATCH_ROLES"], ","), "api")
 }

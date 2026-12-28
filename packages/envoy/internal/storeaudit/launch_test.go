@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -17,57 +18,81 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
+
+const (
+	servingWait = 90 * time.Second
+	askAgain    = 65 * time.Second
+	sampleEvery = 2 * time.Second
+	tick        = 100 * time.Millisecond
+)
+
+type run struct {
+	hub    string
+	lacks  string
+	grant  natsgrant.Permissions
+	unset  bool
+	starts int
+	window time.Duration
+}
 
 type launch struct {
 	process  process
 	binary   string
-	settings map[string]string
-	env      map[string]string
 	tokens   string
+	env      map[string]string
 	listener *listenerAPI
 	api      *started
 }
 
-func (c *cluster) launch(t testing.TB, p process, tokens string, paced bool) *launch {
+func build(t testing.TB, binary, tags string) string {
 	t.Helper()
-	target := map[string]string{listenerProgram: "./cmd/listener", dispatchProgram: "./cmd/dispatch"}[p.program]
-	l := &launch{process: p, tokens: tokens, settings: maps.Clone(p.settings)}
-	l.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: p.program, Dir: moduleRoot, Target: target})
-	if paced {
-		maps.Copy(l.settings, p.testSettings)
+	command := cmdtest.Command{Name: binary, Dir: moduleRoot, Target: map[string]string{listenerBinary: "./cmd/listener", dispatchBinary: "./cmd/dispatch"}[binary], Flags: []string{}}
+	if tags != "" {
+		command.Flags = []string{"-tags", tags}
 	}
-	token := filepath.Join(tokens, p.serviceAccount)
+	return cmdtest.BuildCommand(t, command)
+}
+
+func (c *cluster) prepare(t testing.TB, p process) *launch {
+	t.Helper()
+	l := &launch{process: p, binary: build(t, p.binary, p.buildTags), tokens: t.TempDir(), env: maps.Clone(p.settings)}
+	token := filepath.Join(l.tokens, p.account)
 	if err := os.WriteFile(token, []byte(rand.Text()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	l.env = maps.Clone(l.settings)
 	l.env["HOME"] = t.TempDir()
 	l.env["NATS_URLS"], l.env["NATS_SERVICE_TOKEN_FILE"] = strings.Join(c.URLs, ","), token
-	if p.program == listenerProgram {
-		l.env["ENVOY_API_TOKEN"] = rand.Text()
-		for _, secret := range []string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET"} {
-			if l.env[secret] == perLaunch {
-				l.env[secret] = rand.Text()
-			}
-		}
+	if p.binary == dispatchBinary {
+		l.prepareDispatch(t, token)
 		return l
 	}
+	l.env["ENVOY_API_TOKEN"] = rand.Text()
+	for _, secret := range []string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET"} {
+		if l.env[secret] == perLaunch {
+			l.env[secret] = rand.Text()
+		}
+	}
+	return l
+}
+
+func (l *launch) prepareDispatch(t testing.TB, token string) {
+	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server, and Dispatch needs a database", storetest.DatabaseURLEnv)
 	}
 	key, pem := githubtest.Key(t)
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(testwait.Context(t), `select setval('events_id_seq', $1)`, time.Now().UnixMilli()); err != nil {
-		t.Fatalf("start the event ids where no earlier launch's reach, since the hub drops a repeated one as a duplicate: %v", err)
-	}
 	l.listener = newListenerAPI(t)
 	maps.Copy(l.env, map[string]string{
-		"DATABASE_URL":                     database.Pool.Config().ConnString(),
+		"DATABASE_URL":                     storetest.Open(t).Pool.Config().ConnString(),
 		"DISPATCH_APP_PEM_B64":             base64.StdEncoding.EncodeToString([]byte(pem)),
 		"DISPATCH_GITHUB_API_BASE":         githubtest.NewWebhook(t, &key.PublicKey, appClientID, nil).URL(),
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -78,11 +103,14 @@ func (c *cluster) launch(t testing.TB, p process, tokens string, paced bool) *la
 		"ENVOY_ACCOUNT_TOKEN_FILE":         token,
 		"ENVOY_URL":                        l.listener.server.URL,
 	})
-	l.migrate(t)
-	if p.besideAPI {
-		l.startAPI(t)
+	migrate := exec.CommandContext(testwait.Context(t), l.binary, "migrate")
+	migrate.Dir, migrate.Env = l.env["HOME"], environ(l.env)
+	if out, err := migrate.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", migrate, err, out)
 	}
-	return l
+	if l.process.servesNoWrites() {
+		l.startAPIProcess(t)
+	}
 }
 
 func dashboard(t testing.TB) string {
@@ -111,57 +139,6 @@ func environ(env map[string]string) []string {
 	return vars
 }
 
-func (l *launch) migrate(t testing.TB) {
-	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), l.binary, "migrate")
-	cmd.Dir, cmd.Env = l.env["HOME"], environ(l.env)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s", cmd, err, out)
-	}
-}
-
-func (l *launch) startAPI(t testing.TB) {
-	t.Helper()
-	env := maps.Clone(l.env)
-	for _, setting := range []string{
-		"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_WORKER_URL", "DISPATCH_TEST_CI_RECONCILE_AT_START",
-		"DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_REDELIVERY_INTERVAL", "NATS_URLS",
-	} {
-		delete(env, setting)
-	}
-	env["DISPATCH_NATS_DISABLED"], env["DISPATCH_ROLES"], env["HOME"] = "1", "api", t.TempDir()
-	l.api = startProgram(t, l.process.name+"'s API process", l.binary, "DISPATCH_LISTEN_FD", env)
-	testwait.UntilPolling(t, poll, "the API process beside "+l.process.name+" to serve", func() (string, bool) {
-		if l.api.exited() {
-			t.Fatalf("the API process beside %s ended before it served:\n%s", l.process.name, l.api.Output.String())
-		}
-		status, answer := l.api.call(t, http.MethodGet, "/readyz", "", nil, 2*time.Second)
-		return answer, status == http.StatusOK
-	})
-}
-
-func (l *launch) front(s *started) *started {
-	if l.api != nil {
-		return l.api
-	}
-	return s
-}
-
-func (c *cluster) startCallout(t testing.TB, grants string, launches ...*launch) {
-	t.Helper()
-	var services []string
-	for _, l := range launches {
-		services = append(services, l.process.service())
-	}
-	args := []string{"-account", runAccount, "-services", strings.Join(services, " "), "-service-tokens", launches[0].tokens}
-	if grants != "" {
-		args = append(args, "-service-grants", grants)
-	}
-	if err := c.StartCallout(t, args...); err != nil {
-		t.Fatalf("start calloutd: %v", err)
-	}
-}
-
 func (l *launch) sha256(t testing.TB) string {
 	t.Helper()
 	program, err := os.ReadFile(l.binary)
@@ -172,6 +149,17 @@ func (l *launch) sha256(t testing.TB) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (c *cluster) startCallout(t testing.TB, l *launch, grants string) {
+	t.Helper()
+	args := []string{"-account", c.account, "-services", l.process.service(), "-service-tokens", l.tokens}
+	if grants != "" {
+		args = append(args, "-service-grants", grants)
+	}
+	if err := c.StartCallout(t, args...); err != nil {
+		t.Fatalf("start calloutd: %v", err)
+	}
+}
+
 type started struct {
 	*cmdtest.Process
 	port  int
@@ -180,18 +168,19 @@ type started struct {
 
 func (l *launch) start(t testing.TB, name string) *started {
 	t.Helper()
-	socket := "ENVOY_LISTEN_FD"
-	if l.process.program == dispatchProgram {
-		socket = "DISPATCH_LISTEN_FD"
-	}
-	return startProgram(t, name, l.binary, socket, l.env)
+	return startProgram(t, name, l.binary, l.env)
 }
 
-func startProgram(t testing.TB, name, binary, socket string, env map[string]string) *started {
+func startProgram(t testing.TB, name, binary string, env map[string]string) *started {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)
-	cmd.Dir, cmd.Env = env["HOME"], append(environ(env), "DISPATCH_PORT="+strconv.Itoa(held.Port))
+	cmd.Dir, cmd.Env = env["HOME"], environ(env)
+	socket := "ENVOY_LISTEN_FD"
+	if _, dispatch := env["DISPATCH_ROLES"]; dispatch {
+		socket = "DISPATCH_LISTEN_FD"
+		cmd.Env = append(cmd.Env, "DISPATCH_PORT="+strconv.Itoa(held.Port))
+	}
 	held.Pass(cmd, socket)
 	t.Logf("$ %s\n  %s", binary, strings.Join(cmd.Env, "\n  "))
 	s := &started{port: held.Port, began: time.Now()}
@@ -250,9 +239,131 @@ func (l *launch) bearer() map[string]string {
 func (l *launch) serves(t testing.TB, s *started) bool {
 	t.Helper()
 	header := map[string]string{}
-	if l.process.program == listenerProgram {
+	if l.process.binary == listenerBinary {
 		header = l.bearer()
 	}
-	status, _ := s.call(t, http.MethodGet, l.process.servingPoint, "", header, 2*time.Second)
+	status, _ := s.call(t, http.MethodGet, l.process.serving, "", header, 2*time.Second)
 	return status == http.StatusOK
+}
+
+func (c *cluster) execute(t testing.TB, p process, r run) record {
+	t.Helper()
+	began := time.Now()
+	if r.unset {
+		p.settings = maps.Clone(p.settings)
+		delete(p.settings, bus.StreamsOperatorMadeEnvVar)
+	}
+	l := c.prepare(t, p)
+	conn := c.connect(t, 0)
+	got := record{
+		Account: c.account, ProgramSHA256: l.sha256(t), Settings: p.settings,
+		FillWrites: c.fillWrites, Held: c.stores(t, conn),
+	}
+	rec := c.listen(t)
+	c.startCallout(t, l, writeGrant(t, p, r.grant))
+	for i := range r.starts {
+		s, events, faults := c.observe(t, l, r, i, conn, got.Held)
+		heard := rec.read(t, p.user())
+		s.Asked, s.Writes, s.Connections = heard.asked, heard.writes, heard.connections
+		got.Starts = append(got.Starts, s)
+		got.Events = append(got.Events, events...)
+		got.Faults = slices.Concat(got.Faults, faults, heard.faults)
+		if r.unset && i == 0 {
+			c.remove(t, p.makes)
+			rec.next()
+		}
+	}
+	c.StopCallout(t)
+	if l.api != nil {
+		if exited, output := l.api.stop(t); exited {
+			got.Faults = append(got.Faults, "the API process beside "+p.name+" ended by itself; its last lines:\n"+lastLines(output, 20))
+		}
+	}
+	got.Fill, got.Took = c.fill, span(time.Since(began))
+	return got
+}
+
+func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn, held []string) (start, []sent, []string) {
+	t.Helper()
+	p := l.process
+	name := fmt.Sprintf("%s in %s, start %d", p.name, c.account, i+1)
+	s := l.start(t, name)
+	got := start{Began: s.began}
+	var served, active, named, sampled time.Time
+	var servedAt, read int
+	var events []sent
+	var faults []string
+	asked := false
+	subscribed := map[string]bool{}
+	sample := func() {
+		sampled = time.Now()
+		for _, durable := range c.subscribed(t, conn, held) {
+			subscribed[durable] = true
+		}
+		if status, answer := s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout); (status < 200 || status > 299) && !s.exited() {
+			got.Unready = append(got.Unready, fmt.Sprintf("%s after the serving point: %d %s", span(time.Since(served)), status, answer))
+		}
+	}
+	giveUp, bounded := testwait.GiveUpAt(t)
+	over := func() bool {
+		now := time.Now()
+		switch {
+		case s.exited():
+			return true
+		case bounded && !now.Before(giveUp):
+			faults = append(faults, fmt.Sprintf("the test's time ended before the window of start %d", i+1))
+			return true
+		case served.IsZero():
+			return now.Sub(s.began) >= servingWait
+		}
+		return now.Sub(active) >= r.window && now.Sub(named) >= r.window
+	}
+	ticks := time.NewTicker(tick)
+	defer ticks.Stop()
+	for ; !over(); <-ticks.C {
+		if served.IsZero() && l.serves(t, s) {
+			served, servedAt = time.Now(), len(s.Output.String())
+			if i == 0 {
+				events = c.send(t, l, s, p.events)
+			}
+			active = time.Now()
+		}
+		if r.lacks != "" && named.IsZero() {
+			output := s.Output.String()
+			whole := output[read : strings.LastIndexByte(output, '\n')+1]
+			read += len(whole)
+			if namesMissing(whole, r.lacks) {
+				named = time.Now()
+			}
+		}
+		if r.lacks != "" && i == 0 && !asked && !served.IsZero() && time.Since(active) >= askAgain {
+			asked = true
+			events = append(events, c.send(t, l, s, slices.DeleteFunc(slices.Clone(p.events), func(e event) bool { return !e.again }))...)
+		}
+		if !served.IsZero() && !s.exited() && time.Since(sampled) >= sampleEvery {
+			sample()
+		}
+	}
+	if !served.IsZero() {
+		got.Served, got.ServedAfter, got.RanOn = true, span(served.Sub(s.began)), span(time.Since(served))
+	}
+	exited, output := s.stop(t)
+	got.Exited, got.ExitCode = exited, s.Cmd.ProcessState.ExitCode()
+	if !got.Served {
+		servedAt = len(output)
+	}
+	got.Named, got.Logged = readOutput(output, servedAt, slices.Concat(p.success, p.refused))
+	got.Subscribed = slices.Sorted(maps.Keys(subscribed))
+	keepOutput(t, name+".log", []byte(s.Output.String()))
+	t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
+	return got, events, faults
+}
+
+func namesMissing(output, store string) bool {
+	for line := range strings.Lines(output) {
+		if slices.Contains(missingStores(line), store) {
+			return true
+		}
+	}
+	return false
 }
