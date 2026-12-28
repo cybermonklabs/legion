@@ -2,14 +2,15 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -53,7 +54,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	group := byIssue[issue]
 	if len(group) == 0 {
 		return refusePodUpdate(api.PodUpdateNoClaim,
-			"this daemon supervises no claim of %s that has not retired, so it runs no pod of that issue", issue)
+			"this daemon supervises no claim of %s that is not over, so it runs no pod of that issue", issue)
 	}
 	now := s.plan.clock.Now()
 	sweep := s.readPodUpdateSweep(now, byIssue)
@@ -66,37 +67,54 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	pod, split := groupPod(group)
 	open := openPodRound(group)
-	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
-		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
-	}
-	holds, err := s.podPauseHolds(ctx, issue, group, now)
-	if err != nil {
-		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
-	}
-	if pod == "" && open == "" && holds[issue].holds.unused() {
-		if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
-			if current, read := reader.IssuePod(issue); read {
-				pod = current
-			}
+	round := supervise.PodRound(pod)
+	alreadyOpen := open != "" && (split || pod == "" || open == round)
+	var told, asked []supervise.Claim
+	if !alreadyOpen {
+		switch {
+		case split:
+			return refusePodUpdate(api.PodUpdatePodChanging,
+				"the claims of %s record two pods: a replacement of the issue's pod is in flight, and a sweep reads it settled once that replacement ends. Nothing was opened; ask again then", issue)
+		case open != "":
+			return refusePodUpdate(api.PodUpdatePodChanging,
+				"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
+		case pod == "":
+			return refusePodUpdate(api.PodUpdateNoPod,
+				"no claim of %s records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
+		}
+		told = s.noticeGroup(group)
+		asked = noticeClaims(told, round)
+		if len(asked) == 0 {
+			return refusePodUpdate(api.PodUpdateNoPod,
+				"no claim of %s runs a worker in its pod %s that an update round could ask: none has a session or waits on that pod for its launch, or each one that does has failed. Nothing was opened; retry an agent that failed, or ask again once an agent of the issue has registered", issue, pod)
 		}
 	}
-	switch {
-	case split:
-		return refusePodUpdate(api.PodUpdatePodChanging,
-			"the claims of %s record two pods: a replacement of the issue's pod is in flight, and a sweep reads it settled once that replacement ends. Nothing was opened; ask again then", issue)
-	case open != "":
-		return refusePodUpdate(api.PodUpdatePodChanging,
-			"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
-	case pod == "":
-		return refusePodUpdate(api.PodUpdateNoPod,
-			"no claim of %s records a process in a pod: each one is suspended or between launches, or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
+	if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
+		var mismatch *codexAdmissionMismatch
+		if errors.As(err, &mismatch) {
+			if alreadyOpen && !split {
+				s.settleBlockedPodRound(ctx, issue, group, open, podDeparture{mismatch: mismatch})
+			}
+			return refusePodUpdate(api.PodUpdateAdmissionConflict, "%s. No update round was opened", mismatch)
+		}
+		return api.PodUpdateResponse{}, nil, err
 	}
-	told := s.noticeGroup(group)
-	round := supervise.PodRound(pod)
-	asked := noticeClaims(told, round)
-	if len(asked) == 0 {
-		return refusePodUpdate(api.PodUpdateNoPod,
-			"no claim of %s runs a worker in its pod %s that an update round could ask: none has a session or waits on that pod for its launch, or each one that does has failed. Nothing was opened; retry an agent that failed, or ask again once an agent of the issue has registered", issue, pod)
+	if !split {
+		checkedPod, checkedRound := pod, round
+		if alreadyOpen && pod == "" {
+			checkedPod, checkedRound = strings.TrimPrefix(open, supervise.PodRoundPrefix), open
+		}
+		if reason := s.podUpdateVolumeBlock(issue, checkedPod, group, checkedRound, now); reason != "" {
+			if open == checkedRound {
+				s.settleBlockedPodRound(ctx, issue, group, checkedRound, podDeparture{diskBlocked: reason})
+			} else {
+				s.forgetPodUpdateOpening(issue, checkedRound)
+			}
+			return refusePodUpdateDisk(issue, checkedPod, reason)
+		}
+	}
+	if alreadyOpen {
+		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
 	tokens := make([]claim.Token, len(asked))
 	for i, c := range asked {
@@ -106,11 +124,14 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
-	clock := s.roundClockAt(now, holds[issue])
+	clock := s.roundClockAt(now)
 	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
-			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
+			"the project was paused after the request read it as running, and no update round opens while the project is paused. Nothing was opened. Ask again after the project's resume")
+	}
+	if step.diskBlocked != "" {
+		return refusePodUpdateDisk(issue, pod, step.diskBlocked)
 	}
 	if step.held != "" {
 		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))
@@ -120,6 +141,11 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 			"issue", issue, "round", round, "pod", pod, "roles", namesOf(asked))
 	}
 	return api.PodUpdateResponse{Round: round, Reasons: step.reasons, Opened: step.opened}, tokens, nil
+}
+
+func refusePodUpdateDisk(issue, pod, reason string) (api.PodUpdateResponse, []claim.Token, error) {
+	return refusePodUpdate(api.PodUpdateDiskIncompatible, "the configured storage settings cannot reuse the retained disk of %s's pod %s (%s). Ask the operator to restore compatible storage settings before asking again. This request opens no new round, replaces no pod and deletes no disk",
+		issue, pod, reason)
 }
 
 func (s *supervision) podBuiltFrom(ctx context.Context, issue string, group []supervise.Claim) (ghrepo.Repository, error) {
@@ -187,7 +213,7 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 		return false, fmt.Errorf("read the claims of %s for the record of round %s: %w", issue, round, err)
 	}
 	return slices.ContainsFunc(claims, func(c supervise.Claim) bool {
-		return c.Issue == issue && c.State != supervise.StateRetired && memberOf(c, round)
+		return c.Issue == issue && memberOf(c, round)
 	}), nil
 }
 
