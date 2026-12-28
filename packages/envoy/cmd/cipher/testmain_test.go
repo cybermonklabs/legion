@@ -7,6 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testmemory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var inheritedSettings = []string{
@@ -32,6 +34,11 @@ var inheritedSettings = []string{
 	"TEST_SHARD_STATUS_FILE",
 }
 
+const (
+	concurrentShards = 4
+	shardTempFiles   = 4 << 20
+)
+
 func TestMain(m *testing.M) {
 	for _, name := range inheritedSettings {
 		if err := os.Unsetenv(name); err != nil {
@@ -40,5 +47,13 @@ func TestMain(m *testing.M) {
 		}
 	}
 	launchRenewer = func(keptSignIn) error { return nil }
-	os.Exit(cmdtest.Main(m))
+	os.Exit(cmdtest.Run(func() int {
+		removeTempDir := testmemory.KeepTempDir(concurrentShards * shardTempFiles)
+		code := testwait.Run(m)
+		if err := removeTempDir(); err != nil {
+			fmt.Fprintf(os.Stderr, "remove the tests' temporary files: %v\n", err)
+			code = max(code, 1)
+		}
+		return code
+	}))
 }
