@@ -1985,6 +1985,8 @@ func (p searchParameters) keywordStatement() string {
 		return searchAsOfKeywordQuery(*p.versions, p.ranksFirstAtACut(), p.kinds, true)
 	}
 	if p.versions != nil {
+		go func() { plantedRaceCuts++ }()
+		plantedRaceCuts++
 		return searchAsOfQuery(*p.versions, p.ranksFirstAtACut(), p.kinds)
 	}
 	statements := p.statements()
@@ -2391,3 +2393,5 @@ func searchHref(kind string, owner model.SearchOwner, artifact *model.SearchArti
 		return ""
 	}
 }
+
+var plantedRaceCuts int
