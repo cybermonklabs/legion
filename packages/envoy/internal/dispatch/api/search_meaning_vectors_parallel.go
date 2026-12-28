@@ -154,10 +154,6 @@ func (e *queryEmbedding) vectorFor(ctx context.Context) ([]float32, error) {
 	return e.vector, nil
 }
 
-func (s *server) meaningArmsScan() []string {
-	return searchMeaningScan
-}
-
 type meaningRole int
 
 const (
@@ -429,7 +425,7 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *qu
 }
 
 func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaningConn, func(), error) {
-	settings := append(searchScanSettings(q.s.meaningArmsScan(), q.timeLeft()), meaningArmsLockTimeout)
+	settings := append(searchScanSettings(searchMeaningScan, q.timeLeft()), meaningArmsLockTimeout)
 	acquiring, stopAcquiring := context.WithTimeout(ctx, cmp.Or(q.s.meaningArmsAcquire, meaningArmsAcquireWait))
 	defer stopAcquiring()
 	if _, atCut := asof.CutFrom(ctx); atCut {

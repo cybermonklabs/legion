@@ -932,7 +932,7 @@ func (s *server) beginKeywordRead(ctx context.Context, parameters searchParamete
 }
 
 func (s *server) beginMeaningRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScanAt(ctx, parameters.readScan(s.meaningArmsScan()), bound, pgx.RepeatableRead)
+	return s.beginSearchScanAt(ctx, parameters.readScan(searchMeaningScan), bound, pgx.RepeatableRead)
 }
 
 func (p searchParameters) readScan(scan []string) []string {
