@@ -619,13 +619,15 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	ageHeartbeat(t, database, old.ID, 10*time.Minute+time.Second)
 	ageHeartbeat(t, database, recent.ID, 9*time.Minute)
 
+	var sent storetest.ServerStatements
+	judged := sent.Store(t, database)
 	fake := clocktest.New(time.Now())
 	first := fake.Now().Add(PruneInterval)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runPruneOn(ctx, database.Pool, leases, fake)
+		runPruneOn(ctx, judged.Pool, leases, fake)
 	}()
 	defer func() {
 		cancel()
@@ -637,6 +639,9 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	fake.AwaitArmedAt(wait, "the next prune tick after the first pass", first.Add(PruneInterval))
 	if rowExists(t, database, old.ID) {
 		t.Fatal("the prune loop did not delete a row whose heartbeat is ten minutes and a second old")
+	}
+	for _, fault := range sent.Faults() {
+		t.Errorf("the prune loop: %s", fault)
 	}
 	if processestest.ExcerptRegistrationExists(t, database, old.ID) {
 		t.Error("the prune loop left the pruned process's row in server_process_excerpts_owed_by_document")

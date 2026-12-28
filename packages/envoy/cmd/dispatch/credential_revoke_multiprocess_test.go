@@ -112,7 +112,7 @@ func openLiveOn(t *testing.T, process *dispatchProcess, header http.Header) *rev
 	dialed.Del("Origin")
 	dialed.Set("Host", revokeHost)
 	target := "ws://127.0.0.1:" + strconv.Itoa(process.port) + "/ws/live"
-	if dialed.Get("Cookie") != "" {
+	if dialed.Get("Authorization") == "" {
 		target += "?" + contracts.LiveSocketWebBuildParam + "=dev"
 	}
 	conn, response, err := gws.DefaultDialer.Dial(target, dialed)
