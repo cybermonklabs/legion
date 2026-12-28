@@ -1,4 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+TLS_TESTS = [
+    "TestDaemonTLSConfiguration",
+]
 
 exports_files(
     ["keytable.go"],
@@ -138,6 +143,10 @@ go_test(
         "volume_trim_test.go",
         "worker_silence_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(TLS_TESTS),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/config/config_test.tsv",
     data = [
         "//:deploy/kubernetes/daemon/controller.yaml.example",  # keep
@@ -177,4 +186,18 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The tls_cert_file and tls_key_file keys run in a small part, since PR ci runs no medium test.
+go_test_part(
+    name = "config_tls_test",
+    size = "small",
+    timeout = "short",
+    of = "config_test",
+    args = [
+        "-test.run",
+        anchored(TLS_TESTS),
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
 )
