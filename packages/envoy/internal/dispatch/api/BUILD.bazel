@@ -980,15 +980,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_on_request_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
+    timeout = "short",
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["on_request"]),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_on_request_test.tsv",
-    deadline = 300,
+    deadline = 60,
     env = _API_ENV,
     env_inherit = [
         "DISPATCH_APPEND_COST",

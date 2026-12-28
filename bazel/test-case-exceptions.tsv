@@ -14679,10 +14679,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestWriteRecipientsCanonicalArrayNegotiation"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestWriteRouteIndexCarriesEveryRouteTheTableHas"]	300	-
 //packages/envoy/internal/dispatch/api:api_norace_test	go	["TestAnEditPastTheDecodeCapAnswersOverHTTP"]	300	-
-//packages/envoy/internal/dispatch/api:api_on_request_test	go	["TestPrioritiesReadTimeOnTheClock"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestPrioritiesReadTimeOnTheClock"]]
-//packages/envoy/internal/dispatch/api:api_on_request_test	go	["TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled"]]
-//packages/envoy/internal/dispatch/api:api_on_request_test	go	["TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost"]	300	["//packages/envoy/internal/dispatch/api:api_norace_test","go",["TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost"]]
-//packages/envoy/internal/dispatch/api:api_on_request_test	go	["TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds"]]
 //packages/envoy/internal/dispatch/api:api_pg_stat_test	go	["TestThePrioritiesReadAnswersAsTheWalkOnTheCorpus"]	300	["//packages/envoy/internal/dispatch/api:api_pg_stat_test","go",["TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns"]]
 //packages/envoy/internal/dispatch/api:api_pg_stat_test	go	["TestThePrioritiesReadKeepsItsPlansWithAProjectNamed"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestABacklogWaitsWhileAProcessOfAnotherBuildLives"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestABacklogWaitsWhileAProcessOfAnotherBuildLives"]]
