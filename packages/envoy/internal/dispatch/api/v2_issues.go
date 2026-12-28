@@ -194,6 +194,7 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
 	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
+	"status_seq, legion_label_seq and legion_label_by as GET /api/v2/issues/{key} answers them, "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
@@ -265,6 +266,7 @@ type issueReadV2Query struct {
 
 type issueReadV2 struct {
 	model.Issue
+	model.IssueHandoverFacts
 	Blocks               *[]string                `json:"blocks,omitempty"`
 	CommentCount         *int                     `json:"comment_count,omitempty"`
 	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
@@ -760,7 +762,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue}
+	answer := issueReadV2{Issue: parts.issue, IssueHandoverFacts: parts.handover}
 	if readsArtifacts {
 		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, parts.heads, artifactV2Include{}); err != nil {
 			s.writeHandlerError(w, r, err)

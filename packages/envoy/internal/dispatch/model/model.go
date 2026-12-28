@@ -1006,6 +1006,25 @@ type IssueClaimLiveness struct {
 	TakeableAt  *time.Time `json:"takeable_at"`
 }
 
+// IssueHandoverFacts is what an issue read says about the two moves a handover between a person
+// and Legion turns on, as issue_handover_facts keeps them: a trigger on events writes the issue's
+// status_seq, legion_label_seq and legion_label_by as each event of the issue is appended.
+// StatusSeq is the issue sequence (events.seq) of the event that last changed the issue's status,
+// null where Dispatch does not know it. LegionLabelSeq is the sequence of the event that last added
+// the legion label, and LegionLabelBy the kind of that event's actor (user, session or system);
+// both are null while the issue does not carry the label. Where the issue carries the label and
+// Dispatch does not know which event added it, LegionLabelSeq is null and LegionLabelBy is
+// "unknown". The single issue reads and every row of the issue listings carry it, all
+// three members always, null or not; an event payload and a write's answer never do. A payload is
+// built before its own event is appended, so it would carry the values from before that event,
+// which is why the facts sit beside Issue rather than in it. A read at a cut leaves the three
+// members out (asof.AbsentFields): the records at the cut answer no such column.
+type IssueHandoverFacts struct {
+	StatusSeq      *int64  `json:"status_seq"`
+	LegionLabelSeq *int64  `json:"legion_label_seq"`
+	LegionLabelBy  *string `json:"legion_label_by"`
+}
+
 // SearchOwner identifies the issue or standalone project document that owns a search result.
 // An issue owner carries Key, Title and Status; a document owner carries Project, Slug,
 // ArtifactID and Name.

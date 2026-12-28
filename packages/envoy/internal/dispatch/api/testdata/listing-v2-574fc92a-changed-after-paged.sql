@@ -297,6 +297,7 @@ with recursive changed_candidates as (
 	       i.repo, coalesce(repo.owned, repo_default.default_repo), coalesce(repo.too_deep, false),
 	       to_char(i.due_date, 'YYYY-MM-DD'),
 	       i.closed_at,
+	       (select hf.status_seq from issue_handover_facts hf where hf.issue_key = i.key) as status_seq, (select hf.legion_label_seq from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_seq, (select hf.legion_label_by from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_by,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
 	left join (

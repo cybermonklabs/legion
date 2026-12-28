@@ -262,6 +262,9 @@ function mockIssueList() {
       route_holder: null,
       route_status: null,
       route_status_reason: null,
+      status_seq: null,
+      legion_label_seq: null,
+      legion_label_by: null,
     }))
   );
 }

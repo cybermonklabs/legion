@@ -57,6 +57,8 @@ const (
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
 	reasonThreadMarks   = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
 	reasonPriorityRank  = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	reasonHandoverFacts = "A trigger on events keeps this field in issue_handover_facts, which holds only its present value. " +
+		"Nothing rebuilds it at the cut from the events, so the read gives no value for it."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -96,6 +98,9 @@ var AbsentFields = map[string][]AbsentField{
 		{"/holder_state", reasonLiveness},
 		{"/last_seen", reasonLiveness},
 		{"/takeable_at", reasonLiveness},
+		{"/status_seq", reasonHandoverFacts},
+		{"/legion_label_seq", reasonHandoverFacts},
+		{"/legion_label_by", reasonHandoverFacts},
 		{"/design_gates", reasonNoEvent},
 		{"/pull_request", reasonPullRequest},
 		{"/referenced_by_count", reasonGraph},
@@ -194,6 +199,9 @@ func issueListingFields(prefix string) []AbsentField {
 		{prefix + "/route_holder", reasonLiveness},
 		{prefix + "/route_status_reason", reasonLiveness},
 		{prefix + "/claim_liveness", reasonLiveness},
+		{prefix + "/status_seq", reasonHandoverFacts},
+		{prefix + "/legion_label_seq", reasonHandoverFacts},
+		{prefix + "/legion_label_by", reasonHandoverFacts},
 		{prefix + "/components/ids", reasonComponents},
 		{prefix + "/components/unknown", reasonComponents},
 	}

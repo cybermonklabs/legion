@@ -198,7 +198,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 
 var speedCountedTables = []string{
 	"access_group_members", "artifacts", "asks", "components", "delivery_rank_issue_revisions", "events",
-	"issue_component_members", "issue_components", "issue_links", "issue_resolved", "issues",
+	"issue_component_members", "issue_components", "issue_handover_facts", "issue_links", "issue_resolved", "issues",
 	"merge_window_repositories", "people", "priority_members", "priority_nodes", "priority_tuples",
 	"project_access", "projects", "pull_request_heads",
 	"workflow_run_launches", "workflow_run_reports", "workflow_task_pull_requests", "workflow_task_slots",

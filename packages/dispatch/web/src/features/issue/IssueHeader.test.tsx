@@ -108,6 +108,9 @@ const details: IssueDetails = {
   route_status: null,
   route_status_reason: null,
   takeable_at: null,
+  status_seq: null,
+  legion_label_seq: null,
+  legion_label_by: null,
 };
 
 const PAGE_TEXT = "The issue's description";
