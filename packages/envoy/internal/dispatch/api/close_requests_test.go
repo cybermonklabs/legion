@@ -221,8 +221,9 @@ func TestARereadOfACloseRefreshesNoMergedPullRequestTheRequestRefreshed(t *testi
 	}
 }
 
-// The whole-read request a close's pre-run makes for a head only the stored view names, when it
-// reads that head's CI, is stored as the live read's requests are.
+// A close whose pre-run reads CI at a head only its stored view names asks the listener for the
+// whole read of that head where the head's check runs list a suite the record holds no run of,
+// and stores that request before it answers, as it stores the live read's.
 func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -262,6 +263,9 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 		closeCheckResult(t, handler, issue, "k0", "pass", commit)
 	}
 	runs.deliver(t, 13, headX)
+	foldListenerCIWorkflowRun(t, runs.record, closeCheckRepo, 13, headY, ciWorkflowRun{
+		suite: 22, path: ciWorkflowPath, event: "pull_request", runID: 22, attempt: 1, startedAt: ciSuiteStartedAt,
+	})
 	armed.Store(true)
 	finish := closeCheckArmOverlay(t, handler, database, served, false, issue, closeCheckRepo, headX, 13)
 	defer finish()
@@ -276,8 +280,9 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 	readsAtY := runs.reads(headY)
 
 	answer := closeCheckPatch(t, handler, issue, "done")
+	requireTaken(t, "the close", answer, http.StatusOK)
 	if got := runs.reads(headY) - readsAtY; got != 1 {
-		t.Fatalf("the close (answer %d %s) fetched the check runs at %s %d times, want once, by the pre-run", answer.Code, answer.Body.String(), headY, got)
+		t.Errorf("the close fetched the check runs at %s %d times, want once, by the pre-run", headY, got)
 	}
 	if asked := ciReadWholeSHA(t, database, closeCheckRepo, 13); asked != headY {
 		t.Errorf("after the close %s#13 asks a whole read at %q, want %s, the head only the stored view names", closeCheckRepo, asked, headY)
