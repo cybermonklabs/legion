@@ -48,3 +48,23 @@ rules:
       seconds:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+
+  - name: envoy_marks_copy_unhandled_hour
+    summary: Mail has waited for a suspended agent for an hour, or fan-out does not report.
+    expr: max(envoy_marks_mail_waits_seconds) > ${seconds} or absent_over_time(envoy_marks_mail_waits_seconds[10m])
+    for: 0s
+    params:
+      seconds:
+        value: 3600
+        reason: The owner reads the answer within seconds and starts the agent, which handles its mail within minutes. An hour is an agent that does not start or an owner that does not run. Fan-out serves the series at 0 where no mail waits, so an absent one is a fan-out that has stopped.
+    owner: marks
+
+  - name: envoy_marks_owner_incomplete
+    summary: An owner has not put its marks right in the present store for 10 minutes.
+    expr: max by (owner) (envoy_marks_owner_incomplete) > ${incomplete}
+    for: 10m
+    params:
+      incomplete:
+        value: 0
+        reason: After a loss of the store an owner writes its marks again in its first pass, within a minute. Until it has, each of its sessions keeps its roles, so an owner that is down for good holds them back until an operator writes the key for it.
+    owner: marks
