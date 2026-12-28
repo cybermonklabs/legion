@@ -9,7 +9,9 @@ body: |-
   leader's newest record is older than its stream's state, lists the keys that the leader holds, and
   completes only once each of them has been delivered or has left the bucket, and once the newest
   record of its keys, or a later one, has been delivered. It waits for no key first written after
-  that list, so only a key that is replaced before each of its deliveries can keep a read waiting.
+  that list, so only a key that is replaced before each of its deliveries can keep a read waiting. A
+  key whose delivered record left no row, a delete or a value that the cache refuses, can still be
+  missing until its next record arrives, when it is written twice before the first write is delivered.
 
   A read that cannot get that list keeps every row, logs a WARN, "could not list the keys its bucket
   holds", and is read again. For each cache but the role claims, it counts toward the cache's "KV

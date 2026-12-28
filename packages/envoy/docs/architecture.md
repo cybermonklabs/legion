@@ -121,8 +121,9 @@ self-health rebuild (`kvwatch.Watcher.Rewatch`), which resumes from no revision:
 every row while the new read runs, each delivered record replaces its row as it arrives, and only a
 completed read removes the rows it did not find, so an incomplete read removes nothing and the
 listener reads again itself. A completed read removes no row whose key the bucket held throughout
-the read, and its copy holds each key that the bucket held from the making of the read's consumer
-until the read completed. After its scan the read waits for the newest record of its keys, as the
+the read. Except for a key whose delivered record left no row (below), its copy holds each key that
+the bucket held from the making of the read's consumer until the read completed. After its scan the
+read waits for the newest record of its keys, as the
 stream's leader names it. A bucket keeps one record a key, so a key written again before its earlier
 record was delivered shows only as a gap in the delivered revisions. After a gap, or at its scan's
 end when that newest record is older than the last one in the leader's stream state, or when that
@@ -137,10 +138,11 @@ for the scan idle timeout while it waits for the newest record, or while the buc
 key it waits for, and when a read that lost the copy's revision fences had to list its keys. The
 first read of a recreated bucket drops them, for itself and for each read whose watch had begun by
 then, so an older record can remove a newer row, and the next read puts it back.
-A key that was deleted when the read's consumer was made, or after it, can be missing from a
-completed read's copy when it is written again and that record is replaced before its delivery: its
-next record brings it, as in a copy that only follows its bucket. The leader's stream state is taken
-as current.
+A key whose delivered record left no row can be missing from a completed read's copy when it is
+written again and that record is replaced before its delivery. That is a key that was deleted when
+the read's consumer was made, or after it, or one with a value that the cache refuses. Its next
+record brings it, as in a copy that only follows its bucket. The leader's stream state is taken as
+current.
 A rewatch that cannot be created is logged at WARN. The role claim
 watcher also reads its bucket in full one minute after each read that completed
 (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`),
