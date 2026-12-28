@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/dispatchlog",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testwait",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -16,7 +17,7 @@ go_library(
 
 go_test(
     name = "horizontest_test",
-    size = "small",
+    size = "small",  # keep
     srcs = ["horizontest_test.go"],
     embed = [":horizontest"],
     deps = [

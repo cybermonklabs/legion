@@ -2,6 +2,7 @@ package horizontest
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -16,7 +17,7 @@ import (
 // warnStall logs, through each handler a horizon's warning can go through: slog's text handler,
 // a Dispatch process's and the in-process tests', and logging.NewCloudHandler, which writes
 // pending_for as a Go duration string and pid as a number. Each line reads as the same
-// warning, which the own-hold rule judges.
+// warning, which names a hold in the test's own database.
 func TestFromLineReadsAStallWarningOfEitherForm(t *testing.T) {
 	t.Parallel()
 	const ownDatabase = "dispatch_test_ab"
@@ -48,8 +49,8 @@ func TestFromLineReadsAStallWarningOfEitherForm(t *testing.T) {
 				t.Errorf("FromLine(%q) = %+v; want pending_for 6s, at %s, xact_start %s, database %s, client pgAdmin 4 - dispatch with pid 4242",
 					line, got, at.Format(time.RFC3339Nano), since.Format(time.RFC3339Nano), ownDatabase)
 			}
-			if !got.ownHold(ownDatabase) {
-				t.Errorf("FromLine(%q) is no own hold of %s, which a hold of 6s in it is", line, ownDatabase)
+			if !got.heldIn(ownDatabase) {
+				t.Errorf("FromLine(%q) is no hold in %s, the database it names", line, ownDatabase)
 			}
 			if query, found := Field(line, "query"); !found || query != "select 1" {
 				t.Errorf("Field(%q, query) = %q (found %t), want select 1", line, query, found)
@@ -63,7 +64,7 @@ func TestFromLineReadsAStallWarningOfEitherForm(t *testing.T) {
 
 // A client chooses its application_name, so a name that holds the text "database=<the test's own
 // database>" reads as that name, through either handler, and the warning names the database its
-// database field holds: a hold in another database is no own hold.
+// database field holds: a hold in another database is no hold in the test's own.
 func TestFromLineReadsTheDatabaseFieldAndNotAClientsName(t *testing.T) {
 	t.Parallel()
 	const ownDatabase = "dispatch_test_ab"
@@ -85,9 +86,24 @@ func TestFromLineReadsTheDatabaseFieldAndNotAClientsName(t *testing.T) {
 			t.Fatal(err)
 		}
 		line := strings.TrimSuffix(written.String(), "\n")
-		if got := FromLine(line); got.Database != "postgres" || !got.Named || got.ownHold(ownDatabase) {
-			t.Errorf("%s: FromLine(%q) names the database %q (named %t, own hold %t); want postgres, no own hold of %s",
-				row.name, line, got.Database, got.Named, got.ownHold(ownDatabase), ownDatabase)
+		if got := FromLine(line); got.Database != "postgres" || !got.Named || got.heldIn(ownDatabase) {
+			t.Errorf("%s: FromLine(%q) names the database %q (named %t, held in the own one %t); want postgres, no hold in %s",
+				row.name, line, got.Database, got.Named, got.heldIn(ownDatabase), ownDatabase)
 		}
+	}
+}
+
+// TestSilenceEndsNoWaitOnTheHorizon: a horizon that says nothing for 4 s ends no wait on it. The
+// horizon never warns and the watch has no probe. A limit on silence that is shorter than 4 s fails
+// the test by name, and a longer one does not. It needs no database.
+func TestSilenceEndsNoWaitOnTheHorizon(t *testing.T) {
+	t.Parallel()
+	const silence = 4 * time.Second
+	arrived := make(chan string, 1)
+	late := time.AfterFunc(silence, func() { arrived <- "the result" })
+	defer late.Stop()
+	what := fmt.Sprintf("a result sent after %v in which the horizon said nothing", silence)
+	if got := Wait(t, what, arrived, func() []Warning { return nil }, "dispatch_test_silence", nil, nil); got != "the result" {
+		t.Fatalf("Wait answered %q, want the result", got)
 	}
 }

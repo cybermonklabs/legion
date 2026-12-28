@@ -722,7 +722,7 @@ func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
 	pr := &record.PullRequest{Issue: key, HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateDraft}
 	act := record.RunningStep{Phase: phase.Testing, Role: claim.RoleTester}
 	for i, want := range []bool{true, false} {
-		view := taskView(&issue, &tasks[i], act, pr, rows, runs, nil, "legion")
+		view := taskView(&issue, &tasks[i], act, pr, rows, projectedRuns(runs), nil, "legion")
 		if (view.MergeWait != nil) != want {
 			t.Errorf("task %s merge wait = %+v, want present %t", tasks[i].Task, view.MergeWait, want)
 		}
