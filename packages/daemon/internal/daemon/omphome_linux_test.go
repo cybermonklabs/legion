@@ -28,6 +28,7 @@ const (
 	ompProofSupervisorEnv = "LEGION_TEST_OMP_PROOF_SUPERVISOR"
 	ompProofHomeEnv       = "LEGION_TEST_OWNED_OMP_HOME"
 	ompProofControlLock   = "LEGION_TEST_OMP_PROOF_CONTROL_LOCK"
+	ompProofByParentEnv   = "LEGION_TEST_OMP_PROOF_CHILDREN_BY_PARENT"
 )
 
 var ompProofHome = os.Getenv(ompProofHomeEnv)
@@ -83,7 +84,11 @@ func superviseOmpProof() error {
 	worker.Env = append(os.Environ(), ompProofSupervisorEnv+"=", ompProofHomeEnv+"="+home)
 	worker.Stdout, worker.Stderr = os.Stdout, os.Stderr
 	proofErr := worker.Run()
-	if err := drainOmpProofChildren(time.Now().Add(10 * time.Second)); err != nil {
+	children := ompProofChildren
+	if os.Getenv(ompProofByParentEnv) == "1" {
+		children = ompProofChildrenByParent
+	}
+	if err := drainOmpProofChildren(time.Now().Add(10*time.Second), children); err != nil {
 		return errors.Join(proofErr, fmt.Errorf("leave Oh My Pi home %s in place: %w", home, err))
 	}
 	if err := os.RemoveAll(home); err != nil {
@@ -92,7 +97,7 @@ func superviseOmpProof() error {
 	return proofErr
 }
 
-func drainOmpProofChildren(deadline time.Time) error {
+func drainOmpProofChildren(deadline time.Time, children func() ([]int, error)) error {
 	var failed error
 	if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
 		for {
@@ -112,7 +117,7 @@ func drainOmpProofChildren(deadline time.Time) error {
 			if pid != 0 {
 				continue
 			}
-			failed = killOmpProofChildren()
+			failed = killOmpProofChildren(children)
 			return failed != nil
 		}
 	}) {
@@ -121,50 +126,104 @@ func drainOmpProofChildren(deadline time.Time) error {
 	return failed
 }
 
-func killOmpProofChildren() error {
-	const tasks = "/proc/self/task"
-	threads, err := os.ReadDir(tasks)
+func killOmpProofChildren(children func() ([]int, error)) error {
+	pids, err := children()
 	if err != nil {
 		return err
 	}
+	for _, pid := range pids {
+		fd, err := unix.PidfdOpen(pid, 0)
+		if err != nil {
+			return fmt.Errorf("hold proof child %d: %w", pid, err)
+		}
+		var info unix.Siginfo
+		err = unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+		if err != nil {
+			_ = unix.Close(fd)
+			if errors.Is(err, unix.ECHILD) {
+				continue
+			}
+			return fmt.Errorf("confirm ownership of proof child %d: %w", pid, err)
+		}
+		err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+		_ = unix.Close(fd)
+		if err != nil && !errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("stop proof child %d: %w", pid, err)
+		}
+	}
+	return nil
+}
+
+func ompProofChildren() ([]int, error) {
+	children, listed, err := listedOmpProofChildren()
+	if err != nil || listed {
+		return children, err
+	}
+	return ompProofChildrenByParent()
+}
+
+func listedOmpProofChildren() ([]int, bool, error) {
+	const tasks = "/proc/self/task"
+	threads, err := os.ReadDir(tasks)
+	if err != nil {
+		return nil, false, err
+	}
+	var pids []int
+	listed := false
 	for _, thread := range threads {
 		children, err := os.ReadFile(filepath.Join(tasks, thread.Name(), "children"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, false, err
 		}
+		listed = true
 		for child := range strings.FieldsSeq(string(children)) {
 			pid, err := strconv.Atoi(child)
 			if err != nil || pid <= 0 {
-				return fmt.Errorf("invalid child PID %q", child)
+				return nil, false, fmt.Errorf("invalid child PID %q", child)
 			}
-			fd, err := unix.PidfdOpen(pid, 0)
-			if err != nil {
-				return fmt.Errorf("hold proof child %d: %w", pid, err)
-			}
-			var info unix.Siginfo
-			err = unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
-			if err != nil {
-				_ = unix.Close(fd)
-				if errors.Is(err, unix.ECHILD) {
-					continue
-				}
-				return fmt.Errorf("confirm ownership of proof child %d: %w", pid, err)
-			}
-			err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
-			_ = unix.Close(fd)
-			if err != nil && !errors.Is(err, unix.ESRCH) {
-				return fmt.Errorf("stop proof child %d: %w", pid, err)
-			}
+			pids = append(pids, pid)
 		}
 	}
-	return nil
+	return pids, listed, nil
+}
+
+func ompProofChildrenByParent() ([]int, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	self := os.Getpid()
+	var pids []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		if status, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "status")); err == nil && parentOf(string(status)) == self {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
 }
 
 //nolint:paralleltest // t.Setenv gives the reentered proof its writer's lock path.
 func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
+	checkTheProofsOmpHomeEndsADetachedWriter(t)
+}
+
+//nolint:paralleltest // t.Setenv gives the reentered proof its writer's lock path and its supervisor the scan by parent.
+func TestTheProofsOmpHomeFindsADetachedWriterByItsParent(t *testing.T) {
+	if ompProofHome == "" {
+		t.Setenv(ompProofByParentEnv, "1")
+	}
+	checkTheProofsOmpHomeEndsADetachedWriter(t)
+}
+
+func checkTheProofsOmpHomeEndsADetachedWriter(t *testing.T) {
+	t.Helper()
 	lock := ompProofLock
 	if ompProofHome == "" {
 		lock = filepath.Join(t.TempDir(), "writer.lock")
