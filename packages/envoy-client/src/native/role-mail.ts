@@ -10,10 +10,10 @@ import {
 import type { RoleHost, RoleName, SessionNotice } from "./host";
 import { type Definite, isGone } from "./lease";
 import { readRoleCopy } from "./read-copy";
-import { isSettled, type Role } from "./role";
+import { END_MS, isSettled, type Role } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
-export const END_MS = 5_000;
+const RELEASED_WITHIN_MS = END_MS + 1_000;
 
 function sharesOf(withinMs: number): { readonly host: number; readonly receipts: number } {
   const presence = Math.min(600, withinMs * 0.4);
@@ -72,7 +72,7 @@ export class RoleMail {
   release(role: RoleName, mode: RoleReleaseMode): Promise<"taken" | "going-on"> {
     const actor = this.#actor(role);
     actor.on({ kind: "let-go", mode });
-    return this.#until(() => isGone(actor.role.lease), END_MS).then((taken) =>
+    return this.#until(() => isGone(actor.role.lease), RELEASED_WITHIN_MS).then((taken) =>
       taken ? "taken" : "going-on"
     );
   }

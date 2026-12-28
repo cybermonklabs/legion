@@ -32,6 +32,8 @@ export interface Script {
   readonly steps: readonly Step[];
   readonly hit: readonly string[];
   readonly host?: Partial<Record<Letter, string>>;
+  readonly slow?: Readonly<Record<string, number>>;
+  readonly seen?: readonly string[];
 }
 
 export interface Fault {
@@ -65,6 +67,15 @@ export interface FaultAt {
   readonly fault: Fault;
 }
 
+/** One call that went out, with the names of the faults that find something to do there. */
+export interface Went {
+  readonly call: string;
+  readonly can: ReadonlySet<string>;
+}
+
+/** What went out in each script as it stands, by the script's name. */
+export type Stood = ReadonlyMap<string, readonly Went[]>;
+
 export interface Run {
   readonly script: Script;
   readonly faults: readonly FaultAt[];
@@ -91,6 +102,11 @@ export function nameOf({ script, faults, stuck }: Run): string {
   return `${script.name}/${faults.map(({ call, fault }) => `${call}, ${fault.name}`).join(" + ")}`;
 }
 
+/** A call without its number. */
+export function kindOf(call: string): string {
+  return call.slice(0, call.lastIndexOf(" "));
+}
+
 function faultsAt(runs: Runs, call: string): readonly Fault[] {
   const kind = call.split(" ")[0] ?? "";
   return runs.faults.filter(({ on }) => on.includes(kind));
@@ -100,17 +116,37 @@ export function asTheyStand(runs: Runs): Run[] {
   return runs.scripts.map((script) => ({ script, faults: [] }));
 }
 
-export function singleRuns(runs: Runs): Run[] {
-  return runs.scripts.flatMap((script) =>
-    script.hit.flatMap((call) =>
-      faultsAt(runs, call).map((fault) => ({ script, faults: [{ call, fault }] }))
-    )
-  );
+/** Each fault at each call in `hit`, where it finds something to do there or at a later call of that
+ * kind and role. */
+export function singleRuns(runs: Runs, stood: Stood): Run[] {
+  return singlesAt(runs, stood, ({ hit }) => hit);
+}
+
+/** `singleRuns` for every call that went out, in place of `hit`. */
+export function everyRun(runs: Runs, stood: Stood): Run[] {
+  return singlesAt(runs, stood, (_, went) => went.map(({ call }) => call));
+}
+
+function singlesAt(
+  runs: Runs,
+  stood: Stood,
+  callsOf: (script: Script, went: readonly Went[]) => readonly string[]
+): Run[] {
+  return runs.scripts.flatMap((script) => {
+    const went = stood.get(script.name) ?? [];
+    return callsOf(script, went).flatMap((call) => {
+      const from = went.findIndex((at) => at.call === call);
+      const later = went.slice(from).filter((at) => kindOf(at.call) === kindOf(call));
+      return faultsAt(runs, call)
+        .filter(({ name }) => from === -1 || later.some(({ can }) => can.has(name)))
+        .map((fault) => ({ script, faults: [{ call, fault }] }));
+    });
+  });
 }
 
 export function stuckRuns(runs: Runs): Run[] {
   return runs.scripts.flatMap((script) => {
-    const kinds = new Set(script.hit.map((call) => call.slice(0, call.lastIndexOf(" "))));
+    const kinds = new Set(script.hit.map(kindOf));
     return [...kinds]
       .filter((kind) => kind !== "end" && !kind.startsWith("push"))
       .map((stuck) => ({ script, faults: [], stuck }));

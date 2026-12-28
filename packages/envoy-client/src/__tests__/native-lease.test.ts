@@ -500,7 +500,7 @@ describe("a loss", () => {
     }
   });
 
-  test("rule 8: after 5 seconds without an answer the host is told that the role is gone", () => {
+  test("rule 8: after 5 seconds without an answer the host is told once that the role is gone", () => {
     const desk = new Desk().start().someone("s2").silent("read");
     desk.take(superseded(desk.lease, desk.now)).run();
     expect(holderBy(desk.lease, 5 * SECOND - 1).tell).toEqual([]);
@@ -508,7 +508,7 @@ describe("a loss", () => {
     desk.take(holderBy(desk.lease, desk.now));
     expect(desk.told).toEqual(["held", "lost ?"]);
     desk.silent().repeat();
-    expect(desk.told).toEqual(["held", "lost ?", "lost s2"]);
+    expect(desk.told).toEqual(["held", "lost ?"]);
   });
 });
 

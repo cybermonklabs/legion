@@ -1,8 +1,4 @@
 import {
-  decodeRoleCatchupAnswer,
-  decodeRoleClaimAnswer,
-  decodeRoleEndAnswer,
-  decodeRoleLeaseRead,
   encodeRoleCatchupRequest,
   encodeRoleClaimRequest,
   encodeRoleLeaseReadRequest,
@@ -11,8 +7,9 @@ import {
   encodeRoleReleaseRequest,
 } from "@legion/contracts/envoy-native";
 import type { RoleHost, RoleName, RoleNotice, RoleWord } from "../../../src/native/host";
-import type { RoleAnswer, RoleRequest } from "../../../src/native/role";
+import type { RoleRequest } from "../../../src/native/role";
 import { type RoleHolder, RoleMail, type RoleWire } from "../../../src/native/role-mail";
+import { decodeAnswer } from "./calls";
 import type { Letter, Rights } from "./data";
 import type { Answer, Client, Env, Outside, Told } from "./world";
 
@@ -33,7 +30,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     send: (request, answer) => {
       let waits = true;
       outside.call(request.verb, rights, bodyOf(request), (raw) => {
-        const read = answerOf(request.verb, raw);
+        const read = decodeAnswer(request.verb, raw);
         if (waits && read !== undefined) answer(read);
       });
       return () => {
@@ -83,17 +80,20 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     clock: outside.clock,
     random: () => 0.5,
   });
+  const asks: Record<Letter, number> = { a: 0, b: 0 };
   for (const l of env.roles) mail.want(names[l], env.previous);
   mail.up();
   return {
     claim: (l, byForce) => {
       const name = names[l];
+      asks[l] += 1;
+      const ask = asks[l];
       if (!byForce) {
         mail.want(name);
         return;
       }
       const claimByForce = (holder: RoleHolder): void => {
-        if (isOver) return;
+        if (isOver || ask !== asks[l]) return;
         if (holder === "not-known") void mail.holder(name).then(claimByForce);
         else if (holder.result === "not_allowed") mail.take(name);
         else if (holder.result === "lease" && holder.holder !== null) {
@@ -102,8 +102,14 @@ export function startRoleMail(outside: Outside, env: Env): Client {
       };
       void mail.holder(name).then(claimByForce);
     },
-    release: (l) => void mail.release(names[l], "release"),
-    handBack: (l) => void mail.release(names[l], "hand_back"),
+    release: (l) => {
+      asks[l] += 1;
+      void mail.release(names[l], "release");
+    },
+    handBack: (l) => {
+      asks[l] += 1;
+      void mail.release(names[l], "hand_back");
+    },
     rights: (next) => {
       rights = next;
       mail.rights();
@@ -146,15 +152,5 @@ function bodyOf({ verb, request }: RoleRequest): string {
       return encodeRoleRefuseRequest(request);
     case "release":
       return encodeRoleReleaseRequest(request);
-  }
-}
-
-function answerOf(verb: RoleRequest["verb"], raw: string): RoleAnswer | undefined {
-  try {
-    if (verb === "claim") return decodeRoleClaimAnswer(raw);
-    if (verb === "read") return decodeRoleLeaseRead(raw);
-    return verb === "catchup" ? decodeRoleCatchupAnswer(raw) : decodeRoleEndAnswer(raw);
-  } catch {
-    return undefined;
   }
 }

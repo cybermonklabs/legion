@@ -2,22 +2,34 @@ import { expect, test } from "bun:test";
 import { startRoleMail } from "../../test/native/role-mail-runs/client";
 import {
   asTheyStand,
+  everyRun,
   mixedRuns,
   nameOf,
   type Run,
   readRuns,
   singleRuns,
   stuckRuns,
+  type Went,
 } from "../../test/native/role-mail-runs/data";
 import { play } from "../../test/native/role-mail-runs/world";
-import { LET_GO_MS } from "../native/role";
+import { END_MS } from "../native/role";
 
 const runs = readRuns();
+const singles = process.env.LEGION_TEST_EVERY_CALL === "1" ? everyRun : singleRuns;
+
+/** The calls of each script as it stands. */
+async function callsOf(name: string): Promise<Map<string, readonly Went[]>> {
+  const stood = new Map<string, readonly Went[]>();
+  for (const run of asTheyStand(runs).filter(({ script }) => script.name === name)) {
+    stood.set(name, (await play(runs, run, END_MS, startRoleMail)).calls);
+  }
+  return stood;
+}
 
 async function faultsOf(list: readonly Run[]): Promise<string[]> {
   const faults: string[] = [];
   for (const run of list) {
-    const { broken } = await play(runs, run, LET_GO_MS, startRoleMail);
+    const { broken } = await play(runs, run, END_MS, startRoleMail);
     if (broken[0] !== undefined) faults.push(`${nameOf(run)}: ${broken[0]}`);
   }
   return faults;
@@ -36,7 +48,7 @@ function answersIn(text: string): string[] {
 
 for (const run of asTheyStand(runs)) {
   test(`${run.script.name}: as it stands`, async () => {
-    const { broken, host } = await play(runs, run, LET_GO_MS, startRoleMail);
+    const { broken, host } = await play(runs, run, END_MS, startRoleMail);
     expect(broken).toEqual([]);
     for (const l of ["a", "b"] as const) {
       const said = run.script.host?.[l];
@@ -47,7 +59,7 @@ for (const run of asTheyStand(runs)) {
 
 for (const { name } of runs.scripts) {
   test(`${name}: each fault at each call`, async () => {
-    const list = singleRuns(runs).filter(({ script }) => script.name === name);
+    const list = singles(runs, await callsOf(name)).filter(({ script }) => script.name === name);
     expect(list.length).toBeGreaterThan(0);
     expect(await faultsOf(list)).toEqual([]);
   });

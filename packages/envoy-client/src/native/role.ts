@@ -58,7 +58,7 @@ import {
 } from "./lease";
 import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
-export const LET_GO_MS = 4_000;
+export const END_MS = 10_000;
 const HOLDER_MS = 5_000;
 const SILENT_MS = 2 * 60_000;
 
@@ -213,7 +213,7 @@ class Step {
         this.#set({ lease: take(lease, event.seen) });
         break;
       case "let-go":
-        this.#set({ lease: giveUp(lease, event.mode), letGoBy: now + LET_GO_MS });
+        this.#set({ lease: giveUp(lease, event.mode), letGoBy: now + END_MS });
         this.#stopReading();
         break;
       case "who":
@@ -299,7 +299,7 @@ class Step {
       this.#stopReading();
       this.#recallEndings();
       if (!this.#role.mail.held) this.#startWaitsAgain();
-      this.#set({ mail: hold(this.#role.mail), letGoBy: this.#now + LET_GO_MS });
+      this.#set({ mail: hold(this.#role.mail), letGoBy: this.#now + END_MS });
     } else if (change.mail === "lose") {
       this.#stopReading();
       this.#recallEndings();
@@ -452,7 +452,7 @@ class Step {
     if (!this.#canGo(leaseWait)) return;
     const check = this.#role.lease.check || questions.some(({ asked }) => !asked);
     const lease: Lease = { ...this.#role.lease, check };
-    const settled = isSettled(this.#role) || this.#now >= letGoBy;
+    const settled = lease.voided || isSettled(this.#role) || this.#now >= letGoBy;
     const next: { lease: Lease; call?: LeaseCall; at?: number } =
       lease.open === undefined ? { lease, ...nextCall(lease, this.#now, settled) } : again(lease);
     if (next.at !== undefined) this.#due.push(next.at);

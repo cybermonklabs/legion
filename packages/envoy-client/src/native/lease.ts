@@ -37,6 +37,8 @@ export interface Lease {
   readonly asked: "no" | "due" | "sent";
   readonly epoch: bigint | undefined;
   readonly stale: boolean;
+  /** The service answered `claim_again` for the epoch, so its release waits for nothing. */
+  readonly voided: boolean;
   readonly leaving: RoleReleaseMode | undefined;
   readonly drop: bigint | undefined;
   readonly force: { readonly seen: bigint | undefined } | undefined;
@@ -65,6 +67,7 @@ export function newLease(me: Lease["me"]): Lease {
     asked: "no",
     epoch: undefined,
     stale: false,
+    voided: false,
     leaving: undefined,
     drop: undefined,
     force: undefined,
@@ -189,6 +192,7 @@ export function claimAnswered(
       check: false,
       holderBy: undefined,
       stale: false,
+      voided: false,
     };
     const mail = epoch !== lease.epoch || lease.stale ? "hold" : undefined;
     if (lease.leaving !== undefined) return change({ ...held, epoch }, undefined, mail);
@@ -212,7 +216,9 @@ export function readAnswered(
   if (answer.result === "not_allowed") return lease.wanted ? deny(lease, false) : change(lease);
   if (answer.result === "no_lease") {
     if (isAfterLoss) return gone(lease);
-    if (lease.epoch !== undefined) return change(leaseLost(lease, now, random));
+    if (lease.epoch !== undefined) {
+      return change(lease.leaving === undefined ? leaseLost(lease, now, random) : lease);
+    }
     const free = lease.wanted && !lease.denied;
     return change(free ? claimSoon(lease, now, random) : { ...lease, leaving: undefined });
   }
@@ -241,7 +247,8 @@ export function released(lease: Lease, now: number): LeaseChange {
 }
 
 export function claimAgain(lease: Lease, now: number, random: () => number): LeaseChange {
-  return lease.leaving === undefined ? change(leaseLost(lease, now, random)) : left(lease, now);
+  if (lease.leaving !== undefined) return left(lease, now);
+  return change({ ...leaseLost(lease, now, random), voided: true });
 }
 
 export function superseded(lease: Lease, now: number): LeaseChange {
@@ -305,7 +312,7 @@ export function rightsChanged(before: Lease, now: number): Lease {
 }
 
 function change(lease: Lease, notice?: HoldNotice, mail?: "hold" | "lose"): LeaseChange {
-  const told = notice === undefined || sameWord(lease.said, notice);
+  const told = notice === undefined || lease.said?.kind === notice.kind;
   const isLost = notice?.kind === "lost";
   const wanted = lease.wanted && (!isLost || lease.asked !== "no");
   return {
@@ -315,13 +322,8 @@ function change(lease: Lease, notice?: HoldNotice, mail?: "hold" | "lose"): Leas
   };
 }
 
-function sameWord(said: HoldNotice | undefined, notice: HoldNotice): boolean {
-  if (said?.kind !== notice.kind) return false;
-  return said.kind !== "lost" || notice.kind !== "lost" || said.holder === notice.holder;
-}
-
 function unheld(lease: Lease): Lease {
-  return { ...lease, epoch: undefined, stale: false, leaving: undefined };
+  return { ...lease, epoch: undefined, stale: false, voided: false, leaving: undefined };
 }
 
 function lost(lease: Lease): "lose" | undefined {
@@ -341,10 +343,8 @@ function heldByOther(
   const lease: Lease = { ...before, asked: before.asked === "due" ? "due" : "no" };
   const mail = lost(lease);
   const free = { ...unheld(lease), claim: askedClaim(lease) };
-  const isUnnamed = lease.said?.kind === "lost" && lease.said.holder === undefined;
-  const isMine = holder?.session === lease.me.session;
-  if (!lease.wanted && (isMine || !isUnnamed)) return change(free, undefined, mail);
-  if (!isMine) {
+  if (!lease.wanted) return change(free, undefined, mail);
+  if (holder?.session !== lease.me.session) {
     return change(
       free,
       { kind: "lost", ...(holder === undefined ? {} : { holder: holder.session }) },
@@ -377,7 +377,9 @@ function deny(lease: Lease, check: boolean): LeaseChange {
 }
 
 function left(lease: Lease, now: number): LeaseChange {
-  const free = unheld(lease);
+  const { open } = lease;
+  const isRelease = open?.verb === "release" && open.epoch === lease.epoch;
+  const free = { ...unheld(lease), open: isRelease ? undefined : open };
   return change(lease.wanted ? { ...free, claim: renewal(lease, now) } : free, undefined, "lose");
 }
 

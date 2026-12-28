@@ -608,14 +608,27 @@ describe("a role that the host lets go", () => {
     letGo(rig)
       .word("m2", "not-now")
       .answer("catchup", page([4]));
-    expect(rig.wait(8 * SECOND).since()).toEqual(["release 7", "receipt 7 m1"]);
+    expect(rig.wait(12 * SECOND).since()).toEqual(["receipt 7 m1", "release 7"]);
   });
 
-  test("E3: after 4 seconds it is released all the same", () => {
+  test("E3: after 10 seconds it is released all the same", () => {
     const rig = letGo(new Rig().holds(1));
-    expect(rig.wait(3_999).since()).toEqual([]);
+    expect(rig.wait(9_999).since()).toEqual([]);
     expect(rig.wait(1).since()).toEqual(["release 7"]);
     expect(rig.answer("release", DONE).word("m1", "handled").wait(MINUTE).since()).toEqual([]);
+  });
+
+  test("E3: a lease that is gone does not end the wait for the open calls", () => {
+    const rig = letGo(new Rig().holds(1).on({ kind: "beat" }));
+    expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["read"]);
+    expect(rig.wait(9_999).since()).toEqual([]);
+    expect(rig.wait(1).since()).toEqual(["release 7"]);
+  });
+
+  test("E3: superseded ends a release that has no answer yet", () => {
+    const rig = letGo(new Rig().holds(1).word("m1", "handled")).wait(10 * SECOND);
+    expect(rig.since().at(-1)).toBe("release 7");
+    expect(rig.answer("receipt", { result: "superseded" }).wait(MINUTE).since()).toEqual([]);
   });
 });
 

@@ -1745,7 +1745,7 @@ describe("the end", () => {
       await closed;
       const asked = bench.asked();
       const lastEnd = Math.max(...bench.askedAt("end"));
-      expect(lastEnd - start).toBeLessThan((within ?? 5_000) / 1_000);
+      expect(lastEnd - start).toBeLessThan((within ?? 10_000) / 1_000);
       expect(asked.slice(asked.indexOf("end"))).toEqual(["end", "end"]);
       expect(bench.asked("release")).toEqual([]);
       expect(bench.asked("receipt")).toHaveLength(wordAt === undefined ? 0 : 1);
@@ -1791,7 +1791,7 @@ describe("the end", () => {
 
     const stuck = await heldWithOpen("m1");
     const taken = stuck.program.mail.release(REVIEWER, "release");
-    await stuck.run(3);
+    await stuck.run(9);
     expect(isFree(stuck)).toBe(false);
     await stuck.run(3);
     expect(isFree(stuck)).toBe(true);

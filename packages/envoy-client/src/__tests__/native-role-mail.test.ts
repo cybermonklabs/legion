@@ -290,13 +290,13 @@ describe("a release", () => {
     expect(await new Rig().mail.release(REVIEWER, "release")).toBe("taken");
   });
 
-  test("goes on after 5 seconds without an answer", async () => {
+  test("goes on after 11 seconds without an answer", async () => {
     const rig = new Rig().holds();
     let said = "";
     void rig.mail.release(REVIEWER, "release").then((word) => {
       said = word;
     });
-    await rig.wait(5 * SECOND - 1);
+    await rig.wait(11 * SECOND - 1);
     expect(said).toBe("");
     await rig.wait(1);
     expect(said).toBe("going-on");
@@ -307,13 +307,13 @@ describe("a release", () => {
 });
 
 describe("the end of the program", () => {
-  test("E1: an open call has 4 seconds, and the session's end is said in the fifth, until it is heard", async () => {
+  test("E1: an open call has 9 seconds, and the session's end is said in the tenth, until it is heard", async () => {
     const rig = new Rig().holds(1);
     let ended = false;
     void rig.mail.close().then(() => {
       ended = true;
     });
-    await rig.wait(3_999);
+    await rig.wait(8_999);
     expect(rig.since()).toEqual([]);
     await rig.wait(401);
     expect(rig.since()).toEqual(["end"]);
@@ -367,9 +367,10 @@ describe("the end of the program", () => {
     rig.given[0]?.answer("handled");
     await rig.wait(SECOND / 5);
     void rig.mail.close();
-    await rig.wait(3_900);
+    await rig.wait(8_900);
     rig.given[1]?.answer("handled");
-    expect(rig.since()).toEqual(["receipt reviewer", "receipt reviewer"]);
+    const again = ["receipt reviewer", "receipt reviewer"];
+    expect(rig.since()).toEqual(["receipt reviewer", ...again]);
     await rig.wait(MINUTE);
     expect(rig.since()).toEqual(["end", "end", "end"]);
   });
@@ -402,7 +403,7 @@ describe("the end of the program", () => {
     void rig.mail.close().then(() => {
       ended = true;
     });
-    await rig.wait(4_999);
+    await rig.wait(9_999);
     expect(ended).toBe(false);
     await rig.wait(1);
     expect(ended).toBe(true);
