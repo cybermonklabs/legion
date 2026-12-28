@@ -94,7 +94,7 @@ type orderStart struct {
 	runs    func(h head) []contracts.CIObservation
 }
 
-func orderStarts() []orderStart {
+func orderStarts() (otherApps, actions []orderStart) {
 	const ended = "2026-11-19T15:35:00Z"
 	first := func(app, suite, ended string) func(h head) contracts.CIObservation {
 		return func(h head) contracts.CIObservation {
@@ -130,15 +130,18 @@ func orderStarts() []orderStart {
 		run.AppID = orderedWindowApp
 		return run
 	}
-	return []orderStart{
+	otherApps = []orderStart{
 		{"run 101 passed", "test", longestReportOrder - 1, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
 		{"run 101 still runs", "test", longestReportOrder - 1, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"a merge-window run 101 of another App below the window's own", checknames.MergeWindowCheck, longestReportOrder - 1, false, runs(first(reportedApp, "", ended), windowsRun)},
+	}
+	actions = []orderStart{
 		{"Actions run 101 below a skipped run", "test", longestReportOrder - 1, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
 		{"Actions run 101 alone, cancelled while it was queued", "test", longestReportOrder - 1, true, runs(cancelledWhileQueued)},
 		{"Actions run 101 beside an earlier run that began while it was queued", "test", longestReportOrder - 1, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
 		{"Actions run 101 beside a later run that began while it was queued", "test", longestReportOrder - 2, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
-		{"a merge-window run 101 of another App below the window's own", checknames.MergeWindowCheck, longestReportOrder - 1, false, runs(first(reportedApp, "", ended), windowsRun)},
 	}
+	return otherApps, actions
 }
 
 func newReportOrder(t *testing.T, r *missedRig, number int, start orderStart) *reportOrder {
@@ -581,8 +584,19 @@ func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 }
 
 func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
+	_, actions := orderStarts()
+	everyOrderSettles(t, actions)
+}
+
+func TestEveryOrderOfStepsReportsEachStoredRunOfAnotherAppAndSettles(t *testing.T) {
+	otherApps, _ := orderStarts()
+	everyOrderSettles(t, otherApps)
+}
+
+func everyOrderSettles(t *testing.T, starts []orderStart) {
 	const atOnce = 32
-	for _, tc := range orderStarts() {
+	t.Helper()
+	for _, tc := range starts {
 		t.Run(tc.name, func(t *testing.T) {
 			settling, passing := newMissedRig(t, WithMergeWindowApp(orderedWindowApp)), newMissedRig(t, WithMergeWindowApp(orderedWindowApp))
 			start := newReportOrder(t, passing, 1, tc)

@@ -30,6 +30,7 @@ The three share one module, which pins their dependency versions, and one image;
   A superseded run that a name-level field still shows refreshes that field in one more settlement, whose current runs are unchanged.
   Existing record and payload bounds refuse overflow instead of truncating structured details; the payload bound is held on the encoded event at the write and again at the publication, since a record that an earlier build wrote was measured without its details.
   `check_runs`, the status groups, `check_runs_by_app`, and `concluded_runs` retain their name-level policy, while `check_run_details` and derived `run_counts` report distinct runs.
+  In the published event, a name whose newest run has no end on record under it, because the run was replaced or renamed, stands in the group of a finished run of that name, a failure first, or in `skipped`, because an earlier daemon reads a run in no failed, cancelled or skipped group as a success; `check_runs` keeps the run, since the merge window never takes a run without a conclusion as a pass, and with a lower id there a late older event would read as newer.
   Empty or unreadable run evidence proves neither zero failures nor all passed, and unreadable supplied counts do not discard readable details.
 
 - An incomplete CI run census, which an earlier build's write leaves, proves no run of any App current: its settlement reports each surviving run as unresolved and names none as replaced, also under a claim taken while the census was whole, and says that the result is incomplete before any count.

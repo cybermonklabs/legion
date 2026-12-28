@@ -2421,3 +2421,121 @@ func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
 		})
 	}
 }
+
+type nameGroups struct{ failed, cancelled, passed, skipped []string }
+
+func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
+	belowFailure := func(r *missedRig, h head) {
+		r.attempt(h, "502", 1, "2026-11-19T15:28:00Z")
+		failed := actionsRun(h, "test", 102, "502", "2026-11-19T15:28:30Z", "2026-11-19T15:33:00Z")
+		failed.Conclusion = "failure"
+		r.record(failed, completedSuite(h, "502", 1, "2026-11-19T15:34:00Z"))
+		r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+		r.record(actionsRun(h, "test", 110, "501", "2026-11-19T15:30:00Z", ""))
+		r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
+		r.job(h, 201, 2)
+		r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	}
+	belowBoth := func(conclusion, status string) func(*missedRig, head) {
+		return func(r *missedRig, h head) {
+			for i, path := range []string{"501", "502", "503"} {
+				if err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
+					Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: path, Event: "pull_request",
+					Path: ".github/workflows/" + path + ".yaml", RunID: "70" + strconv.Itoa(i), Attempt: 1, RunStartedAt: "2026-11-19T15:28:00Z",
+				}); err != nil {
+					r.t.Fatalf("record the start of suite %s: %v", path, err)
+				}
+			}
+			bad := actionsRun(h, "test", 102, "502", "2026-11-19T15:28:30Z", "2026-11-19T15:33:00Z")
+			unfinished := actionsRun(h, "test", 110, "501", "2026-11-19T15:30:00Z", "")
+			bad.Conclusion, unfinished.Status = conclusion, status
+			r.record(bad, completedSuite(h, "502", 1, "2026-11-19T15:34:00Z"), actionsRun(h, "test", 108, "503", "2026-11-19T15:28:40Z", "2026-11-19T15:35:00Z"),
+				completedSuite(h, "503", 1, "2026-11-19T15:36:00Z"), unfinished)
+			if err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
+				Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: "501", Event: "pull_request",
+				Path: ".github/workflows/501.yaml", RunID: "700", Attempt: 2, RunStartedAt: "2026-11-19T16:00:00Z",
+			}); err != nil {
+				r.t.Fatalf("record the rerun of suite 501: %v", err)
+			}
+			r.job(h, 201, 2)
+			r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		build func(*missedRig, head)
+		runs  []CheckRunRef
+		want  nameGroups
+	}{
+		{"a job that the later attempt does not have", func(r *missedRig, h head) {
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", ""))
+			r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
+			r.job(h, 201, 2)
+			r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+		}, []CheckRunRef{{Name: "lint", ID: 201, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 101, AppID: 15368}},
+			nameGroups{passed: []string{"lint"}, skipped: []string{"test"}}},
+		{"below it a current failure of another workflow", belowFailure, []CheckRunRef{{Name: "lint", ID: 201, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 110, AppID: 15368}},
+			nameGroups{failed: []string{"test"}, passed: []string{"lint"}}},
+		{"below it a current failure, with a check that has no run id", func(r *missedRig, h head) {
+			r.record(appRun(h, "legacy", 0, "success"))
+			belowFailure(r, h)
+		}, []CheckRunRef{{Name: "lint", ID: 201, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 110, AppID: 15368}},
+			nameGroups{failed: []string{"test"}, passed: []string{"legacy", "lint"}}},
+		{"below it a current failure and a newer current pass", belowBoth("failure", "in_progress"), []CheckRunRef{{Name: "lint", ID: 201, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 110, AppID: 15368}},
+			nameGroups{failed: []string{"test"}, passed: []string{"lint"}}},
+		{"queued, below it a current cancelled run and a newer current pass", belowBoth("cancelled", "queued"), []CheckRunRef{{Name: "lint", ID: 201, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 110, AppID: 15368}},
+			nameGroups{cancelled: []string{"test"}, passed: []string{"lint"}}},
+		{"below it the passed run that replaced it", func(r *missedRig, h head) {
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.attempt(h, "502", 1, "2026-11-19T15:29:30Z")
+			r.record(actionsRun(h, "test", 105, "501", "2026-11-19T15:30:00Z", ""), completedSuite(h, "501", 1, "2026-11-19T15:36:00Z"))
+			r.record(actionsRun(h, "test", 102, "502", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"), completedSuite(h, "502", 1, "2026-11-19T15:46:00Z"))
+		}, []CheckRunRef{{Name: "test", ID: 105, AppID: 15368}}, nameGroups{passed: []string{"test"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(973)
+			tc.build(r, h)
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the commit published %d settlements, want 1: its unfinished run was replaced", got)
+			}
+			sum := r.settled()
+			if !slices.Equal(sum.CheckRuns, tc.runs) {
+				t.Errorf("check_runs = %+v, want %+v", sum.CheckRuns, tc.runs)
+			}
+			for _, group := range []struct {
+				name string
+				got  StatusGroup
+				want []string
+			}{{"failed", sum.Failed, tc.want.failed}, {"passed", sum.Passed, tc.want.passed}, {"skipped", sum.Skipped, tc.want.skipped},
+				{"running", sum.Running, nil}, {"queued", sum.Queued, nil}, {"cancelled", sum.Cancelled, tc.want.cancelled}} {
+				if !slices.Equal(group.got.Checks, group.want) || group.got.Count != len(group.want) {
+					t.Errorf("the group %s holds %+v, want %v", group.name, group.got, group.want)
+				}
+			}
+			if len(sum.SupersededRunIDs) != 1 {
+				t.Errorf("the event names %v as replaced, want the one unfinished run", sum.SupersededRunIDs)
+			}
+		})
+	}
+}
+
+func TestAnUnresolvedPassBelowAnUnfinishedRunIsNoPassInTheNameLevelFields(t *testing.T) {
+	r, h := newMissedRig(t), missedHead(974)
+	r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+	r.record(actionsRun(h, "test", 102, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), actionsRun(h, "test", 110, "501", "2026-11-19T15:31:00Z", ""))
+	r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
+	r.job(h, 201, 2)
+	r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	r.put(h, func(st *State) { st.RunsWhole = false })
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the commit published %d settlements, want 1", got)
+	}
+	sum := r.settled()
+	if sum.RunCounts == nil || sum.RunCounts.Unresolved != 3 {
+		t.Fatalf("the run counts are %+v, want three unresolved runs, or this case tests nothing", sum.RunCounts)
+	}
+	if !slices.Equal(sum.Passed.Checks, []string{"lint"}) || !slices.Equal(sum.Skipped.Checks, []string{"test"}) || sum.Running.Count != 0 {
+		t.Fatalf("passed %+v, skipped %+v and running %+v, want lint, test and none", sum.Passed, sum.Skipped, sum.Running)
+	}
+}

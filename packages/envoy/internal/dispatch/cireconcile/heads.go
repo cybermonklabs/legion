@@ -200,7 +200,7 @@ func (r *Reconciler) statusesUnread(ctx context.Context, head pullHead, cause er
 }
 
 func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
-	lacking := !held.HoldsEverySuite()
+	lacking := !held.HoldsEverySuite() || held.LacksRerun(r.VerdictAppID)
 	for _, suite := range actionsSuites(answer.runs) {
 		lacking = lacking || !held.HoldsSuite(suite)
 	}

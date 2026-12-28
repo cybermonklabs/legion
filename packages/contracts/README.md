@@ -331,7 +331,7 @@ Missing, equal, or overlapping starts do not establish that replacement, and a q
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
 Such a run that the record holds under two names replaces no run and is replaced by none; where its copies have one time and different results, it is unresolved.
-Missing workflow facts alone ask for no GitHub read; Dispatch's own read of a commit lists the workflow runs of a suite whose facts the record lacks.
+Missing workflow facts alone ask for no GitHub read; Dispatch's own read of a commit lists the workflow runs of a suite whose facts the record lacks, or whose runs the record holds while GitHub counts none in it and the record knows no later attempt.
 A record that an earlier listener wrote can lack part of its run census.
 One that an earlier build's full listing marked complete, while it held a run or a newer result outside its run list, counts as one of these.
 Such a settlement lists each surviving run of every App as `unresolved`, one that the rules above would replace among them, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.
@@ -357,6 +357,8 @@ A subscriber hears only the name that it asks for.
 `fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure.
 
 `check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.
+A check whose newest run has no end on record under its name, because it was replaced or goes by another name now, keeps that run in `check_runs`, with no conclusion, and stands in the group of a failed run of its name that the settlement reports, else of a cancelled one, else of the newest finished one, an unresolved pass apart, and with none in `skipped`: never in `running` or `queued`, since an earlier daemon reads a run in none of the groups `failed`, `cancelled` and `skipped` as a success.
+`fixtures/checks-settlement/replaced-run-with-no-end.json` holds a settlement with one.
 Their ordering and required-check policy do not use the run-level report, and they do not prove that every current run passed.
 The daemon persists the report separately with its accepted head, generation, and snapshot through replay into CI notices.
 An accepted newer legacy-only settlement makes that version's run-level report unknown, rather than retaining stale details or claiming all passed.
@@ -372,7 +374,7 @@ It is left out where the listener's record holds no word for the run, and a list
 It is left out where the listener's record names no App for the run, a listener of an earlier release sends it for no run, and the snapshot does not include it.
 A consumer shows a check by its word and decides the policy of that one check name by the groups, not by the word:
 the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`.
-`skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass:
+`skipped` names each check whose run GitHub concluded `skipped` or `neutral`, and one whose newest run has no end on record under its name, where the settlement reports no finished run of its name other than an unresolved pass (above), none of which proves a pass:
 a `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing, so a consumer that names them apart reads the word.
 A listener of an earlier release puts a `neutral` run in `passed`.
 The commit's check-run result is in `check_run_details`, and its commit statuses are in `statuses`.

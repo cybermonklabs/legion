@@ -9,7 +9,7 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 
 | Field | What it carries |
 | --- | --- |
-| `check_runs` | The attempt set: the latest GitHub check-run ID per check name, sorted by name. Each entry is `{name, id, conclusion, app_id}`. |
+| `check_runs` | The attempt set: the latest GitHub check-run ID per check name, sorted by name. An entry without `conclusion` gives no result: take the check's result from `check_run_details`. Each entry is `{name, id, conclusion, app_id}`. |
 | `check_run_details` | Every distinct run the listener reports, same-named runs included. See [Report distinct runs](#report-distinct-runs). |
 | `run_counts` | The current runs of `check_run_details` counted by group, and the unresolved ones apart. |
 | `superseded_run_ids` | The recorded runs that others replaced. Omitted if there are none. |
@@ -22,7 +22,7 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 
 - **Show the conclusion.** `conclusion` is GitHub's own word (`success`, `skipped`, `neutral`, `timed_out`, or any other word GitHub uses, including a new one).
   Show that word. Order settlements and decide check policy by run IDs and status groups. Tell a worker the result from the distinct runs.
-  The `skipped` group contains `skipped` and `neutral` runs; neither proves a pass.
+  The `skipped` group contains `skipped` and `neutral` runs, and a check whose newest run has no end on record under its name, where the settlement reports no finished run of its name other than an unresolved pass; none of these proves a pass.
   Read the word to tell them apart: a `skipped` run ran nothing on the commit, while a `neutral` run ran and proved nothing.
 - **Read App identity.** `app_id` is the ID of the GitHub App that posted the run.
   An entry omits `conclusion` or `app_id` when the record holds no value for that field. Earlier listeners omit each field from every entry.

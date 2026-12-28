@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -671,7 +672,8 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 }
 
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := SummaryOf(state)
+	sum, runs := summaryOf(state)
+	sum.groupUnfinishedNames(runs)
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err
@@ -694,6 +696,38 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 		Payload:        string(payload),
 		TraceID:        id.New(),
 	}, nil
+}
+
+func (s *Summary) groupUnfinishedNames(runs []projectedRun) {
+	names := slices.Concat(s.Running.Checks, s.Queued.Checks)
+	s.Running, s.Queued = group(nil), group(nil)
+	for _, name := range names {
+		of := catSkipped
+		for _, run := range runs {
+			next := classify(run.Check)
+			if run.Name != name || next == catRunning || next == catQueued || next == catPassed && run.unresolved {
+				continue
+			}
+			if of != catFailed && (of != catCancelled || next == catFailed) {
+				of = next
+			}
+		}
+		into := s.groupOf(of)
+		*into = group(append(slices.Clone(into.Checks), name))
+	}
+}
+
+func (s *Summary) groupOf(of category) *StatusGroup {
+	switch of {
+	case catPassed:
+		return &s.Passed
+	case catFailed:
+		return &s.Failed
+	case catCancelled:
+		return &s.Cancelled
+	default:
+		return &s.Skipped
+	}
 }
 
 func settledPayloadSummary(sum Summary) string {

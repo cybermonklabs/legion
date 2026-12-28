@@ -27,4 +27,9 @@ body: |-
   A check run of an App other than GitHub Actions that the record holds under two
   names replaces no run and is replaced by none; where its results differ at one
   time, it reads as unresolved.
+  A check whose newest run was replaced or renamed and has no end under its name
+  stands in the status group of a finished run of its name, a failure first, or in
+  skipped, where an earlier daemon would otherwise read it as a success. A commit held because
+  GitHub counts no run in a suite whose runs it holds now gets its workflow runs
+  listed, so a rerun that got no job no longer holds it.
   Workflow-event folding preserves the workflow name for every listed pull request.

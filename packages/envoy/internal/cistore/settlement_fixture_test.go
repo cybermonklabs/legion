@@ -538,6 +538,10 @@ func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testi
 	}
 }
 
+func TestTheListenerPublishesAReplacedRunWithNoEndAsTheSharedFixtureSays(t *testing.T) {
+	publishSharedRounds(t, "replaced-run-with-no-end.json")
+}
+
 func TestTheListenerPublishesARerunOfFailedJobsAsTheSharedFixtureSays(t *testing.T) {
 	publishSharedRounds(t, "rerun-of-failed-jobs.json")
 }

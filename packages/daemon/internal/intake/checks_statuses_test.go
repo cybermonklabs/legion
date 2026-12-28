@@ -2,6 +2,7 @@ package intake
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -492,6 +493,27 @@ func TestDecodeChecksRetainsPendingAndNoResultRunDetails(t *testing.T) {
 				t.Fatalf("report = %+v, want the pending or no-result run kept without inventing a successful execution", report)
 			}
 		})
+	}
+}
+
+func TestAReplacedRunWithNoEndIsNoSuccessToTheLegacyDecoder(t *testing.T) {
+	t.Parallel()
+	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "replaced-run-with-no-end.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Settlement map[string]any `json:"settlement"`
+	}
+	if err := json.Unmarshal(encoded, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	payload := settlementPayload(nil, nil, nil)
+	maps.Copy(payload, fixture.Settlement)
+	checks := decodeSettlement(t, payload).Fact.(PullRequestChecks)
+	want := []record.AttemptRun{{Name: "build (a)", ID: 101, Conclusion: record.RunSkipped, AppID: 15368}, {Name: "build (b)", ID: 201, GitHubConclusion: "success", AppID: 15368}}
+	if !reflect.DeepEqual(checks.CheckRuns, want) || len(checks.Failing) != 0 || len(checks.Cancelled) != 0 {
+		t.Fatalf("the settlement decodes to runs %+v, failing %v and cancelled %v; want %+v, since a run marked neither failed, cancelled nor skipped is recorded as succeeded", checks.CheckRuns, checks.Failing, checks.Cancelled, want)
 	}
 }
 

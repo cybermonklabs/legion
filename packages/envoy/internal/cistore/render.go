@@ -136,6 +136,11 @@ func statusFailed(state string) bool {
 }
 
 func SummaryOf(s State) Summary {
+	sum, _ := summaryOf(s)
+	return sum
+}
+
+func summaryOf(s State) (Summary, []projectedRun) {
 	groups := map[category][]string{}
 	checkRuns := make([]CheckRunRef, 0)
 	var concludedRuns []ConcludedRunRef
@@ -178,7 +183,8 @@ func SummaryOf(s State) Summary {
 		Skipped:          group(groups[catSkipped]),
 		ConcludedRuns:    concludedRuns,
 	}
-	sum.reportRuns(s, observed(s, view))
+	reported := observed(s, view)
+	sum.reportRuns(s, reported)
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
 		for i, name := range contexts {
@@ -189,7 +195,7 @@ func SummaryOf(s State) Summary {
 	if s.EmittedCount > 0 {
 		sum.SupersededSettlement = "true"
 	}
-	return sum
+	return sum, reported.runs
 }
 
 func (s *Summary) reportRuns(st State, view runView) {

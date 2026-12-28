@@ -1164,6 +1164,15 @@ func (r HeadRecord) WaitsOnAnEnd() bool {
 	return waitsOnAnEnd(r.state)
 }
 
+// LacksRerun reports whether GitHub counted no run in a suite whose runs hold the record's
+// settlement (membershipGaps), so the record lacks the later attempt of them, by the rule of a
+// listener whose verdict App is verdictApp.
+func (r HeadRecord) LacksRerun(verdictApp string) bool {
+	return slices.ContainsFunc(membershipGaps(r.state, verdictApp), func(gap suiteGap) bool {
+		return gap.reason == heldSuiteUnknown && r.state.Suites[gap.suite].LatestRuns == countedNoRuns
+	})
+}
+
 // HoldsEverySuite is State.HoldsEverySuite of the record: true for a head with no record, which
 // holds no run.
 func (r HeadRecord) HoldsEverySuite() bool {
