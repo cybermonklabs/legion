@@ -182,6 +182,9 @@ func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, k
 		if ctx.Err() != nil {
 			return nil, members, others, ctx.Err()
 		}
+		if kind == roomQueryHolds && errors.Is(err, store.ErrLimitReached) {
+			return nil, members, others, err
+		}
 		r.service.log().Warn("dispatch: send a document room query to the other processes; going on without their answers",
 			"room", room, "kind", kind, "error", err)
 		return nil, members, others, nil

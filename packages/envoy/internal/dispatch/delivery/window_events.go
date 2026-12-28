@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -101,10 +100,6 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 	return tx.Commit(ctx)
 }
 
-// windowRecordReadTimeout keeps the read of a head's CI record under the time that its transaction may sit idle
-// (store.IdleTransactionTimeout). Without the record, the journal keeps the runs and lacks their times.
-const windowRecordReadTimeout = 10 * time.Second
-
 func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecords, log *slog.Logger, e windowEnvelope) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
@@ -131,11 +126,7 @@ func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecor
 	if err != nil {
 		return nil, err
 	}
-	var state cistore.State
-	readErr := store.Within(ctx, log, windowRecordReadTimeout, "the CI record of a head", func(ctx context.Context) (err error) {
-		state, _, err = reader.Head(ctx, owner, repo, e.p["number"], head)
-		return err
-	})
+	state, readErr := readWindowCIRecord(ctx, log, reader, owner, repo, e.p["number"], head)
 	if readErr != nil {
 		log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", "checks", "error", readErr)
 	}

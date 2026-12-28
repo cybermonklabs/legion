@@ -317,7 +317,8 @@
 //
 // dispatch_db_idle_transaction_sessions_ended_total counts the sessions of the store's pools that
 // Postgres ended for sitting idle in a transaction, whichever limit ended them (Idle transactions,
-// below). It stays at 0 on a healthy server.
+// below). On a healthy server only the task progress worker can add to it, whose limit is half a
+// second. A line in the log names each ended session's pool and place.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each

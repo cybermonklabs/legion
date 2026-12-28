@@ -257,7 +257,8 @@ func (s *server) keepGoingReviewWithin(ctx context.Context, limit time.Duration,
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		if ctx.Err() != nil && !pgconn.SafeToRetry(err) {
+		var stepFailed *store.BeforeCommitError
+		if ctx.Err() != nil && !pgconn.SafeToRetry(err) && !errors.As(err, &stepFailed) {
 			return nil, &commitPastBoundError{err: err}
 		}
 		return nil, err

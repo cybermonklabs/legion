@@ -1431,7 +1431,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 // at once passes its own size (OpenRelay), which it can always reach; MinIdleConns stays 0 either
 // way, since MinConns is already the whole pool's floor.
 func (p *Pool) openPoolLocked(size, minConns int32, name, applicationName string, settings map[string]string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
-	config := p.pool.Config().Copy()
+	config := p.ConfigNamed(name)
 	config.MaxConns = size
 	config.MinConns = minConns
 	config.MinIdleConns = 0
@@ -1443,9 +1443,6 @@ func (p *Pool) openPoolLocked(size, minConns int32, name, applicationName string
 		if applicationName != "" {
 			config.ConnConfig.RuntimeParams["application_name"] = applicationName
 		}
-	}
-	if p.idleSessionEnded != nil {
-		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
 	}
 	for _, fn := range configure {
 		fn(config)
@@ -1510,6 +1507,16 @@ func (p *Pool) Close() {
 
 // Config returns a copy of the pool's configuration.
 func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
+
+// ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
+// sitting idle in a transaction (WithIdleSessionEnded) under name.
+func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
+	config := p.pool.Config()
+	if p.idleSessionEnded != nil {
+		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
+	}
+	return config
+}
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }

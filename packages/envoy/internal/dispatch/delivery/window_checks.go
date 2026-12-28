@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -18,10 +19,23 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+}
+
+// windowRecordReadTimeout keeps the read of a head's CI record under the time that its transaction may sit idle
+// (store.IdleTransactionTimeout). Without the record, the journal keeps the runs and lacks their times.
+const windowRecordReadTimeout = 10 * time.Second
+
+func readWindowCIRecord(ctx context.Context, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (state cistore.State, err error) {
+	err = store.Within(ctx, log, windowRecordReadTimeout, "the CI record of a head", func(ctx context.Context) (err error) {
+		state, _, err = reader.Head(ctx, owner, repo, number, sha)
+		return err
+	})
+	return state, err
 }
 
 type windowRunClass int

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,6 +29,11 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registry, err := pgxpool.NewWithConfig(ctx, database.Pool.ConfigNamed("registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(registry.Close)
 	for _, end := range []struct {
 		name string
 		pool interface {
@@ -40,6 +46,7 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		{"requests", database.Pool, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"rooms", rooms, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"outbox", outbox, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
+		{"registry", registry, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"requests, ended by an operator", database.Pool, func(t *testing.T, _ pgx.Tx, pid uint32) {
 			t.Helper()
 			if _, err := watcher.Pool.Exec(ctx, `select pg_terminate_backend($1)`, int64(pid)); err != nil {
