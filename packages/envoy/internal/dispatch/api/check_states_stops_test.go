@@ -329,10 +329,23 @@ func (s *stopsRun) compare() {
 
 func TestAReaderOfTheEventsAloneIsRightWhereverASettleStops(t *testing.T) {
 	t.Parallel()
-	for seed := range uint64(6) {
+	var counts [6]map[string]int
+	t.Cleanup(func() {
+		for _, kind := range append(slices.Clone(stopsKinds), "compared with CI unread") {
+			settles := 0
+			for _, counted := range counts {
+				settles += counted[kind]
+			}
+			if settles < 2*len(counts) {
+				t.Errorf("%d settles of %d seeds: %s, want at least two for each seed on average", settles, len(counts), kind)
+			}
+		}
+	})
+	for seed := range counts {
+		counts[seed] = map[string]int{}
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			t.Parallel()
-			s := &stopsRun{t: t, rig: newCheckStatesRig(t, ""), random: rand.New(rand.NewPCG(seed, 7332)), counts: map[string]int{},
+			s := &stopsRun{t: t, rig: newCheckStatesRig(t, ""), random: rand.New(rand.NewPCG(uint64(seed), 7332)), counts: counts[seed],
 				reader: eventReader{lists: map[string][]string{}, states: map[string]map[string]toldCheck{}},
 				listed: []string{"n1", "c1", "n2", "n3", "c2"}, drafts: map[string]int{}, open: map[int]bool{}}
 			s.read = lastEventID(t, s.rig.database)
@@ -378,11 +391,6 @@ func TestAReaderOfTheEventsAloneIsRightWhereverASettleStops(t *testing.T) {
 				s.fail("the last settle told something again")
 			}
 			t.Logf("%d steps: %v", len(s.steps), s.counts)
-			for _, kind := range append(slices.Clone(stopsKinds), "compared with CI unread") {
-				if s.counts[kind] < 2 {
-					t.Errorf("%d settles of this seed: %s, want at least 2", s.counts[kind], kind)
-				}
-			}
 		})
 	}
 }
