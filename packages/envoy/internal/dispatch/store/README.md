@@ -97,7 +97,7 @@ That reading is a real query, so its bound runs on the wall clock whatever clock
 A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, covers the table of an index that such a statement names at the top level or in a `DO` body, outside dynamic SQL.
 The first lock does not cover a table that only dynamic SQL names, nor one that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
 A stronger lock that the migration then takes goes ahead of a request that its first lock holds up.
-It skips a table on which the runner's login holds none of `UPDATE`, `DELETE` and `TRUNCATE`, since PostgreSQL can refuse the lock to a login without such a privilege.
+The first lock skips a table on which the runner's login holds none of `UPDATE`, `DELETE` and `TRUNCATE`, since PostgreSQL can refuse the lock to a login without such a privilege.
 
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 Read its header first, since a down file can delete data for good, and run it only once no process serves a build that uses what it removes.
@@ -155,7 +155,7 @@ The concurrent mode avoids holding off the table's ordinary writes during a buil
 The runner leaves a concurrent index build without a statement or transaction timeout, because ending it before it commits can leave an INVALID index, and restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 Only `transaction_timeout` may be absent, because PostgreSQL 16, on which the broker can run, has no such setting.
 PostgreSQL plans no read with an INVALID index, so after a failed build the reads that it serves stay right, but are slower and can time out until it is built again.
-To retry a failed build of a deferred index (`deferredIndexVersion`), restart a process whose roles include `worker` with `DISPATCH_MIGRATE_STEP=off`, or run `envoy-dispatch migrate`, and check in `pg_index` that the index is valid, ready and live.
+To retry a failed build of a deferred index, which a process with `DISPATCH_MIGRATE_STEP=off` builds once it serves (`deferredIndexVersion`), restart such a process whose roles include `worker`, or run `envoy-dispatch migrate`, and check in `pg_index` that the index is valid, ready and live.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 PostgreSQL builds no index concurrently on a partitioned table, and `graph_tuples` and `graph_nodes` are unpartitioned, so an index on either can use this mode.
 Give such a migration a header that says which read its index serves, and a `.down.sql` that drops the index with `DROP INDEX CONCURRENTLY IF EXISTS`.
@@ -532,6 +532,8 @@ If either row says `stop`, resolve the mismatch by hand before continuing.
 For example, a valid, ready and live narrow index with a different `fillfactor` says `stop` when its covering index is absent.
 Run each drop as a separate statement outside a transaction, and read the catalog again afterward.
 
+Run each drop and build with `PGOPTIONS='-c statement_timeout=0'`, as for `embeddings_cosine` above.
+
 ```sql
 drop index concurrently public.user_threads_unread;
 drop index concurrently public.user_threads_dismissed;
@@ -545,8 +547,6 @@ create index concurrently user_threads_unread on public.user_threads
 create index concurrently user_threads_dismissed on public.user_threads
   (login, dismissed_at desc, thread_id desc) where dismissed_at is not null;
 ```
-
-Run each drop and build with `PGOPTIONS='-c statement_timeout=0'`, as for `embeddings_cosine` above.
 
 Run the catalog query again. Start the earlier build or drop a covering index only when both rows say `keep`.
 An earlier build can use the covering indexes, so leave them in place unless the rollback requires removing them.
