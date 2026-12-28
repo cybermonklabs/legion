@@ -1088,6 +1088,23 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)
 }
 
+// ShortReruns names each check suite whose newest attempt, above the first, is alone in holding
+// the head, short of the runs GitHub counts in it (suiteGaps), with the id of its workflow run, ""
+// where the record does not know it. A re-run that keeps jobs of the attempt before holds its head so:
+// GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it, so the
+// record learns those runs and their attempt from a read of the run's jobs alone. A head that
+// anything else holds has none.
+func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
+	if !readyButSuites(r.state) {
+		return nil
+	}
+	runs := map[string]string{}
+	for _, suite := range shortReruns(suiteGaps(r.state, verdictApp)) {
+		runs[suite] = r.state.SuiteFacts[suite].RunID
+	}
+	return runs
+}
+
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
 // (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
 // and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out
@@ -1556,7 +1573,8 @@ const (
 	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
 	// redelivery, a duplicate or a late copy. It changes no state of the head; one that changes only
 	// a held run's App, suite, start, end or attempt, or a held suite's NoPullRequest, LatestRuns or
-	// CompletedAttempt, is written and is a repeat too.
+	// CompletedAttempt, is written and is a repeat too, as is one whose run in State.Runs loses only
+	// its BeforeCIOKEnd.
 	DecisionRepeat Decision = "repeat"
 )
 
@@ -1846,6 +1864,10 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 				st.LastEventAt = s.clock.Now().UnixMilli()
 				rearm(st)
 				st.SettledHash = ""
+				folded.BeforeCIOKEnd.StartedAt = current.BeforeCIOKEnd.StartedAt
+				if folded == current {
+					return true, keptDecision
+				}
 				return true, DecisionTransition
 			}
 			next = current
