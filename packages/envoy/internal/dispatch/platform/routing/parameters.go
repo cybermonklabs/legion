@@ -37,7 +37,7 @@ func QueryParameters(query QuerySchema, bounds ListBounds) []*huma.Param {
 	for index, field := range fields {
 		parameter := &huma.Param{Name: field.Key, In: "query", Required: field.Required, Schema: queryFieldSchema(field, bounds)}
 		if field.Comma {
-			parameter.Extensions = map[string]any{"x-comma-list": true}
+			parameter.Extensions = nil
 		}
 		if field.Kind == QueryLimit && query.Rendering != nil {
 			parameter.Description = IncludedPageText(bounds, query.Rendering.Renders) + RendersEachRowText(query.Rendering.Renders) + "."
