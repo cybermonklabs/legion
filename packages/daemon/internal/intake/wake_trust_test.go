@@ -668,6 +668,31 @@ func TestWakeTrustGivesBackAWakeUntilItsStreamCanBeVerified(t *testing.T) {
 
 func TestWakeTrustGivesUpAWakeWhoseStreamStaysUnverified(t *testing.T) {
 	t.Parallel()
+	for _, lane := range []struct {
+		name, subject string
+		private       bool
+	}{
+		{"public", "notifications.legion.capture.wake", false},
+		{"private", wakeTestPrivate, true},
+	} {
+		for _, payload := range []struct {
+			name string
+			data func(*testing.T) []byte
+		}{
+			{"valid", func(t *testing.T) []byte {
+				return envelopeJSON(t, "never-verified", "envoy", `{"kind":"agent_message","session":"real","at":1793610000000}`)
+			}},
+			{"malformed", func(*testing.T) []byte { return []byte("{") }},
+		} {
+			t.Run(lane.name+"/"+payload.name, func(t *testing.T) {
+				t.Parallel()
+				givesUpAWakeWhoseStreamStaysUnverified(t, lane.subject, lane.private, payload.data(t))
+			})
+		}
+	}
+}
+
+func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, private bool, data []byte) {
 	ctx := testwait.Context(t)
 	js := testnats.InProcessJetStream(t)
 	config := wakeTestConfig()
@@ -675,23 +700,27 @@ func TestWakeTrustGivesUpAWakeWhoseStreamStaysUnverified(t *testing.T) {
 	pool := migratedPool(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.AckWait = 30 * time.Second
-	spec.GiveUpDeliveries, spec.GiveUpAfter = 2, time.Nanosecond
+	spec.GiveUpDeliveries, spec.GiveUpAfter = 3, time.Nanosecond
 	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
-	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(0))
+	trust := wakeTestRecord(0)
+	trust.Private = private
+	writeWakeTrustRecord(t, spec.WakeTrustFile, trust)
 	applied := make(chan string, 2)
 	defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
 	config.Metadata[consumernames.StreamIdentityMetadataKey] = "unverified-wake-stream"
 	if _, err := js.UpdateStream(ctx, config); err != nil {
 		t.Fatal(err)
 	}
-	wake := publishWakeTestFact(t, js, wakeTestPrivate, "never-verified")
+	wake := publish(t, js, subject, data)
 	var failure unverifiedFailure
 	testwait.Eventually(t, "the unverified project wake to be given up", func() bool {
 		failure = unverifiedWakeFailure(t, pool, wake.Sequence)
 		return failure.givenUp
 	})
-	if failure.reason != string(record.GiveUpBound) || !strings.Contains(failure.lastError, "stream identity") {
-		t.Errorf("give-up of the unverified wake = %+v, want reason %q and the stream identity refusal", failure, record.GiveUpBound)
+	if failure.reason != string(record.GiveUpBound) || failure.deliveries != spec.GiveUpDeliveries ||
+		!strings.Contains(failure.lastError, "stream identity") || failure.eventID != "" {
+		t.Errorf("give-up of the unverified wake = %+v, want reason %q at delivery %d, the stream identity refusal and no event read from the payload",
+			failure, record.GiveUpBound, spec.GiveUpDeliveries)
 	}
 	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
 	select {
@@ -702,8 +731,9 @@ func TestWakeTrustGivesUpAWakeWhoseStreamStaysUnverified(t *testing.T) {
 }
 
 type unverifiedFailure struct {
-	lastError, reason string
-	givenUp           bool
+	lastError, reason, eventID string
+	deliveries                 int
+	givenUp                    bool
 }
 
 func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, seq uint64) unverifiedFailure {
@@ -711,8 +741,9 @@ func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, seq uint64) unverif
 	ctx := testwait.Context(t)
 	var failure unverifiedFailure
 	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
-		err := pool.QueryRow(ctx, `select last_error, coalesce(give_up_reason, ''), given_up_at is not null from intake_failures
-			where consumer = $1 and stream_seq = $2`, wakeTestProject, int64(seq)).Scan(&failure.lastError, &failure.reason, &failure.givenUp)
+		err := pool.QueryRow(ctx, `select last_error, coalesce(give_up_reason, ''), coalesce(event_id, ''), deliveries, given_up_at is not null
+			from intake_failures where consumer = $1 and stream_seq = $2`, wakeTestProject, int64(seq)).Scan(
+			&failure.lastError, &failure.reason, &failure.eventID, &failure.deliveries, &failure.givenUp)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatal(err)
 		}
