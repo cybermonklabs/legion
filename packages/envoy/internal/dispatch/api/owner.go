@@ -224,11 +224,9 @@ func refuseMissingIssue(ctx context.Context, q queryer, key string) error {
 }
 
 func (s *server) refuseMissingIssueOnPool(ctx context.Context, key string) error {
-	pool, err := s.readyPool()
-	if err != nil {
-		return err
-	}
-	return refuseMissingIssue(ctx, pool, key)
+	return s.readIssueWritePreflight(ctx, func(q queryer) error {
+		return refuseMissingIssue(ctx, q, key)
+	})
 }
 
 func lockFoundIssueAndRead(ctx context.Context, tx pgx.Tx, key, read string, dest ...any) error {

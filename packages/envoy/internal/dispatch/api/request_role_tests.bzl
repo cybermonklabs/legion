@@ -118,6 +118,7 @@ _ISSUE_SURFACE_GROUPS = {
         "TestListedAskCreateChecksItsAdmittedProject",
         "TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer",
         "TestListedNeedsRemovalUsesItsAdmittedProject",
+        "TestListedWritesFindTheirAdmittedIssue",
         "TestNeedsRemovalKeepsAuthorizedAndPublicControls",
     ],
 }
