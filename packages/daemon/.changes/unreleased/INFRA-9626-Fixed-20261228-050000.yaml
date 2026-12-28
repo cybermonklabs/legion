@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon sends no credential meant for its own machine to `HTTP_PROXY`. Go sends plain `http` to `localhost` directly only where the name is in lower case with no trailing dot, so a daemon whose `runtime.kubernetes.agent_secrets.url` or GitHub App's `app_operations_url` is `http://LOCALHOST` or `http://localhost.` now refuses its configuration at start, and `legion merge-history-report` refuses such a `--github-api`. Write `localhost`.
+time: 2026-12-28T05:00:00Z
+custom:
+  Issue: INFRA-9626

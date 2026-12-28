@@ -468,7 +468,7 @@ func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
 		if err := refuseNonASCIIHost(urlKey+" host", u); err != nil {
 			return GitHubApp{}, err
 		}
-		if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())) {
+		if u.Scheme != "https" && !(u.Scheme == "http" && ProxylessLoopback(u.Hostname())) {
 			return GitHubApp{}, fmt.Errorf("%s must use https unless the host is a loopback address", urlKey)
 		}
 		app.AppOperationsURL = strings.TrimSuffix(base, "/")

@@ -1032,6 +1032,22 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 					},
 				},
 				{
+					name: "a plain-http broker whose localhost is in capitals, which HTTP_PROXY takes",
+					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
+						r.env["AGENT_SECRETS_URL"] = "http://LOCALHOST:8443"
+						r.env["HTTP_PROXY"] = broker.URL()
+						return r.withMetadata()
+					},
+					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
+						if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "must be https") {
+							t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d refusing a plain-http broker that HTTP_PROXY would be asked for", code, stdout, stderr, exitUsageError)
+						}
+						if n, calls := metadata.TotalRequests(), broker.callCount(); n != 0 || calls != 0 {
+							t.Fatalf("the metadata server saw %d requests and the broker %d calls; the refusal comes before the settings are read", n, calls)
+						}
+					},
+				},
+				{
 					name: "key.pem does not parse",
 					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
 						if err := os.MkdirAll(r.keyDir(), 0o700); err != nil {

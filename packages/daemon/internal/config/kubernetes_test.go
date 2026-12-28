@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/http/httpproxy"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -2155,12 +2157,26 @@ func TestAgentSecretsURLRefusalNamesNoCredential(t *testing.T) {
 	}
 }
 
-func TestLoopbackBrokerMayBePlainHTTP(t *testing.T) {
-	for _, url := range []string{"http://127.0.0.1:13380", "http://LOCALHOST:13380"} {
+func TestBrokerMayBePlainHTTPOnlyWhereNoProxyTakesTheRequest(t *testing.T) {
+	for url, direct := range map[string]bool{
+		"http://127.0.0.1:13380": true, "http://[::1]:13380": true, "http://localhost:13380": true,
+		"http://LOCALHOST:13380": false, "http://localhost.:13380": false,
+	} {
 		t.Run(url, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: "+url+"\n"+agentSecretsTokenFile), noEnv)
+			request, err := http.NewRequest(http.MethodGet, url, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			proxy, err := (&httpproxy.Config{HTTPProxy: "http://proxy.example:3128"}).ProxyFunc()(request.URL)
+			if err != nil || (proxy == nil) != direct {
+				t.Fatalf("HTTP_PROXY takes %s: %v, %v; want %t", url, proxy, err, !direct)
+			}
+			_, err = LoadForValidation(writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: \""+url+"\"\n"+agentSecretsTokenFile), noEnv)
+			switch {
+			case direct && err != nil:
+				t.Fatal(err)
+			case !direct && (err == nil || !strings.Contains(err.Error(), "agent_secrets.url must use https")):
+				t.Fatalf("LoadForValidation = %v, want the url refused", err)
 			}
 		})
 	}

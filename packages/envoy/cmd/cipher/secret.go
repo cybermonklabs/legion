@@ -153,7 +153,7 @@ func requireTrustedBrokerURL(base cipheraddr.Address) error {
 }
 
 func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
+	if host == "localhost" {
 		return true
 	}
 	addr, err := netip.ParseAddr(host)

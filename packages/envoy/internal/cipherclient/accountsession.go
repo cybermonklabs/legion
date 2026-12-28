@@ -113,6 +113,8 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	}, nil
 }
 
+// TrustedBrokerURL reports whether a credential may be sent to raw: https, or http to a loopback host.
+// It refuses http to a localhost not in lower case, which net/http sends to HTTP_PROXY.
 func TrustedBrokerURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -123,7 +125,7 @@ func TrustedBrokerURL(raw string) bool {
 		return true
 	case "http":
 		host := u.Hostname()
-		if strings.EqualFold(host, "localhost") {
+		if host == "localhost" {
 			return true
 		}
 		addr, err := netip.ParseAddr(host)
