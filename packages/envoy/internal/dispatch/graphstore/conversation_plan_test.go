@@ -159,19 +159,20 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		name      string
 		statement explaintest.Statement
 		blinds    []string
+		nested    bool
 	}{
-		{"SiblingRankSQL", explaintest.Statement{SQL: SiblingRankSQL, Args: []any{conversationPlanProbe, KindMessage, probeSource}}, []string{"o.to_id = $1"}},
-		{"ChecksServingNothing", explaintest.Statement{SQL: checksServingNothingSQL, Args: []any{conversationPlanProbe}}, []string{"o.to_id = $1"}},
-		{"conversationHeldSQL", explaintest.Statement{SQL: conversationHeldSQL, Args: keys}, []string{"o.from_id = key.id", "s.from_id = key.id"}},
-		{"conversationShapeSQL", explaintest.Statement{SQL: conversationShapeSQL, Args: keys}, []string{"t.from_id = key.id"}},
-		{"conversationLinksSQL of a part_of to an ask", links(link(KindRequirement, probeRequirement, TuplePartOf, KindAsk, unheld)), []string{"o.from_id = linked.id"}},
-		{"conversationLinksSQL of a part_of to a comment", links(link(KindRequirement, probeRequirement, TuplePartOf, KindComment, unheld)), []string{"o.from_id = linked.id"}},
-		{"conversationLinksSQL of a part_of to a message, as RefuseLostSources judges a restored node", links(link(KindRequirement, probeRequirement, TuplePartOf, KindMessage, probeSource)), []string{"o.from_id = linked.id"}},
-		{"conversationLinksSQL of a part_of to a constraint", links(link(KindRequirement, probeRequirement, TuplePartOf, KindConstraint, probeConstraint)), []string{"p.from_id = k.id", "p.to_id = issue.key"}},
-		{"conversationLinksSQL of a check's part_of to a requirement", links(link(KindCheck, probeCheck, TuplePartOf, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}},
-		{"conversationLinksSQL of a serves", links(link(KindCheck, probeCheck, TupleServes, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}},
-		{"nodesBeneath a requirement, as WriteState writes it gone", beneath(KindRequirement, probeRequirement), []string{"t.to_id = walked.node_id"}},
-		{"nodesBeneath the requirements' source, as WriteState writes it gone", beneath(KindMessage, probeSource), []string{"t.to_id = walked.node_id"}},
+		{"SiblingRankSQL", explaintest.Statement{SQL: SiblingRankSQL, Args: []any{conversationPlanProbe, KindMessage, probeSource}}, []string{"o.to_id = $1"}, false},
+		{"ChecksServingNothing", explaintest.Statement{SQL: checksServingNothingSQL, Args: []any{conversationPlanProbe}}, []string{"o.to_id = $1"}, false},
+		{"conversationHeldSQL", explaintest.Statement{SQL: conversationHeldSQL, Args: keys}, []string{"o.from_id = key.id", "s.from_id = key.id"}, false},
+		{"conversationShapeSQL", explaintest.Statement{SQL: conversationShapeSQL, Args: keys}, []string{"t.from_id = key.id"}, false},
+		{"conversationLinksSQL of a part_of to an ask", links(link(KindRequirement, probeRequirement, TuplePartOf, KindAsk, unheld)), []string{"o.from_id = linked.id"}, false},
+		{"conversationLinksSQL of a part_of to a comment", links(link(KindRequirement, probeRequirement, TuplePartOf, KindComment, unheld)), []string{"o.from_id = linked.id"}, false},
+		{"conversationLinksSQL of a part_of to a message, as RefuseLostSources judges a restored node", links(link(KindRequirement, probeRequirement, TuplePartOf, KindMessage, probeSource)), []string{"o.from_id = linked.id"}, false},
+		{"conversationLinksSQL of a part_of to a constraint", links(link(KindRequirement, probeRequirement, TuplePartOf, KindConstraint, probeConstraint)), []string{"p.from_id = k.id", "p.to_id = issue.key"}, false},
+		{"conversationLinksSQL of a check's part_of to a requirement", links(link(KindCheck, probeCheck, TuplePartOf, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}, false},
+		{"conversationLinksSQL of a serves", links(link(KindCheck, probeCheck, TupleServes, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}, false},
+		{"nodesBeneath a requirement, as WriteState writes it gone, joined by nested loops", beneath(KindRequirement, probeRequirement), []string{"t.to_id = walked.node_id"}, true},
+		{"nodesBeneath the requirements' source, as WriteState writes it gone, joined by nested loops", beneath(KindMessage, probeSource), []string{"t.to_id = walked.node_id"}, true},
 	} {
 		control := explaintest.Statement{SQL: read.statement.SQL, Args: read.statement.Args}
 		for _, blind := range read.blinds {
@@ -181,11 +182,17 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 			column, key, _ := strings.Cut(blind, " = ")
 			control.SQL = strings.ReplaceAll(control.SQL, blind, column+" || '' = "+key)
 		}
+		explain := func(statement explaintest.Statement, mode, format string) []byte {
+			if read.nested {
+				return explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, format)
+			}
+			return explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, format)
+		}
 		for _, mode := range explaintest.PlanCacheModes {
-			plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "json"))
-			t.Logf("%s under %s:\n%s", read.name, mode, explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "text"))
+			plan := json.RawMessage(explain(read.statement, mode, "json"))
+			t.Logf("%s under %s:\n%s", read.name, mode, explain(read.statement, mode, "text"))
 			check(t, read.name, mode, plan)
-			controlPlan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json"))
+			controlPlan := json.RawMessage(explain(control, mode, "json"))
 			explaintest.RequireControlFails(t, read.name+" with "+strings.Join(read.blinds, " and ")+" read through an expression, under "+mode,
 				"the control", "a read through the tuple indexes from one that reads the whole log",
 				controlPlan, func(tb testing.TB) { check(tb, read.name+"'s control", mode, controlPlan) })

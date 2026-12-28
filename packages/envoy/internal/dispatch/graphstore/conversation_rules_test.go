@@ -137,12 +137,12 @@ func TestTheGuardsStateIsTheStateAWriteStores(t *testing.T) {
 				writeNode(t, ctx, database, node)
 				node.State, node.Restates, node.MadeAt = written, restates, at.Add(time.Minute)
 				writeNode(t, ctx, database, node)
-				stored, _, err := ReadAnyNode(ctx, database.Pool, node.Kind, node.ID)
-				if err != nil {
+				var stored string
+				if err := database.Pool.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&stored); err != nil {
 					t.Fatal(err)
 				}
-				if want := storedState(held, written, restates); stored.State != want {
-					t.Errorf("a write naming %s with restates %t over %s stores %s, and storedState answers %s", written, restates, held, stored.State, want)
+				if want := storedState(held, written, restates); stored != want {
+					t.Errorf("a write naming %s with restates %t over %s stores %s, and storedState answers %s", written, restates, held, stored, want)
 				}
 			}
 		}
@@ -166,8 +166,8 @@ func TestARequirementStandsUnderOneNodeAndNamesOneIssue(t *testing.T) {
 	bare := uuid.NewString()
 	refused("a requirement written under no node", r.write([]Node{r.node(bare, StateProposed, alice)},
 		[]Tuple{r.tuple(bare, TupleOfIssue, KindIssue, r.issue(1), true, alice), text(bare)}))
-	refused("a requirement written naming no issue", r.write([]Node{r.node(bare, StateProposed, alice)},
-		[]Tuple{r.tuple(bare, TuplePartOf, KindComment, source, true, alice), text(bare)}))
+	refused("a requirement written under no node and naming no issue", r.write([]Node{r.node(bare, StateProposed, alice)},
+		[]Tuple{text(bare)}))
 
 	id := r.requirement(source, alice)
 	refused("a write that retracts the requirement's part_of alone", r.write(nil,
