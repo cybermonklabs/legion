@@ -355,10 +355,7 @@ func checkHarnessRepo(repo string) error {
 	return nil
 }
 
-var foreignSecretCount = regexp.MustCompile(`\bforeign_secret:[ \t]*[0-9]{1,6}\b`)
-
 func checkRunFileText(data []byte) error {
-	data = foreignSecretCount.ReplaceAll(data, nil)
 	for _, empty := range []string{`""`, "''"} {
 		data = bytes.ReplaceAll(data, []byte(empty), nil)
 	}
@@ -401,7 +398,6 @@ type jobTemplateData struct {
 	Observers           string
 	PodDeadlineSeconds  int64
 	JobDeadlineSeconds  int64
-	ReadyWaitSeconds    int64
 	ReserveSeconds      int64
 	FinalizationSeconds int64
 	Servers             []string
@@ -471,7 +467,6 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		Observers:           override,
 		PodDeadlineSeconds:  pod,
 		JobDeadlineSeconds:  job,
-		ReadyWaitSeconds:    int64(math.Ceil(plan.Duration.Seconds())),
 		ReserveSeconds:      int64(DeadlineReserve.Seconds()),
 		FinalizationSeconds: int64(DefaultFinalizationBound.Seconds()),
 		Servers:             jobServers,

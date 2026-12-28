@@ -221,7 +221,10 @@ def main():
                              for label, config, status in sorted(evidence.unjudged)],
         'test_attempts': list(test_attempts(evidence.attempts, args.xml_index)),
     }
-    args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    # A full disk must not cut a record that an earlier call wrote.
+    partial = args.output.with_suffix('.part')
+    partial.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    partial.replace(args.output)
 
 
 if __name__ == '__main__':

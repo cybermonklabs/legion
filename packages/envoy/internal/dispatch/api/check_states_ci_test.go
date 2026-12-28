@@ -40,6 +40,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1175,6 +1177,36 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 	requireCheckStatesCIFailure(t, rig, id)
 }
 
+func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesWithTwoJobs)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	id := recordCheckStatesFallback(t, rig.handler, rig)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJobB, 902, "completed", "failure", ciRunCompletedAt)
+
+	held := newHoldOnce(t)
+	rig.settler.hooks.afterMarks = held.hook
+	settled := make(chan [3]bool, 1)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	go func() {
+		ran, failed, owed := rig.settler.settle(ctx, rig.issue)
+		settled <- [3]bool{ran, failed, owed}
+	}()
+	held.await(t, "the former holder's settle")
+	pool, lease := rig.database.Pool, checkStatesLeasePrefix+rig.issue
+	dutytest.LoseLease(t, pool, lease)
+	if _, err := duty.AdvanceGeneration(t.Context(), pool, lease); err != nil {
+		t.Fatalf("the successor's take of the lease: %v", err)
+	}
+	held.release()
+	if outcome := testwait.Receive(t, "the former holder's settle", settled); outcome != [3]bool{false, true, false} {
+		t.Fatalf("the former holder's settle answered ran, failed, owed = %v, want a settle its refused write ended", outcome)
+	}
+	wantCheckStatesSupersession(t, rig, id, ciNeverSuperseded)
+	requireCheckStatesCIFailure(t, rig, id)
+}
+
 func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *checkStatesRig) string {
 	t.Helper()
 	response := recordResult(t, handler, rig.issue, resultBody("k4", "pass", eachHeadH1, map[string]any{"role": "tester"}))
@@ -1532,7 +1564,7 @@ func (r *listenerCIRig) webhook(owner, repo string, number int, sha, name string
 		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)})
 	r.workflowRun(owner, repo, number, sha, id, ciWorkflowPath, "pull_request", id, 1, ciAttemptStartedAt)
 	if status == "completed" {
-		if _, err := r.store.RecordSuite(testnats.Context(r.t), ciSuiteCompleted(owner, repo, number, sha, id, conclusion, observedAt)); err != nil {
+		if err := r.store.RecordSuite(testnats.Context(r.t), ciSuiteCompleted(owner, repo, number, sha, id, conclusion, observedAt)); err != nil {
 			r.t.Fatalf("fold %s/%s#%d's check suite %d: %v", owner, repo, number, id, err)
 		}
 	}
@@ -1554,14 +1586,14 @@ func (r *listenerCIRig) actionsRun(owner, repo string, number int, sha, name str
 
 func (r *listenerCIRig) recordRun(observation contracts.CIObservation) {
 	r.t.Helper()
-	if _, err := r.store.Record(testnats.Context(r.t), observation); err != nil {
+	if err := r.store.Record(testnats.Context(r.t), observation); err != nil {
 		r.t.Fatalf("record %s/%s#%s's run %d: %v", observation.Owner, observation.Repo, observation.Number, observation.CheckRunID, err)
 	}
 }
 
 func (r *listenerCIRig) workflowRun(owner, repo string, number int, sha string, suite uint64, path, event string, runID uint64, attempt int, runStartedAt string) {
 	r.t.Helper()
-	if _, err := r.store.RecordSuiteEvent(testnats.Context(r.t), contracts.SuiteEventObservation{Owner: owner, Repo: repo,
+	if err := r.store.RecordSuiteEvent(testnats.Context(r.t), contracts.SuiteEventObservation{Owner: owner, Repo: repo,
 		Number: strconv.Itoa(number), SHA: sha, SuiteID: strconv.FormatUint(suite, 10), Event: event, Path: path,
 		RunID: strconv.FormatUint(runID, 10), Attempt: attempt, RunStartedAt: runStartedAt}); err != nil {
 		r.t.Fatalf("fold %s/%s#%d's workflow run %d: %v", owner, repo, number, runID, err)
@@ -1571,7 +1603,7 @@ func (r *listenerCIRig) workflowRun(owner, repo string, number int, sha string, 
 func (r *listenerCIRig) overflow(owner, repo string, number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		_, err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
 		if errors.Is(err, bus.ErrTooLarge) {
@@ -2228,7 +2260,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 			Status: "completed", Conclusion: "success", ObservedAt: ciRunCompletedAt, CompletedAt: ciRunCompletedAt,
 			AppID: contracts.GithubActionsAppID, SuiteID: "901"})
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		if _, err := rig.listener.store.RecordSuite(testnats.Context(t), ciSuiteCompleted(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, 901, "success", ciRunCompletedAt)); err != nil {
+		if err := rig.listener.store.RecordSuite(testnats.Context(t), ciSuiteCompleted(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, 901, "success", ciRunCompletedAt)); err != nil {
 			t.Fatalf("fold #70's check suite 901: %v", err)
 		}
 		rig.awaitSettlement(t, 70, 1)
@@ -3746,6 +3778,7 @@ func rig4g(t *testing.T) *ciSettlementRig {
 	rig.runWatchOnly(t, rig.listener.uri)
 	rig.settleAttach(t)
 	rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.awaitDueMark(t, rig.issue)
 	wantCISuccess(t, "the success after the start", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 	return rig
@@ -3963,6 +3996,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
 		rig.awaitSettlement(t, 70, 2)
 		rig.awaitSettled(t, 70, eachHeadH1)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
 			t.Fatalf("the verified failure left %d marks of %s, want 2: the rerun's and the settlement's", marks, rig.issue)
 		}
@@ -4247,21 +4281,21 @@ func (r *ciSettlementRig) oldWebhook(t *testing.T, number int, sha string, id ui
 		completedAt = ciRunCompletedAt
 	}
 	suite := strconv.FormatUint(id, 10)
-	if _, err := listener.Record(testwait.Context(t), contracts.CIObservation{
+	if err := listener.Record(testwait.Context(t), contracts.CIObservation{
 		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha,
 		CheckName: checkStatesJob, CheckRunID: id, Status: status, Conclusion: conclusion, ObservedAt: ciRunCompletedAt,
 		CompletedAt: completedAt, AppID: contracts.GithubActionsAppID, SuiteID: suite,
 	}); err != nil {
 		t.Fatalf("record the old-clock webhook: %v", err)
 	}
-	if _, err := listener.RecordSuiteEvent(testwait.Context(t), contracts.SuiteEventObservation{
+	if err := listener.RecordSuiteEvent(testwait.Context(t), contracts.SuiteEventObservation{
 		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha,
 		SuiteID: suite, Event: "pull_request", Path: ciWorkflowPath, RunID: suite, Attempt: 1, RunStartedAt: ciAttemptStartedAt,
 	}); err != nil {
 		t.Fatalf("fold the old-clock workflow run: %v", err)
 	}
 	if status == "completed" {
-		if _, err := listener.RecordSuite(testwait.Context(t), ciSuiteCompleted(ciSettlementOwner, ciSettlementName, number, sha, id, conclusion, ciRunCompletedAt)); err != nil {
+		if err := listener.RecordSuite(testwait.Context(t), ciSuiteCompleted(ciSettlementOwner, ciSettlementName, number, sha, id, conclusion, ciRunCompletedAt)); err != nil {
 			t.Fatalf("fold the old-clock check suite: %v", err)
 		}
 	}

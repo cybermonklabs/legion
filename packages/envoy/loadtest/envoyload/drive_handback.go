@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,15 +27,17 @@ import (
 )
 
 const (
-	handbackDrive    = "takeover_stalled_handback"
-	handbackHolder   = "handback-holder"
-	handbackStandby  = "handback-standby"
-	handbackIntake   = "dispatch-job-intake"
-	handbackHoldName = "delivery-intake-" + bus.DispatchJobDurable
-	handbackRepo     = "load/handback"
-	handbackSubject  = "notifications.github.load.handback.job."
+	handbackDrive      = "takeover_stalled_handback"
+	handbackHolder     = "handback-holder"
+	handbackStandby    = "handback-standby"
+	handbackIntake     = "dispatch-job-intake"
+	handbackHoldName   = "delivery-intake-" + bus.DispatchJobDurable
+	handbackRepo       = "load/handback"
+	handbackSubject    = "notifications.github.load.handback.job."
+	handbackSubjectEnd = ".completed"
 
 	handbackStandingBy = "dispatch delivery: NATS consumer held by another process; standing by"
+	handbackTookHold   = "dispatch delivery: took the intake's hold"
 	handbackSevered    = "dispatch delivery: the intake's hold is lost with a hand-back NATS may not have yet, so its connection is severed"
 
 	handbackAcks    = 36
@@ -58,13 +58,16 @@ var handbackDurables = []string{bus.DispatchJobDurable, bus.DispatchDeliveryDura
 
 type handbackDelivery struct {
 	DriveMessage
-	reply string
+	reply       string
+	incarnation int
 }
 
 type handbackTap struct {
-	mu         sync.Mutex
-	deliveries []handbackDelivery
-	naks       []DriveMessage
+	mu          sync.Mutex
+	deliveries  []handbackDelivery
+	naks        []DriveMessage
+	numbered    uint64
+	incarnation int
 }
 
 type handbackIntakes struct {
@@ -72,12 +75,11 @@ type handbackIntakes struct {
 	e   *EventContext
 	run string
 
-	server   *pgx.Conn
-	database string
-	dsn      string
-	watch    *pgx.Conn
-	runs     *pgx.Conn
-	hold     *pgx.Conn
+	dsn   string
+	drop  func(context.Context) error
+	watch *pgx.Conn
+	runs  *pgx.Conn
+	hold  *pgx.Conn
 
 	github    *http.Server
 	githubURL string
@@ -136,9 +138,9 @@ func (i *handbackIntakes) take(ctx context.Context, proxy HandbackProxy) (client
 	if err := i.start(ctx, handbackHolder, proxy.URL()); err != nil {
 		return "", err
 	}
-	if _, err := i.watch.Exec(ctx, `insert into delivery_settings (deploy_repo, deploy_workflow_path, pr_checks_workflow_path, production_job_names, updated_by)
+	if err := execPostgres(ctx, i.watch, "give the intake its settings", `insert into delivery_settings (deploy_repo, deploy_workflow_path, pr_checks_workflow_path, production_job_names, updated_by)
 		values ($1, '.github/workflows/deploy.yml', '.github/workflows/checks.yml', array['deploy'], '{"kind":"agent","id":"envoyload"}')`, handbackRepo); err != nil {
-		return "", fmt.Errorf("give the intake its settings: %w", err)
+		return "", err
 	}
 	if err := i.bound(ctx, "holder"); err != nil {
 		return "", err
@@ -185,35 +187,27 @@ func (i *handbackIntakes) prepare(ctx context.Context) error {
 	i.githubURL = "http://" + listener.Addr().String()
 	i.github = &http.Server{Handler: http.NotFoundHandler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = i.github.Serve(listener) }()
-	if err := i.createDatabase(ctx); err != nil {
+	if err := i.openDatabase(ctx); err != nil {
 		return fmt.Errorf("make the drive's database: %w", err)
 	}
 	acks, err := i.w.conn.Subscribe("$JS.ACK."+bus.Stream+"."+bus.DispatchJobDurable+".>", i.tap.answered)
 	if err != nil {
-		return err
+		return fmt.Errorf("watch the intakes' acknowledgements: %w", err)
 	}
 	deliveries, err := i.w.conn.Subscribe(defaultInboxPrefix+".*", func(m *nats.Msg) { i.tap.delivered(i.run, m) })
 	i.subscriptions = append(i.subscriptions, acks, deliveries)
-	return errors.Join(err, i.w.conn.FlushTimeout(5*time.Second))
+	if err != nil {
+		return fmt.Errorf("watch the intakes' deliveries: %w", err)
+	}
+	return flushNATS(ctx, i.w.conn)
 }
 
-func (i *handbackIntakes) createDatabase(ctx context.Context) (err error) {
-	if i.server, err = pgx.Connect(ctx, i.w.dsn); err != nil {
+func (i *handbackIntakes) openDatabase(ctx context.Context) (err error) {
+	if i.dsn, i.drop, err = i.w.createDriveDatabase(ctx); err != nil {
 		return err
 	}
-	address, err := url.Parse(i.w.dsn)
-	if err != nil {
-		return err
-	}
-	name := fmt.Sprintf("envoyload_handback_%d_%d", os.Getpid(), time.Now().UnixNano())
-	if _, err := i.server.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()); err != nil {
-		return err
-	}
-	i.database = name
-	address.Path = "/" + name
-	i.dsn = address.String()
 	for _, conn := range []**pgx.Conn{&i.watch, &i.runs, &i.hold} {
-		if *conn, err = pgx.Connect(ctx, i.dsn); err != nil {
+		if *conn, err = connectPostgres(ctx, i.dsn); err != nil {
 			return err
 		}
 	}
@@ -221,12 +215,8 @@ func (i *handbackIntakes) createDatabase(ctx context.Context) (err error) {
 }
 
 func (i *handbackIntakes) start(ctx context.Context, name, natsURLs string) error {
-	address, err := freeLoopbackAddress()
-	if err != nil {
-		return err
-	}
-	child, err := i.w.startDriveProgram(ctx, handbackDrive, programDispatch, RunGeneration{
-		InstanceID: i.run + "-" + name, Address: address, InboxPrefix: defaultInboxPrefix, NATSUser: name,
+	child, _, err := i.w.startDriveProgram(ctx, handbackDrive, programDispatch, RunGeneration{
+		InstanceID: i.run + "-" + name, InboxPrefix: defaultInboxPrefix, NATSUser: name,
 	}, map[string]string{
 		"NATS_URLS": natsURLs, "ENVOY_NATS_URLS": natsURLs, "DATABASE_URL": i.dsn,
 		"DISPATCH_APP_CLIENT_ID": "envoyload-handback", "DISPATCH_APP_PEM_B64": i.appKey, "DISPATCH_GITHUB_API_BASE": i.githubURL,
@@ -240,6 +230,10 @@ func (i *handbackIntakes) start(ctx context.Context, name, natsURLs string) erro
 	return nil
 }
 
+type handbackLate string
+
+func (e handbackLate) Error() string { return string(e) }
+
 func (i *handbackIntakes) await(ctx context.Context, bound time.Duration, what string, done func() (bool, error)) error {
 	deadline := time.Now().Add(bound)
 	for {
@@ -248,7 +242,7 @@ func (i *handbackIntakes) await(ctx context.Context, bound time.Duration, what s
 			return err
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%s within %s", what, bound)
+			return handbackLate(fmt.Sprintf("%s within %s", what, bound))
 		}
 		if err := workloadSleep(ctx, handbackPoll); err != nil {
 			return err
@@ -279,7 +273,11 @@ func (i *handbackIntakes) bound(ctx context.Context, receiver string) error {
 			return false, nil
 		}
 		var recorded bool
-		if err := i.watch.QueryRow(ctx, "select exists(select 1 from duty_holds where name = $1 and token = $2)", handbackHoldName, info.Config.DeliverSubject).Scan(&recorded); err != nil || !recorded {
+		if err := readPostgres(ctx, i.watch, "read who has the intake's hold", "select exists(select 1 from duty_holds where name = $1 and token = $2)",
+			[]any{handbackHoldName, info.Config.DeliverSubject}, &recorded); err != nil || !recorded {
+			return false, err
+		}
+		if took, err := i.logLines(ctx, i.processes[len(i.processes)-1], handbackTookHold); err != nil || len(took) == 0 {
 			return false, err
 		}
 		i.consumers = append(i.consumers, HandbackConsumer{Consumer: info.Config.DeliverSubject, Receiver: receiver, CreatedAt: info.Created})
@@ -336,7 +334,7 @@ func (i *handbackIntakes) clientOf(ctx context.Context, proxy HandbackProxy) (st
 
 func (i *handbackIntakes) publish(ctx context.Context, kind string, n int, repo string) (string, error) {
 	id := i.run + "-" + kind + "-" + strconv.Itoa(n)
-	subject := handbackSubject + id + ".completed"
+	subject := handbackSubject + id + handbackSubjectEnd
 	envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "github", SourceEventID: id, Topic: subject, DedupeKey: id,
 		IssuedAt: time.Now().UnixMilli(), PayloadSummary: handbackDrive,
 		Payload: string(workloadRaw(map[string]string{"kind": "job", "repo": repo, "run_id": strconv.Itoa(n)}))}
@@ -347,10 +345,10 @@ func (i *handbackIntakes) publish(ctx context.Context, kind string, n int, repo 
 }
 
 func (i *handbackIntakes) waiter(ctx context.Context, behind *pgx.Conn, query string, after time.Time) (found handbackWaiter, ok bool, err error) {
-	err = i.watch.QueryRow(ctx, `select pid, query_start from pg_stat_activity
+	err = readPostgres(ctx, i.watch, "read which statement waits for the lock", `select pid, query_start from pg_stat_activity
 		where datname = current_database() and query like $1 and query_start > $2
 			and exists(select 1 from unnest(pg_blocking_pids(pid)) blocker where blocker = $3 or $3 = any(pg_blocking_pids(blocker)))
-		order by query_start limit 1`, query, after, int32(behind.PgConn().PID())).Scan(&found.pid, &found.started)
+		order by query_start limit 1`, []any{query, after, int32(behind.PgConn().PID())}, &found.pid, &found.started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return found, false, nil
 	}
@@ -368,8 +366,8 @@ func (i *handbackIntakes) awaitWaiter(ctx context.Context, bound time.Duration, 
 
 func (i *handbackIntakes) occupy(ctx context.Context) error {
 	for _, statement := range []string{"begin", "lock table delivery_runs in access exclusive mode"} {
-		if _, err := i.runs.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("lock the table the intake reads: %w", err)
+		if err := execPostgres(ctx, i.runs, "lock the table the intake reads", statement); err != nil {
+			return err
 		}
 	}
 	deadline := time.Now().Add(handbackStepWait)
@@ -381,7 +379,7 @@ func (i *handbackIntakes) occupy(ctx context.Context) error {
 		if i.reading, err = i.awaitWaiter(ctx, handbackReadWait, "the holder did not begin the first message's read", i.runs, handbackTrackedRead, time.Time{}); err == nil {
 			break
 		}
-		if ctx.Err() != nil || !time.Now().Before(deadline) {
+		if _, late := errors.AsType[handbackLate](err); !late || !time.Now().Before(deadline) {
 			return err
 		}
 	}
@@ -408,11 +406,11 @@ func (i *handbackIntakes) occupy(ctx context.Context) error {
 	if err := i.delivered(ctx, handbackStepWait, i.consumers[0].Consumer, append(stored, i.waiting...)); err != nil {
 		return err
 	}
-	if _, err := i.hold.Exec(ctx, "begin"); err != nil {
+	if err := execPostgres(ctx, i.hold, "begin the lock of the hold's row", "begin"); err != nil {
 		return err
 	}
-	if _, err := i.hold.Exec(ctx, "select 1 from duty_holds where name = $1 for update", handbackHoldName); err != nil {
-		return fmt.Errorf("lock the hold's row: %w", err)
+	if err := execPostgres(ctx, i.hold, "lock the hold's row", "select 1 from duty_holds where name = $1 for update", handbackHoldName); err != nil {
+		return err
 	}
 	_, err = i.awaitWaiter(ctx, handbackRenewWait, "the holder did not renew its hold", i.hold, handbackRenewal, time.Time{})
 	return err
@@ -438,7 +436,7 @@ func (i *handbackIntakes) acknowledge(ctx context.Context) error {
 	if !ok || reading.pid != i.reading.pid || !reading.started.Equal(i.reading.started) {
 		return errors.New("the holder's first read ended before the stall, so its acknowledgements went to NATS")
 	}
-	if _, err := i.watch.Exec(ctx, "select pg_cancel_backend($1)", reading.pid); err != nil {
+	if err := execPostgres(ctx, i.watch, "cancel the holder's first read", "select pg_cancel_backend($1)", reading.pid); err != nil {
 		return err
 	}
 	_, err = i.awaitWaiter(ctx, handbackWindow, "the holder did not reach the message behind its acknowledgements", i.runs, handbackTrackedRead, i.reading.started)
@@ -460,11 +458,10 @@ func (i *handbackIntakes) lose(ctx context.Context) error {
 	} else if !renewing {
 		return errors.New("the holder gave its renewal up before the hold was lost, so its next one comes too late: the event was not made")
 	}
-	if _, err := i.hold.Exec(ctx, "update duty_holds set holder = gen_random_uuid(), expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1", handbackHoldName, handbackLapse.Seconds()); err != nil {
+	if err := execPostgres(ctx, i.hold, "give the hold to another holder", "update duty_holds set holder = gen_random_uuid(), expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1", handbackHoldName, handbackLapse.Seconds()); err != nil {
 		return err
 	}
-	_, err := i.hold.Exec(ctx, "commit")
-	return err
+	return execPostgres(ctx, i.hold, "commit the hold's loss", "commit")
 }
 
 func (i *handbackIntakes) takeOver(ctx context.Context) error {
@@ -478,7 +475,7 @@ func (i *handbackIntakes) reads(ctx context.Context) (HandbackReads, error) {
 	if err := i.e.sleep(ctx, handbackSettle); err != nil {
 		return HandbackReads{}, err
 	}
-	if err := i.w.conn.FlushTimeout(5 * time.Second); err != nil {
+	if err := flushNATS(ctx, i.w.conn); err != nil {
 		return HandbackReads{}, err
 	}
 	severed, err := i.logLines(ctx, i.processes[0], handbackSevered)
@@ -488,6 +485,9 @@ func (i *handbackIntakes) reads(ctx context.Context) (HandbackReads, error) {
 	reads := HandbackReads{HandedBack: i.waiting, DurableCreated: i.consumers, SeveredLines: severed}
 	events := map[uint64]string{}
 	for _, delivery := range i.deliveries() {
+		if delivery.Consumer == "" {
+			return HandbackReads{}, fmt.Errorf("message %s was delivered by an incarnation of durable %s that the drive did not read", delivery.EventID, bus.DispatchJobDurable)
+		}
 		reads.Deliveries = append(reads.Deliveries, delivery.DriveMessage)
 		events[delivery.StreamSeq] = delivery.EventID
 	}
@@ -495,7 +495,6 @@ func (i *handbackIntakes) reads(ctx context.Context) (HandbackReads, error) {
 	defer i.tap.mu.Unlock()
 	for _, nak := range i.tap.naks {
 		if nak.EventID = events[nak.StreamSeq]; nak.EventID != "" {
-			nak.Receiver = "holder"
 			reads.NAKs = append(reads.NAKs, nak)
 		}
 	}
@@ -507,10 +506,8 @@ func (i *handbackIntakes) deliveries() []handbackDelivery {
 	defer i.tap.mu.Unlock()
 	deliveries := slices.Clone(i.tap.deliveries)
 	for n := range deliveries {
-		for _, incarnation := range i.consumers {
-			if !deliveries[n].At.Before(incarnation.CreatedAt) {
-				deliveries[n].Consumer, deliveries[n].Receiver = incarnation.Consumer, incarnation.Receiver
-			}
+		if made := deliveries[n].incarnation; made < len(i.consumers) {
+			deliveries[n].Consumer, deliveries[n].Receiver = i.consumers[made].Consumer, i.consumers[made].Receiver
 		}
 	}
 	return deliveries
@@ -544,12 +541,8 @@ func (i *handbackIntakes) close(ctx context.Context) error {
 			}
 		}
 	}
-	if i.database != "" {
-		_, err := i.server.Exec(ctx, "drop database "+pgx.Identifier{i.database}.Sanitize()+" with (force)")
-		errs = append(errs, err)
-	}
-	if i.server != nil {
-		errs = append(errs, i.server.Close(ctx))
+	if i.drop != nil {
+		errs = append(errs, i.drop(ctx))
 	}
 	if i.github != nil {
 		errs = append(errs, i.github.Close())
@@ -562,15 +555,22 @@ func (t *handbackTap) delivered(run string, m *nats.Msg) {
 		return
 	}
 	metadata, err := m.Metadata()
-	var envelope listenerwire.Envelope
-	if err != nil || json.Unmarshal(m.Data, &envelope) != nil || !strings.HasPrefix(envelope.EventID, run+"-") {
+	if err != nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if metadata.Sequence.Consumer <= t.numbered {
+		t.incarnation++
+	}
+	t.numbered = metadata.Sequence.Consumer
+	var envelope listenerwire.Envelope
+	if json.Unmarshal(m.Data, &envelope) != nil || !strings.HasPrefix(envelope.EventID, run+"-") {
+		return
+	}
 	t.deliveries = append(t.deliveries, handbackDelivery{
 		DriveMessage: DriveMessage{EventID: envelope.EventID, StreamSeq: metadata.Sequence.Stream, Count: metadata.NumDelivered, At: time.Now().UTC()},
-		reply:        m.Reply,
+		reply:        m.Reply, incarnation: t.incarnation,
 	})
 }
 

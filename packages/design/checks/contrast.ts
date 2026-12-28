@@ -46,7 +46,7 @@ export function contrastRatio(a: Oklch, b: Oklch): number {
   return contrastRatioSrgb(oklchToSrgb8(a), oklchToSrgb8(b));
 }
 
-export function contrastRatioSrgb(a: Rgb8, b: Rgb8): number {
+function contrastRatioSrgb(a: Rgb8, b: Rgb8): number {
   const luminanceA = relativeLuminance(a);
   const luminanceB = relativeLuminance(b);
   const lighter = Math.max(luminanceA, luminanceB);

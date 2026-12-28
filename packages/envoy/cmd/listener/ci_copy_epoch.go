@@ -11,7 +11,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -81,7 +80,6 @@ func (c *ciCopyEpoch) read(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, storeRequestWaitOr(3*time.Second))
 	defer cancel()
 	info, err := c.js.StreamInfo(cievidence.CopiesStream, nats.Context(ctx))
-	eventline.APIError("ciCopyEpoch.read", "STREAM.INFO", err)
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		c.epoch.Store(0)
 		return nil

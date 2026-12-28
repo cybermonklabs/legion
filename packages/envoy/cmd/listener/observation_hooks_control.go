@@ -70,24 +70,19 @@ func init() {
 func startObservationControl(lookup func(string) (string, bool), logger *logging.Logger) error {
 	value, _ := lookup(observationHoldSetting)
 	var holds []string
-	held := false
 	for _, barrier := range strings.Split(value, ",") {
 		if barrier = strings.TrimSpace(barrier); barrier == "" {
 			continue
 		}
-		if barrier == eventLogWriterHold {
-			held = true
-			continue
-		}
 		if !processBarrier(barrier) {
-			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s, %s and %s",
-				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain, eventLogWriterHold)
+			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s and %s",
+				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain)
 		}
 		holds = append(holds, barrier)
 	}
 	addr, set := lookup(observationAddrSetting)
 	if !set {
-		if len(holds) > 0 || held {
+		if len(holds) > 0 {
 			return fmt.Errorf("%s names holds and %s is unset, so no control server could release them", observationHoldSetting, observationAddrSetting)
 		}
 		return nil
@@ -283,8 +278,6 @@ func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 
 func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
-	censusRecordHookRoutes(mux)
-	eventLogRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`

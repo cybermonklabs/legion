@@ -24,6 +24,10 @@ var peakFamilies = []string{"github", "legion", "dispatch", "agent", "envoy_kept
 
 const peakRepository = "notifications.github.example-org.profile-repo"
 
+// firstConnectedRole numbers the roles, none of which a session claims, of the sends that ask for a
+// connected session. Each other role of the schedule has a lower number.
+const firstConnectedRole = 2_000_000
+
 type peakKeep struct {
 	at, exchangeAt, claimAt, completedBy time.Duration
 	role, holder, sender                 int
@@ -176,7 +180,11 @@ func buildRampedSchedule(profile ResolvedProfile, seed int64, ramp, steady time.
 	if ramp < 0 || ramp > time.Duration(1<<63-1)-steady {
 		return Schedule{}, errors.New("profiles schedule: ramp must be nonnegative and ramp plus steady must be representable")
 	}
-	if err := profile.Axes.validate(); err != nil {
+	offered := profile.Axes
+	if offered.QuestionMapPerS.Value == 0 {
+		offered.QuestionMapPerS.Value = 1
+	}
+	if err := offered.validate(); err != nil {
 		return Schedule{}, err
 	}
 	config := &profile.construction
@@ -1010,7 +1018,7 @@ func (b *peakBuilder) materialize(steady time.Duration, connected int) error {
 		}
 	}
 	for i := range connected {
-		b.p.connected = append(b.p.connected, peakRoleRequest{at: b.p.ramp + time.Duration(float64(steady)*float64(2*i+1)/float64(2*connected)), role: 2000000 + i, sender: b.senders[i%len(b.senders)]})
+		b.p.connected = append(b.p.connected, peakRoleRequest{at: b.p.ramp + time.Duration(float64(steady)*float64(2*i+1)/float64(2*connected)), role: firstConnectedRole + i, sender: b.senders[i%len(b.senders)]})
 	}
 	return nil
 }
@@ -1192,7 +1200,7 @@ func (b *peakBuilder) appendRamp(ramp time.Duration) error {
 	hooks := slices.Clone(b.s.Webhooks)
 	originals, clones := map[int]int{}, map[int]int{}
 	for i, hook := range hooks {
-		if hook.recipe != nil && hook.recipe.retryOf == 0 {
+		if hook.recipe.retryOf == 0 {
 			originals[hook.recipe.serial] = i
 		}
 	}
@@ -1213,27 +1221,25 @@ func (b *peakBuilder) appendRamp(ramp time.Duration) error {
 	for i, index := range picked {
 		hook := hooks[index]
 		effectSource := index
-		if hook.recipe != nil {
-			recipe := *hook.recipe
-			recipe.retries = 0
-			if recipe.retryOf != 0 {
-				if clone, found := clones[recipe.retryOf]; found {
-					recipe.retryOf = b.s.Webhooks[clone].recipe.serial
-					b.s.Webhooks[clone].recipe.retries++
-					effectSource = -1
-				} else {
-					effectSource = originals[recipe.retryOf]
-					recipe = *hooks[effectSource].recipe
-					recipe.retries = 0
-				}
+		recipe := *hook.recipe
+		recipe.retries = 0
+		if recipe.retryOf != 0 {
+			if clone, found := clones[recipe.retryOf]; found {
+				recipe.retryOf = b.s.Webhooks[clone].recipe.serial
+				b.s.Webhooks[clone].recipe.retries++
+				effectSource = -1
+			} else {
+				effectSource = originals[recipe.retryOf]
+				recipe = *hooks[effectSource].recipe
+				recipe.retries = 0
 			}
-			b.serial++
-			recipe.serial = b.serial
-			if recipe.retryOf == 0 {
-				clones[hooks[effectSource].recipe.serial] = len(b.s.Webhooks)
-			}
-			hook.recipe = &recipe
 		}
+		b.serial++
+		recipe.serial = b.serial
+		if recipe.retryOf == 0 {
+			clones[hooks[effectSource].recipe.serial] = len(b.s.Webhooks)
+		}
+		hook.recipe = &recipe
 		hook.At = mapTime(i, len(picked))
 		next := len(b.s.Webhooks)
 		b.s.Webhooks = append(b.s.Webhooks, hook)
